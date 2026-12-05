@@ -3,7 +3,7 @@ import pytest
 
 pytest.importorskip("selenium")
 
-from selenium.common.exceptions import InvalidSessionIdException, WebDriverException  # noqa: E402
+from selenium.common.exceptions import InvalidSessionIdException, NoSuchWindowException, WebDriverException  # noqa: E402
 
 from optics_framework.common.config_handler import Config, ConfigHandler  # noqa: E402
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
@@ -18,17 +18,49 @@ ONLINE = ("deleteNetworkConditions", None)
 
 
 class WebDriver:
-    """A WebDriver session that keeps the commands it was sent; ``refusal`` fails every one of them."""
+    """A WebDriver session that keeps the commands it was sent; ``refusal`` fails every one of them.
 
-    def __init__(self, browser="chrome", refusal=None):
+    Like chromedriver, it sets network conditions on the tab in use, and on each tab it switches to while they are
+    set; deleting them clears the tab in use only. ``offline`` holds the tabs whose network is cut, and a tab in
+    ``closed`` is still listed but is gone by the time the session switches to it."""
+
+    def __init__(self, browser="chrome", refusal=None, tabs=("first",)):
         self.capabilities = {"browserName": browser}
         self.refusal = refusal
         self.sent = []
+        self.tabs, self.tab, self.closed = list(tabs), tabs[0], set()
+        self.offline, self.conditions = set(), False
+        self.switch_to = self
+
+    @property
+    def window_handles(self):
+        return list(self.tabs)
+
+    @property
+    def current_window_handle(self):
+        if self.tab in self.closed:
+            raise NoSuchWindowException(self.tab)
+        return self.tab
+
+    def window(self, handle):
+        if handle in self.closed:
+            raise NoSuchWindowException(handle)
+        self.tab = handle
+        if self.conditions:
+            self.offline.add(handle)
 
     def execute(self, command, params=None):
         self.sent.append((command, params))
         if self.refusal:
             raise self.refusal
+        if self.tab in self.closed:
+            raise NoSuchWindowException(self.tab)
+        if command == "setNetworkConditions":
+            self.conditions = True
+            self.offline.add(self.tab)
+        elif command == "deleteNetworkConditions":
+            self.conditions = False
+            self.offline.discard(self.tab)
         return {"value": None}
 
     def quit(self):
@@ -100,3 +132,29 @@ def test_a_refused_change_says_why(monkeypatch, refusal, code):
         driver.set_network("offline")
 
     assert failed.value.code == code
+
+
+def test_online_brings_back_every_tab_the_session_took_offline_and_stays_on_the_tab_in_use(monkeypatch):
+    chrome = WebDriver(tabs=("orders", "payment", "help"))
+    driver = session(monkeypatch, chrome)
+    driver.set_network("offline")
+    chrome.switch_to.window("payment")
+
+    driver.set_network("online")
+
+    assert chrome.offline == set()
+    assert chrome.tab == "payment"
+
+
+def test_online_skips_a_tab_closed_since_it_went_offline(monkeypatch):
+    chrome = WebDriver(tabs=("orders", "payment", "help"))
+    driver = session(monkeypatch, chrome)
+    driver.set_network("offline")
+    chrome.switch_to.window("help")
+    chrome.switch_to.window("orders")
+    chrome.closed.add("payment")
+
+    driver.set_network("online")
+
+    assert chrome.offline - chrome.closed == set()
+    assert chrome.tab == "orders"

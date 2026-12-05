@@ -6,7 +6,9 @@
   <p id="state"></p>
   <button id="fetch">Sync order</button>
   <p id="result">Not synced yet</p>
+  <button onclick="window.open('network_state.html?tab=2')">Open in a new tab</button>
   <script>
+    if (new URLSearchParams(location.search).has('tab')) document.title = 'Order in a second tab';
     const state = document.getElementById('state');
     const result = document.getElementById('result');
     let tries = 0;
