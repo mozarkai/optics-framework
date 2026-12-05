@@ -14,6 +14,7 @@ pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 GESTURES_URL = (FIXTURE / "gestures.html").as_uri()
+JOURNEY_ENGINES = os.environ.get("OPTICS_TEST_PLAYWRIGHT_ENGINES", "chromium").split(",")
 
 DRIVERS = {
     "playwright": """\
@@ -127,12 +128,30 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_phone_profile_long_presses_and_drags_with_touch(tmp_path):
+    _require_chromium()
+    phone = DRIVERS["playwright"].replace("        headless: true", "        headless: true\n        device: Pixel 7")
+    project = _project(tmp_path, CONFIG.format(driver=phone, name="playwright"), [
+        "Long Press Element,Hold to edit",
+        "Assert Presence,Held: Hold to edit,5",
+        "Drag Element,Ship it,Write tests",
+        'Assert Presence,"Order: Ship it, Write tests, Review code",5',
+        "Long Press Element,Open help on hold",
+        "Switch Window,Gestures",
+        "Assert Presence,Released after opening help,5",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize(("capabilities", "offered"), [
     pytest.param({}, True, id="a desktop browser"),
     pytest.param({"device": "Desktop Chrome"}, True, id="a desktop profile"),
-    pytest.param({"device": "Pixel 7"}, False, id="a phone profile, whose touch screen only taps"),
+    pytest.param({"device": "Pixel 7"}, True, id="a phone profile in Chromium, which takes touches through CDP"),
+    pytest.param({"device": "iPhone 15", "browser": "webkit"}, False,
+                 id="a phone profile in WebKit, whose touch screen only taps",
+                 marks=pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")),
 ])
-def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, offered):
+def test_playwright_offers_long_press_and_drag_where_it_can_hold_and_move(capabilities, offered):
     _require_chromium()
     from optics_framework.engines.drivers.playwright import Playwright
 

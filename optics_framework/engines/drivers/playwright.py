@@ -64,6 +64,8 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
+# A phone page lifts a list row only after a long press, so a touch drag holds before it moves, as Appium's does.
+_TOUCH_DRAG_HOLD_S = 1.0
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -873,13 +875,20 @@ class Playwright(DriverInterface):
         # Playwright's tap misses on a page zoomed out to fit a phone, so tap the centre where the screen shows it,
         # after a trial tap has waited for the element to be visible, enabled and not covered.
         await locator.tap(trial=True, timeout=timeout_ms)
+        left, top, right, bottom = await self._screen_box(locator, timeout_ms)
+        await self._press_at((left + right) / 2, (top + bottom) / 2)
+
+    async def _screen_box(self, locator, timeout_ms) -> Optional[tuple[float, float, float, float]]:
+        """An element's left, top, right and bottom where the screen shows them, also on a page zoomed out to fit a
+        phone; ``None`` when the element has no box."""
         box = await locator.bounding_box(timeout=timeout_ms)
+        if box is None:
+            return None
         zoom, left, top = await self.page.evaluate(
             "[visualViewport.scale, visualViewport.offsetLeft, visualViewport.offsetTop]"
         )
-        await self._press_at(
-            (box["x"] + box["width"] / 2 - left) * zoom, (box["y"] + box["height"] / 2 - top) * zoom
-        )
+        x, y = (box["x"] - left) * zoom, (box["y"] - top) * zoom
+        return x, y, x + box["width"] * zoom, y + box["height"] * zoom
 
     async def _tap_on_zoomed_webkit(self, locator, timeout_ms):
         # WebKit's trial tap hit-tests the wrong point at this zoom. Hit-test in layout pixels before sending a screen tap.
@@ -1120,6 +1129,10 @@ class Playwright(DriverInterface):
     async def _long_press_async(self, target: Any, seconds: float):
         # A tab the press opens becomes self.page, and the release must reach the page that took the press.
         page = self.page
+        if self._touch:
+            async with self._finger(page, await self._finger_point(target, scroll=True)):
+                await page.wait_for_timeout(seconds * 1000)
+            return
         if isinstance(target, tuple):
             await page.mouse.move(*target)
         else:
@@ -1134,11 +1147,16 @@ class Playwright(DriverInterface):
 
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
-        self.run(self._drag_async(source, target), timeout_s=self._call_budget_s(self.element_timeout_s()))
+        self.run(
+            self._drag_async(source, target),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + _TOUCH_DRAG_HOLD_S),
+        )
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
     async def _drag_async(self, source: Any, target: Any):
+        if self._touch:
+            return await self._touch_drag(source, target)
         if not isinstance(source, tuple) and not isinstance(target, tuple):
             # drag_to waits until both ends can take the pointer and scrolls each into view.
             await self._as_locator(source).drag_to(self._as_locator(target), timeout=self.element_timeout_s() * 1000)
@@ -1165,9 +1183,64 @@ class Playwright(DriverInterface):
                 return x, y
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
 
+    async def _touch_drag(self, source: Any, target: Any):
+        # A finger cannot scroll the page as it moves, and a point is where a screenshot showed it: only a source
+        # dragged onto an element scrolls into view, and each end is touched where it is now.
+        page = self.page
+        x, y = await self._finger_point(source, scroll=not isinstance(target, tuple))
+        to_x, to_y = await self._finger_point(target, scroll=False)
+        async with self._finger(page, (x, y)) as move:
+            await page.wait_for_timeout(_TOUCH_DRAG_HOLD_S * 1000)
+            for step in range(1, _DRAG_STEPS + 1):
+                await move(x + (to_x - x) * step / _DRAG_STEPS, y + (to_y - y) * step / _DRAG_STEPS)
+
+    async def _finger_point(self, located: Any, scroll: bool) -> tuple[float, float]:
+        """Where a finger touches ``located``, in the page pixels that Chromium places touches in."""
+        if isinstance(located, tuple):
+            x, y = located
+        else:
+            locator = self._as_locator(located)
+            timeout_ms = self.element_timeout_s() * 1000
+            if scroll:
+                # A trial tap waits until the element is visible, enabled and not covered, and scrolls it into view.
+                await locator.tap(trial=True, timeout=timeout_ms)
+            box, view = await self._screen_box(locator, timeout_ms), await self._viewport()
+            left, top, right, bottom = box or (0, 0, 0, 0)
+            # The middle of the part the screen shows, as Playwright taps an element wider than the screen.
+            left, top, right, bottom = max(left, 0), max(top, 0), min(right, view["width"]), min(bottom, view["height"])
+            if right <= left or bottom <= top:
+                raise OpticsError(Code.E0401, message="The element is outside the page's view, so a finger cannot reach it.")
+            x, y = (left + right) / 2, (top + bottom) / 2
+        zoom = await self._zoom()
+        return x / zoom, y / zoom
+
+    @contextlib.asynccontextmanager
+    async def _finger(self, page, point: tuple[float, float]):
+        """One finger on ``page`` from ``point`` until the block ends; it lifts even when the block fails. Playwright's
+        touch screen only taps, so the touches go to Chromium through CDP."""
+        cdp = await page.context.new_cdp_session(page)
+
+        async def touch(kind: str, *points: tuple[float, float]):
+            await cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y} for x, y in points]})
+
+        async def move(x: float, y: float):
+            await touch("touchMove", (x, y))
+
+        try:
+            await touch("touchStart", point)
+            try:
+                yield move
+            finally:
+                if not page.is_closed():
+                    await touch("touchEnd")
+        finally:
+            if not page.is_closed():
+                await cdp.detach()
+
     def supports(self, capability: str) -> bool:
-        """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
-        if capability in ("long_press", "drag") and self._has_touch():
+        """A touch profile outside Chromium refuses a long press and a drag; browsers without clipboard permissions
+        refuse clipboard."""
+        if capability in ("long_press", "drag") and self._has_touch() and not self._takes_touch_gestures():
             return False
         if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
             return False
@@ -1196,13 +1269,19 @@ class Playwright(DriverInterface):
         finally:
             await pw.stop()
 
+    def _takes_touch_gestures(self) -> bool:
+        """Whether a touch screen takes holds and moves: Chromium takes them through CDP, and elsewhere Playwright's
+        touch screen only taps."""
+        return self._setting("browser", "chromium") == "chromium"
+
     def _refuse_touch(self, gesture: str) -> None:
-        """A phone profile's page reads touches, and Playwright's touch screen only taps."""
-        if self._touch:
+        """A phone profile's page reads touches, which only Chromium takes beyond a tap."""
+        if self._touch and not self._takes_touch_gestures():
             raise OpticsError(
                 Code.E0105,
-                message=f"Playwright cannot {gesture} on a touch screen: it only sends taps there. "
-                "Use a profile without a touch screen, or a phone through Appium.",
+                message=f"Playwright cannot {gesture} on a touch screen in {self._setting('browser', 'chromium')}: "
+                "it only sends taps there. Use browser: chromium, a profile without a touch screen, "
+                "or a phone through Appium.",
             )
 
     # =====================================================
