@@ -287,3 +287,50 @@ def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
             first_transport.close()
         finally:
             driver.terminate()
+
+
+def test_pfkey_legend_and_region_wire_e2e() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            driver.enter_text_element(screen_src.locate("label=USERID"), "IBMUSER")
+            driver.enter_text_element(screen_src.locate("label=PASSWORD"), "SYS1")
+            driver.press_keycode("ENTER")
+
+            header_region = screen_src.locate("region=1,29,1,45")
+            assert header_region is not None
+            assert header_region.text == "SIMBANK MAIN MENU"
+
+            exit_key = screen_src.locate("key=Exit")
+            assert exit_key is not None
+            driver.press_element(exit_key)
+            screen_src.assert_elements(["GOODBYE"], timeout=5, rule="any")
+        finally:
+            driver.terminate()
+
+
+def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
+    project_dir = tmp_path / "popup_project"
+    with MockTn3270Server(tn3270e=True, broadcast_on_logon=True) as server:
+        _write_project(project_dir, server.url)
+        config_path = project_dir / "config.yaml"
+        config_path.write_text(
+            config_path.read_text(encoding="utf-8")
+            + "\n"
+            + "\n".join([
+                "popup_rules:",
+                "  - name: Broadcast",
+                "    detect:",
+                "      text_contains:",
+                "        - BROADCAST MESSAGE",
+                "    action:",
+                "      type: key",
+                "      target: ENTER",
+                "    then: retry_step",
+            ]),
+            encoding="utf-8",
+        )
+        passed = run_project(str(project_dir), use_printer=False)
+
+    assert passed is True
