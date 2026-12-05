@@ -245,3 +245,12 @@ def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):
     assert ("console", "checkout failed") in {(r["source"], r["message"]) for r in errors}
     assert any(r["source"] == "pageerror" and "late failure" in r["message"] for r in errors)
     assert again == []
+
+
+def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'icons.html').as_uri()}",
+        "Press By Percentage,50,50",
+        "Assert Presence,Saved,2",
+    ])
+    assert run_project(project, use_printer=False) is True
