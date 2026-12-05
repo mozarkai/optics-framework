@@ -352,6 +352,7 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     "Assert Presence,text=,2",
     "Assert Visibility,text= ,2",
     "Is Element,text=,visible,2",
+    "Is Element,text=,invisible,2",
     "Press Element,text=",
     "Enter Text,text=,abc",
 ])

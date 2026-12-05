@@ -115,7 +115,7 @@ class Verifier:
             return self._popup_step("is_element", element, lambda: self._assert_common(
                 element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or e.code == Code.E0205 or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
