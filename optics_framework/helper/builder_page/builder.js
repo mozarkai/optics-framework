@@ -643,9 +643,18 @@ function changes() {
 async function preview() {
   if (!state.dir) throw new Error("Open the project folder first");
   const asked = changes();
-  const reply = await api("POST", "/v1/project/edits", {files: texts(), changes: asked});
-  const before = new Map(Object.keys(reply.files).map((name) => [name, state.files.get(name)?.text ?? null]));
-  state.preview = {dir: state.dir, before, files: reply.files, project: reply.project, steps: state.steps.filter((step) => !step.saved)};
+  // What the reply was made from: a step added, moved or removed, or a project opened while it was asked, would be
+  // saved as written although the reply left it out.
+  const dir = state.dir;
+  const sent = texts();
+  const steps = state.steps.filter((step) => !step.saved);
+  const reply = await api("POST", "/v1/project/edits", {files: sent, changes: asked});
+  const now = state.steps.filter((step) => !step.saved);
+  if (state.dir !== dir || now.length !== steps.length || now.some((step, index) => step !== steps[index])) {
+    throw new Error("The steps or the project changed while the preview was made; preview again.");
+  }
+  const before = new Map(Object.keys(reply.files).map((name) => [name, sent[name] ?? null]));
+  state.preview = {dir, before, files: reply.files, project: reply.project, steps};
   const out = $("preview-out");
   out.replaceChildren(...Object.entries(reply.files).map(([name, text]) => {
     const block = document.createElement("pre");
