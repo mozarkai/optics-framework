@@ -2050,14 +2050,15 @@ class Appium(DriverInterface):
     @supported_on(*MOBILE)
     def pinch(self, target: Any, zoom: str, percent: float, event_name: Optional[str] = None) -> None:
         rect = self._pinch_area(target)
-        reach = rect["width"] // 2
+        # One pixel short of the square's edge: its right edge is the first column past it, off a full-width screen.
+        reach = (rect["width"] - 1) // 2
         far, near = round(reach * percent / 100), round(reach * _PINCH_NEAR)
         if far - near < _MIN_PINCH_TRAVEL_PX or rect["height"] < 2 * _MIN_PINCH_TRAVEL_PX:
             raise OpticsError(Code.E0401, message=f"The target is {rect['width']} x {rect['height']} px, too small to pinch.")
         if zoom == "in" and self._active_platform() == ANDROID:
             self._spread_android(rect, percent, event_name)
             return
-        x, y = rect["x"] + reach, rect["y"] + rect["height"] // 2
+        x, y = rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
         start, end = (near, far) if zoom == "in" else (far, near)
         actions = ActionBuilder(self._require_driver(), mouse=PointerInput(interaction.POINTER_TOUCH, "finger1"), duration=0)
         second = PointerActions(actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2"), duration=0)

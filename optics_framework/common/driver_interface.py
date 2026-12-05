@@ -354,7 +354,7 @@ class DriverInterface(ABC):
 
     def pinch(self, target: Any, zoom: str, percent: float, event_name: Optional[str] = None) -> None:
         """Put two fingers on ``target``, a located element or an ``(x, y)`` point, and spread them (``zoom`` ``in``) or
-        bring them together (``out``); each finger travels ``percent`` of the way from the middle to the target's edge."""
+        bring them together (``out``); spread, each finger is ``percent`` of the way from the middle to the target's edge."""
         self._unsupported("pinch")
 
     def window_titles(self) -> list[str]:

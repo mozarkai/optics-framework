@@ -887,7 +887,9 @@ async def test_mcp_session_lists_only_the_keywords_its_browser_runs():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
     names = {entry["keyword"] for entry in during}
-    assert {entry["keyword"] for entry in before} - names == {"force_terminate_app", "rotate_device", "send_app_to_background"}
+    assert {entry["keyword"] for entry in before} - names == {
+        "force_terminate_app", "pinch_element", "rotate_device", "send_app_to_background",
+    }
     assert "press_element" in names
     assert "force_terminate_app is not supported" in refused.content[0].text
     assert "https://optics-framework.org/docs/reference/keywords/index.md" in refused.content[0].text
