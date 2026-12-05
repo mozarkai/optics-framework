@@ -76,6 +76,7 @@ from optics_framework.helper.execute import (
     identify_file_content,
     load_modules,
     merge_project_popup_rules,
+    walk_project,
 )
 
 
@@ -239,7 +240,7 @@ def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
 
 def _load_partial_config(folder_path: str) -> Optional[Config]:
     """Load the first YAML in ``folder_path`` that looks like an Optics config."""
-    for root, _dirs, files in os.walk(folder_path):
+    for root, _dirs, files in walk_project(folder_path):
         for fname in files:
             if not fname.lower().endswith((".yml", ".yaml")):
                 continue
@@ -489,7 +490,7 @@ class LiveController:
 
     def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
-        for root, _dirs, files in os.walk(self.folder_path):
+        for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
                 lname = fname.lower()
                 if lname.endswith((".csv", ".yml", ".yaml")):

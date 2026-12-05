@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import BASE_KEY, env_names, load_pro
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import merge_project_popup_rules, walk_project
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -787,7 +787,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     scaffolds) are discovered, not only files sitting at the project root. Caches,
     generated code and run artefacts are skipped.
     """
-    for root, dirs, files in os.walk(folder_path):
+    for root, dirs, files in walk_project(folder_path):
         dirs[:] = [
             d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
         ]
@@ -808,37 +808,10 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         "elements": [],
         "config": [],
     }
-
-    # First pass: collect all files by type
-    all_files_by_type: dict[str, dict[str, list[str]]] = {
-        "test_cases": {"csv": [], "yaml": []},
-        "modules": {"csv": [], "yaml": []},
-        "elements": {"csv": [], "yaml": []},
-        "config": {"csv": [], "yaml": []},
-    }
-
+    # In walk order whatever the format, as optics execute reads them; a config is YAML only.
     for file_path, file_format, content_type in _iter_project_files(folder_path):
-        if content_type in all_files_by_type:
-            all_files_by_type[content_type][file_format].append(file_path)
-
-    # Apply merging rules:
-    # - test_cases: Merge all files, raise error on conflicts
-    # - modules: Merge all files, raise error on conflicts
-    # - elements: Merge all files, raise error on conflicts
-    # - config: Always YAML only
-
-    # Test cases: Merge all with conflict detection
-    files["test_cases"] = all_files_by_type["test_cases"]["csv"] + all_files_by_type["test_cases"]["yaml"]
-
-    # Modules: Merge both CSV and YAML with conflict detection
-    files["modules"] = all_files_by_type["modules"]["csv"] + all_files_by_type["modules"]["yaml"]
-
-    # Elements: Merge both CSV and YAML with conflict detection
-    files["elements"] = all_files_by_type["elements"]["csv"] + all_files_by_type["elements"]["yaml"]
-
-    # Config: YAML only
-    files["config"] = all_files_by_type["config"]["yaml"]
-
+        if content_type in files and (content_type != "config" or file_format == "yaml"):
+            files[content_type].append(file_path)
     return files
 
 
