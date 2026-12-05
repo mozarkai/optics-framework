@@ -132,6 +132,7 @@ class Playwright(DriverInterface):
     TRACE_EXPORT_TIMEOUT_S = 5.0
     # Asked to stop, Playwright's driver exits at most this long after, killing a browser it launched that has not closed.
     DRIVER_EXIT_S = 30
+    SLOW_CALL_HINT = "If the step needs more time, raise action_timeout_ms in the playwright entry of config.yaml."
     _CONNECT_METHODS = {"cdp": "connect_over_cdp", "playwright": "connect"}
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
@@ -282,9 +283,13 @@ class Playwright(DriverInterface):
             budget_s += connect_s + self._action_timeout_s() / 2
         return budget_s
 
-    def run(self, coro, timeout_s: float | None = None):
-        """Run a Playwright coroutine on the shared loop, bounded by ``timeout_s`` or ``action_timeout_ms``."""
-        return run_async(coro, timeout=self._action_timeout_s() if timeout_s is None else timeout_s)
+    def run(self, coro, timeout_s: float | None = None, code: Code = Code.E0401):
+        """Run a Playwright coroutine on the shared loop, bounded by ``timeout_s`` or ``action_timeout_ms``.
+
+        A call that outlasts its budget fails with ``code``: E0401 for an action, E0102 for a launch, E0103 for teardown.
+        """
+        hint = self.SLOW_CALL_HINT if code is Code.E0401 else None
+        return run_async(coro, timeout=self._action_timeout_s() if timeout_s is None else timeout_s, code=code, hint=hint)
 
     def _settle_timeout_s(self) -> float:
         return int(self._setting("settle_timeout_ms", self.DEFAULT_SETTLE_TIMEOUT_MS)) / 1000
@@ -340,6 +345,7 @@ class Playwright(DriverInterface):
         return self.run(
             self._launch_app_async(app_identifier, event_name=event_name),
             timeout_s=timeout_s,
+            code=Code.E0102,
         )
 
     async def _launch_app_async(self, app_identifier, event_name):
@@ -865,6 +871,7 @@ class Playwright(DriverInterface):
         return self.run(
             self._launch_other_app_async(app_name, event_name=event_name),
             timeout_s=self._launch_budget_s(),
+            code=Code.E0102,
         )
 
     async def _navigate_to(self, url: str):
@@ -1409,7 +1416,7 @@ class Playwright(DriverInterface):
     def _device_profiles(self) -> dict:
         """Playwright's device profiles, which only its driver holds, read once per process."""
         if Playwright._DEVICES is None:
-            Playwright._DEVICES = self.run(self._read_device_profiles(), timeout_s=self._launch_budget_s())
+            Playwright._DEVICES = self.run(self._read_device_profiles(), timeout_s=self._launch_budget_s(), code=Code.E0102)
         return Playwright._DEVICES
 
     @staticmethod
@@ -1774,7 +1781,7 @@ class Playwright(DriverInterface):
         extra = self.DRIVER_EXIT_S
         if self._tracing:
             extra += self.TRACE_EXPORT_TIMEOUT_S
-        self.run(self._terminate_async(), timeout_s=self._call_budget_s(extra))
+        self.run(self._terminate_async(), timeout_s=self._call_budget_s(extra), code=Code.E0103)
 
     def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[pathlib.Path]] | None:
         if self._setting("trace_on_failure", False) is not True:
