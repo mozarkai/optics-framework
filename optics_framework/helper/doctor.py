@@ -753,7 +753,10 @@ def _appium_entry(folder: str) -> dict | None:
 
 def _appium_platform(folder: str) -> str:
     """The project's appium platformName, lower case; a project with no platformName gets the Android checks."""
-    caps = _promoted((_appium_entry(folder) or {}).get("capabilities") or {})
+    raw_caps = (_appium_entry(folder) or {}).get("capabilities") or {}
+    if not isinstance(raw_caps, dict):
+        return "android"
+    caps = _promoted(raw_caps)
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 

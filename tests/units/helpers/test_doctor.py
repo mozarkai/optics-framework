@@ -177,6 +177,33 @@ class TestValidateProject:
         rows = doctor.validate_project(folder)
         assert any(r.status == "fail" for r in rows)
 
+    def test_non_mapping_appium_capabilities_fall_back_to_android(
+        self, tmp_path, monkeypatch
+    ):
+        folder = _write_config(
+            tmp_path,
+            raw="""
+driver_sources:
+  - appium:
+      enabled: true
+      capabilities: not-a-mapping
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        monkeypatch.setattr(doctor, "_appium_platforms", lambda: None)
+
+        assert doctor._appium_platform(folder) == "android"
+
+        settings = next(
+            row
+            for row in doctor.validate_project(folder)
+            if row.name == "config: appium settings"
+        )
+        assert settings.status == "fail"
+        assert settings.detail == "capabilities must be a mapping"
+
     @pytest.mark.parametrize(
         "capabilities",
         [
