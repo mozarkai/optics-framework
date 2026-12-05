@@ -13,15 +13,17 @@ LINUX = {"platformName": "Linux", "appium:automationName": "Xa11y", "appium:app"
 CONNECTIVITY = ("mobile: getConnectivity", "mobile: setConnectivity")
 CONNECTED = {"wifi": True, "data": True, "airplaneMode": False}
 OFFLINE = {"wifi": False, "data": False}
+PHONE_A = {"deviceUDID": "emulator-5554"}
 
 
-def android(monkeypatch, before=CONNECTED, set_connectivity=None):
-    """An Appium session on a phone whose Wi-Fi, mobile data and airplane mode start as ``before``."""
+def android(monkeypatch, before=CONNECTED, set_connectivity=None, device=PHONE_A, capabilities=ANDROID):
+    """An Appium session on a phone whose Wi-Fi, mobile data and airplane mode start as ``before``; the session
+    reports the phone as ``device`` does."""
     answers = {"mobile: getConnectivity": lambda _: dict(before)}
     if set_connectivity is not None:
         answers["mobile: setConnectivity"] = set_connectivity
-    server = AppiumServer(answers)
-    return started_driver(monkeypatch, server, ANDROID), server
+    server = AppiumServer(answers, device=device)
+    return started_driver(monkeypatch, server, capabilities), server
 
 
 def sent(server):
@@ -132,6 +134,37 @@ def test_a_session_that_died_offline_leaves_the_restore_to_the_next_one(monkeypa
     assert sent(server) == [OFFLINE, CONNECTED, CONNECTED]
     assert server.log[-2:] == [("mobile: setConnectivity", CONNECTED), ("quit",)]
 
+
+def test_a_session_that_reports_no_phone_restores_only_the_network_it_saved(monkeypatch):
+    wifi_only = {"wifi": True, "data": False, "airplaneMode": False}
+    driver, server = android(monkeypatch, device={})
+    driver.set_network("offline")
+    server.answers["mobile: setConnectivity"] = InvalidSessionIdException("session-1 is gone")
+
+    driver.start_session()
+    del server.answers["mobile: setConnectivity"]
+    driver.terminate()
+    assert sent(server) == [OFFLINE, CONNECTED]
+
+    server.answers["mobile: getConnectivity"] = lambda _: dict(wifi_only)
+    driver.start_session()
+    driver.set_network("offline")
+    driver.terminate()
+    assert sent(server) == [OFFLINE, CONNECTED, OFFLINE, wifi_only]
+
+
+def test_an_attached_session_never_gets_the_network_of_the_phone_its_configured_udid_names(monkeypatch):
+    driver, server = android(monkeypatch, capabilities={**ANDROID, "appium:udid": PHONE_A["deviceUDID"]})
+    driver.set_network("offline")
+    server.answers["mobile: setConnectivity"] = InvalidSessionIdException("session-1 is gone")
+    server.answers["getSession"] = {"value": {"capabilities": {"platformName": "Android"}}}
+
+    driver.attach_to_session("session-on-phone-b")
+    del server.answers["mobile: setConnectivity"]
+    driver.terminate()
+
+    assert sent(server) == [OFFLINE, CONNECTED]
+    assert server.log[-1] == ("quit",)
 
 
 def test_a_phone_left_offline_gets_its_own_network_back_and_never_another_phones(monkeypatch):
