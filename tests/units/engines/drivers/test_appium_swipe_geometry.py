@@ -1,6 +1,7 @@
 """Where Swipe From Element puts the finger: inside the element, and inside the app."""
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers import appium as appium_module
 from optics_framework.engines.drivers.appium import Appium
 
@@ -92,9 +93,12 @@ def test_a_swipe_travels_the_way_it_was_asked_to(moves, driver, direction, axis,
 
 
 @pytest.mark.parametrize("direction", DIRECTIONS)
-def test_an_element_already_against_that_edge_is_not_pressed_instead(moves, driver, direction):
-    """Clamping the end can land it on the start, and a press on the spot is not a swipe."""
-    driver.swipe_element(_Element(*AGAINST_THE_EDGE[direction]), direction, 300)
+def test_an_element_already_against_that_edge_is_refused_not_pressed(moves, driver, direction):
+    """Clamping the end can land it on the start, and a press on the spot would report a swipe that never happened."""
+    flush = _Element(*AGAINST_THE_EDGE[direction])
+    with pytest.raises(OpticsError) as refused:
+        driver.swipe_element(flush, direction, 300)
+    assert refused.value.code == Code.E0401
     assert moves == []
 
 
