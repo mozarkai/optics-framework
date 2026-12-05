@@ -156,13 +156,14 @@ def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
 def _with_known_inline(elements: ElementStore, text: str) -> str:
     parts, pos = [], 0
     for ref in var_refs(text):
+        if ref.escaped:
+            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
+            pos = ref.end
+            continue
         held = elements.get_element(ref.name.strip())
         if not held:
             continue
-        if ref.escaped:
-            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
-        else:
-            parts += (text[pos:ref.start], str(held[0]))
+        parts += (text[pos:ref.start], str(held[0]))
         pos = ref.end
     parts.append(text[pos:])
     return "".join(parts)
@@ -1634,6 +1635,7 @@ def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
     return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
 
 
+DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
 SESSION_ID_CAPS = ("existingSessionId", "sessionId", "appium:existingSessionId", "appium:sessionId")
 
 

@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from optics_framework.common.config_handler import resolve_config_file
+from optics_framework.common.config_handler import config_from, resolve_config_file
 from optics_framework.common.error import OpticsError
 
 
@@ -66,3 +66,26 @@ def test_a_device_entry_resolves_as_the_top_level_does(env, tmp_path):
         "elements_sources": [{"playwright_find_element": {"enabled": True}}],
         "values": {"username": "rider@hub.example.com", "folder": "./not-a-file"},
     }
+
+
+def test_from_device_entry_is_replaced_by_file_entry_ignoring_case(monkeypatch, tmp_path):
+    base = '{"ph1": {"driver_sources": [{"playwright": {"enabled": true}}], "values": {"role": "old"}}}'
+    monkeypatch.setenv("RUN_DEVICES", base)
+    resolved = resolve_config_file(
+        {"devices": {"$from": "$RUN_DEVICES", "PH1": {"driver_sources": [{"playwright": {"enabled": True}}], "values": {"role": "new"}}}},
+        str(tmp_path),
+    )
+    cfg = config_from(resolved)
+    assert list(cfg.devices) == ["PH1"]
+    assert cfg.devices["PH1"].values == {"role": "new"}
+
+
+def test_default_appium_url_collides_with_explicit_localhost_for_same_udid():
+    raw = {
+        "devices": {
+            "A": {"driver_sources": [{"appium": {"enabled": True, "capabilities": {"platformName": "Android", "udid": "R1"}}}]},
+            "B": {"driver_sources": [{"appium": {"enabled": True, "url": "http://127.0.0.1:4723", "capabilities": {"platformName": "Android", "udid": "R1"}}}]},
+        }
+    }
+    with pytest.raises(OpticsError, match="both name udid R1"):
+        config_from(raw)

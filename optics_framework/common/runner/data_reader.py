@@ -561,8 +561,14 @@ def _test_case_step(step: Any, where: str) -> str:
         return str(step).strip()
     if isinstance(step, dict) and len(step) == 1:
         module, device = next(iter(step.items()))
-        if all(isinstance(part, str) and part.strip() for part in (module, device)):
-            return DeviceStep(module.strip(), device.strip())
+        if isinstance(module, str) and module.strip():
+            if isinstance(device, str) and device.strip():
+                return DeviceStep(module.strip(), device.strip())
+            if isinstance(device, int) and not isinstance(device, bool):
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"{where} has the step {step!r}: put the device in quotes, or YAML does not read it as text.",
+                )
     raise OpticsError(
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
