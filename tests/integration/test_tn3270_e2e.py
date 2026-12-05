@@ -17,7 +17,7 @@ from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, Screen3270
 from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, _build_ssl_context
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
-from tests.integration.tn3270_mock_server import MockTn3270Server
+from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
 
 
 def _write_project(root: Path, url: str) -> None:

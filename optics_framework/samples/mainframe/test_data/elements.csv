@@ -1,0 +1,7 @@
+Element_Name,Element_ID,Element_ID_2
+userid_field,label=USERID,"pos=8,24"
+password_field,label=PASSWORD,id:r10c25
+account_field,field=ACCOUNT NUMBER,"pos=5,30"
+balance_region,"region=9,27,9,35",id:r9c27
+inquiry_key,key=Inquiry,key=PF1
+exit_key,key=Exit,key=PF3
