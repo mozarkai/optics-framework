@@ -539,19 +539,20 @@ class CSVDataReader(DataReader):
         """Read error_code, match_string, description, severity columns from a CSV file.
 
         ``match_string`` is matched as a case-insensitive substring against
-        on-screen text (not a regex).
+        on-screen text (not a regex). Each row is one definition, so rows that
+        share a code give that code several match strings.
         """
-        result = {}
+        result: dict[str, list[dict[str, str]]] = {}
         rows = self.read_file(file_path)
         for row in rows:
             code = row.get("error_code", "").strip()
             match_string = row.get("match_string", "").strip()
             if code and match_string:
-                result[code] = {
+                result.setdefault(code, []).append({
                     "match_string": match_string,
                     "description": row.get("description", "").strip(),
                     "severity": row.get("severity", "").strip(),
-                }
+                })
         return result
 
 
