@@ -387,8 +387,8 @@ class Appium(DriverInterface):
         self._attached_tabs: list[str] = []
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
-        # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by device serial; terminate restores.
-        self._network_before: dict[str | None, dict[str, bool]] = {}
+        # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by _network_owner; terminate restores.
+        self._network_before: dict[tuple[str, str], dict[str, bool]] = {}
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -1898,7 +1898,7 @@ class Appium(DriverInterface):
         were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
         session when Wi-Fi goes off, so drive it over USB."""
         driver = self._require_driver()
-        device = self._get_android_device_serial()
+        device = self._network_owner(driver)
         try:
             if device not in self._network_before:
                 self._network_before[device] = {
@@ -1924,9 +1924,9 @@ class Appium(DriverInterface):
     def _restore_network(self, driver: WebDriver) -> None:
         """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them.
 
-        A restore that fails, as on a session that died, keeps the saved state, so the next session on that device
-        puts it back; a session on another device leaves it alone."""
-        device = self._get_android_device_serial()
+        A restore that fails, as on a session that died, keeps the saved state, so the next session that reports the
+        same device puts it back; a session on another device, or one whose device is unknown, leaves it alone."""
+        device = self._network_owner(driver)
         before = self._network_before.get(device)
         if not before:
             return
@@ -2481,3 +2481,9 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    def _network_owner(self, driver: WebDriver) -> tuple[str, str]:
+        """The device the session reports. A session that reports none owns only what it saved itself: a configured
+        udid does not prove which phone an attached session is on."""
+        serial = (driver.capabilities or {}).get(self.CAP_SESSION_DEVICE_UDID)
+        return ("device", str(serial)) if serial else ("session", str(driver.session_id))
