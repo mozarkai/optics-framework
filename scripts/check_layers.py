@@ -41,6 +41,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("session assembly", ("common.session_manager", "common.optics_builder", "common.factories", "common.base_factory")),
     ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),
     ("keyword API", ("api.", "common.runner.keyword_register")),
+    ("session service", ("common.locator_service",)),
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
                           "common.runner.test_runnner", "helper.execute")),
