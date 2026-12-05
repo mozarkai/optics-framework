@@ -12,8 +12,9 @@ from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.popup_guard import PopupRun
+from optics_framework.common.strategies import NoLocatorSource
 from optics_framework.optics import Optics
-from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, PhoneSource, phone_keywords
 from tests.units.popup_helpers import rule
 
 SUBMIT = (10, 20)
@@ -403,6 +404,38 @@ class TestValidateScreen:
             keywords.flow_control.session.elements.add_element("login", locator)
         keywords.flow_control.execute_module("tap_login")
         assert phone.taps == [SUBMIT]
+
+
+    @pytest.mark.parametrize("state", ["visible", "invisible"])
+    def test_a_session_that_has_ended_stops_a_visibility_check_as_a_dead_session(self, tmp_path, state):
+        phone = Phone([Node("Submit", SUBMIT)])
+        phone.gone = True
+        check = phone_keywords(phone, tmp_path).verifier
+        with pytest.raises(OpticsError) as failure:
+            check.is_element("Submit", state, 0)
+        assert failure.value.code == Code.E0106
+
+    @pytest.mark.parametrize("state", ["visible", "invisible"])
+    def test_a_locator_no_source_can_check_stops_a_visibility_check(self, verifier, monkeypatch, state):
+        monkeypatch.setattr(PhoneSource, "can_locate", lambda _self, _element: False)
+        check = verifier(Node("css=#submit", SUBMIT))
+        with pytest.raises(NoLocatorSource):
+            check.is_element("css=#submit", state, 0)
+
+    @pytest.mark.parametrize(("nodes", "state", "code"), [
+        pytest.param([], "invisible", None, id="an absent element is invisible"),
+        pytest.param([Node("Submit", SUBMIT)], "visible", None, id="a shown element is visible"),
+        pytest.param([], "visible", Code.E0401, id="an absent element is not visible"),
+        pytest.param([Node("Submit", SUBMIT)], "invisible", Code.E0401, id="a shown element is not invisible"),
+    ])
+    def test_a_visibility_check_still_reads_what_the_screen_shows(self, verifier, nodes, state, code):
+        check = verifier(*nodes)
+        if code is None:
+            check.is_element("Submit", state, 0)
+        else:
+            with pytest.raises(OpticsError) as failure:
+                check.is_element("Submit", state, 0)
+            assert failure.value.code == code
 
 
 class TestAssertText:
