@@ -131,11 +131,14 @@ class Playwright(DriverInterface):
     _CAPTURED_RESOURCES = ("fetch", "xhr")
     _STREAM_BINDING = "__opticsStreamEvent"
     # Runs before the page's own scripts in every frame. An EventSource reports each message, and
-    # each named event the page listens for; named events with no page listener are not seen.
+    # each named event the page listens for; named events with no page listener are not seen. A server
+    # event is a MessageEvent whatever its name, even "open" or "error"; the browser's own open and
+    # connection-error signals are plain Events and are not reported.
     _STREAM_RECORDER = """(() => {
       const Native = window.EventSource;
       if (!Native || Native.__opticsRecorded) return;
       const report = (source, event) => {
+        if (!(event instanceof MessageEvent)) return;
         try {
           window.__opticsStreamEvent({url: source.url, event: event.type, data: String(event.data), id: event.lastEventId});
         } catch (_) {}
@@ -147,7 +150,7 @@ class Playwright(DriverInterface):
           super.addEventListener('message', event => report(this, event));
         }
         addEventListener(type, listener, options) {
-          if (!['open', 'error'].includes(type) && !this.__opticsTypes.has(type)) {
+          if (!this.__opticsTypes.has(type)) {
             this.__opticsTypes.add(type);
             super.addEventListener(type, event => report(this, event));
           }

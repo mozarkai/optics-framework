@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from html import escape
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -1519,7 +1519,7 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route in ("/network.html", "/events.html", "/api/events", "/api/press"):
+        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press"):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
@@ -1588,6 +1588,8 @@ class _Shop(BaseHTTPRequestHandler):
     def _send_page_or_updates(self, route):
         if route == "/api/events":
             self._send_events()
+        elif route == "/api/named":
+            self._send_named_event()
         elif route == "/api/press":
             self.server.pressed.set()
             self._send_json(200, {})
@@ -1614,6 +1616,23 @@ class _Shop(BaseHTTPRequestHandler):
             head = f"event: {name}\n" if name else ""
             self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
+        self.server.release.wait(10)
+
+    def _send_named_event(self):
+        # One event with the query's name and data; `data:` with nothing after it is a valid empty event.
+        # Without data in the query the stream is a 404, so the browser fails the connection.
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if "data" not in query:
+            self._send(404, "text/plain", b"")
+            return
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(f"event: {query['name'][0]}\ndata: {query['data'][0]}\n\n".encode())
+        self.wfile.flush()
         self.server.release.wait(10)
 
     def _send_json(self, status, body):
@@ -1839,6 +1858,39 @@ def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, sh
         "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("name", "data"), [
+    ("error", '{"n": 1}'),
+    ("open", '{"n": 2}'),
+    ("error", ""),
+], ids=["error with data", "open with data", "error with empty data"])
+def test_a_server_event_named_open_or_error_is_claimed(tmp_path, shop, engine, name, data):
+    # Server events can use the names of EventSource's own signals; they are MessageEvents and carry data.
+    stored = json.dumps({"event": name, "data": json.loads(data) if data else ""})[1:-1]
+    project = _project(tmp_path, [
+        _step("Launch App", f"{shop}/named-events.html?" + urlencode({"name": name, "data": data})),
+        "Press Element,Connect",
+        f"Assert Presence,Got {name} with data,5",
+        "Wait For Response,/api/named,store_as=named",
+        _step("Evaluate", "${named_ok}", f"'{stored}' in '${{named}}'"),
+        "Assert Equality,${named_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
+    # The stream is a 404: the page's error listener gets the browser's plain Event, which is not a response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/named-events.html?name=error",
+        "Press Element,Connect",
+        "Assert Presence,Got error,5",
+        "Wait For Response,/api/named,timeout=2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is False
+    assert "No response to '/api/named' came within 2s" in _failure(project)
 
 
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
