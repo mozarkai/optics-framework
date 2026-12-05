@@ -907,11 +907,12 @@ class StrategyManager:
             strategies.update(self.screenshot_factory.create_strategies(instance))
         return strategies
 
-    def _build_pagesource_strategies(self) -> Set[PagesourceStrategy]:
-        strategies = set()
+    def _build_pagesource_strategies(self) -> List[PagesourceStrategy]:
+        # In config.yaml order: the first source listed answers, as every other ladder here asks its sources.
+        strategies = []
         for instance in self.element_source.instances:
             if not _supplements_screen_elements(instance):
-                strategies.update(self.pagesource_factory.create_strategies(instance))
+                strategies.extend(self.pagesource_factory.create_strategies(instance))
         return strategies
 
     def _build_screen_element_supplements(self) -> List[PagesourceStrategy]:
