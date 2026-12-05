@@ -26,6 +26,8 @@ _CAPTURED_RESOURCE_TYPES = frozenset({"Fetch", "XHR"})
 _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 # Completions kept while their request's start is still on its way, at most.
 _PARKED_LIMIT = 200
+# Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
+_BIDI_POLL_S = 0.005
 
 
 def _version(version: str) -> tuple[int, ...]:
@@ -82,6 +84,7 @@ class BidiNetworkSource:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._network: Any = None
+        self._contexts: Any = None
         self._collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
@@ -99,6 +102,9 @@ class BidiNetworkSource:
             return
         self._start_loop()
         try:
+            client_config = getattr(getattr(driver, "command_executor", None), "client_config", None)
+            if client_config is not None:
+                client_config.websocket_interval = _BIDI_POLL_S
             network = driver.network
             created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
             self._network, self._collector = network, created["collector"]
@@ -111,6 +117,7 @@ class BidiNetworkSource:
             contexts = driver.browsing_context
             contexts.add_event_handler("context_created", self._handing_to_loop(self._context_created))
             contexts.add_event_handler("context_destroyed", self._handing_to_loop(self._context_destroyed))
+            self._contexts = contexts
             self._run(self.capture.open_scope, driver.current_window_handle)
         except Exception as e:  # capture is optional, so it never stops a session from starting
             internal_logger.debug("[Selenium] Network responses are not captured: %s", e)
@@ -122,7 +129,7 @@ class BidiNetworkSource:
     def detach(self) -> None:
         """Stop capturing and drop every response kept for the session."""
         loop, thread = self._loop, self._thread
-        self._loop = self._thread = self._network = self._collector = None
+        self._loop = self._thread = self._network = self._contexts = self._collector = None
         self.unavailable = "The Selenium session has ended"
         if loop is None or thread is None:
             return
@@ -132,6 +139,22 @@ class BidiNetworkSource:
         thread.join(5)
         if not thread.is_alive():
             loop.close()
+
+    def action_started(self) -> None:
+        """Move the action cut-off once the events the browser sent before this action are handled.
+
+        No classic WebDriver command waits for the BiDi events, so a request that the last action
+        started can still be on its way when the next action begins. The browser sends its earlier
+        events before its reply to a BiDi command, and the event loop handles them in turn.
+        """
+        contexts, loop = self._contexts, self._loop
+        if contexts is not None and loop is not None:
+            try:
+                contexts.get_tree(max_depth=0)
+                asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(5)
+            except Exception as e:  # the session is ending; the cut-off still moves
+                internal_logger.debug("[Selenium] Network events before the action were not awaited: %s", e)
+        self.capture.action_started()
 
     def wait(self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         """Claim the first matching response in window ``scope`` whose request started after the last action."""
