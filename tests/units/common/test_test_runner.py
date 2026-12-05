@@ -237,21 +237,33 @@ class TestDryRunAll:
             return element
 
         shared_elements = cards(1)
-        runner, _ = setup(
-            {"First": ["M1"], "Second": ["M2"]},
-            {
-                "M1": [("Read Value", ["${card}", "store_as=dry_only"])],
-                "M2": [("Read Value", ["${dry_only}"])],
-            },
+
+        class _LiveWriterEvents(RecordingEvents):
+            async def publish_event(self, event):
+                await super().publish_event(event)
+                if event.entity_type == "test_case" and event.name == "First" and event.status == PASS:
+                    shared_elements.store("live_key", "live_value")
+
+        events = _LiveWriterEvents()
+        runner = _TestRunner(
+            FakeSession(
+                {"First": ["M1"], "Second": ["M2"]},
+                {
+                    "M1": [("Read Value", ["${card}", "store_as=dry_only"])],
+                    "M2": [("Read Value", ["${dry_only}"])],
+                },
+                shared_elements,
+            ),
             {"read_value": read_value},
-            shared_elements,
+            NullResultPrinter(),
+            events,
         )
 
-        with runner._dry_run_element_scope():
-            await runner._process_test_case("First", dry_run=True)
-            shared_elements.store("live_key", "live_value")
-            await runner._process_test_case("Second", dry_run=True)
+        await runner.dry_run_all()
 
+        assert [r["status"] for r in events.records() if r["entity_type"] == "test_case" and r["status"] != RUNNING] == [
+            PASS, PASS
+        ]
         assert shared_elements.get_element("live_key") == ["live_value"]
         assert shared_elements.get_element("dry_only") is None
 
