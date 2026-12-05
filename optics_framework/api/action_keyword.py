@@ -208,6 +208,7 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
+_NETWORK_STATES = ("offline", "online")
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -1603,6 +1604,28 @@ class ActionKeyword:
         duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
         self.driver.background_app(duration, event_name=event_name)
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """
+        Cut the network or give it back, as a person who loses the connection mid-journey and gets it back.
+
+        The steps after ``offline`` show how the app copes, such as an offline banner or a retry; after
+        ``online``, whether it picks up where it stopped, such as syncing a saved order.
+
+        Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
+        were when the session ends), Playwright sessions in every browser, and Selenium sessions in Chrome. Other
+        drivers and browsers raise E0105. A phone can take a few seconds to reconnect after ``online``, so check the
+        app with an assertion that waits.
+
+        :param state: offline or online.
+        :param event_name: The event triggering the change.
+        """
+        wanted = str(state).strip().lower()
+        if wanted not in _NETWORK_STATES:
+            raise OpticsError(Code.E0403, message=f"'state' must be offline or online, got '{str(state)[:20]}'")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
+        self.driver.set_network(wanted, event_name=event_name)
+
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.

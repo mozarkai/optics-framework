@@ -86,11 +86,24 @@ def test_a_test_can_rotate_the_phone_and_leave_the_app_and_come_back(phone):
         ("set_orientation", "landscape"), ("background_app", 2.5), ("set_orientation", "portrait")]
 
 
+def test_a_test_can_take_the_phone_offline_and_back_online(phone):
+    optics, server = phone
+    server.answers["mobile: getConnectivity"] = {"wifi": True, "data": True, "airplaneMode": False}
+    optics.set_network(" Offline ")
+    optics.set_network("ONLINE")
+    assert server.commands("mobile: setConnectivity") == [
+        ("mobile: setConnectivity", {"wifi": False, "data": False}),
+        ("mobile: setConnectivity", {"airplaneMode": False, "wifi": True, "data": True})]
+
+
 @pytest.mark.parametrize(("keyword", "value"), [
     ("rotate_device", "upside down"),
     ("send_app_to_background", "-1"),
     ("send_app_to_background", "soon"),
     ("send_app_to_background", "61"),
+    ("set_network", "flaky"),
+    ("set_network", "3g"),
+    ("set_network", ""),
 ])
 def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_it(phone, keyword, value):
     optics, server = phone
@@ -98,7 +111,7 @@ def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_
     with pytest.raises(OpticsError) as caught:
         run(value)
     assert caught.value.code == Code.E0403
-    assert server.commands("set_orientation", "background_app") == []
+    assert server.commands("set_orientation", "background_app", "mobile: getConnectivity", "mobile: setConnectivity") == []
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):
