@@ -725,7 +725,7 @@ def test_a_selenium_older_than_4_50_refuses_wait_for_response(tmp_path, server_u
 
 
 # Each control on svg.html and what the page says once it is pressed; WebDriver's page source has no shadow roots,
-# so the pin in one is left out.
+# so the controls in them are left out.
 SVG_CONTROLS = {"Close map": "Map closed", "Zoom in": "Zoomed in", "Legend": "Legend open"}
 
 
