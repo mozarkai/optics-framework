@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.common import expose_api, keyword_outcome, locator_routes
+from optics_framework.common import expose_api, keyword_outcome, locator_routes, utils
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
@@ -1114,7 +1114,7 @@ def _default_app(driver: str, app: str, url: str, capabilities: dict[str, Any] |
     host = str(caps.get("host") or "").strip()
     if not host:
         return ""
-    scheme = "tn3270s" if caps.get("use_tls") else "tn3270"
+    scheme = "tn3270s" if utils.to_bool(caps.get("use_tls"), False) else "tn3270"
     port = caps.get("port")
     return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
 

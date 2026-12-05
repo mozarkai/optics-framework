@@ -305,6 +305,16 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
                         ),
                         expected_result=ExpectedResultDefinition(expected_status=202),
                     ),
+                    "default_no_ct": ApiDefinition(
+                        name="default_no_ct",
+                        endpoint="/zosmf/restjobs/default",
+                        request=RequestDefinition(
+                            method="POST",
+                            headers={},
+                            body="hello-default",
+                        ),
+                        expected_result=ExpectedResultDefinition(expected_status=202),
+                    ),
                 },
             )
         }
@@ -329,6 +339,10 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
 
     fc.invoke_api("zosmf.json_str")
     assert captured["kwargs"]["json"] == "hello-json"
+    assert "data" not in captured["kwargs"]
+
+    fc.invoke_api("zosmf.default_no_ct")
+    assert captured["kwargs"]["json"] == "hello-default"
     assert "data" not in captured["kwargs"]
 
     har_text = (tmp_path / "api_details.har").read_text(encoding="utf-8")
