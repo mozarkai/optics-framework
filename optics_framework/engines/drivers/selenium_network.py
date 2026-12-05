@@ -1,0 +1,294 @@
+"""Network responses for the Selenium driver, reported to NetworkCapture over WebDriver BiDi."""
+
+import asyncio
+import base64
+import re
+import threading
+from collections.abc import Callable
+from contextlib import suppress
+from typing import Any, Optional
+
+import selenium
+
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
+
+# network.addDataCollector and network.getData, which read a response body over BiDi, arrived in Selenium 4.44.
+BIDI_NETWORK_SELENIUM = (4, 44)
+# The browser keeps each response body up to this encoded size for getData. NetworkCapture then applies
+# its own 1 MB limit to the decoded body, so a small gzip body that decodes past 1 MB is still "too large".
+_KEPT_BODY_BYTES = 20_000_000
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+# Chrome and Edge name a request's resource type, as Playwright does. Firefox gives the Fetch
+# standard's initiator type instead; there fetch() and XMLHttpRequest have an empty destination.
+_CAPTURED_RESOURCE_TYPES = frozenset({"Fetch", "XHR"})
+_CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
+# Completions kept while their request's start is still on its way, at most.
+_PARKED_LIMIT = 200
+
+
+def _version(version: str) -> tuple[int, ...]:
+    return tuple(int(number) for number in re.findall(r"\d+", version)[:2])
+
+
+def has_bidi_network() -> bool:
+    """Whether the installed Selenium can read response bodies over WebDriver BiDi."""
+    return _version(selenium.__version__) >= BIDI_NETWORK_SELENIUM
+
+
+def _field(event: Any, name: str) -> Any:
+    """A BiDi event's field from Selenium's dataclass, or from the raw dict when Selenium passes one."""
+    if isinstance(event, dict):
+        first, *rest = name.split("_")
+        return event.get(first + "".join(part.title() for part in rest))
+    return getattr(event, name, None)
+
+
+def _is_fetch_or_xhr(request: dict) -> bool:
+    resource_type = request.get("goog:resourceType")
+    if resource_type is not None:
+        return resource_type in _CAPTURED_RESOURCE_TYPES
+    return request.get("destination") == "" and request.get("initiatorType") in _CAPTURED_INITIATORS
+
+
+def _text(value: dict) -> str:
+    if value.get("type") == "base64":
+        return base64.b64decode(value.get("value", "")).decode("latin-1")
+    return str(value.get("value", ""))
+
+
+def _headers(response: dict) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for header in response.get("headers") or []:
+        name = str(header.get("name", "")).lower()
+        value = _text(header.get("value") or {})
+        headers[name] = f"{headers[name]}, {value}" if name in headers else value
+    return headers
+
+
+class BidiNetworkSource:
+    """Reports a Selenium session's fetch and XHR responses to a NetworkCapture over WebDriver BiDi.
+
+    Each top-level browsing context, which is a window handle, is a capture scope; a request from a
+    frame counts for its window. Selenium runs every BiDi event callback on a thread of its own, so a
+    callback only hands its event to this source's event loop, where the NetworkCapture calls run in
+    turn. Only action_started reaches the capture from another thread. Each session gets a new event
+    loop and so a new capture, whose completion lock belongs to that loop.
+    """
+
+    def __init__(self) -> None:
+        self.capture = NetworkCapture()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._network: Any = None
+        self._collector: Optional[str] = None
+        self._parents: dict[str, Optional[str]] = {}
+        self._closed: set[str] = set()
+        self._started: dict[tuple[Any, int], RequestStart] = {}
+        self._parked: dict[tuple[Any, int], Any] = {}
+        self.unavailable: Optional[str] = "No Selenium session has started"
+
+    def attach(self, driver: Any) -> None:
+        """Capture the responses of ``driver``'s session, or record why its WebDriver server cannot report them."""
+        if not has_bidi_network():
+            self.unavailable = (
+                f"Wait For Response on Selenium needs selenium {'.'.join(map(str, BIDI_NETWORK_SELENIUM))} "
+                f"or later for WebDriver BiDi; {selenium.__version__} is installed"
+            )
+            return
+        self._start_loop()
+        try:
+            network = driver.network
+            created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
+            self._network, self._collector = network, created["collector"]
+            for event, handler in (
+                ("before_request_sent", self._request_sent),
+                ("response_completed", self._response_completed),
+                ("fetch_error", self._request_failed),
+            ):
+                network.add_event_handler(event, self._handing_to_loop(handler))
+            contexts = driver.browsing_context
+            contexts.add_event_handler("context_created", self._handing_to_loop(self._context_created))
+            contexts.add_event_handler("context_destroyed", self._handing_to_loop(self._context_destroyed))
+            self._run(self.capture.open_scope, driver.current_window_handle)
+        except Exception as e:  # capture is optional, so it never stops a session from starting
+            internal_logger.debug("[Selenium] Network responses are not captured: %s", e)
+            self.detach()
+            self.unavailable = f"The WebDriver server did not open a WebDriver BiDi connection, which Wait For Response needs: {e}"
+            return
+        self.unavailable = None
+
+    def detach(self) -> None:
+        """Stop capturing and drop every response kept for the session."""
+        loop, thread = self._loop, self._thread
+        self._loop = self._thread = self._network = self._collector = None
+        self.unavailable = "The Selenium session has ended"
+        if loop is None or thread is None:
+            return
+        with suppress(RuntimeError):
+            asyncio.run_coroutine_threadsafe(self._stop_tasks(), loop).result(5)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        if not thread.is_alive():
+            loop.close()
+
+    def wait(self, scope: str, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        """Claim the first matching response in window ``scope`` whose request started after the last action."""
+        loop = self._loop
+        if self.unavailable is not None or loop is None:
+            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+        self._run(self.capture.open_scope, scope)
+        return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
+
+    def _start_loop(self) -> None:
+        self.capture = NetworkCapture()
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, name="optics-selenium-network", daemon=True)
+        thread.start()
+        self._loop, self._thread = loop, thread
+        self._parents.clear()
+        self._closed.clear()
+        self._started.clear()
+        self._parked.clear()
+
+    async def _stop_tasks(self) -> None:
+        self.capture.clear()
+        tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _run(self, call: Callable[..., Any], *args: Any) -> None:
+        """Make ``call`` on the event loop and wait for it."""
+        async def run() -> None:
+            call(*args)
+
+        if self._loop is not None:
+            asyncio.run_coroutine_threadsafe(run(), self._loop).result()
+
+    def _handing_to_loop(self, handler: Callable[[Any], None]) -> Callable[[Any], None]:
+        def hand_over(event: Any) -> None:
+            loop = self._loop
+            with suppress(RuntimeError):  # the session ended while the event was on its way
+                if loop is not None:
+                    loop.call_soon_threadsafe(handler, event)
+
+        return hand_over
+
+    def _top(self, context: Optional[str]) -> Optional[str]:
+        seen: set[str] = set()
+        while context is not None and (parent := self._parents.get(context)) is not None and context not in seen:
+            seen.add(context)
+            context = parent
+        return context
+
+    def _context_created(self, info: Any) -> None:
+        context, parent = _field(info, "context"), _field(info, "parent")
+        self._parents[context] = parent
+        if parent is None:
+            self._closed.discard(context)
+            self.capture.open_scope(context)
+
+    def _context_destroyed(self, info: Any) -> None:
+        context = _field(info, "context")
+        if self._parents.pop(context, None) is not None:
+            return
+        self._closed.add(context)
+        self.capture.close_scope(context)
+        self._parents = {child: parent for child, parent in self._parents.items() if self._top(child) != context}
+        self._started = {key: start for key, start in self._started.items() if start.scope != context}
+
+    def _captured_scope(self, event: Any) -> Optional[str]:
+        """The open window whose capture takes ``event``'s request, or None when no capture takes it."""
+        scope = self._top(_field(event, "context"))
+        if scope is None or scope in self._closed or not _is_fetch_or_xhr(_field(event, "request") or {}):
+            return None
+        return scope
+
+    @staticmethod
+    def _key(event: Any) -> tuple[Any, int]:
+        return (_field(event, "request") or {}).get("request"), _field(event, "redirect_count") or 0
+
+    def _request_sent(self, event: Any) -> None:
+        scope = self._captured_scope(event)
+        if scope is None:
+            return
+        self.capture.open_scope(scope)
+        start = self.capture.request_started(scope)
+        if (completed := self._parked.pop(self._key(event), None)) is not None:
+            self._complete(start, completed)
+        else:
+            self._started[self._key(event)] = start
+
+    def _request_failed(self, event: Any) -> None:
+        self._started.pop(self._key(event), None)
+
+    def _response_completed(self, event: Any) -> None:
+        key = self._key(event)
+        if (start := self._started.pop(key, None)) is not None:
+            self._complete(start, event)
+        elif self._captured_scope(event) is not None:
+            # Selenium hands each event to a thread of its own, so this response's start can come after it.
+            self._parked[key] = event
+            if len(self._parked) > _PARKED_LIMIT:
+                self._drop_response(self._parked.pop(next(iter(self._parked))))
+        else:
+            self._drop_response(event)
+
+    def _complete(self, start: RequestStart, event: Any) -> None:
+        request, response = _field(event, "request") or {}, _field(event, "response") or {}
+        redirected = response.get("status") in _REDIRECT_STATUSES
+        # Tasks made in completion order take NetworkCapture's completion lock in that order.
+        asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))
+
+    def _drop_response(self, event: Any) -> None:
+        if (_field(event, "response") or {}).get("status") not in _REDIRECT_STATUSES:
+            self._drop_body(self._key(event)[0])
+
+    async def _finish(self, start: RequestStart, request: dict, response: dict, redirected: bool) -> None:
+        request_id = request.get("request")
+        read = False
+
+        async def read_body() -> Optional[bytes]:
+            nonlocal read
+            read = True
+            return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
+
+        async def describe() -> RawResponse:
+            return RawResponse(
+                str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
+                _headers(response), read_body, redirected,
+            )
+
+        try:
+            await self.capture.request_finished(start, describe)
+        finally:
+            if not read and not redirected:
+                self._drop_body(request_id)
+
+    def _body(self, request_id: Any) -> Optional[bytes]:
+        network, collector = self._network, self._collector
+        if network is None:
+            return None
+        try:
+            result = network.get_data(data_type="response", collector=collector, request=request_id, disown=True)
+        except Exception as e:  # the browser let the body go, or the session is ending
+            internal_logger.debug("[Selenium] A response body was unavailable: %s", e)
+            return None
+        value = (result or {}).get("bytes") or {}
+        if value.get("type") == "base64":
+            return base64.b64decode(value.get("value", ""))
+        return str(value.get("value", "")).encode("utf-8")
+
+    def _drop_body(self, request_id: Any) -> None:
+        """Let the browser free a body that no wait will read."""
+        network, collector, loop = self._network, self._collector, asyncio.get_running_loop()
+        if network is None or request_id is None:
+            return
+
+        def drop() -> None:
+            with suppress(Exception):  # the body is gone already, or the session is ending
+                network.disown_data(data_type="response", collector=collector, request=request_id)
+
+        loop.run_in_executor(None, drop)
