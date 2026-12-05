@@ -696,7 +696,7 @@ class TestRunner(Runner):
         """The screen's compact element list after a failed step, read once for failed_steps_elements.json and for
         the text closest to a missed text locator, or None when neither needs it or the screen cannot be read."""
         get_elements = self.keyword_map.get("get_interactive_elements")
-        if get_elements is None or not (self.config.capture_dir or near_miss.missed_texts(exc)) or not self._screen_readable():
+        if get_elements is None or is_dead_session_error(exc) or not (self.config.capture_dir or near_miss.missed_texts(exc)) or not self._screen_readable():
             return None
         try:
             return get_elements(compact=True)

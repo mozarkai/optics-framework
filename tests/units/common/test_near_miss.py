@@ -1,8 +1,11 @@
 """The closest on-screen text that a failed step's hint names for a text locator that found nothing."""
+import contextvars
+
 import pytest
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common.fallback import FallbackExhausted
+from optics_framework.common.logging_config import use_secrets
 from optics_framework.common.near_miss import suggestion
 
 
@@ -31,6 +34,9 @@ def tried(*locators):
      "The screen shows 'Check out now', the text closest to 'Chekout now'."),
     (OpticsError(Code.E0401, message="wrapped", cause=ElementNotFound("Setings")), screen("Settings"),
      "The screen shows 'Settings', the text closest to 'Setings'."),
+    (ElementNotFound("Sing In"), screen(r"Sign\nin"), "The screen shows 'Sign in', the text closest to 'Sing In'."),
+    (ElementNotFound("Setings"), [{"label": "Settings", "offscreen": True}, {"label": "Setting up"}],
+     "The screen shows 'Setting up', the text closest to 'Setings'."),
 ])
 def test_a_missed_text_locator_names_the_closest_text(error, elements, expected):
     assert suggestion(error, elements) == expected
@@ -44,7 +50,16 @@ def test_a_missed_text_locator_names_the_closest_text(error, elements, expected)
     (ElementNotFound("Login"), screen("Login")),
     (ElementNotFound("Login"), []),
     (ElementNotFound("Login"), None),
+    (ElementNotFound("Setings"), [{"label": "Settings", "offscreen": True}]),
     (OpticsError(Code.E0401, message="Login could not be pressed"), screen("Log in")),
 ])
 def test_nothing_is_named_without_a_close_text_or_a_missed_text_locator(error, elements):
     assert suggestion(error, elements) is None
+
+
+def test_a_secret_on_the_screen_is_masked_before_its_spaces_are_evened_out():
+    def hint():
+        use_secrets({"Hunter  22\nzeta"})
+        return suggestion(ElementNotFound("Hunter 22 zet"), screen(r"Hunter  22\nzeta", "Hunter 23 zetas"))
+
+    assert contextvars.copy_context().run(hint) == "The screen shows 'Hunter 23 zetas', the text closest to 'Hunter 22 zet'."

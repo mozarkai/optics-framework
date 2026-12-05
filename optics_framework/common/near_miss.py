@@ -12,6 +12,7 @@ from typing import Optional
 
 from optics_framework.common import utils
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.logging_config import mask_secrets
 
 MIN_SIMILARITY = 0.7
 MAX_SUGGESTIONS = 3
@@ -31,14 +32,19 @@ def missed_texts(error: BaseException) -> list[str]:
 
 
 def screen_texts(elements: Optional[Iterable]) -> list[str]:
-    """The text each element of a screen's element list shows (``label`` in the compact list, ``text`` in the full one)."""
+    """The text each element of a screen's element list shows (``label`` in the compact list, ``text`` in the full one).
+
+    A row marked ``offscreen`` is left out, since the screen does not show it. The element list CSV-escapes its text
+    (``Sign\\nin``), so each text is unescaped, then masked while it is still as the app wrote it, so a secret with a
+    newline or a run of spaces is masked before the whitespace is evened out.
+    """
     texts: list[str] = []
     for element in elements or ():
-        if isinstance(element, dict):
+        if isinstance(element, dict) and element.get("offscreen") is not True:
             text = element.get("label") or element.get("text")
             if isinstance(text, str) and text.strip():
-                texts.append(" ".join(text.split()))
-    return list(dict.fromkeys(texts))
+                texts.append(" ".join(mask_secrets(utils.unescape_csv_value(text)).split()))
+    return list(dict.fromkeys(text for text in texts if text))
 
 
 def closest(wanted: str, texts: Sequence[str], limit: int = MAX_SUGGESTIONS) -> list[str]:
