@@ -6,7 +6,16 @@ import pytest
 pytestmark = pytest.mark.black_box
 
 
-def test_pytest_runner_ignores_test_selection_in_a_parent_conftest(tmp_path, cli, monkeypatch):
+@pytest.mark.parametrize(("filename", "contents"), [
+    pytest.param(
+        "conftest.py",
+        'def pytest_collection_modifyitems(items):\n'
+        '    items[:] = [item for item in items if "app_tests" in item.path.parts]\n',
+        id="parent-conftest",
+    ),
+    pytest.param("pytest.ini", "[pytest]\naddopts = --collect-only\n", id="parent-pytest-ini"),
+])
+def test_pytest_runner_ignores_parent_project_configuration(tmp_path, cli, monkeypatch, filename, contents):
     project = tmp_path / "optics_project"
     project.mkdir()
     (project / "config.yaml").write_text("driver_sources: []\nelements_sources: []\n", encoding="utf-8")
@@ -17,11 +26,7 @@ def test_pytest_runner_ignores_test_selection_in_a_parent_conftest(tmp_path, cli
 
     pytest_workspace = tmp_path / "pytest_workspace"
     pytest_workspace.mkdir()
-    (pytest_workspace / "conftest.py").write_text(
-        'def pytest_collection_modifyitems(items):\n'
-        '    items[:] = [item for item in items if "app_tests" in item.path.parts]\n',
-        encoding="utf-8",
-    )
+    (pytest_workspace / filename).write_text(contents, encoding="utf-8")
     monkeypatch.chdir(pytest_workspace)
     monkeypatch.setattr(tempfile, "tempdir", str(pytest_workspace))
 
