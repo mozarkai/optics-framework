@@ -18,10 +18,9 @@ main { display: grid; grid-template-columns: minmax(320px, 1.2fr) minmax(260px, 
 #boxes div { position: absolute; border: 1px solid #1a73e866; }
 #boxes div.hover { border: 2px solid var(--hover); }
 #boxes div.picked { border: 3px solid var(--pick); background: #1a73e822; }
-#elements { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; border: 1px solid var(--line); }
-#elements li { padding: 4px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 24px; }
-#elements li[aria-selected="true"] { background: #1a73e833; font-weight: 600; }
-#elements li.active { outline: 2px solid var(--pick); outline-offset: -2px; }
+#elements { width: 100%; margin: 0; padding: 0; max-height: 260px; overflow: auto; border: 1px solid var(--line); }
+#elements option { padding: 4px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 24px; }
+#elements option:checked { background: #1a73e833; font-weight: 600; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid var(--line); padding: 3px 4px; text-align: left; vertical-align: top; }
 td code { word-break: break-all; }

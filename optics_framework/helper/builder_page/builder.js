@@ -13,6 +13,7 @@ const state = {
   session: null,
   stream: null,
   rows: [],
+  renderedSig: "",
   picked: null,         // {row, reply}: the selected element and its measured locators
   measuring: 0,
   keywords: [],
@@ -29,14 +30,22 @@ function say(message, error = false) {
   status.classList.toggle("error", error);
 }
 
+function parseBody(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
 async function api(method, path, body) {
   const reply = await fetch(path, {
     method,
     headers: body === undefined ? {} : {"Content-Type": "application/json"},
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const text = await reply.text();
-  const data = text ? JSON.parse(text) : null;
+  const data = parseBody(await reply.text());
   if (!reply.ok) {
     const error = new Error(describe(data?.detail ?? data) || `${method} ${path}: ${reply.status}`);
     error.status = reply.status;
@@ -92,12 +101,19 @@ function texts() {
   return Object.fromEntries([...state.files].map(([name, file]) => [name, file.text]));
 }
 
+function clearPreview() {
+  state.preview = null;
+  $("save").disabled = true;
+  $("preview-out").replaceChildren();
+}
+
 async function openProject() {
   state.dir = await window.showDirectoryPicker({mode: "readwrite"});
   const files = new Map();
   const skipped = [];
   await readTree(state.dir, "", files, skipped);
   state.files = files;
+  clearPreview();
   await loadProject();
   const folder = state.dir.name || "the project folder";
   $("project-name").textContent = `${folder}: ${files.size} project files`;
@@ -125,6 +141,7 @@ function filesOf(kind) {
 
 function renderFileChoices() {
   const box = $("file-choices");
+  const current = new Map([...box.querySelectorAll("input")].map((input) => [input.id, input.value]));
   box.replaceChildren();
   for (const [kind, label] of [["modules", "Module file"], ["elements", "Elements file"], ["test_cases", "Test cases file"]]) {
     const id = `file-${kind}`;
@@ -134,7 +151,7 @@ function renderFileChoices() {
     const known = filesOf(kind);
     list.replaceChildren(...known.map((name) => Object.assign(document.createElement("option"), {value: name})));
     input.setAttribute("list", list.id);
-    if (known.length === 1) input.value = known[0];
+    input.value = current.get(id) || (known.length === 1 ? known[0] : "");
     box.append(field, input, list);
   }
 }
@@ -151,16 +168,14 @@ async function startSession() {
   await attach(reply.session_id);
 }
 
-async function attach(id) {
-  if (!id) throw new Error("Give a session id");
-  state.stream?.close();
-  state.session = id;
-  $("stop").disabled = false;
-  await syncSession();
+function openStream(id) {
   const stream = new EventSource(`/v1/sessions/${encodeURIComponent(id)}/workspace/stream`);
   stream.onmessage = (event) => {
     const data = JSON.parse(event.data);
-    if (data.type === "error") say(data.message, true);
+    if (data.type === "error") {
+      say(data.message, true);
+      return;
+    }
     if ("screenshot" in data) showScreen(data);
   };
   stream.onerror = () => {
@@ -170,7 +185,17 @@ async function attach(id) {
       $("stop").disabled = true;
     }
   };
-  state.stream = stream;
+  return stream;
+}
+
+async function attach(id) {
+  if (!id) throw new Error("Give a session id");
+  await api("GET", `/v1/sessions/${encodeURIComponent(id)}/variables`);
+  await syncSession(id);
+  state.stream?.close();
+  state.session = id;
+  $("stop").disabled = false;
+  state.stream = openStream(id);
   say(`Using session ${id}`);
 }
 
@@ -194,14 +219,40 @@ function showScreen(data) {
   shot.decode().then(drawRows, drawRows);
 }
 
+function rowName(row, extra) {
+  const raw = (row.text ?? "").trim();
+  return raw || extra.placeholder || extra["aria-label"] || extra.name || extra.id || "";
+}
+
 function rowLabel(row) {
   const extra = row.extra ?? {};
-  const name = (row.text ?? "").trim() || extra.placeholder || extra["aria-label"] || extra.name || extra.id || "";
-  return `${extra.tag ?? row.class ?? "element"}${name ? ` "${name}"` : ""}`;
+  const tag = extra.tag ?? extra.class ?? row.class ?? "element";
+  const name = rowName(row, extra);
+  return name ? `${tag} "${name}"` : tag;
 }
 
 function rowKey(row) {
-  return `${row.loc ?? ""}\u0000${row.xpath ?? ""}`;
+  const ocr = row.ocr ? `\u0000${row.text ?? ""}\u0000${row.ocr_index ?? ""}` : "";
+  return `${row.loc ?? ""}\u0000${row.xpath ?? ""}${ocr}`;
+}
+
+function rowSignature(width, height) {
+  return JSON.stringify([width, height, state.rows.map((row) => [
+    rowKey(row), row.bounds?.x1, row.bounds?.y1, row.bounds?.x2, row.bounds?.y2, rowLabel(row),
+  ])]);
+}
+
+function makeBox(row, index, width, height, picked) {
+  if (!row.bounds) return null;
+  const {x1, y1, x2, y2} = row.bounds;
+  const box = document.createElement("div");
+  Object.assign(box.style, {
+    left: `${(100 * x1) / width}%`, top: `${(100 * y1) / height}%`,
+    width: `${(100 * (x2 - x1)) / width}%`, height: `${(100 * (y2 - y1)) / height}%`,
+  });
+  box.dataset.index = index;
+  box.classList.toggle("picked", rowKey(row) === picked);
+  return box;
 }
 
 function drawRows() {
@@ -209,28 +260,18 @@ function drawRows() {
   const width = shot.naturalWidth || 1;
   const height = shot.naturalHeight || 1;
   const picked = state.picked && rowKey(state.picked.row);
-  $("boxes").replaceChildren(...state.rows.map((row, index) => {
-    const {x1, y1, x2, y2} = row.bounds;
-    const box = document.createElement("div");
-    Object.assign(box.style, {
-      left: `${(100 * x1) / width}%`, top: `${(100 * y1) / height}%`,
-      width: `${(100 * (x2 - x1)) / width}%`, height: `${(100 * (y2 - y1)) / height}%`,
-    });
-    box.dataset.index = index;
-    box.classList.toggle("picked", rowKey(row) === picked);
-    return box;
-  }));
-  const list = $("elements");
-  list.replaceChildren(...state.rows.map((row, index) => {
-    const item = document.createElement("li");
-    item.id = `row-${index}`;
-    item.setAttribute("role", "option");
-    item.setAttribute("aria-selected", String(rowKey(row) === picked));
-    item.textContent = rowLabel(row);
-    item.title = row.loc ?? row.xpath ?? "";
-    item.addEventListener("click", guarded(() => pick(index)));
-    return item;
-  }));
+  const sig = rowSignature(width, height);
+  if (sig === state.renderedSig) {
+    for (const box of $("boxes").children) box.classList.toggle("picked", rowKey(state.rows[Number(box.dataset.index)]) === picked);
+    for (const opt of $("elements").options) opt.selected = rowKey(state.rows[Number(opt.value)]) === picked;
+    return;
+  }
+  state.renderedSig = sig;
+  $("boxes").replaceChildren(...state.rows.map((row, index) => makeBox(row, index, width, height, picked)).filter(Boolean));
+  $("elements").replaceChildren(...state.rows.map((row, index) => Object.assign(document.createElement("option"), {
+    id: `row-${index}`, value: String(index), selected: rowKey(row) === picked, textContent: rowLabel(row),
+    title: row.loc ?? row.xpath ?? "",
+  })));
 }
 
 function rowAt(event) {
@@ -256,18 +297,25 @@ function hover(event) {
 
 // ---- Picking and measured locators -----------------------------------------------------------------------------
 
+function pickPayload(row) {
+  const locator = row.loc ?? row.xpath;
+  if (locator) return {locator};
+  if (row.ocr && row.text) return {locator: `TEXT_ONLY:${row.text}`};
+  if (row.bounds) return {at: [(row.bounds.x1 + row.bounds.x2) / 2, (row.bounds.y1 + row.bounds.y2) / 2]};
+  throw new Error("This element has no locator or bounds to measure");
+}
+
 async function pick(index) {
   const row = state.rows[index];
   if (!row) return;
   if (!state.session) throw new Error("Start or pick a session first");
-  const locator = row.loc ?? row.xpath;
+  const payload = pickPayload(row);
   const ticket = ++state.measuring;
   state.picked = {row, reply: null};
   drawRows();
-  setActive(index);
   $("candidates").tBodies[0].replaceChildren();  // the last element's locators are not this one's
   $("candidates-note").textContent = `Measuring the locators of ${rowLabel(row)}...`;
-  const reply = await api("POST", `/v1/sessions/${encodeURIComponent(state.session)}/locators`, {locator});
+  const reply = await api("POST", `/v1/sessions/${encodeURIComponent(state.session)}/locators`, payload);
   if (ticket !== state.measuring) return;  // a later pick won
   state.picked.reply = reply;
   renderCandidates(reply);
@@ -288,7 +336,8 @@ function renderCandidates(reply) {
       const span = document.createElement("span");
       span.className = `found-${result.found}`;
       const count = result.count === null ? "?" : `${result.count}x`;
-      span.textContent = `${result.look}: ${result.found === "not_checked" ? `not checked (${result.why})` : `${count} ${result.found}`}`;
+      const verdict = result.found === "not_checked" ? `not checked (${result.why})` : `${count} ${result.found}`;
+      span.textContent = `${result.look}: ${verdict}`;
       looks.append(span, document.createElement("br"));
     }
     row.append(
@@ -321,43 +370,27 @@ function pendingElements() {
   return pending;
 }
 
+function knownElements() {
+  return {...state.project?.elements, ...Object.fromEntries(pendingElements())};
+}
+
+function uniqueElementName(stem, known) {
+  if (!(stem in known)) return stem;
+  let n = 2;
+  while (`${stem}_${n}` in known) n += 1;
+  return `${stem}_${n}`;
+}
+
 function elementName(reply) {
   const locators = chosenLocators();
-  const known = {...(state.project?.elements ?? {}), ...Object.fromEntries(pendingElements())};
+  const known = knownElements();
   const same = Object.entries(known).find(([, values]) => values.join("\n") === locators.join("\n"));
   if (same) return same[0];
   // A secret field's label is withheld, so its name comes from the value its locator matches on, such as password.
   const quoted = [...(locators[0] ?? "").matchAll(/["']([^"']+)["']/g)].at(-1)?.[1];
   const label = reply.target.secret ? quoted : reply.target.label || quoted;
-  const stem = (`${label || reply.target.cls || "element"}`).toLowerCase().replace(ELEMENT_NAME, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "element";
-  let name = stem;
-  for (let n = 2; name in known; n += 1) name = `${stem}_${n}`;
-  return name;
-}
-
-// ---- Keyboard: the element list is a listbox, the accessible way to pick without the image -----------------------
-
-function setActive(index) {
-  const list = $("elements");
-  for (const item of list.children) item.classList.toggle("active", item.id === `row-${index}`);
-  if (index >= 0 && list.children[index]) {
-    list.setAttribute("aria-activedescendant", `row-${index}`);
-    list.children[index].scrollIntoView({block: "nearest"});
-  }
-}
-
-function listKeys(event) {
-  const list = $("elements");
-  const current = Number((list.getAttribute("aria-activedescendant") ?? "row--1").slice(4));
-  const last = state.rows.length - 1;
-  const moves = {ArrowDown: Math.min(current + 1, last), ArrowUp: Math.max(current - 1, 0), Home: 0, End: last};
-  if (event.key in moves) {
-    event.preventDefault();
-    setActive(moves[event.key]);
-  } else if ((event.key === "Enter" || event.key === " ") && current >= 0) {
-    event.preventDefault();
-    guarded(() => pick(current))();
-  }
+  const stem = (`${label || reply.target.cls || "element"}`).toLowerCase().replace(ELEMENT_NAME, "_").replace(/^_|_$/g, "").slice(0, 40) || "element";
+  return uniqueElementName(stem, known);
 }
 
 // ---- Steps -----------------------------------------------------------------------------------------------------
@@ -368,6 +401,23 @@ function keywordInfo() {
 
 function typedParam(info) {
   return info && state.params.typed_value[info.keyword_slug];
+}
+
+function paramValue(param, name, typed, id) {
+  if (state.params.element.includes(param.name) && name && state.picked) return `\${${name}}`;
+  return typed.has(id) ? typed.get(id) : "";
+}
+
+function renderParamField(param, info, typed, name, secret) {
+  const id = `param-${param.name}`;
+  const label = Object.assign(document.createElement("label"), {htmlFor: id, textContent: param.required ? `${param.name} (required)` : param.name});
+  const input = Object.assign(document.createElement("input"), {
+    id, name: param.name, spellcheck: false, required: Boolean(param.required), value: paramValue(param, name, typed, id),
+  });
+  if (param.default !== null && param.default !== undefined) input.placeholder = `default ${param.default}`;
+  const target = state.params.hidden.includes(param.name) ? $("hidden-params") : $("params");
+  target.append(label, input);
+  if (param.name === typedParam(info)) target.append(...secretFields(param.name, input, secret, typed));
 }
 
 function renderParams() {
@@ -382,17 +432,7 @@ function renderParams() {
   if (!info) return;
   const name = $("element-name").value.trim();
   const secret = Boolean(state.picked?.reply?.target.secret);
-  for (const param of info.parameters) {
-    const id = `param-${param.name}`;
-    const label = Object.assign(document.createElement("label"), {htmlFor: id, textContent: param.required ? `${param.name} (required)` : param.name});
-    const input = Object.assign(document.createElement("input"), {id, name: param.name, spellcheck: false});
-    if (param.default !== null && param.default !== undefined) input.placeholder = `default ${param.default}`;
-    if (state.params.element.includes(param.name) && name && state.picked) input.value = `\${${name}}`;
-    else if (typed.has(id)) input.value = typed.get(id);
-    const target = state.params.hidden.includes(param.name) ? hidden : shown;
-    target.append(label, input);
-    if (param.name === typedParam(info)) target.append(...secretFields(param.name, input, secret, typed));
-  }
+  for (const param of info.parameters) renderParamField(param, info, typed, name, secret);
 }
 
 function secretFields(name, input, secret, typed) {
@@ -421,10 +461,7 @@ function stepCall(step) {
   return [step.keyword, ...shown].join("  ");
 }
 
-async function addStep(event) {
-  const form = $("step-form");
-  if (!form.reportValidity()) return;
-  const info = keywordInfo();
+function stepInputs(form) {
   const params = {};
   let secret = null;
   for (const input of form.querySelectorAll("#params input[name], #hidden-params input[name]")) {
@@ -436,16 +473,27 @@ async function addStep(event) {
       params[input.name] = value;
     }
   }
-  const name = $("element-name").value.trim();
-  const usesPicked = state.picked && Object.values(params).includes(`\${${name}}`);
+  return {params, secret};
+}
+
+function buildStepElement(params, name) {
+  if (!state.picked?.row || !Object.values(params).includes(`\${${name}}`)) return null;
   const locators = chosenLocators();
-  if (usesPicked && !locators.length) throw new Error("Tick at least one locator for the element");
-  const known = state.project?.elements?.[name];
-  const step = {
-    id: state.nextStep++, keyword: info.keyword, params, secret, saved: false, status: "", message: "",
-    element: usesPicked && !(known && known.join("\n") === locators.join("\n")) ? {name, locators} : null,
-  };
-  if (known && step.element) throw new Error(`The project already has an element ${name} with other locators; give this one another name`);
+  if (!locators.length) throw new Error("Tick at least one locator for the element");
+  const known = knownElements()[name];
+  if (!known) return {name, locators};
+  if (known.join("\n") === locators.join("\n")) return null;
+  throw new Error(`The project already has an element ${name} with other locators; give this one another name`);
+}
+
+async function addStep(event) {
+  const form = $("step-form");
+  if (!form.reportValidity()) return;
+  const info = keywordInfo();
+  const {params, secret} = stepInputs(form);
+  const name = $("element-name").value.trim();
+  const element = buildStepElement(params, name);
+  const step = {id: state.nextStep++, keyword: info.keyword, params, secret, saved: false, status: "", message: "", element};
   if (secret) {
     const typed = form.querySelector(`[name="${secret.param}"]`);
     state.secrets.set(step.id, typed.value);
@@ -456,12 +504,15 @@ async function addStep(event) {
   if (event.submitter?.name === "run") await runStep(step);
 }
 
-async function syncSession() {
-  if (!state.session || !state.project) return;
-  const changes = [...pendingElements()].map(([name, locators]) => ({add: "element", name, locators, file: elementsFile()}));
+async function syncSession(sessionId = state.session) {
+  const pending = pendingElements();
+  if (!sessionId || (!state.project && !pending.size)) return;
+  const changes = [...pending].map(([name, locators]) => ({add: "element", name, locators, file: elementsFile()}));
   const {project} = await api("POST", "/v1/project/edits", {files: texts(), changes});
-  await api("PUT", `/v1/sessions/${encodeURIComponent(state.session)}/modules`,
-            {modules_csv: project.modules_csv, elements_csv: project.elements_csv});
+  const body = state.project
+    ? {modules_csv: project.modules_csv, elements_csv: project.elements_csv}
+    : {modules_csv: null, elements_csv: project.elements_csv};
+  await api("PUT", `/v1/sessions/${encodeURIComponent(sessionId)}/modules`, body);
 }
 
 function elementsFile() {
@@ -473,7 +524,7 @@ async function runStep(step) {
   const params = {...step.params};
   if (step.secret) {
     const typed = state.secrets.get(step.id);
-    if (!typed) throw new Error("The secret typed for this step is gone (the page reloaded); add the step again");
+    if (!typed) throw new Error("The secret was cleared after saving (or reload); add the step again to re-run.");
     params[step.secret.param] = `@:${typed}`;  // masked in the server's logs
   }
   step.status = "running";
@@ -500,7 +551,8 @@ function renderSteps() {
     const result = Object.assign(document.createElement("span"), {className: "result", textContent: step.saved ? `Saved. ${step.message}` : step.message});
     const actions = document.createElement("div");
     actions.className = "bar";
-    actions.append(button(`Run step ${index + 1}`, "Run", guarded(() => runStep(step))));
+    const missingSecret = Boolean(step.secret) && !state.secrets.has(step.id);
+    actions.append(button(`Run step ${index + 1}`, "Run", guarded(() => runStep(step)), missingSecret));
     if (!step.saved) {
       actions.append(
         button(`Move step ${index + 1} up`, "Up", () => move(index, -1), index === 0),
@@ -511,8 +563,7 @@ function renderSteps() {
     item.append(call, result, actions);
     return item;
   }));
-  state.preview = null;
-  $("save").disabled = true;
+  clearPreview();
 }
 
 function button(label, text, onClick, disabled = false) {
@@ -549,7 +600,8 @@ async function preview() {
   if (!state.dir) throw new Error("Open the project folder first");
   const asked = changes();
   const reply = await api("POST", "/v1/project/edits", {files: texts(), changes: asked});
-  state.preview = {files: reply.files, project: reply.project, steps: state.steps.filter((step) => !step.saved)};
+  const before = new Map(Object.keys(reply.files).map((name) => [name, state.files.get(name)?.text ?? null]));
+  state.preview = {dir: state.dir, before, files: reply.files, project: reply.project, steps: state.steps.filter((step) => !step.saved)};
   const out = $("preview-out");
   out.replaceChildren(...Object.entries(reply.files).map(([name, text]) => {
     const block = document.createElement("pre");
@@ -579,38 +631,49 @@ function addedLines(before, after) {
 
 async function fileHandle(name, create) {
   const parts = name.split("/");
-  let dir = state.dir;
-  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, {create});
+  const dir = await parts.slice(0, -1).reduce(
+    async (parent, part) => (await parent).getDirectoryHandle(part, {create}), Promise.resolve(state.dir),
+  );
   return dir.getFileHandle(parts.at(-1), {create});
+}
+
+async function fileChanged(name, expected) {
+  const known = state.files.get(name);
+  try {
+    const handle = known?.handle ?? await fileHandle(name, false);
+    return await readText(handle) !== expected;
+  } catch (error) {
+    if (error.name !== "NotFoundError") throw error;
+    return expected !== null;
+  }
+}
+
+async function writeFiles(files) {
+  // Writes stay in order, and subsequent files are left alone if a write fails.
+  await Object.entries(files).reduce(async (previous, [name, text]) => {
+    await previous;
+    const handle = state.files.get(name)?.handle ?? await fileHandle(name, true);
+    const writable = await handle.createWritable();
+    await writable.write(text);
+    await writable.close();
+    state.files.set(name, {handle, text});
+  }, Promise.resolve());
 }
 
 async function save() {
   const planned = state.preview;
   if (!planned) throw new Error("Preview the changes first");
+  if (planned.dir !== state.dir) throw new Error("Another project folder was opened; preview again before saving.");
   // One save at a time across this browser's tabs; each file is read again so an edit made since it was opened,
   // here or in an editor, is never written over.
   await navigator.locks.request(`optics-builder:${state.dir.name}`, async () => {
-    const stale = [];
-    for (const name of Object.keys(planned.files)) {
-      const known = state.files.get(name);
-      let now = null;
-      try {
-        now = await readText(known?.handle ?? await fileHandle(name, false));
-      } catch (error) {
-        if (error.name !== "NotFoundError") throw error;
-      }
-      if ((known ? known.text : null) !== now) stale.push(name);
-    }
+    const names = Object.keys(planned.files);
+    const changed = await Promise.all(names.map((name) => fileChanged(name, planned.before.get(name) ?? null)));
+    const stale = names.filter((_, index) => changed[index]);
     if (stale.length) {
       throw new Error(`Changed on disk since the project was opened: ${stale.join(", ")}. Nothing was written; open the project again and save.`);
     }
-    for (const [name, text] of Object.entries(planned.files)) {
-      const handle = state.files.get(name)?.handle ?? await fileHandle(name, true);
-      const writable = await handle.createWritable();
-      await writable.write(text);
-      await writable.close();
-      state.files.set(name, {handle, text});
-    }
+    await writeFiles(planned.files);
   });
   for (const step of planned.steps) {
     step.saved = true;
@@ -619,8 +682,8 @@ async function save() {
   state.project = planned.project;
   fillList("modules", Object.keys(state.project.modules));
   fillList("test-cases", Object.keys(state.project.test_cases));
+  renderFileChoices();
   renderSteps();
-  $("preview-out").replaceChildren();
   say(`Wrote ${Object.keys(planned.files).join(", ")}`);
 }
 
@@ -642,13 +705,18 @@ async function start() {
   $("stop").addEventListener("click", guarded(stopSession));
   $("shot").addEventListener("click", guarded((event) => pick(rowAt(event))));
   $("shot").addEventListener("mousemove", hover);
-  $("elements").addEventListener("keydown", listKeys);
+  $("elements").addEventListener("change", guarded((event) => pick(Number(event.target.value))));
   $("keyword").addEventListener("change", renderParams);
   $("element-name").addEventListener("change", renderParams);
   $("step-form").addEventListener("submit", guarded(addStep));
   $("preview").addEventListener("click", guarded(preview));
   $("save-form").addEventListener("submit", guarded(save));
+  $("save-form").addEventListener("input", clearPreview);
   window.addEventListener("pagehide", () => state.secrets.clear());
 }
 
-start().catch((error) => say(error.message, true));
+try {
+  await start();
+} catch (error) {
+  say(error.message, true);
+}

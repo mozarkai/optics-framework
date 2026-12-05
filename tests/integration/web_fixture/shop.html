@@ -5,13 +5,13 @@
   <main id="sign-in">
     <h1>Sign in to the shop</h1>
     <!-- Each field writes what is typed back to its value attribute, as React does for a controlled input. -->
-    <input id="user-name" placeholder="Username" data-test="username" oninput="this.setAttribute('value', this.value)">
-    <input id="password" type="password" placeholder="Password" data-test="password" oninput="this.setAttribute('value', this.value)">
+    <input id="user-name" aria-label="Username" placeholder="Username" data-test="username" oninput="this.setAttribute('value', this.value)">
+    <input id="password" aria-label="Password" type="password" placeholder="Password" data-test="password" oninput="this.setAttribute('value', this.value)">
     <button id="login" data-test="login">Log in</button>
     <p id="error" role="alert"></p>
   </main>
   <main id="products" hidden>
-    <h1 id="welcome"></h1>
+    <h1 id="welcome">Shop</h1>
     <ul>
       <li>Blue mug <button data-test="add-blue-mug">Add to cart</button></li>
       <li>Tea pot <button data-test="add-tea-pot">Add to cart</button></li>

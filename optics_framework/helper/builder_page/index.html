@@ -27,7 +27,7 @@
     <label for="sources">driver_sources, elements_sources, text_detection, image_detection as JSON, taken from the project's config.yaml when it has one</label>
     <textarea id="sources" rows="6" spellcheck="false"></textarea>
   </details>
-  <p id="status" role="status" aria-live="polite"></p>
+  <output id="status"></output>
 </header>
 
 <main>
@@ -42,7 +42,7 @@
 
   <section aria-labelledby="elements-title" class="list-pane">
     <h2 id="elements-title">Elements on the screen</h2>
-    <ul id="elements" role="listbox" aria-labelledby="elements-title" tabindex="0"></ul>
+    <select id="elements" size="8" aria-labelledby="elements-title"></select>
     <h2 id="candidates-title">Locators</h2>
     <p id="candidates-note" class="muted">Select an element to measure its locators.</p>
     <table id="candidates" aria-labelledby="candidates-title" hidden>

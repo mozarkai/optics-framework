@@ -167,7 +167,7 @@ class PopupRulesUpdate(BaseModel):
 class SessionModulesUpdate(BaseModel):
     """Request model for replacing the modules a running session can run, such as the one a popup rule runs."""
 
-    modules_csv: str = ""
+    modules_csv: Optional[str] = ""
     elements_csv: str = ""
 
 
@@ -1217,15 +1217,16 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     sharing = _sharing(session)
     try:
-        modules, elements = _read_session_modules(body.modules_csv, body.elements_csv)
+        modules, elements = _read_session_modules(body.modules_csv or "", body.elements_csv)
         # Through a device where there is one: it refuses a name that a device's values hold.
         store = sharing[-1].elements
         if isinstance(store, ElementData):
             store.elements.update(elements.elements)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    for member in sharing:
-        member.modules = modules
+    if body.modules_csv is not None:
+        for member in sharing:
+            member.modules = modules
     return {"modules": len(modules.modules) if modules else 0, "elements": len(elements.elements)}
 
 

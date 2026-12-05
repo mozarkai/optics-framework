@@ -7,6 +7,7 @@ for a folder on disk. The saved files are then run by ``optics execute``'s runne
 import contextlib
 import functools
 import http.server
+import json
 import os
 import pathlib
 import subprocess
@@ -132,10 +133,19 @@ def chrome():
             browser.close()
 
 
+@pytest.fixture(autouse=True)
+def _close_sessions():
+    yield
+    expose_api.session_manager.terminate_all()
+
+
 @pytest.fixture
 def served():
     with static_site(FIXTURE) as site, serving(expose_api.app) as url:
-        yield site, url
+        try:
+            yield site, url
+        finally:
+            expose_api.session_manager.terminate_all()
 
 
 def builder(context, url, files=None):
@@ -169,11 +179,22 @@ def add_step(page, keyword, run=False, **params):
 
 def click_box(page, label):
     """Click the box, on the screenshot, of the element whose list entry holds ``label``, as a person does."""
-    entries = page.locator("#elements li", has_text=label)
-    sync_api.expect(entries.first).to_be_visible(timeout=WAIT_MS)
-    index = entries.first.get_attribute("id").removeprefix("row-")
-    box = page.locator(f"#boxes div[data-index='{index}']").bounding_box()
-    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    entries = page.locator("#elements option", has_text=label)
+    sync_api.expect(entries.first).to_be_attached(timeout=WAIT_MS)
+    rect = page.wait_for_function(
+        """(label) => {
+            const option = [...document.querySelectorAll('#elements option')].find((o) => o.textContent.includes(label));
+            if (!option) return null;
+            const index = option.id.replace(/^row-/, '');
+            const el = document.querySelector(`#boxes div[data-index='${index}']`);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? {x: r.x + r.width / 2, y: r.y + r.height / 2} : null;
+        }""",
+        arg=label,
+        timeout=WAIT_MS,
+    ).json_value()
+    page.mouse.click(rect["x"], rect["y"])
 
 
 def pick(page, label):
@@ -225,6 +246,9 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
 
     save(page, "Sign In", "Smoke")
     sync_api.expect(page.locator("#status")).to_contain_text("Wrote", timeout=WAIT_MS)
+    page.click("#stop")
+    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+    assert expose_api.session_manager.sessions == {}
     written = page.evaluate(READ_FILES)
     assert not page.errors
 
@@ -301,3 +325,88 @@ def test_a_session_that_ends_mid_build_fails_the_step_and_keeps_the_steps(chrome
     page.click("#attach")
     sync_api.expect(page.locator("#status")).to_contain_text(expose_api.SESSION_NOT_FOUND)
     assert page.locator("#steps li").count() == 2
+
+
+def test_pick_and_run_without_an_open_project(chrome, served):
+    site, url = served
+    page = chrome.new_page()
+    page.errors = []
+    page.on("pageerror", lambda error: page.errors.append(str(error)))
+    page.on("console", lambda message: page.errors.append(message.text) if message.type == "error" else None)
+    page.goto(f"{url}/builder")
+    sync_api.expect(page.locator("#open-project")).to_be_enabled()
+    page.click("#sources-box summary")
+    page.fill("#sources", json.dumps({
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True, "channel": "chrome"}}}],
+        "elements_sources": [
+            {"playwright_page_source": {"enabled": True}},
+            {"playwright_find_element": {"enabled": True}},
+            {"playwright_screenshot": {"enabled": True}},
+        ],
+    }))
+    page.click("#start")
+    sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+    add_step(page, "launch_app", run=True, app_identifier=f"{site}/shop.html")
+    pick(page, "Username")
+    add_step(page, "enter_text", run=True, text="ava")
+    page.click("#stop")
+    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+    assert not page.errors
+
+
+def test_preview_clears_when_editing_save_form_or_opening_another_folder(chrome, served):
+    site, url = served
+    page = chrome.new_page()
+    page.errors = []
+    page.on("pageerror", lambda error: page.errors.append(str(error)))
+    page.on("console", lambda message: page.errors.append(message.text) if message.type == "error" else None)
+    page.add_init_script("window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(window._dir);")
+    page.goto(f"{url}/builder")
+    proj_a = project(site)
+    proj_b = {"modules/modules.csv": "module_name,module_step,param_1\nStay,Launch App,https://other\n"}
+    page.evaluate(
+        """async ({a, b}) => {
+            const root = await navigator.storage.getDirectory();
+            const write = async (folder, files) => {
+                const base = await root.getDirectoryHandle(folder, {create: true});
+                for (const [name, text] of Object.entries(files)) {
+                    const parts = name.split('/');
+                    let d = base;
+                    for (const part of parts.slice(0, -1)) d = await d.getDirectoryHandle(part, {create: true});
+                    const w = await (await d.getFileHandle(parts.at(-1), {create: true})).createWritable();
+                    await w.write(text);
+                    await w.close();
+                }
+            };
+            await write('proj_a', a);
+            await write('proj_b', b);
+            window._dir = 'proj_a';
+        }""",
+        {"a": proj_a, "b": proj_b},
+    )
+    page.click("#open-project")
+    sync_api.expect(page.locator("#project-name")).to_contain_text("proj_a:")
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.fill("#module", "Alpha")
+    page.click("#preview")
+    sync_api.expect(page.locator("#save")).to_be_enabled()
+
+    page.fill("#module", "Beta")
+    sync_api.expect(page.locator("#save")).to_be_disabled()
+    page.click("#preview")
+    sync_api.expect(page.locator("#save")).to_be_enabled()
+
+    page.evaluate("window._dir = 'proj_b'")
+    page.click("#open-project")
+    sync_api.expect(page.locator("#project-name")).to_contain_text("proj_b: 1 project files")
+    sync_api.expect(page.locator("#save")).to_be_disabled()
+    assert page.locator("#preview-out").inner_text() == ""
+    b_modules = page.evaluate("""async () => {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle('proj_b');
+        const modDir = await dir.getDirectoryHandle('modules');
+        const fh = await modDir.getFileHandle('modules.csv');
+        return (await fh.getFile()).text();
+    }""")
+    assert b_modules == proj_b["modules/modules.csv"]
+    assert not page.errors

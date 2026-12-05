@@ -77,9 +77,9 @@ def load_modules(module_files: List[str]) -> ModuleData:
     # from a keyword call by name, and the module it names may be defined in another file.
     module_names: Set[str] = set()
     for file_path in module_files:
-        module_names |= _read_module_names(readers[file_path.endswith(".csv")], file_path)
+        module_names |= _read_module_names(readers[file_path.lower().endswith(".csv")], file_path)
     for file_path in module_files:
-        reader = readers[file_path.endswith(".csv")]
+        reader = readers[file_path.lower().endswith(".csv")]
         modules = (
             reader.read_modules(file_path, module_names)
             if _reader_accepts_module_names(reader)
@@ -97,7 +97,7 @@ def load_test_cases(test_case_files: List[str]) -> Dict[str, Any]:
     readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
     test_cases: Dict[str, Any] = {}
     for file_path in test_case_files:
-        test_cases = merge_dicts(test_cases, readers[file_path.endswith(".csv")].read_test_cases(file_path), "test_cases")
+        test_cases = merge_dicts(test_cases, readers[file_path.lower().endswith(".csv")].read_test_cases(file_path), "test_cases")
     return test_cases
 
 
@@ -106,7 +106,7 @@ def load_elements(element_files: List[str]) -> ElementData:
     readers: Dict[bool, Any] = {True: CSVDataReader(), False: YAMLDataReader()}
     elements_data = ElementData()
     for file_path in element_files:
-        for name, values in readers[file_path.endswith(".csv")].read_elements(file_path).items():
+        for name, values in readers[file_path.lower().endswith(".csv")].read_elements(file_path).items():
             merged = elements_data.get_element(name)
             if merged:
                 merged.extend(value for value in values if value not in merged)
@@ -329,7 +329,7 @@ def identify_file_content(file_path: str) -> Set[str]:
     :param file_path: Path to the file.
     :return: Set of content types ('test_cases', 'modules', 'elements').
     """
-    if file_path.endswith(".csv"):
+    if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})

@@ -4,7 +4,6 @@ The page keeps the project on the machine of the person using it: their browser 
 files. The server only turns the text it is sent into new text, so a caller never makes it read or write a path.
 """
 import asyncio
-import mimetypes
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -125,15 +124,21 @@ async def builder_page() -> Response:
 
 @router.get("/builder/{name}", include_in_schema=False, responses={404: {"description": "No file of the page has this name"}})
 async def builder_file(name: str) -> Response:
-    if name not in {path.name for path in PAGE.iterdir() if path.is_file()}:
+    if name not in PAGE_FILES:
         raise HTTPException(status_code=404, detail="Not Found")
     return _page_file(name)
 
 
+PAGE_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "builder.css": "text/css; charset=utf-8",
+    "builder.js": "text/javascript; charset=utf-8",
+}
+
+
 def _page_file(name: str) -> Response:
-    media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
     return Response(
         (PAGE / name).read_bytes(),
-        media_type=media_type,
+        media_type=PAGE_FILES[name],
         headers={"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
     )

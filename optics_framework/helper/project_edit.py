@@ -4,6 +4,7 @@ Every edit inserts text and nothing else. Before the new text is returned it is 
 reads a project, and refused unless the project it holds is the old one with exactly the asked additions.
 """
 import csv
+import inspect
 import io
 import json
 import os
@@ -100,28 +101,70 @@ def refuse(message: str, hint: str | None = None) -> OpticsError:
     return OpticsError(Code.E0501, message=message, hint=hint)
 
 
+def _invalid_relpath(name: str, path: PurePosixPath) -> bool:
+    if not path.parts or path.is_absolute() or name.endswith("/") or path.as_posix() != name:
+        return True
+    if any(part in ("", ".", "..") for part in path.parts):
+        return True
+    return any(ch in name for ch in ("\\", ":", "\0"))
+
+
 def checked_name(name: str) -> str:
     """A project file's name relative to the project folder, refused when it could leave the folder."""
     path = PurePosixPath(name)
-    parts = path.parts
-    if (not parts or path.is_absolute() or any(part in ("", ".", "..") for part in parts)
-            or "\\" in name or ":" in name or "\0" in name or path.suffix.lower() not in PROJECT_SUFFIXES):
+    if _invalid_relpath(name, path) or path.suffix.lower() not in PROJECT_SUFFIXES:
         raise refuse(f"{name!r} is not a project file name: give a .csv, .yml or .yaml path inside the project folder")
-    return path.as_posix()
+    return name
+
+
+def _check_paths(files: Mapping[str, str]) -> None:
+    seen_lower: dict[str, str] = {}
+    dirs_lower: set[str] = set()
+    for name in files:
+        low = name.lower()
+        if low in seen_lower:
+            raise refuse(f"{name!r} and {seen_lower[low]!r} name the same file on case-insensitive filesystems")
+        seen_lower[low] = name
+        for parent in PurePosixPath(low).parents:
+            if parent.parts:
+                dirs_lower.add(parent.as_posix())
+    for low, orig in seen_lower.items():
+        if low in dirs_lower:
+            raise refuse(f"{orig!r} collides with a folder name in the same project")
 
 
 @contextmanager
 def _on_disk(files: Mapping[str, str]) -> Iterator[dict[str, str]]:
     """The files written to a folder of their own, so the runner's own readers read them."""
+    _check_paths(files)
     with tempfile.TemporaryDirectory(prefix="optics-project-") as root:
         paths = {}
-        for name in sorted(files):
-            path = os.path.join(root, *PurePosixPath(name).parts)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8", newline="") as stream:
-                stream.write(files[name])
-            paths[name] = path
+        try:
+            for name in sorted(files):
+                path = os.path.join(root, *PurePosixPath(name).parts)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(files[name])
+                paths[name] = path
+        except OSError as exc:
+            raise refuse("Could not stage project files for reading", hint=exc.strerror or type(exc).__name__) from exc
         yield paths
+
+
+def _collect_defined_in(paths: Mapping[str, str], kinds: Mapping[str, set[str]]) -> dict[str, dict[str, list[str]]]:
+    csv_reader, yaml_reader = CSVDataReader(), YAMLDataReader()
+    defined_in: dict[str, dict[str, list[str]]] = {kind: {} for kind in YAML_SECTIONS}
+    for name in sorted(paths):
+        reader = csv_reader if name.lower().endswith(".csv") else yaml_reader
+        owned = {
+            TEST_CASES: reader.read_test_cases(paths[name]) if TEST_CASES in kinds[name] else {},
+            MODULES: reader.read_module_names(paths[name]) if MODULES in kinds[name] else set(),
+            ELEMENTS: reader.read_elements(paths[name]) if ELEMENTS in kinds[name] else {},
+        }
+        for kind, names in owned.items():
+            for owned_name in names:
+                defined_in[kind].setdefault(owned_name, []).append(name)
+    return defined_in
 
 
 def read_project(files: Mapping[str, str]) -> Project:
@@ -131,24 +174,12 @@ def read_project(files: Mapping[str, str]) -> Project:
     with _on_disk(files) as paths:
         kinds = {name: _kinds(name, files[name], path) for name, path in paths.items()}
         listed = {kind: [paths[name] for name in sorted(paths) if kind in kinds[name]] for kind in YAML_SECTIONS}
-        csv_reader, yaml_reader = CSVDataReader(), YAMLDataReader()
-        defined_in: dict[str, dict[str, list[str]]] = {kind: {} for kind in YAML_SECTIONS}
-        for name in sorted(paths):
-            reader = csv_reader if name.lower().endswith(".csv") else yaml_reader
-            owned = {
-                TEST_CASES: reader.read_test_cases(paths[name]) if TEST_CASES in kinds[name] else {},
-                MODULES: reader.read_module_names(paths[name]) if MODULES in kinds[name] else set(),
-                ELEMENTS: reader.read_elements(paths[name]) if ELEMENTS in kinds[name] else {},
-            }
-            for kind, names in owned.items():
-                for owned_name in names:
-                    defined_in[kind].setdefault(owned_name, []).append(name)
         return Project(
             test_cases=load_test_cases(listed[TEST_CASES]),
             modules=load_modules(listed[MODULES]).modules,
             elements=load_elements(listed[ELEMENTS]).elements,
             kinds=kinds,
-            defined_in=defined_in,
+            defined_in=_collect_defined_in(paths, kinds),
         )
 
 
@@ -162,30 +193,65 @@ def _kinds(name: str, text: str, path: str) -> set[str]:
     return identify_file_content(path) & set(YAML_SECTIONS)
 
 
+def _copy_project(old: Project) -> Project:
+    return Project(
+        test_cases={k: list(v) for k, v in old.test_cases.items()},
+        modules={k: list(v) for k, v in old.modules.items()},
+        elements={k: list(v) for k, v in old.elements.items()},
+        kinds={k: set(v) for k, v in old.kinds.items()},
+        defined_in={k: {n: list(files_list) for n, files_list in m.items()} for k, m in old.defined_in.items()},
+    )
+
+
+def _record_owner(current: Project, kind: str, name: str, target: str) -> None:
+    owners = current.defined_in[kind].setdefault(name, [])
+    if target not in owners:
+        owners.append(target)
+
+
+def _apply_change(
+    change: Change,
+    current: Project,
+    texts: dict[str, str],
+    expected: "_Expected",
+    newline: str,
+    changes: Sequence[Change],
+) -> None:
+    target, created = _target(change, current, texts)
+    text = texts.get(target, "")
+    kind, name = _kind_of(change)
+    new_kind = kind if created else None
+    edit = _CsvEdit(text, newline, new_kind) if target.lower().endswith(".csv") else _YamlEdit(text, target, newline)
+    if isinstance(change, AddSteps):
+        steps = [written for step in change.steps for written in _written_steps(step, current)]
+        tokens = [(step.keyword, _tokens_of(step, current, changes)) for step in steps]
+        texts[target] = edit.add_steps(change.module, tokens, _module_names(current, changes))
+        expected.add_steps(change.module, tokens, steps)
+        current.modules.setdefault(change.module, []).extend(tokens)
+    elif isinstance(change, AddElement):
+        texts[target] = edit.add_element(change.name, list(change.locators))
+        expected.elements[change.name] = list(change.locators)
+        current.elements[change.name] = list(change.locators)
+    else:
+        texts[target] = edit.add_test_step(change.test_case, change.module, change.device)
+        expected.add_test_step(change.test_case, change.module, change.device)
+        current.test_cases.setdefault(change.test_case, []).append(
+            DeviceStep(change.module, change.device) if change.device else change.module
+        )
+    current.kinds.setdefault(target, set()).add(kind)
+    _record_owner(current, kind, name, target)
+
+
 def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[dict[str, str], Project]:
     """The files the changes alter, with their new text, and the project they then hold."""
     old = read_project(files)
+    current = _copy_project(old)
     texts = dict(files)
     expected = _Expected(old)
     newline = _project_newline(files)
     for change in changes:
         _refuse_secret_marks(change)
-        target, created = _target(change, old, texts)
-        text = texts.get(target, "")
-        kind = _kind_of(change)[0]
-        edit = (_CsvEdit(text, newline, kind if created else None) if target.lower().endswith(".csv")
-                else _YamlEdit(text, target, newline))
-        if isinstance(change, AddSteps):
-            steps = [written for step in change.steps for written in _written_steps(step, old)]
-            tokens = [(step.keyword, _tokens_of(step, old, changes)) for step in steps]
-            texts[target] = edit.add_steps(change.module, tokens, _module_names(old, changes))
-            expected.add_steps(change.module, tokens, steps)
-        elif isinstance(change, AddElement):
-            texts[target] = edit.add_element(change.name, list(change.locators))
-            expected.elements[change.name] = list(change.locators)
-        else:
-            texts[target] = edit.add_test_step(change.test_case, change.module, change.device)
-            expected.add_test_step(change.test_case, change.module, change.device)
+        _apply_change(change, current, texts, expected, newline, changes)
     new = read_project(texts)
     expected.check(new)
     return {name: text for name, text in texts.items() if files.get(name) != text}, new
@@ -277,10 +343,14 @@ def _tokens_of(step: Step, project: Project, changes: Sequence[Change]) -> list[
             raise refuse(f"The module {step.keyword!r} takes no params")
         return []
     function = keyword_function(step.keyword)
-    known = {param.name for param in keyword_params(function)}
+    params = keyword_params(function)
+    known = {param.name for param in params}
     unknown = sorted(set(step.params) - known)
     if unknown:
         raise refuse(f"{step.keyword} has no param {', '.join(unknown)}", hint=f"Run 'optics list {step.keyword}' to see its params.")
+    missing = [param.name for param in params if param.default is inspect.Parameter.empty and param.name not in step.params]
+    if missing:
+        raise refuse(f"{step.keyword} requires {', '.join(missing)}", hint=f"Run 'optics list {step.keyword}' to see its params.")
     return runner_params(function, dict(step.params))
 
 
@@ -333,12 +403,10 @@ class _CsvEdit:
         ends: list[int] = []
 
         def lines() -> Iterator[str]:
-            position = offset
             for match in _LINE.finditer(self.text, offset):
                 if not match.group():
                     return
-                position = match.end()
-                ends.append(position)
+                ends.append(match.end())
                 yield match.group()
 
         start = offset
@@ -456,7 +524,10 @@ class _YamlEdit:
         return node
 
     def _after(self, node: yaml.Node) -> int:
-        return _line_end(self.text, self._last_scalar(node).end_mark.index)
+        end = self._last_scalar(node).end_mark.index
+        if end > 0 and self.text[end - 1] in ("\n", "\r"):
+            return end
+        return _line_end(self.text, end)
 
     def _items(self, entry: str, value: yaml.Node, items: Sequence[str]) -> str:
         """Items appended to the block list of one entry."""
@@ -472,9 +543,9 @@ class _YamlEdit:
         """A new ``name:`` entry at the end of its section; ``lines`` are its value's lines, indented by the caller."""
         key_node, section = self._section(kind)
         section_node, entries = self._entries(kind)
+        if isinstance(section, yaml.CollectionNode) and section.flow_style:
+            raise refuse(f"{self.name}: the {YAML_SECTIONS[kind]} section is written on one line")
         if section_node is None or not entries:
-            if isinstance(section, yaml.CollectionNode) and section.flow_style:
-                raise refuse(f"{self.name}: the {YAML_SECTIONS[kind]} section is written on one line")
             return self._new_section(kind, key_node, name, lines)
         key, _ = entries[0]
         step = self._step(entries)
@@ -545,6 +616,8 @@ class _YamlEdit:
     def add_element(self, name: str, locators: list[str]) -> str:
         values = [self._scalar(locator) for locator in locators]
         section, entries = self._entries(ELEMENTS)
+        if isinstance(section, yaml.CollectionNode) and section.flow_style:
+            raise refuse(f"{self.name}: the {YAML_SECTIONS[ELEMENTS]} section is written on one line")
         if isinstance(section, yaml.SequenceNode):
             raise refuse(f"{self.name}: the Elements section must be a mapping, as the runner reads it")
         if len(values) == 1 and entries:
@@ -636,7 +709,10 @@ def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
             except yaml.YAMLError:
                 continue
             if isinstance(data, dict) and "driver_sources" in data:
-                return {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
+                sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
+                if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
+                    sources["elements_sources"] = data["element_sources"]
+                return sources
     return {}
 
 

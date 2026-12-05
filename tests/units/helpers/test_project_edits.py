@@ -331,3 +331,98 @@ def test_a_secret_is_saved_as_a_read_of_its_environment_variable(tmp_path):
     for secrets in ({"text": "SHOP PASSWORD"}, {"text": "$(id)"}):
         assert_refused(edits(files, [{"add": "steps", "module": "Type", "steps": [
             {"keyword": "Enter Text", "params": {"element": "${password_field}"}, "secrets": secrets}]}]), secrets["text"])
+
+
+def test_multi_element_batch_into_new_csv_and_same_batch_secret_collision(tmp_path):
+    files = {"modules.csv": "module_name,module_step,param_1\r\nType,Launch App,\r\n"}
+    reply = edits(files, [
+        {"add": "element", "name": "user", "locators": ["css=#user"], "file": "test_data/elements.csv"},
+        {"add": "element", "name": "login", "locators": ["css=#login"], "file": "test_data/elements.csv"},
+    ])
+    assert reply.status_code == 200, reply.text
+    _, _, elements = saved(tmp_path, files, reply)
+    assert elements == {"user": ["css=#user"], "login": ["css=#login"]}
+
+    # Defining secret_shop_password and saving a secret referencing SHOP_PASSWORD in one batch is refused.
+    assert_refused(edits(files, [
+        {"add": "element", "name": "secret_shop_password", "locators": ["css=#x"], "file": "test_data/elements.csv"},
+        {"add": "steps", "module": "Type", "steps": [
+            {"keyword": "Enter Text", "params": {"element": "${x}"}, "secrets": {"text": "SHOP_PASSWORD"}}]},
+    ]), "secret_shop_password")
+
+
+@pytest.mark.parametrize("step, expected", [
+    ({"keyword": "Press Element", "params": {}}, "Press Element requires element"),
+    ({"keyword": "Enter Text", "params": {"element": "${x}"}}, "Enter Text requires text"),
+])
+def test_missing_required_keyword_param_is_refused(step, expected):
+    assert_refused(edits(MODULE_FILES["csv"], [{"add": "steps", "module": "Type", "steps": [step]}]), expected)
+
+
+def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
+    csv_files = {
+        **MODULE_FILES["csv"],
+        "cases.csv": "test_case,test_step,device\nSmoke,Type,PH1\n",
+    }
+    csv_reply = edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
+    assert csv_reply.status_code == 200, csv_reply.text
+    assert csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n")
+    test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
+    assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
+
+    # A CSV test cases file without a device column refuses a device-tagged step.
+    assert_refused(edits(CSV_PROJECT, [{"add": "test_step", "test_case": "Smoke", "module": "Login", "device": "PH1"}]), "device")
+
+    yaml_files = {
+        **MODULE_FILES["yaml"],
+        "cases.yaml": "Test Cases:\n  Smoke:\n    - Type: PH1\n",
+    }
+    yaml_reply = edits(yaml_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
+    assert yaml_reply.status_code == 200, yaml_reply.text
+    assert only_added(yaml_files["cases.yaml"], yaml_reply.json()["files"]["cases.yaml"]) == ["    - Type: PH2\n"]
+
+
+@pytest.mark.parametrize("files, bad", [
+    ({"./a.csv": "Element_Name,Element_ID\nu,css=#u\n"}, "./a.csv"),
+    ({"a//b.csv": "Element_Name,Element_ID\nu,css=#u\n"}, "a//b.csv"),
+    ({"a.csv/": "Element_Name,Element_ID\nu,css=#u\n"}, "a.csv/"),
+    ({"a.csv": "Element_Name,Element_ID\nu,css=#u\n", "a.csv/b.csv": "Element_Name,Element_ID\nv,css=#v\n"}, "collides"),
+    ({"a.csv": "Element_Name,Element_ID\nu,css=#u\n", "A.csv": "Element_Name,Element_ID\nv,css=#v\n"}, "case-insensitive"),
+])
+def test_non_canonical_paths_and_collisions_are_refused(files, bad):
+    assert_refused(edits(files, []), bad)
+
+
+def test_yaml_block_scalar_multi_locator_flow_style_config_sources_and_uppercase_csv(tmp_path):
+    block_yaml = {
+        "m.yaml": "Modules:\n  Login:\n    - |\n      Launch App\n  Search:\n    - Press Element ${x}\n",
+    }
+    reply = edits(block_yaml, [{"add": "steps", "module": "Login", "steps": [{"keyword": "Close And Terminate App"}]}])
+    assert reply.status_code == 200, reply.text
+    _, mods, _ = saved(tmp_path / "b", block_yaml, reply)
+    assert [k for k, _ in mods["Login"]] == ["Launch App", "Close And Terminate App"]
+    assert mods["Search"] == [("Press Element", ["${x}"])]
+
+    # Multi-locator YAML element + flow-style refusal
+    e_yaml = {"e.yaml": "Elements:\n  user: css=#u\n"}
+    multi_e = edits(e_yaml, [{"add": "element", "name": "pay", "locators": ["css=#pay", "text=Pay"]}])
+    assert multi_e.status_code == 200, multi_e.text
+    _, _, els = saved(tmp_path / "e", e_yaml, multi_e)
+    assert els["pay"] == ["css=#pay", "text=Pay"]
+    assert_refused(edits({"e.yaml": "Elements: {user: css=#u}\n"}, [{"add": "element", "name": "pay", "locators": ["css=#p"]}]), "written on one line")
+
+    # Singular element_sources + uppercase .CSV
+    upper = edits({
+        "config.yaml": "driver_sources:\n  - playwright: {enabled: true}\nelement_sources:\n  - playwright_page_source: {enabled: true}\n",
+        "ELEMENTS.CSV": "Element_Name,Element_ID\nuser,css=#u\n",
+    }, [{"add": "element", "name": "pay", "locators": ["css=#p"]}])
+    assert upper.status_code == 200, upper.text
+    assert upper.json()["sources"]["elements_sources"] == [{"playwright_page_source": {"enabled": True}}]
+    assert "pay,css=#p" in upper.json()["files"]["ELEMENTS.CSV"]
+
+
+def test_builder_static_routes_serve_explicit_mime_and_reject_unknown():
+    js_reply = client.get("/builder/builder.js")
+    assert js_reply.status_code == 200
+    assert js_reply.headers["content-type"].startswith("text/javascript")
+    assert client.get("/builder/unknown.js").status_code == 404
