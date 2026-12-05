@@ -196,8 +196,6 @@ class UnsavedStepsError(Exception):
     """Raised by :meth:`LiveController.select_device` while steps recorded on the selected device are not saved."""
 
     def __init__(self, device: str, count: int):
-        self.device = device
-        self.count = count
         super().__init__(f"{count} recorded step(s) on {device} are unsaved.")
 
 
@@ -644,7 +642,8 @@ class LiveController:
         """Note what the store held under each name before the recorded steps, and the names that they write: ``written``, else each one."""
         for name, held in stored.items():
             self._unsaved_stores.setdefault(name, held)
-            if written is None or name in written:
+            # Only omit from elements.csv names that did not already hold an element before the step stored into them.
+            if held is None and (written is None or name in written):
                 self._stored_names.add(name)
 
     def _put_back(self, stored: dict[str, Optional[List[str]]]) -> None:
@@ -1071,9 +1070,14 @@ class LiveController:
             return
         if self.recorded and not discard:
             raise UnsavedStepsError(str(self.device), len(self.recorded))
-        self._discard_recording()
+        previous = (self.device, self.session)
         self.device, self.session = identifier, devices[identifier]
-        self._build_registry()
+        try:
+            self._build_registry()
+        except Exception:
+            self.device, self.session = previous
+            raise
+        self._discard_recording()
         self.driver_type = self._enabled_driver_name()
         self.active_target_label = self._get_target_id_from_config()
         self._nl_agent = self._nl_available = None

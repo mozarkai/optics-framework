@@ -69,3 +69,54 @@ def test_the_two_browser_sample_is_a_project_that_a_dry_run_and_generate_accept(
     written = [cli("generate", str(tmp_path / "demo"), "--framework", framework).returncode for framework in ("pytest", "robot")]
     assert (made.returncode, checked.returncode, re.findall(r'PASS +module "[^"]+" on (\w+)', checked.stdout), written) == (
         0, 0, ["first", "second", "first", "second"], [0, 0])
+
+
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_generate_env_refs_escapes_dollar_handles_spaced_store_as_and_rejects_empty_device(tmp_path, cli, framework):
+    folder = tmp_path / "envproj"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n"
+        "  PH1:\n" + BROWSER + "    values: {host: '${HOST}', price: '$$5'}\n"
+        "  PH2:\n" + BROWSER
+    )
+    (folder / "elements.csv").write_text("Element_Name,Element_ID\nEmail,#email\nprice,$10\nseen,initial\n")
+    (folder / "modules.csv").write_text(
+        f"module_name,module_step,param_1,param_2\n"
+        f"M,Launch App,{STORE},\n"
+        f"M,Get Text,${{Email}},store_as =seen\n"
+        f"M,Enter Text,${{Email}},${{seen}}\n"
+    )
+    (folder / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\nT,M,PH2\n")
+    made = cli("generate", str(folder), "--framework", framework)
+    assert made.returncode == 0, made.stdout + made.stderr
+    written = next((folder / "generated" / "Tests").glob("test_*.*")).read_text(encoding="utf-8")
+    assert "resolve_config_file" in written
+    assert "$$10" in written
+    assert "seen" in written
+    if framework == "pytest":
+        assert "START_VALUES" in written
+        assert "lambda:" in written
+        # Running the generated file without HOST set fails with E0501 instead of expanding silently.
+        env = {k: v for k, v in os.environ.items() if k != "HOST"}
+        ran = subprocess.run(
+            [sys.executable, "-m", *RUN["pytest"], (folder / "generated" / "Tests").glob("test_*.py").__next__().name],
+            cwd=folder / "generated" / "Tests", capture_output=True, text=True, env={**env, "OPTICS_NO_UPDATE_CHECK": "1"}, timeout=60,
+        )
+        assert ran.returncode != 0
+        assert "HOST" in (ran.stdout + ran.stderr)
+
+    # An empty device entry produces a clean error instead of AttributeError.
+    bad = tmp_path / "empty_dev"
+    bad.mkdir()
+    (bad / "config.yaml").write_text(
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n  PH1:\n" + BROWSER + "  PH2:\n"
+    )
+    (bad / "elements.csv").write_text("Element_Name,Element_ID\nEmail,#email\n")
+    (bad / "modules.csv").write_text("module_name,module_step\nM,Launch App\n")
+    (bad / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    refused = cli("generate", str(bad), "--framework", framework)
+    assert refused.returncode != 0
+    assert "AttributeError" not in (refused.stdout + refused.stderr)

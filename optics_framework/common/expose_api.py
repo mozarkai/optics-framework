@@ -30,7 +30,7 @@ from optics_framework.common.http_guard import add_http_guards
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import DependencyConfig, config_from, env_names, is_devices_block
+from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -438,7 +438,7 @@ class SessionConfig(BaseModel):
     @field_validator("devices", mode="before")
     @classmethod
     def _only_a_devices_block(cls, value: Any) -> Any:
-        return value if is_devices_block(value) else {}
+        return value if isinstance(value, dict) else {}
 
     def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
         """Normalize a single source item into {name: DependencyConfig}.
@@ -956,11 +956,6 @@ def _split_request_store_as(params: _Params) -> tuple[_Params, str | None]:
     return clean, store_as
 
 
-def _written_as_is(value: Any, raw: set[int | str]) -> bool:
-    """Whether a list item is a ``name=value`` param that the keyword reads as written."""
-    return isinstance(value, str) and value.partition("=")[0].strip() in raw
-
-
 def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
     found = utils.with_known_values(elements, value if isinstance(value, list) else [value])
     return found if isinstance(value, list) or len(found) != 1 else found[0]
@@ -974,7 +969,7 @@ def _with_held_values(session: Session, method: Callable[..., Any], params: _Par
     raw = _raw_places(method)
     if isinstance(params, dict):
         return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
-    return [value if place in raw or _written_as_is(value, raw) else _held(elements, value) for place, value in enumerate(params)]
+    return [value if place in raw else _held(elements, value) for place, value in enumerate(params)]
 
 
 def _sharing(session: Session) -> List[Session]:
