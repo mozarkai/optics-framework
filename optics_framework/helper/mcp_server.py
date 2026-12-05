@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.common import expose_api, keyword_outcome
+from optics_framework.common import expose_api, keyword_outcome, locator_routes
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
@@ -67,6 +67,7 @@ from optics_framework.common.screen_snapshot import (
     diff,
     Row,
     Snapshot,
+    TargetError,
     read_screen,
     render_diff,
     render_row,
@@ -979,6 +980,26 @@ async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None 
         raise _tool_error(exc) from exc
 
 
+async def _locators(session_id: str, ref: str) -> dict[str, Any]:
+    """The locator report of an observed row, measured at the row's centre on the screen as it is now."""
+    slot = _owned(session_id)
+    if slot is None:
+        raise ToolError(str(_unknown_session(session_id)))
+    try:
+        row = slot.session.refs.resolve(ref)
+    except TargetError as exc:
+        raise ToolError(str(exc)) from exc
+    if row is None or row.bounds is None:
+        raise ToolError(f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
+    x1, y1, x2, y2 = row.bounds
+    session = expose_api.session_manager.get_session(session_id)
+    body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
+    try:
+        return await locator_routes.check_locked(session, body, expose_api._sharing(session))
+    except OpticsError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def _decode_screenshot(result: Any) -> bytes:
     """Decode a base64 screenshot result (raw base64 or data URL) to raw bytes."""
     if isinstance(result, bytes):
@@ -1211,6 +1232,13 @@ def _add_resources(mcp: "FastMCP") -> None:
     async def screen_elements(session_id: str) -> Any:
         """Captured screen elements for the current screen."""
         return await _observe(session_id, "get_screen_elements")
+
+    @mcp.resource("optics://session/{session_id}/locators/{ref}", mime_type="application/json")
+    async def locators(session_id: str, ref: str) -> dict[str, Any]:
+        """Every locator that can name an observed row (ref e3), and what each finds now, on a reread and
+        after a scroll and back: the same row, another element, or nothing, with its match count. order
+        ranks them, best first. Read it before recording a step on a row with no unique text or id."""
+        return await _locators(session_id, ref)
 
     @mcp.resource("optics://session/{session_id}/steps", mime_type="application/json")
     def session_steps(session_id: str) -> dict[str, Any]:
