@@ -617,7 +617,7 @@ class LiveCommand(Command):
             default=None,
             help=(
                 "Path to a project folder containing a config.yaml (with exactly one enabled "
-                "driver_sources entry — appium/selenium/playwright — and at least one enabled "
+                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and at least one enabled "
                 "elements_sources) plus elements. Defaults to the current directory."
             ),
         )

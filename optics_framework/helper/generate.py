@@ -804,6 +804,8 @@ class FileWriter:
             "pytest" if framework == "pytest" else "robotframework",
             "easyocr",
             "airhand",
+            "tnz>=0.6.8,<0.7",
+            "ebcdic",
             "pytest-tagging",
         ]
         requirements_file = safe_fs.write_text(

@@ -31,6 +31,7 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
@@ -495,6 +496,11 @@ def parse_text_only_prefix(element: str) -> Tuple[str, bool]:
     if element.lower().startswith(TEXT_ONLY_PREFIX):
         return (element[len(TEXT_ONLY_PREFIX) :].lstrip(), True)
     return (element, False)
+
+
+def is_terminal_locator(element: str) -> bool:
+    """True when ``element`` uses a structured 3270 locator prefix."""
+    return element.strip().lower().startswith(TERMINAL_LOCATOR_PREFIXES)
 
 
 def to_bool(value: Any, default: bool = False) -> bool:

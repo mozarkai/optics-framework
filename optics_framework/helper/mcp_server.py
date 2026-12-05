@@ -1105,8 +1105,18 @@ def _session_config(
     )
 
 
-def _default_app(driver: str, app: str, url: str) -> str:
-    return url if driver == "tn3270" and not app and url else app
+def _default_app(driver: str, app: str, url: str, capabilities: dict[str, Any] | None = None) -> str:
+    if driver != "tn3270" or app:
+        return app
+    if url:
+        return url
+    caps = capabilities or {}
+    host = str(caps.get("host") or "").strip()
+    if not host:
+        return ""
+    scheme = "tn3270s" if caps.get("use_tls") else "tn3270"
+    port = caps.get("port")
+    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
 
 
 def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[str, Any]:
@@ -1136,7 +1146,7 @@ class _Device(BaseModel):
 
     def launched(self) -> "_Device":
         """This device with the app it opens when it names none: a tn3270 session connects to its url."""
-        return self.model_copy(update={"app": _default_app(self.driver, self.app, self.url)})
+        return self.model_copy(update={"app": _default_app(self.driver, self.app, self.url, self.capabilities)})
 
     def over(self, shared: "_Device") -> "_Device":
         """This entry laid over the call's own values; its capabilities add to the call's."""

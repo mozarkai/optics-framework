@@ -64,11 +64,20 @@ def _decode_plane(plane_dc: bytes, encoding: str) -> list[str]:
     return chars
 
 
-def _cell_bounds(row: int, col: int, length: int, cols: int, cell_w: int = CELL_W, cell_h: int = CELL_H) -> tuple[tuple[int, int], tuple[int, int]]:
+def _cell_bounds(
+    row: int,
+    col: int,
+    length: int,
+    cols: int,
+    cell_w: int = CELL_W,
+    cell_h: int = CELL_H,
+    row_span: int = 1,
+) -> tuple[tuple[int, int], tuple[int, int]]:
     span = max(1, min(length, cols - col + 1))
+    rows = max(1, row_span)
     x1 = (col - 1) * cell_w
     y1 = (row - 1) * cell_h
-    return (x1, y1), (x1 + span * cell_w, y1 + cell_h)
+    return (x1, y1), (x1 + span * cell_w, y1 + rows * cell_h)
 
 
 @dataclass(frozen=True)
@@ -97,6 +106,16 @@ class Field3270:
     paired_id: str = ""
 
     def bbox(self, cols: int, cell_w: int = CELL_W, cell_h: int = CELL_H) -> tuple[tuple[int, int], tuple[int, int]]:
+        if self.end_row > self.row and self.end_col >= self.col and self.id.startswith("region_"):
+            return _cell_bounds(
+                self.row,
+                self.col,
+                max(1, self.end_col - self.col + 1),
+                cols,
+                cell_w,
+                cell_h,
+                row_span=self.end_row - self.row + 1,
+            )
         return _cell_bounds(self.row, self.col, self.length, cols, cell_w, cell_h)
 
 
@@ -142,7 +161,7 @@ def _pfkey_to_row(pf_key: PFKey, label_counts: dict[str, int], cols: int, cell_w
         "text": pf_key.label,
         "hint": pf_key.key,
         "bounds": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
-        "act": ["click"],
+        "act": ["tap"],
         "loc": loc,
         "extra": {"class": "PFKey", "aid": pf_key.key},
     }
@@ -241,19 +260,30 @@ def _extract_raw_fields(
     return fields, True
 
 
-def _pair_captions(fields: list[Field3270]) -> list[Field3270]:
-    """Pair protected caption fields with same-row right or column-aligned unprotected inputs."""
-    paired_target: dict[int, str] = {}
-    caption_for: dict[int, str] = {}
-    inputs = [f for f in fields if not f.protected and f.length > 0]
+def _assign_caption_pass(
+    fields: list[Field3270],
+    inputs: list[Field3270],
+    paired_target: dict[int, str],
+    caption_for: dict[int, str],
+    finder: Any,
+) -> None:
     for cap in fields:
         caption = _clean_caption(cap.text)
-        if not cap.protected or not caption:
+        if not cap.protected or not caption or cap.index in paired_target:
             continue
-        target = _find_target_input(cap, fields, inputs, caption_for)
+        target = finder(cap, fields, inputs, caption_for)
         if target is not None:
             paired_target[cap.index] = target.id
             caption_for[target.index] = caption
+
+
+def _pair_captions(fields: list[Field3270]) -> list[Field3270]:
+    """Pair protected caption fields with same-row right inputs first, then row-below aligned inputs."""
+    paired_target: dict[int, str] = {}
+    caption_for: dict[int, str] = {}
+    inputs = [f for f in fields if not f.protected and f.length > 0]
+    _assign_caption_pass(fields, inputs, paired_target, caption_for, _same_row_input)
+    _assign_caption_pass(fields, inputs, paired_target, caption_for, _below_row_input)
     return [
         Field3270(
             **{
@@ -281,12 +311,9 @@ def _same_row_input(
     return None if blocker else candidate
 
 
-def _find_target_input(
-    cap: Field3270, all_fields: list[Field3270], inputs: list[Field3270], taken: dict[int, str]
+def _below_row_input(
+    cap: Field3270, _all_fields: list[Field3270], inputs: list[Field3270], taken: dict[int, str]
 ) -> Optional[Field3270]:
-    same_row = _same_row_input(cap, all_fields, inputs, taken)
-    if same_row is not None:
-        return same_row
     below = [
         inp for inp in inputs
         if inp.row == cap.row + 1 and abs(inp.col - cap.col) <= 2 and inp.index not in taken
@@ -423,9 +450,10 @@ class Screen3270:
         return next((f for f in self.fields if f.id == field_id), None)
 
     def resolve_input_field(self, field: Field3270) -> Optional[Field3270]:
-        if not field.protected:
-            return field
-        return self.field_by_id(field.paired_id) if field.paired_id else None
+        fresh = self.field_by_id(field.id) or field
+        if not fresh.protected:
+            return fresh
+        return self.field_by_id(fresh.paired_id) if fresh.paired_id else None
 
     def field_at(self, row: int, col: int) -> Optional[Field3270]:
         if not (1 <= row <= self.rows and 1 <= col <= self.cols):
@@ -599,7 +627,10 @@ class Screen3270:
         return self._fuzzy_match(editable, lambda f: f.text.strip(), target, strict=strict)
 
     def _locate_by_label(self, label: str, *, strict: bool) -> list[Field3270]:
-        exact = [f for f in self.fields if f.label and f.label.casefold() == label.casefold()]
+        target_clean = _clean_caption(label).casefold()
+        if not target_clean:
+            return []
+        exact = [f for f in self.fields if f.label and _clean_caption(f.label).casefold() == target_clean]
         if exact or strict:
             return exact
         return [f for f in self.fields if f.label and utils.compare_text(f.label, label, strict=False)]
@@ -617,7 +648,7 @@ class Screen3270:
         try:
             nodes = self._xml_root().xpath(xp)
         except etree.XPathError as exc:
-            raise OpticsError(Code.E0205, message=f"Invalid XPath '{expr}': {exc}", cause=exc) from exc
+            raise OpticsError(Code.E0205, message=f"Invalid XPath '{expr}'.", cause=exc) from exc
         if not isinstance(nodes, list):
             return []
         return [f for f in (self._resolve_xpath_node(n) for n in nodes) if f is not None]
@@ -627,12 +658,13 @@ class Screen3270:
             return []
         visible = [f for f in self.fields if not f.non_display]
         q_clean = _clean_caption(query).casefold()
-        exact = [f for f in visible if _clean_caption(f.text).casefold() == q_clean]
-        if exact or strict:
-            return exact
-        q_lower = query.casefold()
-        partial = [f for f in visible if q_lower in f.text.casefold()]
-        return partial or [f for f in visible if utils.compare_text(f.text, query, strict=False)]
+        if q_clean:
+            exact = [f for f in visible if _clean_caption(f.text).casefold() == q_clean]
+            if exact:
+                return exact
+        if strict:
+            return []
+        return self._fuzzy_match(visible, lambda f: f.text, query, strict=False)
 
     def render_bgr(self, cell_w: int = CELL_W, cell_h: int = CELL_H) -> np.ndarray:
         """Render the masked 3270 screen to a BGR image with non-black CRT background."""

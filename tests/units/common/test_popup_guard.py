@@ -6,6 +6,7 @@ from xml.sax.saxutils import quoteattr
 from optics_framework.common.error import Code
 from optics_framework.common.popup_guard import GONE_TIMEOUT, Outcome, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
+from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from tests.units.popup_helpers import rule
 
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
@@ -191,21 +192,65 @@ class TestOnFailure:
         assert device.taps == ["Maybe Later"]
         assert run.counts == {"Rate Us": Counter(handled=1, limit=1)}
 
-    def test_chained_popups_matching_same_rule_advance_until_clear(self):
-        page_one = android(node(resource_id="android:id/alertTitle", text="Welcome ***"),
+    def test_appium_open_dialog_with_changed_inline_text_still_fails(self):
+        page_one = android(node(resource_id="android:id/alertTitle", text="Session expires in 10s ***"),
                            node("android.widget.Button", text="Maybe Later"))
-        page_two = android(node(resource_id="android:id/alertTitle", text="Fortune ***"),
+        page_two = android(node(resource_id="android:id/alertTitle", text="Session expires in 9s ***"),
                            node("android.widget.Button", text="Maybe Later"))
-        page_three = android(node(resource_id="android:id/alertTitle", text="Notice ***"),
-                             node("android.widget.Button", text="Maybe Later"))
         device = Device(page_one, after=page_two)
         more_rule = rule("More", detect={"text_contains": ["***"]}, max_per_step=2, max_per_run=5)
-        guard, run, _ = setup(device, more_rule)
-        assert guard.on_failure().verdict is Verdict.HANDLED
-        device.after = page_three
-        assert guard.on_failure().verdict is Verdict.HANDLED
-        assert guard.on_failure().code is Code.E0407
-        device.after = PLAIN
+        guard, _, _ = setup(device, more_rule)
+        outcome = guard.on_failure()
+        assert outcome.verdict is Verdict.STOP
+        assert outcome.code is Code.E0408
+
+    def test_chained_tn3270_popups_past_200_chars_advance_until_clear(self):
+        pad = "HEADER LINE REPEATED ACROSS CHANNELS " * 6
+        def _tn_page(tail: str) -> str:
+            return (
+                '<screen rows="24" cols="80" model="IBM-3278-2-E" lu_name="LU1">'
+                f'<fields/><lines><line id="line1" row="1" text="{pad}"/>'
+                f'<line id="line10" row="10" text="{tail}"/>'
+                '<line id="line22" row="22" text="***"/></lines></screen>'
+            )
+
+        page_one = _tn_page("PAGE 1 NOTICE")
+        page_two = _tn_page("PAGE 2 NOTICE")
+        page_three = _tn_page("PAGE 3 NOTICE")
+        clear_page = (
+            '<screen rows="24" cols="80" model="IBM-3278-2-E" lu_name="LU1">'
+            '<fields/><lines><line id="line1" row="1" text="READY"/></lines></screen>'
+        )
+        state = {"src": page_one, "next": page_two, "keys": []}
+
+        def _press(key: str) -> None:
+            state["keys"].append(key)
+            state["src"] = state["next"]
+
+        io = PopupIO(
+            read_source=lambda: state["src"],
+            screen_of=Tn3270PopupScreen,
+            tap=lambda _t: False,
+            tap_at=lambda _x, _y: None,
+            back=lambda: None,
+            alert=lambda _b: None,
+            run_module=lambda _m: None,
+            read_alert=lambda: None,
+            screenshot=lambda: "frame",
+            save_image=lambda _i, name: f"{name}.png",
+            save_text=lambda _t, name: f"{name}.xml",
+            key=_press,
+        )
+        run = PopupRun(id=RUN)
+        more_rule = rule("More", detect={"text_contains": ["***"]}, action={"type": "key", "target": "ENTER"}, max_per_step=2, max_per_run=5)
+        guard = PopupGuard(lambda: [more_rule], io, lambda: run, sleep=lambda _s: None, now=lambda: NOW)
         guard.begin_step("press_element", "Transfer")
         assert guard.on_failure().verdict is Verdict.HANDLED
+        state["next"] = page_three
+        assert guard.on_failure().verdict is Verdict.HANDLED
+        assert guard.on_failure().code is Code.E0407
+        state["next"] = clear_page
+        guard.begin_step("press_element", "Transfer")
+        assert guard.on_failure().verdict is Verdict.HANDLED
+        assert state["keys"] == ["ENTER", "ENTER", "ENTER"]
         assert run.counts == {"More": Counter(handled=3, limit=1)}

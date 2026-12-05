@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import re
 import ssl
 import time
 from typing import Any, Callable, Optional, Protocol
@@ -29,6 +30,8 @@ _AID_METHODS: dict[str, str] = {
     **{f"F{i}": f"pf{i}" for i in range(1, 25)},
     **{f"PA{i}": f"pa{i}" for i in range(1, 4)},
 }
+AID_KEYS = frozenset(_AID_METHODS)
+_MODEL_SUFFIX_RE = re.compile(r"-([2-5])(?:-|$)")
 
 _LOCAL_METHODS: dict[str, str] = {
     "TAB": "key_tab",
@@ -63,6 +66,7 @@ class Tn3270SessionLost(OpticsError):
 class ConnectionSpec:
     host: str
     port: int
+    connect_host: Optional[str] = None
     use_tn3270e: bool = True
     lu_name: Optional[str] = None
     model: str = "IBM-3278-2-E"
@@ -106,17 +110,19 @@ class Transport(Protocol):
     def erase_eof(self) -> None: ...
     def send_local_key(self, name: str) -> None: ...
     def send_aid(self, name: str) -> None: ...
+    def write_at(self, row: int, col: int, text: str, *, erase: bool = True, strict_overflow: bool = True) -> None: ...
+    def erase_at(self, row: int, col: int) -> None: ...
     def drain(self, timeout_s: float = 0.05) -> None: ...
 
 
 def resolve_model_geometry(model: str) -> tuple[int, int, str]:
-    """Map model string (``2``..``5`` or ``IBM-3279-4-E``) to ``(rows, cols, terminal_type)``."""
+    """Map model string (``2``..``5``, ``IBM-3279-4-E``, or ``IBM-DYNAMIC``) to ``(rows, cols, terminal_type)``."""
     cleaned = model.strip().upper()
     if cleaned in _MODEL_SIZES:
         return _MODEL_SIZES[cleaned]
-    for suffix, (rows, cols, _) in _MODEL_SIZES.items():
-        if f"-{suffix}" in cleaned or cleaned.endswith(suffix):
-            return rows, cols, cleaned
+    if match := _MODEL_SUFFIX_RE.search(cleaned):
+        rows, cols, _ = _MODEL_SIZES[match.group(1)]
+        return rows, cols, cleaned
     return 24, 80, cleaned or "IBM-3278-2-E"
 
 
@@ -136,6 +142,70 @@ def _build_ssl_context(spec: ConnectionSpec) -> ssl.SSLContext:
             password=spec.client_key_password,
         )
     return ctx
+
+
+def _pin_loop_connection(loop: Any, connect_host: str, tls_hostname: str) -> Any:
+    orig_create = loop.create_connection
+
+    def _pinned_create(protocol_factory: Any, _host: Any, port: Any, **kwargs: Any) -> Any:
+        if kwargs.get("ssl") is not None and "server_hostname" not in kwargs:
+            kwargs["server_hostname"] = tls_hostname
+        return orig_create(protocol_factory, connect_host, port, **kwargs)
+
+    loop.create_connection = _pinned_create
+    return orig_create
+
+
+def _assert_writable_cursor(client: Any) -> tuple[int, int]:
+    addr0 = client.curadd
+    faddr, fattr = client.field(addr0)
+    if faddr == addr0 or (fattr & 0x20):
+        raise OpticsError(Code.E0405, message="Target 3270 position rejected input (protected field).")
+    return addr0, faddr
+
+
+def _field_capacity(client: Any, addr0: int, faddr: int) -> int:
+    if faddr < 0:
+        return client.maxcol - (addr0 % client.maxcol)
+    next_fa, _ = client.next_field(addr0)
+    if next_fa < 0:
+        return max(0, client.buffer_size - 1)
+    if addr0 < next_fa:
+        return next_fa - addr0
+    return client.buffer_size + next_fa - addr0
+
+
+def _erase_eof_in_worker(client: Any) -> None:
+    addr0, faddr = _assert_writable_cursor(client)
+    if faddr < 0:
+        span = client.maxcol - (addr0 % client.maxcol)
+        zeros = b"\x00" * span
+        for plane in (client.plane_dc, client.plane_eh, client.plane_cs, client.plane_fg, client.plane_bg):
+            client.ucba(plane, addr0, zeros)
+        return
+    if not client.key_eraseeof():
+        raise OpticsError(Code.E0405, message="Target 3270 position rejected erase (protected field).")
+
+
+def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+    addr0, faddr = _assert_writable_cursor(client)
+    cap = _field_capacity(client, addr0, faddr)
+    if len(text) > cap:
+        if strict_overflow:
+            raise OpticsError(Code.E0403, message=f"Text length {len(text)} exceeds field capacity ({cap}).")
+        text = text[:cap]
+    if not text:
+        return
+    try:
+        written = client.key_data(text)
+    except UnicodeEncodeError as exc:
+        raise OpticsError(
+            Code.E0403,
+            message="Input contains characters not encodable in terminal codepage.",
+            cause=exc,
+        ) from exc
+    if written == 0:
+        raise OpticsError(Code.E0405, message="Target 3270 position rejected input (protected field).")
 
 
 class TnzTransport:
@@ -184,11 +254,12 @@ class TnzTransport:
         client.terminal_type = term_type
         client.capable_color = True
         client.dmaxrow, client.dmaxcol = 24, 80
-        client.amaxrow, client.amaxcol = rows, cols
-        client.maxrow, client.maxcol = rows, cols
-        client.buffer_size = rows * cols
-        for attr in ("plane_dc", "plane_fa", "plane_eh", "plane_cs", "plane_fg", "plane_bg"):
-            setattr(client, attr, bytearray(client.buffer_size))
+        if "DYNAMIC" not in term_type:
+            client.amaxrow, client.amaxcol = rows, cols
+            client.maxrow, client.maxcol = rows, cols
+            client.buffer_size = rows * cols
+            for attr in ("plane_dc", "plane_fa", "plane_eh", "plane_cs", "plane_fg", "plane_bg"):
+                setattr(client, attr, bytearray(client.buffer_size))
         client.encoding = spec.codepage
         return client
 
@@ -196,23 +267,31 @@ class TnzTransport:
         def _do() -> None:
             self._init_worker_loop()
             client = self._create_tnz()
+            orig_create = (
+                _pin_loop_connection(self._loop, self.spec.connect_host, self.spec.host)
+                if self.spec.connect_host
+                else None
+            )
             try:
                 client.connect(
-                    host=self.spec.host,
+                    host=self.spec.connect_host or self.spec.host,
                     port=self.spec.port,
                     secure=self.spec.use_tls,
                     verifycert=self.spec.verify_tls,
                 )
+                self._tnz = client
+                self._connected = True
+                self._wait_initial_banner(client)
             except OSError as exc:
                 self.close_in_worker()
                 raise OpticsError(
                     Code.E0102,
-                    message=f"Failed to connect TN3270E to {self.spec.host}:{self.spec.port}: {exc}",
+                    message=f"Failed to connect TN3270E to {self.spec.host}:{self.spec.port}.",
                     cause=exc,
                 ) from exc
-            self._tnz = client
-            self._connected = True
-            self._wait_initial_banner(client)
+            finally:
+                if orig_create is not None and self._loop is not None:
+                    self._loop.create_connection = orig_create
 
         self._run(_do)
 
@@ -227,11 +306,13 @@ class TnzTransport:
         deadline = time.monotonic() + self.spec.connect_timeout_s
         while time.monotonic() < deadline:
             if client.seslost:
-                self._connected = False
+                cause = client.seslost[1] if isinstance(client.seslost, tuple) and len(client.seslost) > 1 else None
+                self.close_in_worker()
                 raise OpticsError(
                     Code.E0102,
                     message=f"Could not connect TN3270E session to {self.spec.host}:{self.spec.port}.",
-                )
+                    cause=cause,
+                ) from (cause if isinstance(cause, BaseException) else None)
             if self._has_screen_content(client):
                 self._settle_in_worker(client)
                 return
@@ -253,7 +334,9 @@ class TnzTransport:
                 internal_logger.debug("TN3270 shutdown error ignored: %s", exc)
         if self._loop is not None:
             try:
-                self._loop.close()
+                if not self._loop.is_closed():
+                    self._loop.run_until_complete(asyncio.sleep(0))
+                    self._loop.close()
             except Exception as exc:
                 internal_logger.debug("TN3270 loop close error ignored: %s", exc)
             self._loop = None
@@ -318,9 +401,7 @@ class TnzTransport:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
-            written = client.key_data(text)
-            if written == 0 and text:
-                raise OpticsError(Code.E0405, message="Target 3270 position rejected input (protected field).")
+            _write_text_in_worker(client, text)
 
         self._run(_do)
 
@@ -328,7 +409,35 @@ class TnzTransport:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
-            client.key_eraseeof()
+            _erase_eof_in_worker(client)
+
+        self._run(_do)
+
+    def write_at(
+        self,
+        row: int,
+        col: int,
+        text: str,
+        *,
+        erase: bool = True,
+        strict_overflow: bool = True,
+    ) -> None:
+        def _do() -> None:
+            client = self._require_client()
+            self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
+            client.set_cursor_position(row, col)
+            if erase:
+                _erase_eof_in_worker(client)
+            _write_text_in_worker(client, text, strict_overflow=strict_overflow)
+
+        self._run(_do)
+
+    def erase_at(self, row: int, col: int) -> None:
+        def _do() -> None:
+            client = self._require_client()
+            self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
+            client.set_cursor_position(row, col)
+            _erase_eof_in_worker(client)
 
         self._run(_do)
 
@@ -366,7 +475,7 @@ class TnzTransport:
                 raise Tn3270SessionLost("TN3270 host disconnected while waiting for keyboard restore.")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise OpticsError(Code.E0204, message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.")
+                raise OpticsError(Code.E0405, message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.")
             client.wait(timeout=min(0.25, remaining))
 
     def _settle_in_worker(self, client: Any) -> None:

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import codecs
+import os
 import re
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlsplit
+import weakref
 
 import cv2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from optics_framework.common import caller_policy, utils
+from optics_framework.common.config_handler import expand_env
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
@@ -19,6 +22,7 @@ from optics_framework.common.models import invalid_fields
 from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3270, PFKey, Screen3270
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import (
+    AID_KEYS,
     ConnectionSpec,
     Tn3270SessionLost,
     TnzTransport,
@@ -27,12 +31,7 @@ from optics_framework.engines.drivers.tn3270_transport import (
 )
 
 _TOKEN_KEY_RE = re.compile(r"^<([^>]+)>$")
-_AID_KEYS = frozenset({
-    "ENTER", "RETURN", "CLEAR", "CLR", "ATTN",
-    *(f"PF{i}" for i in range(1, 25)),
-    *(f"F{i}" for i in range(1, 25)),
-    *(f"PA{i}" for i in range(1, 4)),
-})
+_NUMERIC_CHARS = frozenset("0123456789+-., ")
 _SPECIAL_ALIASES: dict[str, str] = {
     "PAGEUP": "PF7",
     "PAGEDOWN": "PF8",
@@ -92,20 +91,37 @@ class Tn3270Capabilities(BaseModel):
         return self
 
 
+def resolve_tn3270_cert_path(raw_path: Optional[str], project_path: Optional[str]) -> Optional[str]:
+    """Resolve a relative TLS certificate/key path against ``project_path`` when configured."""
+    if not raw_path:
+        return None
+    expanded = os.path.expanduser(raw_path)
+    if project_path and not os.path.isabs(expanded):
+        return os.path.abspath(os.path.join(project_path, expanded))
+    return expanded
+
+
+def _split_url_endpoint(url: str, caps: Tn3270Capabilities) -> tuple[Optional[str], Optional[int], bool]:
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    if scheme not in ("tn3270", "tn3270s"):
+        raise OpticsError(Code.E0501, message=f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.")
+    try:
+        url_port = parts.port
+    except ValueError as exc:
+        raise OpticsError(Code.E0501, message=f"tn3270 URL has an invalid port: '{url}'.", cause=exc) from exc
+    return parts.hostname or caps.host, url_port or caps.port, (scheme == "tn3270s" or caps.use_tls)
+
+
 def _parse_endpoint(url: Optional[str], caps: Tn3270Capabilities) -> tuple[str, int, bool]:
-    if not url:
-        host, port, use_tls = caps.host, caps.port, caps.use_tls
+    if url:
+        host, port, use_tls = _split_url_endpoint(url, caps)
     else:
-        parts = urlsplit(url.strip())
-        scheme = parts.scheme.lower()
-        if scheme not in ("tn3270", "tn3270s"):
-            raise OpticsError(Code.E0501, message=f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.")
-        host = parts.hostname or caps.host
-        use_tls = scheme == "tn3270s" or caps.use_tls
-        port = parts.port or caps.port
+        host, port, use_tls = caps.host, caps.port, caps.use_tls
     if not host:
         raise OpticsError(Code.E0501, message="tn3270 requires either url (tn3270://host:port) or capabilities.host.")
-    return host, port or (992 if use_tls else 23), use_tls
+    default_port = 992 if use_tls else 23
+    return host, port or default_port, use_tls
 
 
 def _normalize_key(raw: str | utils.SpecialKey) -> str:
@@ -146,6 +162,7 @@ class Tn3270(DriverInterface):
             ) from None
         self._transport_factory = transport_factory or TnzTransport
         self._transport: Optional[Transport] = None
+        self._transport_finalizer: Optional[weakref.finalize] = None
         self._endpoint_key: str = ""
         self._endpoint_label: str = ""
         self._generation = 0
@@ -224,44 +241,82 @@ class Tn3270(DriverInterface):
     def _is_connected_to(self, label: str) -> bool:
         return bool(self._transport and self._transport.is_connected() and self._endpoint_key == label)
 
+    def _build_connection_spec(
+        self,
+        host: str,
+        port: int,
+        use_tls: bool,
+        *,
+        connect_host: Optional[str],
+        project_path: Optional[str],
+        key_password: Optional[str],
+    ) -> ConnectionSpec:
+        caps = self.capabilities
+        return ConnectionSpec(
+            host=host,
+            port=port,
+            connect_host=connect_host,
+            use_tn3270e=caps.use_tn3270e,
+            lu_name=caps.lu_name,
+            model=caps.model,
+            codepage=caps.codepage,
+            use_tls=use_tls,
+            verify_tls=caps.verify_tls,
+            ca_cert=resolve_tn3270_cert_path(caps.ca_cert, project_path),
+            client_cert=resolve_tn3270_cert_path(caps.client_cert, project_path),
+            client_key=resolve_tn3270_cert_path(caps.client_key, project_path),
+            client_key_password=key_password,
+            connect_timeout_s=caps.connect_timeout_ms / 1000.0,
+            aid_timeout_s=caps.aid_timeout_ms / 1000.0,
+            settle_quiet_s=caps.settle_quiet_ms / 1000.0,
+            settle_timeout_s=caps.settle_timeout_ms / 1000.0,
+        )
+
+    def _resolve_launch_target(
+        self, app_identifier: str | None
+    ) -> tuple[str, int, bool, Optional[str], Optional[str], Optional[str], Optional[str]]:
+        config = self.event_sdk.config_handler.config
+        remote = getattr(config, "remote_caller", False) is True
+        target_url = app_identifier if (app_identifier and "://" in app_identifier) else self.url
+        key_password = self.capabilities.client_key_password
+        if not remote:
+            target_url = expand_env(target_url) if target_url else target_url
+            key_password = expand_env(key_password) if key_password else key_password
+            if key_password:
+                register_marked_secret(f"@:{key_password}")
+        pinned_ip = (
+            caller_policy.refuse_tn3270_remote_target(target_url, self.capabilities.model_dump(), resolve_dns=True)
+            if remote
+            else None
+        )
+        host, port, use_tls = _parse_endpoint(target_url, self.capabilities)
+        return host, port, use_tls, pinned_ip, getattr(config, "project_path", None), key_password, target_url
+
     def launch_app(
         self,
         app_identifier: str | None = None,
         app_activity: str | None = None,  # noqa: ARG002 - DriverInterface contract
         event_name: str | None = None,
     ) -> Optional[str]:
-        target_url = app_identifier if (app_identifier and "://" in app_identifier) else self.url
-        if getattr(self.event_sdk.config_handler.config, "remote_caller", False) is True:
-            caller_policy.refuse_tn3270_remote_target(target_url, self.capabilities.model_dump())
-        host, port, use_tls = _parse_endpoint(target_url, self.capabilities)
-        label = f"{host}:{port}"
+        host, port, use_tls, pinned_ip, project_path, key_password, _ = self._resolve_launch_target(app_identifier)
+        label = f"{'tn3270s' if use_tls else 'tn3270'}://{host}:{port}"
         if self._is_connected_to(label):
             return self._endpoint_label
         if self._transport is not None:
             self.terminate()
-        spec = ConnectionSpec(
-            host=host,
-            port=port,
-            use_tn3270e=self.capabilities.use_tn3270e,
-            lu_name=self.capabilities.lu_name,
-            model=self.capabilities.model,
-            codepage=self.capabilities.codepage,
-            use_tls=use_tls,
-            verify_tls=self.capabilities.verify_tls,
-            ca_cert=self.capabilities.ca_cert,
-            client_cert=self.capabilities.client_cert,
-            client_key=self.capabilities.client_key,
-            client_key_password=self.capabilities.client_key_password,
-            connect_timeout_s=self.capabilities.connect_timeout_ms / 1000.0,
-            aid_timeout_s=self.capabilities.aid_timeout_ms / 1000.0,
-            settle_quiet_s=self.capabilities.settle_quiet_ms / 1000.0,
-            settle_timeout_s=self.capabilities.settle_timeout_ms / 1000.0,
+        spec = self._build_connection_spec(
+            host, port, use_tls, connect_host=pinned_ip, project_path=project_path, key_password=key_password
         )
         transport = self._transport_factory(spec)
-        transport.connect()
+        try:
+            transport.connect()
+        except Exception:
+            transport.close()
+            raise
         self._transport = transport
+        self._transport_finalizer = weakref.finalize(self, transport.close)
         self._endpoint_key = label
-        self._endpoint_label = self.capabilities.lu_name or label
+        self._endpoint_label = self.capabilities.lu_name or f"{host}:{port}"
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -269,10 +324,14 @@ class Tn3270(DriverInterface):
 
     def terminate(self) -> None:
         transport = self._transport
+        finalizer = self._transport_finalizer
         self._transport = None
+        self._transport_finalizer = None
         self._cached_screen = None
         self._cached_xml = None
         self._cached_png = None
+        if finalizer is not None:
+            finalizer.detach()
         if transport is not None:
             transport.close()
         self.event_sdk.send_all_events()
@@ -286,9 +345,10 @@ class Tn3270(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def press_element(self, element: Any, repeat: int = 1, event_name: Optional[str] = None) -> None:  # noqa: ARG002
+    def press_element(self, element: Any, repeat: int = 1, event_name: Optional[str] = None) -> None:
         if isinstance(element, PFKey):
-            self.press_keycode(element.key, event_name=event_name)
+            for _ in range(max(1, int(repeat))):
+                self.press_keycode(element.key, event_name=event_name)
             return
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
@@ -330,15 +390,20 @@ class Tn3270(DriverInterface):
         if target.non_display:
             register_marked_secret(f"@:{plain}")
             internal_logger.info("Entering %d chars into non-display field %s", len(plain), target.id)
+        if target.numeric and plain and not all(ch in _NUMERIC_CHARS for ch in plain):
+            raise OpticsError(Code.E0403, message=f"Field '{target.id}' accepts numeric characters only.")
         if self.capabilities.strict_overflow and len(plain) > target.length:
             raise OpticsError(
-                Code.E0405,
+                Code.E0403,
                 message=f"Text length {len(plain)} exceeds field '{target.id}' capacity ({target.length}).",
             )
-        transport = self._require_transport()
-        transport.set_cursor(target.row, target.col)
-        transport.erase_eof()
-        transport.write_text(plain)
+        self._require_transport().write_at(
+            target.row,
+            target.col,
+            plain,
+            erase=True,
+            strict_overflow=self.capabilities.strict_overflow,
+        )
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -361,9 +426,7 @@ class Tn3270(DriverInterface):
 
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
         target = self._resolve_writable_field(element)
-        transport = self._require_transport()
-        transport.set_cursor(target.row, target.col)
-        transport.erase_eof()
+        self._require_transport().erase_at(target.row, target.col)
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -380,8 +443,11 @@ class Tn3270(DriverInterface):
 
     def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
         key = _normalize_key(keycode)
+        if key == "BACK":
+            self.go_back(event_name=event_name)
+            return
         transport = self._require_transport()
-        if key in _AID_KEYS:
+        if key in AID_KEYS:
             transport.send_aid(key)
         else:
             transport.send_local_key(key)

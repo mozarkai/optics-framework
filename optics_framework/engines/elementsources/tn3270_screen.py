@@ -52,6 +52,8 @@ class Tn3270Screen(EncodedScreenshotSource):
         return screen.to_interactive_elements(compact=compact)
 
     def can_locate(self, element: str) -> bool:
+        if utils.is_terminal_locator(element):
+            return True
         el_type = utils.determine_element_type(element)
         if el_type in ("Image", "CSS", "Class"):
             return False
