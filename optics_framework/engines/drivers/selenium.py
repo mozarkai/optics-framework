@@ -197,7 +197,8 @@ class SeleniumDriver(DriverInterface):
             return False
         return super().supports(capability)
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is the session's own unless it attached to a running Chrome, which unscoped_logs reports instead.
         driver = self.require_webdriver()
         try:
             self._logs.drain(lambda: [_browser_record(e) for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]])
@@ -585,6 +586,12 @@ class SeleniumDriver(DriverInterface):
         """The session's browser, else the one the capabilities ask for."""
         named = self.driver.capabilities.get("browserName") if self.driver is not None else None
         return str(named or self.capabilities.get("browserName", "")).lower()
+
+    def unscoped_logs(self) -> Optional[str]:
+        options = self.capabilities.get(ChromeOptions.KEY)
+        if isinstance(options, dict) and options.get("debuggerAddress"):
+            return "debuggerAddress attaches to a Chrome already running, whose browser log holds every tab"
+        return None
 
     def uses_host_clipboard(self) -> bool:
         # A headless browser keeps a clipboard of its own; a headed one uses its machine's.

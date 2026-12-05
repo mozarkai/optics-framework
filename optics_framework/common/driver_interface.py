@@ -422,6 +422,12 @@ class DriverInterface(ABC):
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read.
+
+        With ``own_only``, a source that cannot yet tell the session's lines from others keeps only those it can."""
         self._unsupported("read_logs")
+
+    def unscoped_logs(self) -> Optional[str]:
+        """Why this session's logs hold lines of other apps or tabs, or None when they hold only its own."""
+        return None
