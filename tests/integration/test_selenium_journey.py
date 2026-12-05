@@ -260,7 +260,7 @@ def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
 
 
 # Each control on svg.html and what the page says once it is pressed; WebDriver's page source has no shadow roots,
-# so the pin in one is left out.
+# so the controls in them are left out.
 SVG_CONTROLS = {"Close map": "Map closed", "Zoom in": "Zoomed in", "Legend": "Legend open"}
 
 

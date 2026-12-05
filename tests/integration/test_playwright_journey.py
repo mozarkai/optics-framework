@@ -816,7 +816,10 @@ def test_filtered_list_reads_a_shadow_buttons_text_from_its_own_tree(tmp_path):
 
 
 # Each control on svg.html and what the page says once it is pressed.
-SVG_CONTROLS = {"Close map": "Map closed", "Zoom in": "Zoomed in", "Legend": "Legend open", "Drop pin": "Pin dropped"}
+SVG_CONTROLS = {
+    "Close map": "Map closed", "Zoom in": "Zoomed in", "Reset zoom": "Zoom reset", "Legend": "Legend open",
+    "Drop pin": "Pin dropped",
+}
 
 
 def test_screen_elements_list_svg_controls_by_xpaths_that_reach_them(tmp_path):

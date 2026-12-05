@@ -9,6 +9,7 @@
   <svg aria-label="Zoom controls" width="240" height="48">
     <foreignObject width="240" height="48">
       <button type="button" onclick="said('Zoomed in')">Zoom in</button>
+      <zoom-reset></zoom-reset>
     </foreignObject>
   </svg>
   <svg aria-label="Map key" width="240" height="40">
@@ -19,13 +20,15 @@
   <script>
     const said = (text) => { document.querySelector('#result').textContent = text; };
     document.querySelector('#close').addEventListener('click', () => said('Map closed'));
-    customElements.define('map-pin', class extends HTMLElement {
+    // An element whose open shadow root holds `html`; a click on what it holds says `text`.
+    const shadowed = (name, html, text) => customElements.define(name, class extends HTMLElement {
       connectedCallback() {
-        this.attachShadow({ mode: 'open' }).innerHTML =
-          '<svg role="button" aria-label="Drop pin" width="40" height="40"><circle cx="20" cy="20" r="18"/></svg>';
-        this.shadowRoot.querySelector('svg').addEventListener('click', () => said('Pin dropped'));
+        this.attachShadow({ mode: 'open' }).innerHTML = html;
+        this.shadowRoot.firstElementChild.addEventListener('click', () => said(text));
       }
     });
+    shadowed('map-pin', '<svg role="button" aria-label="Drop pin" width="40" height="40"><circle cx="20" cy="20" r="18"/></svg>', 'Pin dropped');
+    shadowed('zoom-reset', '<button type="button">Reset zoom</button>', 'Zoom reset');
   </script>
 </body>
 </html>

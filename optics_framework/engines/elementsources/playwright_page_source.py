@@ -444,8 +444,11 @@ def _name_test(node: etree.Element) -> str:
     """The xpath step that names ``node``'s tag in the browser.
 
     A plain name matches HTML elements only, so an element in an svg or math element (SVG, MathML, or the HTML a
-    foreignObject holds) is named by its local name, which matches it in any namespace.
+    foreignObject holds) is named by its local name, which matches it in any namespace. A shadow root keeps its
+    ``template`` step, by which ``NODE_AT_JS`` knows to walk the path.
     """
+    if _is_shadow_root(node):
+        return node.tag
     if node.tag in ("svg", "math") or any(parent.tag in ("svg", "math") for parent in node.iterancestors()):
         return f"*[local-name()='{_SVG_NAMES.get(node.tag, node.tag)}']"
     return node.tag
