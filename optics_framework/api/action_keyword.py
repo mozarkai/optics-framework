@@ -935,11 +935,11 @@ class ActionKeyword:
         Wait for a download and save it in the execution output's downloads folder.
 
         :param file_name: A part of the file name to wait for; any download when left out.
-        :param timeout: Seconds to wait.
+        :param timeout: Seconds to wait, from 0 to 86400.
         :return: The path of the saved file.
         """
         folder = pathlib.Path(self._config.execution_output_path or ".", "downloads")
-        return self.driver.wait_for_download(file_name, float(timeout), str(folder))
+        return self.driver.wait_for_download(file_name, _bounded(timeout, "timeout", 0, 86400, float), str(folder))
 
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
