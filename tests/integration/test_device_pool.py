@@ -648,8 +648,14 @@ def test_each_device_keeps_its_own_event_log_and_log_file_where_config_yaml_name
     )
 
 
-def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chrome, locked_seats):
+@pytest.mark.parametrize("named", [False, True], ids=["module step", "module named by a param"])
+def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chrome, locked_seats, named):
     folder = _meeting_project(tmp_path, locked_seats, [], {"PH1": {}, "PH2": {}})
+    if named:
+        with open(folder / "modules.csv", "a", encoding="utf-8") as modules:
+            modules.write("Go,Execute Module,module_name=Book\n")
+        _project(folder, (folder / "config.yaml").read_text(), [("Book Seat", "Open Seat"), ("Book Seat", "Go")],
+                 (folder / "modules.csv").read_text())
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
     assert result.returncode == 1
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
