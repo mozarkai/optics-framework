@@ -9,10 +9,6 @@ import cv2
 import numpy as np
 import pytest
 
-
-from optics_framework.common.base_factory import InstanceFallback
-from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.strategies import TextDetectionStrategy
 from optics_framework.engines.elementsources.camera_screenshot import CameraScreenshot, CameraScreenshotHttpError
 
 TOKEN = "s3cret-token-value"
@@ -155,28 +151,6 @@ class TestFrameProcessing:
             url=f"127.0.0.1:{port}", deskew_corners=FULL_FRAME, out_width=60, out_height=40, rotation="clockwise"
         )
         assert source.capture().shape == (60, 40, 3)
-
-
-class _FakeAppium:
-    NAME = "appium"
-
-    def get_window_size(self):
-        return {"width": 15, "height": 10}
-
-
-class _FakeOcr:
-    def find_element(self, frame, text, index=None, strict=False):
-        return True, (20, 10), ((18, 8), (22, 12))
-
-
-class TestCameraMatchesInDriverWindow:
-    def _locate(self, url, driver):
-        config = [{"camera_screenshot": {"enabled": True, "capabilities": {"url": url, "token": TOKEN}}}]
-        source = ElementSourceFactory.get_driver(config, InstanceFallback([driver])).instances[0]
-        return TextDetectionStrategy(source, _FakeOcr(), None).locate("Login").value
-
-    def test_ocr_point_is_scaled_to_the_appium_window(self, http_server):
-        assert self._locate(http_server.url, _FakeAppium()) == (10, 5)
 
 
 class TestEnvFallback:

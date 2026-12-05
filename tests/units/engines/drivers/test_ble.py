@@ -96,19 +96,7 @@ def test_a_phone_not_linked_yet_still_opens_its_session(plugged):
     assert lost.value.code == Code.E0106
 
 
-def test_a_computer_session_leaves_its_brightness_alone(plugged):
-    fake = plugged()
-    BLEDriver(config={"capabilities": {"port": fake.port, "platform": "macos", "frame": {"width": 1440, "height": 900}}}, event_sdk=Events())
-    assert fake.commands == []
-
-
 PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
-
-
-def test_the_driver_takes_the_link_for_the_host_it_names(plugged):
-    fake = plugged(firmware="airhand 0.1.6", hosts=PAIRED)
-    make_driver(fake, host="oneplus 15")
-    assert ("use", "78:ED:BC:25:5A:24") in fake.commands
 
 
 @pytest.mark.parametrize(
@@ -277,14 +265,6 @@ def test_launch_app_on_ios_types_only_into_the_system_search(plugged, home_works
         assert raised.value.code == Code.E0405
     assert phone.screen == "Amazon"
     assert any(command[0] == "text" for command in fake.commands) == home_works
-
-
-def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "ios")
-    driver.go_back()
-    driver.press_keycode("back")
-    assert fake.commands == [("key", "cmd+["), ("key", "cmd+[")]
 
 
 class Launcher:

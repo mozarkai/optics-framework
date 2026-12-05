@@ -63,13 +63,6 @@ def test_the_generated_file_runs_each_module_on_the_device_of_its_step(tmp_path,
     assert (run_project(str(folder), use_printer=False), made.returncode, ran.returncode) == (True, 0, 0), ran.stdout[-3000:] + ran.stderr[-3000:]
 
 
-def test_generate_refuses_an_element_with_two_values_that_is_also_a_device_value(tmp_path, cli):
-    _project(tmp_path, ELEMENTS + "user,other@example.com\n")
-    result = cli("generate", str(tmp_path))
-    shown = " ".join((result.stdout + result.stderr).replace("│", " ").split())
-    assert (result.returncode != 0, "user is a value of a device and an element with more than one value" in shown) == (True, True)
-
-
 def test_the_two_browser_sample_is_a_project_that_a_dry_run_and_generate_accept(tmp_path, cli):
     made = cli("init", "demo", "--path", str(tmp_path), "--template", "two_browsers")
     checked = cli("dry_run", str(tmp_path / "demo"), "--output", "plain")

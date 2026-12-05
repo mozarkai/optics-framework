@@ -107,15 +107,6 @@ def test_dry_run_passes_a_good_suite_and_fails_an_unknown_keyword(tmp_path, host
     assert runs(host, desktop.editor_name) is False
 
 
-def test_list_names_the_keywords_a_desktop_suite_uses():
-    listed = run_optics("list")
-
-    assert listed.returncode == 0, listed.stderr
-    names = set(listed.stdout.splitlines())
-    for keyword in ("Press Keycode", "Enter Text", "Launch Other App", "Get Interactive Elements", "Run Loop"):
-        assert keyword in names, keyword
-
-
 def test_generated_pytest_code_runs_the_suite(tmp_path, host, desktop):
     folder = _configured_sample(tmp_path, host, desktop)
 

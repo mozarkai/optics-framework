@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
-from optics_framework.helper.cli import InitCommand
 from optics_framework.helper.initialize import create_project
 
 

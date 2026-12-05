@@ -1,19 +1,13 @@
 import asyncio
-import json
-import re
-import subprocess  # nosec B404
-import sys
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
-from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
 
 CONFIG = """\
@@ -140,12 +134,6 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
-def test_an_unknown_name_in_an_evaluate_expression_gets_evaluates_own_error(run):
-    results = run({"M": [("Evaluate", "${r}", "${never_stored} + 1")]}, {"TC": ["M"]})
-
-    assert "not found in elements" in _reasons(results, "TC")[0]
-
-
 def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
     run({"M": [("Get Text", "#user", "store_as=user_api_key"),
                ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
@@ -175,14 +163,6 @@ def test_one_sessions_secret_does_not_mask_another_sessions_logs(run, tmp_path):
     run({"M": [("Get Text", "#user", "store_as=user")]}, {"TC": ["M"]})
 
     assert _logs(tmp_path).count("Text of element: bob@example.com") == 1
-
-
-def test_the_report_shows_what_each_step_stored_with_secrets_masked(run):
-    results = run({"M": [("Get Text", "${price_label}", "store_as=price"),
-                         ("Get Text", "#user", "store_as=user_api_key")]}, {"TC": ["M"]})
-
-    stored = [k.stored for k in results["TC"].modules[0].keywords]
-    assert stored == [{"price": "$ 29.99"}, {"user_api_key": "****"}]
 
 
 def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, device):

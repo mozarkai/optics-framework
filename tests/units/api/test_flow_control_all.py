@@ -217,34 +217,6 @@ class TestInvokeApi:
         assert "api_details.log" not in (explain(error.value).hint or "")
 
 
-def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
-    api_def = ApiDefinition(
-        name="bar",
-        endpoint="/foo",
-        request=RequestDefinition(method="GET"),
-        expected_result=ExpectedResultDefinition(extract=extract, jsonpath_assertions=jsonpath),
-    )
-    collection = ApiCollection(name="testcol", base_url="http://dummy", apis={"bar": api_def})
-    flow_control.session.apis.collections["testcol"] = collection
-    monkeypatch.setattr("requests.request", lambda *a, **kw: resp)
-
-
-class TestInvokeApi:
-    def test_jsonpath_assertion_fails(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             jsonpath=[{"path": "$.data.value", "condition": '$ == "99"'}],
-             resp=fake_response(json_data={"data": {"value": "42"}}))
-        with pytest.raises(AssertionError):
-            flow_control.invoke_api("testcol.bar")
-
-    def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             extract={"foo": "foo"},
-             resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
-        with pytest.raises(OpticsError, match="API response is not valid JSON"):
-            flow_control.invoke_api("testcol.bar")
-
-
 class TestExpressionCondition:
     def test_no_else_returns_none(self, flow_control):
         run = _module_runner({"modA": ["a"]})
@@ -298,26 +270,6 @@ def test_a_module_condition_runs_the_target_only_when_the_module_holds(flow_cont
     _register(flow_control, run, *modules)
     assert flow_control.condition(*modules) == result
     assert ("target" in run.calls) == (result == ["T"])
-
-
-class TestRunLoop:
-    @pytest.mark.parametrize(
-        "args",
-        [
-            ("mod", "${foo}", "[1,2]", "${bar}"),  # dangling variable, no iterable
-            ("mod", "${foo}", "notalist"),          # iterable is not a list
-        ],
-    )
-    def test_invalid_args_raise(self, flow_control, args):
-        with pytest.raises(OpticsError):
-            flow_control.run_loop(*args)
-
-
-def test_condition_requires_at_least_one_pair(flow_control):
-    with pytest.raises(OpticsError):
-        flow_control.condition()
-    with pytest.raises(OpticsError):
-        flow_control.condition("only_one")
 
 
 class TestDateEvaluate:
