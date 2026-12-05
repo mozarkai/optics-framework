@@ -176,6 +176,36 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(loose, use_printer=False) is True
 
 
+@pytest.mark.parametrize(("enabled", "failed"), [(True, True), (True, False), (False, True)])
+def test_sdk_context_retains_traces_only_for_opted_in_failures(tmp_path, enabled, failed):
+    from contextlib import nullcontext
+
+    from optics_framework.optics import Optics
+
+    outcome = pytest.raises(RuntimeError, match="journey failed") if failed else nullcontext()
+    with outcome, Optics() as optics:
+        optics.setup(config={
+            "driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+                "headless": True, "trace_on_failure": enabled,
+            }}}],
+            "elements_sources": [],
+            "execution_output_path": str(tmp_path),
+        })
+        optics.launch_app("about:blank")
+        if failed:
+            raise RuntimeError("journey failed")
+
+    traces = list(tmp_path.glob("playwright-traces-*/trace.zip"))
+    if enabled and failed:
+        (trace,) = traces
+        with ZipFile(trace) as archive:
+            assert archive.testzip() is None
+    else:
+        assert not traces
+    assert optics.run_artifact_paths == traces
+    assert optics.session_id is None
+
+
 def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, monkeypatch):
     from optics_framework.optics import Optics
 

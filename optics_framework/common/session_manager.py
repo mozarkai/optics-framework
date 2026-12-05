@@ -4,7 +4,7 @@ import tempfile
 import threading
 import uuid
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
@@ -130,24 +130,46 @@ class Session:
             _release(session_id, self._session_dir)
             raise
 
-    async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+    def _run_artifact_drivers(self) -> Iterator[tuple[DriverInterface, str]]:
         output_dir = self.config.execution_output_path
         if self.config.remote_caller or not output_dir or self.driver is None:
             return
         for driver in self.driver.instances:
             if isinstance(driver, DriverInterface):
-                finish = await asyncio.to_thread(driver.start_run_artifacts, output_dir)
-                if finish is not None:
-                    finalizers.append(finish)
+                yield driver, output_dir
+
+    async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        for driver, output_dir in self._run_artifact_drivers():
+            finish = await asyncio.to_thread(driver.start_run_artifacts, output_dir)
+            if finish is not None:
+                finalizers.append(finish)
+
+    def start_run_artifacts_sync(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        for driver, output_dir in self._run_artifact_drivers():
+            finish = driver.start_run_artifacts(output_dir)
+            if finish is not None:
+                finalizers.append(finish)
+
+    @staticmethod
+    def _finish_driver_artifacts(finish: Callable[[bool], list[Path]], failed: bool) -> list[Path]:
+        try:
+            return finish(failed)
+        except Exception as exc:
+            internal_logger.warning("Could not finalize run artifacts: %s", exc)
+            return []
 
     @staticmethod
     async def finish_run_artifacts(finalizers: list[Callable[[bool], list[Path]]], failed: bool) -> list[Path]:
         paths = []
         for finish in finalizers:
-            try:
-                paths.extend(await asyncio.to_thread(finish, failed))
-            except Exception as exc:
-                internal_logger.warning("Could not finalize run artifacts: %s", exc)
+            paths.extend(await asyncio.to_thread(Session._finish_driver_artifacts, finish, failed))
+        return paths
+
+    @staticmethod
+    def finish_run_artifacts_sync(finalizers: list[Callable[[bool], list[Path]]], failed: bool) -> list[Path]:
+        paths = []
+        for finish in finalizers:
+            paths.extend(Session._finish_driver_artifacts(finish, failed))
         return paths
 
     def _open(self, config: Config,
