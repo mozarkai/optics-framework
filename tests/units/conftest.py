@@ -1,4 +1,6 @@
 """Shared fixtures for the unit suite."""
+import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -19,3 +21,15 @@ def fake_time(monkeypatch):
     monkeypatch.setattr(agent_core_module, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
     return clock
 
+
+class _Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.fixture
+def typed(monkeypatch):
+    """``typed(*lines)``: what the user types at the terminal, one line per answer."""
+    def type_lines(*lines):
+        monkeypatch.setattr(sys, "stdin", _Terminal("".join(f"{line}\n" for line in lines)))
+    return type_lines

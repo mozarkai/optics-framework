@@ -26,7 +26,7 @@ _DEFAULT_NAME = "my-optics-project"
 
 # Playwright needs only a browser, so a web user reaches a passing test with no
 # hardware at all.
-_DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera"}
+_DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera", "mainframe": "mainframe"}
 
 # The engine a domain installs, when the domain is not itself a `setup` bundle.
 _INSTALL_TOKEN = {"desktop": "appium"}
@@ -46,6 +46,7 @@ _TEMPLATE_DOMAINS = {
     "mac_local": "desktop",
     "mac_cloud": "desktop",
     "windows_cloud": "desktop",
+    "mainframe": "mainframe",
 }
 
 # The config editor has no TV platform and no devices block, so its answers would replace these with one phone's or browser's settings.
@@ -142,7 +143,7 @@ def _suggest_free_name(base_path: str, name: str) -> str:
 def _ask_domain() -> str:
     onboarding.blank_line()
     return Prompt.ask(
-        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth"],
+        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth", "mainframe"],
         default="mobile")
 
 

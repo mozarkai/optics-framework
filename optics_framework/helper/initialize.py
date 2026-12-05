@@ -131,6 +131,13 @@ driver_sources:
       capabilities:
         browser: chromium
         headless: false
+  # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270
+  - tn3270:
+      enabled: false
+      url: "tn3270://127.0.0.1:3270"
+      capabilities:
+        model: IBM-3278-2-E
+        codepage: cp037
 
 elements_sources:
   # Appium locators / page source / web pages / screenshots:
@@ -155,6 +162,9 @@ elements_sources:
   - playwright_page_source:
       enabled: false
   - playwright_screenshot:
+      enabled: false
+  # Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):
+  - tn3270_screen:
       enabled: false
 
 # Optional vision fallbacks: locate elements by on-screen text (OCR) or image.
