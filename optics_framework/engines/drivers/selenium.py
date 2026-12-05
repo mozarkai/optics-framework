@@ -108,6 +108,7 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
+        self._network_conditions = False
         self.initialized = True
         self._logs = SessionLog()
 
@@ -195,6 +196,8 @@ class SeleniumDriver(DriverInterface):
             return str(capabilities.get("browserName", "")).lower() == "chrome"
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
+        if capability == "set_network" and self._browser_name() != "chrome":
+            return False
         return super().supports(capability)
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
@@ -230,6 +233,7 @@ class SeleniumDriver(DriverInterface):
                 self._clipboard_origins = set()
                 self._clipboard_used = False
                 self._clipboard_site = None
+                self._network_conditions = False
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
@@ -678,6 +682,28 @@ class SeleniumDriver(DriverInterface):
         if error:
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Take Chrome offline or back online through chromedriver's network conditions, which hold for every tab
+        of the session; geckodriver has none, so Firefox refuses."""
+        browser = self._browser_name()
+        if browser != "chrome":
+            raise OpticsError(Code.E0105, f"Set Network is not supported in {browser or 'this browser'}; use chrome.")
+        driver = self.require_webdriver()
+        try:
+            if state == "offline":
+                driver.execute("setNetworkConditions", {"network_conditions": {
+                    "offline": True, "latency": 0, "download_throughput": -1, "upload_throughput": -1}})
+                self._network_conditions = True
+            elif self._network_conditions:
+                # chromedriver refuses to delete conditions that were never set.
+                driver.execute("deleteNetworkConditions")
+                self._network_conditions = False
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, f"Could not set the network {state}: {e.msg or e}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event(event_name)
 
     def go_back(self, event_name: Optional[str] = None) -> None:
         if self.driver is None:

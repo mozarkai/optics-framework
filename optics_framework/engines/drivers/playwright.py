@@ -1324,6 +1324,23 @@ class Playwright(DriverInterface):
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
 
+    @network_action
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Take the browser context offline or back online: every page of the session, a tab or popup it opens later
+        included. A browser that Launch App starts again comes up online."""
+        self.run(self._set_network_async(state))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _set_network_async(self, state: str) -> None:
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        try:
+            await self._context.set_offline(state == "offline")
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, f"Could not set the network {state}: {plain(e)}", cause=e) from e
+
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
         # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.

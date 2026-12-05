@@ -243,6 +243,7 @@ _APP_HINT = "Make sure that the app is installed on the device and that its pack
 _LAUNCH_SETTLE_S = 5.0
 _LAUNCH_POLL_S = 0.5
 _IOS_HOME = "com.apple.springboard"
+_CONNECTIVITY = ("wifi", "data", "airplaneMode")
 
 
 def _command_executor_and_config(
@@ -386,6 +387,8 @@ class Appium(DriverInterface):
         self._attached_tabs: list[str] = []
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
+        # The device's Wi-Fi, mobile data and airplane mode before Set Network first changed them; terminate restores them.
+        self._network_before: dict[str, bool] | None = None
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -955,6 +958,7 @@ class Appium(DriverInterface):
             )
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            self._restore_network(self.driver)
             self.driver.quit()
             self.driver = None
 
@@ -1886,6 +1890,44 @@ class Appium(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
         driver.background_app(seconds)
+
+    @supported_on(ANDROID)
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Offline turns Wi-Fi and mobile data off. Online turns airplane mode off and turns back on the radios that
+        were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
+        session when Wi-Fi goes off, so drive it over USB."""
+        driver = self._require_driver()
+        try:
+            if self._network_before is None:
+                self._network_before = {
+                    name: bool(on) for name, on in driver.execute_script("mobile: getConnectivity", {}).items()
+                    if name in _CONNECTIVITY
+                }
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            driver.execute_script("mobile: setConnectivity", self._connectivity_for(state))
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"Could not set the network {state}: {plain(e)}", cause=e) from e
+
+    def _connectivity_for(self, state: str) -> dict[str, bool]:
+        if state == "offline":
+            return {"wifi": False, "data": False}
+        before = self._network_before or {}
+        wifi, data = before.get("wifi", False), before.get("data", False)
+        if not (wifi or data):
+            wifi = data = True
+        return {"airplaneMode": False, "wifi": wifi, "data": data}
+
+    def _restore_network(self, driver: WebDriver) -> None:
+        """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them."""
+        before, self._network_before = self._network_before, None
+        if not before:
+            return
+        try:
+            driver.execute_script("mobile: setConnectivity", before)
+        except Exception as e:  # the session must still quit
+            internal_logger.warning(f"Could not restore the device's network to {before}: {plain(e)}")
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
