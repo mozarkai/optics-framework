@@ -833,9 +833,23 @@ class LiveController:
 
     @staticmethod
     def _sanitize_name(name: str) -> str:
-        """Strip anything outside ``[A-Za-z0-9_ -]`` and surrounding whitespace."""
-        return re.sub(r"[^A-Za-z0-9_ -]", "", name).strip()
+        """Keep letters, digits, spaces, ``_`` and ``-``; refuse names that would lose characters.
 
+        A silent strip made ``Pay Now!`` and ``Pay Now?`` the same module (and the same
+        ``execution_output/`` folder), and turned ``Café Login`` into ``Caf Login`` with
+        no error. Empty-after-clean still fails at the call site as an invalid name.
+        """
+        stripped = name.strip()
+        cleaned = re.sub(r"[^A-Za-z0-9_ -]", "", stripped)
+        if cleaned != stripped:
+            raise OpticsError(
+                Code.E0501,
+                message=(
+                    f"Invalid name {name!r}: only letters, digits, spaces, '_' and '-' "
+                    "are kept, and Optics will not silently drop the rest."
+                ),
+            )
+        return cleaned
     @staticmethod
     def _read_rows(path: str) -> List[Dict[str, str]]:
         """Existing CSV rows as the runner reads them (empty list when the file does not exist)."""
