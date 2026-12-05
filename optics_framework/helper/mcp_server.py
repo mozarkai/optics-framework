@@ -82,7 +82,7 @@ from optics_framework.helper.version import VERSION
 
 # Unrelated to StrategyFactory's locate-strategy priority in strategies.py —
 # this ranks element-source modules, not locate techniques.
-_SOURCE_RANK = {"find_element": 0, "page_source": 1, "web": 2, "screenshot": 3}
+_SOURCE_RANK = {"screen": 0, "find_element": 0, "page_source": 1, "web": 2, "screenshot": 3}
 
 
 def _default_sources_for_driver(driver: str) -> list[str]:
@@ -153,16 +153,17 @@ _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
 _DRIVER_HINT = (
-    'The driver is appium, playwright, selenium or ble. A desktop app uses driver="appium" with '
+    'The driver is appium, playwright, selenium, ble or tn3270. A desktop app uses driver="appium" with '
     'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
 )
 SERVER_INSTRUCTIONS = (
-    "Drive a desktop app (macOS, Windows, Linux), a phone or a browser with ref-targeted, verified actions.\n"
+    "Drive a desktop app (macOS, Windows, Linux), a phone, a browser or a mainframe terminal with ref-targeted, verified actions.\n"
     "1. `start_session(driver, app=...)` returns a session and the first screen. Web: "
     "`driver=\"playwright\"`, `app=\"<url>\"`; a remote browser's endpoint goes in `url`. "
     "Device: `driver=\"appium\"` with `url` and `capabilities`. For the mobile site, add "
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
-    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused.\n"
+    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
+    "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
     "2. To sign in on the web, first read `optics://browser-profiles`, ask the user which "
     "profile to use and pass it as `capabilities.profile`. If they pick none, ask them for the "
     "credentials. Never pick a profile or enter a credential they did not give you.\n"
@@ -1036,6 +1037,10 @@ def _session_config(
     )
 
 
+def _default_app(driver: str, app: str, url: str) -> str:
+    return url if driver == "tn3270" and not app and url else app
+
+
 def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[str, Any]:
     """A platform that attaches when the session starts takes the app in the capabilities, unless they name one already."""
     if driver != "appium":
@@ -1181,7 +1186,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     mcp = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=VERSION)
 
     async def start_session(
-        driver: Annotated[str, Field(description="appium, playwright, selenium, ble, ...")] = "appium",
+        driver: Annotated[str, Field(description="appium, playwright, selenium, ble, tn3270")] = "appium",
         app: Annotated[str, Field(description="URL or app id to open.")] = "",
         url: Annotated[str, Field(description="Driver server URL.")] = "",
         capabilities: Annotated[dict[str, Any], Field(
@@ -1202,6 +1207,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
     ) -> Any:
+        app = _default_app(driver, app, url)
         capabilities = _session_caps(driver, app, capabilities)
         config = _session_config(
             driver, url, capabilities, elements_sources, text_detection=text_detection,
@@ -1267,7 +1273,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         return await _act(action, "diff", session_id)
 
     async def press_key(
-        key: Annotated[str, Field(description="back, a key name such as Enter or Escape, a desktop chord such as cmd+s, or an Android KeyEvent number.")],
+        key: Annotated[str, Field(description="back, a key name such as Enter or Escape, a 3270 AID/key such as PF1-PF24, PA1-PA3, or Clear, a desktop chord such as cmd+s, or an Android KeyEvent number.")],
         expect_present: _PRESENT = [], expect_absent: _ABSENT = [],  # noqa: B006
         session_id: _SID = "",
     ) -> Any:
