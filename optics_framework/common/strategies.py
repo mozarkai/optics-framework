@@ -16,7 +16,7 @@ from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextMatch
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -294,7 +294,7 @@ class TextDetectionStrategy(LocatorStrategy):
     def read(self, screenshot: Any, element: str, index: int = 0) -> ScreenHit | None:
         """Where OCR finds ``element`` in ``screenshot``. Only the engine runs (on its own fallback copy), so a worker
         thread may call it without changing the caller's ``current_instance``."""
-        engines = self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
+        engines = self._ocr_engines()
         found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
         if found is None:
             return None
@@ -363,16 +363,28 @@ class TextDetectionStrategy(LocatorStrategy):
             internal_logger.debug(f"Coordinate adjustment failed for TextDetectionStrategy: {e}")
             raise OpticsError(Code.E0205, message=f"Coordinate adjustment failed: {e}")
 
+    def _ocr_engines(self):
+        return self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
+
+    @staticmethod
+    def _matcher(detector):
+        if isinstance(detector, InstanceFallback):
+            detector = detector.active_instance
+        return detector.find_matches
+
     def screen_elements(self) -> List[dict]:
         """Every text OCR reads on the screen, in window coordinates and reading order, as tappable rows."""
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
+        engines = self._ocr_engines()
         try:
-            _, results = self.text_detection.detect_text(screenshot)
+            _, results = engines.detect_text(screenshot)
         except ValueError:
             return []
-        results = results or []
+        if not results:
+            return []
+        matcher = self._matcher(engines)
         strict = self._strict()
         rows = []
         for box, text, confidence in results:
@@ -380,7 +392,7 @@ class TextDetectionStrategy(LocatorStrategy):
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
             xs, ys = [p[0] for p in box], [p[1] for p in box]
-            index = _match_index(find_text(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
+            index = _match_index(matcher(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
             if index is None:
                 continue
             x1, y1 = utils.screenshot_point_to_window(self.element_source, screenshot, (min(xs), min(ys)))
@@ -408,8 +420,11 @@ class TextDetectionStrategy(LocatorStrategy):
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         texts = [_ocr_text(element) for element in elements]
         found = dict.fromkeys(texts, False)
-        _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, texts, found, frame.copy(), self._strict())
+        engines = self._ocr_engines()
+        _, ocr_results = engines.detect_text(frame.copy())
+        annotated_frame = match_and_annotate(
+            ocr_results, texts, found, frame.copy(), self._strict(), matcher=self._matcher(engines),
+        )
         return [found[text] for text in texts], annotated_frame
 
     @staticmethod
