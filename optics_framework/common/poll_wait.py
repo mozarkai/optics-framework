@@ -4,12 +4,70 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+
+from optics_framework.common.logging_config import internal_logger
 
 # Called with the seconds to pause and the seconds left before the deadline; returns True when the lookup should give
 # up because the element was found elsewhere.
 Waiter = Callable[[float, float], bool]
 
 _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
+
+
+@dataclass
+class Fallbacks:
+    """The locators after a step's element in its fallback list, which a web lookup for the element looks for in the
+    same wait, in list order."""
+
+    locators: tuple[str, ...]
+    ran_out: bool = False  # the lookup waited out its whole timeout and found none of them
+    answered: bool = False  # one of them, not the element, ended a lookup
+    own_found: bool = False  # a lookup found the element itself
+
+
+@dataclass(frozen=True)
+class _Step:
+    element: str  # the step's element as the sources get it
+    fallbacks: Fallbacks | None
+    once: bool
+
+
+_step: ContextVar[_Step | None] = ContextVar("poll_step", default=None)
+
+
+@contextmanager
+def for_step(element: str | None = None, fallbacks: Fallbacks | None = None, once: bool = False) -> Iterator[None]:
+    """Inside, a web lookup for ``element`` also looks for ``fallbacks``; with ``once`` it looks once and does not
+    wait, because an earlier try of the step already waited for it. A lookup for any other element (a popup's tap
+    target) is a plain lookup."""
+    token = _step.set(None if element is None else _Step(element, fallbacks, once))
+    try:
+        yield
+    finally:
+        _step.reset(token)
+
+
+def _own(element: str) -> _Step | None:
+    step = _step.get()
+    return step if step is not None and step.element == element else None
+
+
+def fallbacks(element: str) -> Fallbacks | None:
+    """The later locators a web lookup for ``element`` looks for too, when ``element`` is the step's own."""
+    step = _own(element)
+    return step.fallbacks if step else None
+
+
+def timeout(element: str, seconds: float) -> float:
+    """The wait of a web lookup for ``element``: none once an earlier try of the step waited for it."""
+    step = _own(element)
+    return 0.0 if step and step.once else seconds
+
+
+def in_order(element: str, fallbacks: Fallbacks | None) -> tuple[str, ...]:
+    """What one look of a lookup for ``element`` tries, in order."""
+    return (element, *fallbacks.locators) if fallbacks else (element,)
 
 
 @contextmanager
@@ -38,10 +96,12 @@ def _give_up(interval: float, deadline: float) -> bool:
 
 class Looks:
     """The pauses of one web lookup. When a screen read ends the wait early, the page gets one more look, so a page
-    element that appeared while OCR was reading still wins over the read."""
+    element that appeared while OCR was reading still wins over the read. A lookup that also looks for ``fallbacks``
+    marks them run out when it waits until its deadline."""
 
-    def __init__(self, interval: float, deadline: float):
+    def __init__(self, interval: float, deadline: float, fallbacks: Fallbacks | None = None):
         self._interval, self._deadline, self._last = interval, deadline, False
+        self._fallbacks = fallbacks
 
     def over(self) -> bool:
         """After a look that missed: True when the lookup should return nothing."""
@@ -50,6 +110,19 @@ class Looks:
         if not _give_up(self._interval, self._deadline):
             return False
         if time.monotonic() >= self._deadline:
+            if self._fallbacks is not None:
+                self._fallbacks.ran_out = True
             return True
         self._last = True
         return False
+
+
+def found(element: str, locator: str, fallbacks: Fallbacks | None) -> None:
+    """Note which locator answered a lookup for ``element``, and log it when a later locator of its step did."""
+    if fallbacks is None:
+        return
+    if locator == element:
+        fallbacks.own_found = True
+    else:
+        fallbacks.answered = True
+        internal_logger.info("Found the fallback locator '%s' while waiting for '%s'.", locator, element)
