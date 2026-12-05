@@ -11,6 +11,11 @@
 <body>
 <header>
   <h1>Optics test builder</h1>
+  <div class="bar" id="token-bar" hidden>
+    <label for="api-token">API token</label>
+    <input id="api-token" type="password" autocomplete="off" placeholder="OPTICS_API_TOKEN">
+    <button type="button" id="apply-token">Connect</button>
+  </div>
   <div class="bar">
     <button type="button" id="open-project">Open project folder</button>
     <span id="project-name" class="muted">No project open</span>

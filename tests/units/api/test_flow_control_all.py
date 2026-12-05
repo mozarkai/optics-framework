@@ -287,6 +287,7 @@ class TestDateEvaluate:
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
 
+
 def test_cross_device_keywords_refuse_multi_device_session_outside_pool(tmp_path):
     from optics_framework.common.config_handler import config_from
     from optics_framework.common.session_manager import SessionManager
@@ -311,3 +312,27 @@ def test_cross_device_keywords_refuse_multi_device_session_outside_pool(tmp_path
     finally:
         manager.terminate_session(sid)
 
+
+@pytest.mark.parametrize(
+    ("raw_val", "expected_default"),
+    [
+        ('[{"a":"1"},{"a":"2"}]', ["['1']", "['2']"]),
+        ("a,b\n1,2\n3,4", ["['1', '2']", "['3', '4']"]),
+        ('"quoted"', ["quoted"]),
+    ],
+    ids=["json_rows", "csv_rows", "quoted_json_string"],
+)
+def test_read_data_env_without_query_keeps_json_and_csv_parsing(flow_control, monkeypatch, raw_val, expected_default):
+    monkeypatch.setenv("PARSED_ENV_VAR", raw_val)
+    assert flow_control.read_data("${parsed}", "ENV:PARSED_ENV_VAR") == expected_default
+
+
+@pytest.mark.parametrize(
+    "secret_value",
+    ['"quoted"', "[1,2]", "a\nb", "a,b\n1,2\n3,4"],
+    ids=["quoted", "json_list", "multiline", "csv_like"],
+)
+def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, monkeypatch, secret_value):
+    monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
+    assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
+    assert flow_control.session.elements.get_first("secret_pw") == secret_value
