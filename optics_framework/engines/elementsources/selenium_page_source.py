@@ -106,6 +106,10 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         self._require_webdriver()
         return selenium_locator.find(self.driver, element, index or 0)
 
+    def count(self, element: str) -> Optional[int]:
+        self._require_webdriver()
+        return selenium_locator.count(self.driver, element)
+
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:

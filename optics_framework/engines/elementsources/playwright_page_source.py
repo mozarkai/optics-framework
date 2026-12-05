@@ -1254,6 +1254,14 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             )
             raise ElementNotFound(original_element, cause=e) from e
 
+    def count(self, element: str) -> Optional[int]:
+        self._require_page()
+        if utils.determine_element_type(element) == "Image":
+            return None
+        _, resolved = self._resolve_optics_element(element)
+        from optics_framework.engines.drivers import playwright_locator
+        return playwright_locator.count(self.driver, resolved, exact=self._strict_element_match())
+
     # ---------------------------------------------------------
     # Assertions
     # ---------------------------------------------------------

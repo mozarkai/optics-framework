@@ -982,22 +982,25 @@ async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None 
 
 async def _locators(session_id: str, ref: str) -> dict[str, Any]:
     """The locator report of an observed row, measured at the row's centre on the screen as it is now."""
-    slot = _owned(session_id)
-    if slot is None:
-        raise ToolError(str(_unknown_session(session_id)))
-    try:
-        row = slot.session.refs.resolve(ref)
-    except TargetError as exc:
-        raise ToolError(str(exc)) from exc
-    if row is None or row.bounds is None:
-        raise ToolError(f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
-    x1, y1, x2, y2 = row.bounds
-    session = expose_api.session_manager.get_session(session_id)
-    body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
-    try:
+    async def report(sid: str, slot: _Slot) -> dict[str, Any]:
+        try:
+            row = slot.session.refs.resolve(ref)
+        except TargetError as exc:
+            raise ToolError(str(exc)) from exc
+        box = (row.window_bounds or row.bounds) if row is not None else None
+        if box is None:
+            raise ToolError(f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
+        session = expose_api.session_manager.get_session(sid)
+        if session is None:
+            raise Fail("session_lost", f"Session {sid} is no longer open.")
+        x1, y1, x2, y2 = box
+        body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
         return await locator_routes.check_locked(session, body, expose_api._sharing(session))
-    except OpticsError as exc:
-        raise ToolError(str(exc)) from exc
+
+    result = await _guarded(session_id, report)
+    if isinstance(result, ToolResult):
+        raise ToolError(result.content[0].text)
+    return result
 
 
 def _decode_screenshot(result: Any) -> bytes:

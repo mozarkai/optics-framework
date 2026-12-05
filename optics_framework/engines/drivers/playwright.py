@@ -23,6 +23,7 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.async_utils import run_async
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -880,14 +881,32 @@ class Playwright(DriverInterface):
             ScreenChange.COLOR_SCHEME: self._flip_color_scheme,
             ScreenChange.RELOAD: self._reload,
         }
-        undo = changes[change]()
-        self.wait_for_page_settled()
+        try:
+            undo = changes[change]()
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, message=f"Could not apply {change.value} screen change: {e}", cause=e) from e
+        try:
+            self.wait_for_page_settled()
+        except Exception as e:
+            try:
+                undo()
+            except Exception as undo_err:
+                internal_logger.debug("[Playwright] Failed to undo %s after settle error: %s", change.value, undo_err)
+            if isinstance(e, PlaywrightError):
+                raise_if_session_dead(e)
+            raise
         return undo
 
     def _scroll_one_screen(self) -> Callable[[], None]:
-        height = self.run(self.page.evaluate("innerHeight"))
-        self.run(self._scroll_by(height))
-        return lambda: self.run(self._scroll_by(-height))
+        x, y, height, max_y = self.run(self.page.evaluate(
+            "() => [scrollX, scrollY, innerHeight, Math.max(0, document.documentElement.scrollHeight - innerHeight)]"
+        ))
+        delta = -height if y > 0 and y >= max_y else height
+        self.run(self._scroll_by(delta))
+        return lambda: self.run(self.page.evaluate(
+            "([left, top]) => scrollTo({left, top, behavior: 'instant'})", [x, y],
+        ))
 
     def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
         if size is None:
@@ -902,7 +921,7 @@ class Playwright(DriverInterface):
     def _flip_color_scheme(self) -> Callable[[], None]:
         dark = self.run(self.page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
         self.run(self.page.emulate_media(color_scheme="light" if dark else "dark"))
-        return lambda: self.run(self.page.emulate_media(color_scheme="no-override"))
+        return lambda: self.run(self.page.emulate_media(color_scheme="dark" if dark else "light"))
 
     def _reload(self) -> Callable[[], None]:
         self.run(
