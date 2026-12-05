@@ -109,12 +109,13 @@ def detect_errors_in_text(
     triggered the match, or ``"code"`` when only the ``error_code`` substring
     was present.
     """
-    searchable_lower = searchable.lower()
+    searchable_lower = " ".join(searchable.lower().split())
     matched: List[Dict] = []
     for code, meta in error_definitions.items():
         match_string = meta.get("match_string", "")
+        comparison = " ".join(match_string.lower().split())
         matched_on: Optional[str] = None
-        if match_string and match_string.lower() in searchable_lower:
+        if comparison and comparison in searchable_lower:
             matched_on = "match_string"
         elif code and code.lower() in searchable_lower:
             matched_on = "code"
@@ -126,3 +127,10 @@ def detect_errors_in_text(
                 entry["test_case"] = test_case
             matched.append(entry)
     return matched
+
+
+def text_for_detection(page_source: str, source: object) -> str:
+    """Prefer rendered browser text and fall back to the source's markup."""
+    read_rendered = getattr(source, "get_rendered_page_text", None)
+    rendered = read_rendered() if read_rendered is not None else None
+    return extract_visible_text(page_source) if rendered is None else " ".join(rendered.split())

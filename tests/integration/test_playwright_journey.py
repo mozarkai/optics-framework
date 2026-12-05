@@ -233,6 +233,135 @@ def test_a_missing_css_element_fails_the_run(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
+@pytest.mark.parametrize("show_error", [False, True], ids=["hidden-errors-only", "visible-error"])
+def test_final_screen_error_detection_ignores_hidden_web_text(tmp_path, show_error):
+    page = tmp_path / "errors.html"
+    banner = "<p>Account locked</p>" if show_error else "<p hidden>Account locked</p>"
+    page.write_text(
+        "<!doctype html><title>Service offline</title><style>.unseen { display: none; }</style>"
+        "<h1>Dashboard ready</h1><div class='unseen'><p>Session expired</p></div>" + banner,
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{page.as_uri()}",
+        "Assert Presence,Dashboard ready,2",
+    ])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\n"
+        "TITLE,Service offline,Page title,high\n"
+        "HIDDEN,Session expired,Hidden dialog,high\n"
+        "LOCKED,Account  locked,Account dialog,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is (not show_error)
+    report = ElementTree.parse(tmp_path / "execution_output/junit_output.xml")
+    detections = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
+    assert [failure.get("code") for failure in detections] == (["LOCKED"] if show_error else [])
+
+
+@pytest.mark.parametrize(
+    ("close_browser", "native_runner", "blocked_source"),
+    [(True, False, False), (False, False, False), (True, True, False), (True, True, True)],
+)
+def test_runner_reports_errors_on_the_final_screen(tmp_path, close_browser, native_runner, blocked_source):
+    page = tmp_path / "error.html"
+    page.write_text("<h1>Session expired</h1>", encoding="utf-8")
+    project = _project(tmp_path, [f"Launch App,{page.as_uri()}", "Assert Presence,Session expired,2"])
+    if not close_browser:
+        (tmp_path / "test_cases/test_cases.csv").write_text(
+            TEST_CASES.replace("Suite Teardown,Close Store\n", ""), encoding="utf-8",
+        )
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nEXPIRED,Session expired,Expired session,high\n",
+        encoding="utf-8",
+    )
+    run_temp = tmp_path / "run-temp"
+    run_temp.mkdir()
+    env = {**os.environ, **dict.fromkeys(("TMP", "TEMP", "TMPDIR"), str(run_temp))}
+    output = tmp_path / "execution_output"
+    if blocked_source:
+        (output / "page_sources_log.html").mkdir(parents=True)
+
+    runner_args = [] if native_runner else ["--runner", "pytest"]
+    result = subprocess.run(
+        [sys.executable, "-m", "optics_framework.helper.cli", "execute", project, *runner_args],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = ElementTree.parse(output / "junit_output.xml")
+    detections = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
+    assert [failure.get("code") for failure in detections] == ["EXPIRED"]
+    assert len(list(output.glob("*-end_of_run.jpg"))) == 1
+    assert len(list(output.glob("detected_errors_*.json"))) == 1
+    if native_runner and not blocked_source:
+        assert "Session expired" in (output / "page_sources_log.html").read_text(encoding="utf-8")
+    elif not native_runner:
+        assert not (output / "page_sources_log.html").exists()
+
+
+@pytest.mark.parametrize("hidden_root", ["body", "html", None])
+def test_final_screen_reuses_page_source_and_checks_rendered_body(tmp_path, monkeypatch, hidden_root):
+    from optics_framework.common.strategies import StrategyManager
+
+    capture = StrategyManager.capture_pagesource_from
+    captures = 0
+
+    def capture_once(manager):
+        nonlocal captures
+        captures += 1
+        if captures > 1:
+            raise RuntimeError("The final page source has already been read")
+        return capture(manager)
+
+    monkeypatch.setattr(StrategyManager, "capture_pagesource_from", capture_once)
+    style = f"<style>{hidden_root} {{ display: none }}</style>" if hidden_root else ""
+    page = tmp_path / "error.html"
+    page.write_text(f"<!doctype html>{style}<body><p>Session expired</p></body>", encoding="utf-8")
+    project = _project(tmp_path, [f"Launch App,{page.as_uri()}"])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nEXPIRED,Session expired,Expired session,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is bool(hidden_root)
+    assert captures == 1
+    output = tmp_path / "execution_output"
+    assert "Session expired" in (output / "page_sources_log.html").read_text(encoding="utf-8")
+    report = ElementTree.parse(output / "junit_output.xml")
+    failures = report.findall(".//testcase[@name='on-screen-error-detection']/failure")
+    assert [failure.get("code") for failure in failures] == ([] if hidden_root else ["EXPIRED"])
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_unreadable_final_screen_reports_an_incomplete_check(tmp_path, monkeypatch, runner):
+    from optics_framework.engines.elementsources.playwright_find_element import PlaywrightFindElement
+    from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
+
+    def unreadable_text(self):
+        raise RuntimeError("The page navigated while reading its text")
+
+    monkeypatch.setattr(PlaywrightFindElement, "get_rendered_page_text", unreadable_text)
+    monkeypatch.setattr(PlaywrightPageSource, "get_rendered_page_text", unreadable_text)
+    page = tmp_path / "hidden-error.html"
+    page.write_text("<h1>Welcome</h1><p hidden>Session expired</p>", encoding="utf-8")
+    project = _project(tmp_path, [f"Launch App,{page.as_uri()}", "Assert Presence,Welcome,2"])
+    (tmp_path / "test_data/error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nEXPIRED,Session expired,Expired session,high\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, runner=runner, use_printer=False) is False
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    error = report.find(".//testcase[@name='on-screen-error-check-incomplete']/error")
+    assert error is not None
+    assert "Could not read the final screen" in error.get("message", "")
+    assert report.find(".//testcase[@name='on-screen-error-detection']") is None
+    assert not list(output.glob("detected_errors_*.json"))
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 @pytest.mark.parametrize(("detect", "query"), [
     pytest.param({"text_contains": ["Checkout notice Cookie preferences"]}, "", id="text"),

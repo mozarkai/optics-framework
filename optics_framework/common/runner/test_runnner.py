@@ -59,18 +59,20 @@ from optics_framework.common.runner.step_params import (
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     describe_detected_error,
-    extract_visible_text,
+    text_for_detection,
     detect_errors_in_text,
 )
 
 
 class Runner:
+    session: Session
     test_case: TestCaseNode
     result_printer: IResultPrinter
     keyword_map: Dict[str, Callable[..., Any]]
@@ -104,6 +106,146 @@ class Runner:
         if failed and reason and reason == self._last_failure_reason and self._last_failure_hint:
             return {"hint": self._last_failure_hint}
         return {}
+
+    def _screen_readable(self) -> bool:
+        return self._end_of_run_driver_open() and bool(self.session.optics.get_element_source().instances)
+
+    def _end_of_run_driver_open(self) -> bool:
+        """Best-effort check that the driver session is still alive.
+
+        Drivers expose their live handle as ``page`` (Playwright) or ``driver``
+        (Appium/Selenium); a present-but-None handle means the run's own teardown
+        already terminated it, so capture attempts would only raise. Handles must
+        be read off the wrapper's ``active_instance`` -- ``InstanceFallback``
+        routes attribute access through ``__getattr__``, which hides the real
+        value behind a generated callable.
+        """
+        driver_fallback = getattr(self.session, "driver", None)
+        if driver_fallback is None:
+            return False
+        active_driver = getattr(driver_fallback, "active_instance", None)
+        driver = active_driver if active_driver is not None else driver_fallback
+        return all(
+            getattr(driver, attr) is not None
+            for attr in ("page", "driver")
+            if hasattr(driver, attr)
+        )
+
+    def _capture_end_of_run_artifacts(self, *, persist_source: bool = False) -> list[Event]:
+        if not self._screen_readable():
+            internal_logger.debug(
+                "End-of-run artifact capture skipped: driver session unavailable."
+            )
+            return []
+        try:
+            config = self.session.config
+            strategy_manager = self._strategy_manager()
+            if config.capture_dir is not None:
+                self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
+            source_log_dir = config.capture_dir if persist_source else None
+            definitions = self.session.error_definitions
+            check_screen = bool(definitions and definitions.get_all())
+            if not check_screen and source_log_dir is None:
+                return []
+            page_source, timestamp, source = self._read_final_page_source(strategy_manager)
+            if page_source is not None and source_log_dir is not None:
+                self._save_end_of_run_pagesource(page_source, timestamp, source_log_dir)
+            if not check_screen:
+                return []
+            return self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path, source)
+        except Exception as e:
+            internal_logger.warning("End-of-run artifact capture failed: %s", e)
+            return []
+
+    def _strategy_manager(self) -> StrategyManager:
+        return StrategyManager(
+            self.session.optics.get_element_source(),
+            self.session.optics.get_text_detection(),
+            self.session.optics.get_image_detection(),
+        )
+
+    def _save_end_of_run_screenshot(self, strategy_manager: StrategyManager, output_dir: str) -> None:
+        try:
+            screenshot = strategy_manager.capture_screenshot()
+            utils.save_screenshot(screenshot, "end_of_run", output_dir)
+            internal_logger.debug("End-of-run screenshot saved.")
+        except Exception as e:
+            internal_logger.warning("End-of-run screenshot skipped: %s", e)
+
+    def _read_final_page_source(
+        self, strategy_manager: StrategyManager,
+    ) -> tuple[Optional[str], Optional[str], Optional[ElementSourceInterface]]:
+        """Read the final page source for error detection."""
+        if not strategy_manager.pagesource_strategies:
+            return None, None, None
+        try:
+            (page_source, timestamp), source = strategy_manager.capture_pagesource_from()
+            return page_source, timestamp, source
+        except Exception as e:
+            internal_logger.warning("End-of-run page source capture skipped: %s", e)
+            return None, None, None
+
+    @staticmethod
+    def _save_end_of_run_pagesource(page_source: str, timestamp: Optional[str], output_dir: str) -> None:
+        try:
+            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
+            save(mask_secrets(page_source), timestamp, output_dir)
+        except OSError as error:
+            internal_logger.warning("End-of-run page source could not be saved: %s", error)
+
+    def _run_end_of_run_detection(
+        self, page_source: Optional[str], timestamp: Optional[str], output_dir: str, source: Optional[ElementSourceInterface]
+    ) -> list[Event]:
+        error_defs = self.session.error_definitions
+        if not (error_defs and page_source):
+            return []
+        try:
+            searchable = text_for_detection(page_source, source)
+        except Exception as error:
+            internal_logger.warning("Final-screen text could not be read: %s", error)
+            name = "on-screen-error-check-incomplete"
+            result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+            self.result_printer.test_state[name] = result
+            self.result_printer.print_tree_log(result)
+            start = Event(
+                entity_type=EntityType.TEST_CASE, entity_id=result.id, name=name,
+                status=EventStatus.RUNNING, extra={"session_id": self.session.session_id, "kind": CaseKind.TEST.value},
+            )
+            return [start, start.model_copy(update={
+                "status": EventStatus.ERROR,
+                "message": "Could not read the final screen to check for configured errors.",
+            })]
+        try:
+            matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
+            if not matched:
+                internal_logger.debug("No user-defined errors detected in end-of-run page source.")
+                return []
+            for m in matched:
+                execution_logger.warning(
+                    "ON-SCREEN ERROR DETECTED — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
+                    m["error_code"], m["matched_on"], m.get("match_string", ""),
+                    m.get("severity", ""), m.get("description", ""),
+                )
+            out_path = os.path.join(output_dir, f"detected_errors_{self.session.session_id}.json")
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+            except OSError as e:
+                internal_logger.warning("Detected errors could not be saved: %s", e)
+            detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
+            self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
+            self.result_printer.print_tree_log(detection)
+            handler = get_junit_handler_registry().get_handler(self.session.session_id)
+            if handler:
+                handler.add_detected_errors(self.session.session_id, matched)
+            return [Event(
+                entity_type=EntityType.TEST_CASE, entity_id=detection.id, name=ON_SCREEN_ERROR_CASE,
+                status=EventStatus.FAIL, extra={"session_id": self.session.session_id, "kind": CaseKind.TEST.value},
+                message="; ".join(describe_detected_error(m) for m in matched),
+            )]
+        except Exception as e:
+            internal_logger.warning("Error detection scan failed: %s", e)
+            return []
 
     def _run_step(
         self, name: str, method: Callable, candidates: list[list[Any]], store_as: str | None,
@@ -719,53 +861,6 @@ class TestRunner(Runner):
             return None
         return output_dir
 
-    def _screen_readable(self) -> bool:
-        return self._end_of_run_driver_open() and bool(self.session.optics.get_element_source().instances)
-
-    def _end_of_run_driver_open(self) -> bool:
-        """Best-effort check that the driver session is still alive.
-
-        Drivers expose their live handle as ``page`` (Playwright) or ``driver``
-        (Appium/Selenium); a present-but-None handle means the run's own teardown
-        already terminated it, so capture attempts would only raise. Handles must
-        be read off the wrapper's ``active_instance`` -- ``InstanceFallback``
-        routes attribute access through ``__getattr__``, which hides the real
-        value behind a generated callable.
-        """
-        driver_fallback = getattr(self.session, "driver", None)
-        if driver_fallback is None:
-            return False
-        active_driver = getattr(driver_fallback, "active_instance", None)
-        driver = active_driver if active_driver is not None else driver_fallback
-        return all(
-            getattr(driver, attr) is not None
-            for attr in ("page", "driver")
-            if hasattr(driver, attr)
-        )
-
-    async def _capture_end_of_run_artifacts(self) -> None:
-        if not self._screen_readable():
-            internal_logger.debug(
-                "End-of-run artifact capture skipped: driver session unavailable."
-            )
-            return
-        try:
-            config = self.session.config
-            strategy_manager = self._strategy_manager()
-            if config.capture_dir is not None:
-                self._save_end_of_run_screenshot(strategy_manager, config.capture_dir)
-            page_source, timestamp = self._save_end_of_run_pagesource(strategy_manager, config.capture_dir)
-            await self._run_end_of_run_detection(page_source, timestamp, config.execution_output_path)
-        except Exception as e:
-            internal_logger.warning("End-of-run artifact capture failed: %s", e)
-
-    def _strategy_manager(self) -> StrategyManager:
-        return StrategyManager(
-            self.session.optics.get_element_source(),
-            self.session.optics.get_text_detection(),
-            self.session.optics.get_image_detection(),
-        )
-
     def _capture_failure_artifacts(self, test_case: str) -> None:
         """Save the screenshot and page source a failed test case ended on, both named after it."""
         output_dir = self._capture_dir()
@@ -781,67 +876,6 @@ class TestRunner(Runner):
                 utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
         except Exception as e:
             internal_logger.warning("Failure capture for '%s' skipped: %s", test_case, e)
-
-    def _save_end_of_run_screenshot(self, strategy_manager: StrategyManager, output_dir: str) -> None:
-        try:
-            screenshot = strategy_manager.capture_screenshot()
-            utils.save_screenshot(screenshot, "end_of_run", output_dir)
-            internal_logger.debug("End-of-run screenshot saved.")
-        except Exception as e:
-            internal_logger.warning("End-of-run screenshot skipped: %s", e)
-
-    def _save_end_of_run_pagesource(
-        self, strategy_manager: StrategyManager, output_dir: str | None
-    ) -> tuple[Optional[str], Optional[str]]:
-        """The final page source for error detection, saved masked only when captures are on."""
-        if not strategy_manager.pagesource_strategies:
-            return None, None
-        try:
-            page_source, timestamp = strategy_manager.capture_pagesource()
-            if output_dir is None:
-                return page_source, timestamp
-            save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            save(mask_secrets(page_source), timestamp, output_dir)
-            internal_logger.debug("End-of-run page source saved.")
-            return page_source, timestamp
-        except Exception as e:
-            internal_logger.warning("End-of-run page source skipped: %s", e)
-            return None, None
-
-    async def _run_end_of_run_detection(
-        self, page_source: Optional[str], timestamp: Optional[str], output_dir: str
-    ) -> None:
-        try:
-            error_defs = getattr(self.session, "error_definitions", None)
-            if not (error_defs and error_defs.get_all() and page_source):
-                return
-            searchable = extract_visible_text(page_source)
-            matched = detect_errors_in_text(searchable, error_defs.get_all(), context_label="end_of_run")
-            if not matched:
-                internal_logger.debug("No user-defined errors detected in end-of-run page source.")
-                return
-            for m in matched:
-                execution_logger.warning(
-                    "ON-SCREEN ERROR DETECTED — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
-                    m["error_code"], m["matched_on"], m.get("match_string", ""),
-                    m.get("severity", ""), m.get("description", ""),
-                )
-            out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
-            detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
-            self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
-            self.result_printer.print_tree_log(detection)
-            handler = get_junit_handler_registry().get_handler(self.session_id)
-            if handler:
-                handler.add_detected_errors(self.session_id, matched)
-            await self._send_event(
-                EntityType.TEST_CASE, TestCaseNode(name=ON_SCREEN_ERROR_CASE, id=detection.id), EventStatus.FAIL,
-                reason="; ".join(describe_detected_error(m) for m in matched),
-            )
-        except Exception as e:
-            internal_logger.warning("Error detection scan failed: %s", e)
 
     async def _process_module(
         self,
@@ -1195,7 +1229,7 @@ class TestRunner(Runner):
             while current:
                 # The suite teardown may close the app, so the final screen is read before it.
                 if current.kind is CaseKind.SUITE_TEARDOWN:
-                    await self._capture_end_of_run_artifacts()
+                    await self._publish_final_screen()
                     captured = True
                 skip = guard.reason(current.kind)
                 if skip is not None:
@@ -1207,13 +1241,17 @@ class TestRunner(Runner):
                         guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
                 current = current.next
             if not captured:
-                await self._capture_end_of_run_artifacts()
+                await self._publish_final_screen()
         finally:
             test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
         self.result_printer.stop_live()
+
+    async def _publish_final_screen(self) -> None:
+        for event in self._capture_end_of_run_artifacts(persist_source=True):
+            await queue_event(event, self.event_manager)
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
         node.state = State.SKIPPED
@@ -1267,6 +1305,7 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        self._final_screen_pending = False
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1490,6 +1529,8 @@ class PytestRunner(Runner):
         )
         node = next((case for case in self._iter_test_cases() if case.name == test_case), None)
         kind = node.kind if node else CaseKind.TEST
+        if kind is CaseKind.SUITE_TEARDOWN and not dry_run:
+            self._capture_final_screen_once()
         skip = None if dry_run else self._guard.reason(kind)
         if skip is not None:
             self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip)
@@ -1572,6 +1613,12 @@ class PytestRunner(Runner):
             yield current
             current = current.next
 
+    def _capture_final_screen_once(self) -> None:
+        if self._final_screen_pending:
+            self._final_screen_pending = False
+            for event in self._capture_end_of_run_artifacts():
+                queue_event_sync(event, self.event_manager)
+
     def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
         """Run a test suite using pytest, generating test files and handling results.
 
@@ -1620,6 +1667,7 @@ def runner():
         junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
         # stdout carries the run's progress lines, bound before pytest starts: pytest
         # reports on stderr and captures at sys level, so neither one lands in it.
+        self._final_screen_pending = not dry_run
         with contextlib.redirect_stdout(sys.stderr):
             result = pytest.main(
                 [
@@ -1632,6 +1680,9 @@ def runner():
                     "--no-cov",
                 ]
             )
+        if self._stop is None and result in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED):
+            self._capture_final_screen_once()
+        self._final_screen_pending = False
         shutil.rmtree(temp_dir)
         for line in self.popup_run.summary_lines():
             execution_logger.info(line)
