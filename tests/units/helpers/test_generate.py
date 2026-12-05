@@ -244,6 +244,26 @@ class TestGenerateTestFile:
         generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
         assert read in generated.read_text()
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_a_run_loops_count_is_not_a_module_it_runs(self, csv_project, framework):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "count,2\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Run Loop,Verify Module,${count}\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               "Spare,Evaluate,${late},1\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
+    def test_robot_passes_a_stored_steps_literal_with_several_equals_signs_by_position(self, csv_project):
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Get Text,css=input[name=email],store_as=label\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        generate_test_file(str(csv_project), framework="robot")
+        suite = (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.robot").read_text()
+        assert "Run And Store    Get Text    css\\=input[name\\=email]    store_as=label" in suite
+
     def test_a_name_an_earlier_test_sets_counts_only_where_the_session_outlives_the_test(self, csv_project):
         # A generated pytest module keeps one session for every test, as the runner does; Robot opens one per test.
         _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nRead,Login Module\n")

@@ -296,11 +296,15 @@ _RUNS_MODULES = frozenset({"run_loop", "condition"})
 
 
 def _modules_run_by(keyword: str, params: list[str]) -> list[str]:
-    """The modules a Run Loop or Condition step may run: each param that names one, a condition's leading ``!`` aside."""
-    if "_".join(keyword.lower().split()) not in _RUNS_MODULES:
+    """The modules a step may run: Run Loop's first param, and each param of Condition that names one (a condition or
+    a target), its leading ``!`` aside."""
+    method = "_".join(keyword.lower().split())
+    if method not in _RUNS_MODULES:
         return []
     written, _ = split_store_as(params)
-    return [str(param).removeprefix("target=").strip().lstrip("!").strip() for param in written]
+    # Run Loop's other params are a count or variables and their values, never a module.
+    candidates = written[:1] if method == "run_loop" else written
+    return [str(param).removeprefix("target=").strip().lstrip("!").strip() for param in candidates]
 
 
 @dataclass(frozen=True)
@@ -731,9 +735,11 @@ class RobotGenerator(TestFrameworkGenerator):
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)
-        # The name part is an identifier, so the first "=" is the one Robot would split on; a keyword that takes
-        # free named arguments, as Run And Store does, reads any "name=" cell as one.
-        return cell.replace("=", "\\=", 1) if arg.looks_named or free_named else cell
+        # The name part is an identifier, so the first "=" is the one Robot would split on. A keyword that takes free
+        # named arguments, as Run And Store does, splits on the first "=" left unescaped, so there every one is escaped.
+        if free_named:
+            return cell.replace("=", "\\=")
+        return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
         self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: _RunTimeNames,

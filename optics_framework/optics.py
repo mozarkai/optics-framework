@@ -140,7 +140,9 @@ class _MaskSecretsInRobot:
     """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
 
     Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value: each
-    is a log message. Another library's failure message is masked in its log message and the test's, not its status."""
+    is a log message, masked here. So are each test's message and the status of Optics' own keywords. The status of
+    another library's keyword, such as BuiltIn's Fatal Error, is not: Robot writes it to output.xml as the keyword ends,
+    and a listener that changed it would turn a fatal or continuable failure into a plain one."""
 
     ROBOT_LISTENER_API_VERSION = 3
 
