@@ -1,4 +1,6 @@
 """An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
+import re
+
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree
@@ -91,6 +93,11 @@ class AppiumServer:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
             value = f"//*[@name='{value}']"
+        elif by == AppiumBy.ANDROID_UIAUTOMATOR:
+            described = re.search(r'description\("([^"]*)"\)', value)
+            if described is None:
+                raise NotImplementedError(f"the fake page finds UiSelector descriptions only, not {value!r}")
+            value = f"//*[@content-desc='{described.group(1)}']"
         elif by == AppiumBy.CSS_SELECTOR:
             if not value.startswith("#"):
                 raise NotImplementedError(f"the fake page finds CSS ids only, not {value!r}")
@@ -133,6 +140,11 @@ class AppiumServer:
 
             def execute_script(self, script, *args):
                 if script in server.answers or script.startswith("mobile:"):
+                    return server.received(script, *args)
+                return server.received("page script", script, *args)
+
+            def execute_async_script(self, script, *args):
+                if script in server.answers:
                     return server.received(script, *args)
                 return server.received("page script", script, *args)
 

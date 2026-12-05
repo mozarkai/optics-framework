@@ -203,3 +203,31 @@ def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(serve
             assert (row_21[1] - row_20[1], scrolled(), read_again(frames)) == (60, top, False)
     finally:
         browser.quit()
+
+
+def test_a_keyboard_that_rises_while_a_phone_page_finds_the_element_makes_the_drag_find_its_target_again(server_url):
+    """Android raises its keyboard seconds after typing. When it rises while AppiumWeb waits for it on the element, a
+    target found before is found again inside ``holding_view``, and missed when the keyboard now covers it."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.common.error import ElementNotFound
+    from optics_framework.common.strategies import held_frames, holding_view, one_capture_per_source, read_again
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    try:
+        browser.get((FIXTURE / "keyboard.html").as_uri())
+        web = AppiumWeb(ChromeOnAPhone(browser))
+        with one_capture_per_source():
+            web.locate("css=#field")  # the target: the focused field itself, so nothing waits for the keyboard yet
+            frames = held_frames()
+            browser.execute_script("setTimeout(() => { window.viewport.height = innerHeight / 2; }, 1000)")
+            web.locate("css=#chip")
+            assert read_again(frames)
+            with holding_view(), pytest.raises(ElementNotFound):
+                web.locate("css=#field")
+    finally:
+        browser.quit()
