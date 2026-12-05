@@ -727,6 +727,7 @@ class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
     def __init__(self, args: RunnerArgs):
+        self.report_write_failed = False
         self.folder_path = args.folder_path
         self.runner = args.runner
         self.output = output_mode_for(args.output, args.use_printer)
@@ -975,10 +976,14 @@ class BaseRunner:
 
     def cleanup(self):
         """Clean up session resources."""
+        handler = get_junit_handler_registry().get_handler(self.session_id)
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
             internal_logger.error(f"Failed to terminate session {self.session_id}: {e}")
+        if handler is not None and handler.write_failed:
+            self.report_write_failed = True
+            print(f"Failed to write JUnit report: {handler.output_path}", file=sys.stderr)
 
 
 class ExecuteRunner(BaseRunner):
@@ -1029,7 +1034,7 @@ def run_project(
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
 ) -> bool:
-    """Execute a project; True when nothing failed.
+    """Execute a project and return True when the run and its JUnit report succeed.
 
     ``include``/``exclude`` replace the selection in config.yaml when either
     is given. ``output`` picks how progress is shown; without it ``use_printer``
@@ -1049,7 +1054,7 @@ def run_project(
         runner_instance.cleanup()
         return False
     results = _run_until_stopped(runner_instance.execute())
-    return not _has_failed_results(results)
+    return not (runner_instance.report_write_failed or _has_failed_results(results))
 
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
@@ -1095,5 +1100,5 @@ def dryrun_main(
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
-    if _has_failed_results(results):
+    if runner_instance.report_write_failed or _has_failed_results(results):
         sys.exit(1)

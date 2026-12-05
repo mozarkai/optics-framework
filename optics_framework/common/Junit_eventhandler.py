@@ -201,6 +201,7 @@ def _add_lookups(element: ET.Element, event: Event) -> None:
 class JUnitEventHandler(EventSubscriber):
     def __init__(self, output_path: Path, json_output_path: Optional[Path] = None, suite_name: str | None = None):
         self.output_path = output_path
+        self.write_failed = False
         self.json_output_path = json_output_path
         self.suite_name = suite_name
         self.testsuites = ET.Element("testsuites")
@@ -416,7 +417,10 @@ class JUnitEventHandler(EventSubscriber):
             with open(self.output_path, "w", encoding="utf-8") as f:
                 f.write(pretty_xml)
         except Exception as e:
+            self.write_failed = True
             internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")
+        else:
+            self.write_failed = False
         self._flush_json()
 
     def close(self):
