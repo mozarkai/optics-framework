@@ -229,6 +229,7 @@ class _QueryForwardingConnection(AppiumConnection):
 
 
 _JSON_WIRE_NO_SUCH_DRIVER = 6
+_JSON_WIRE_UNKNOWN_ERROR = 13
 
 
 class _HttpStatusErrorHandler(MobileErrorHandler):
@@ -251,18 +252,23 @@ class _HttpStatusErrorHandler(MobileErrorHandler):
             if type(error) is WebDriverException and _names_no_session(response):
                 raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
             raise
+        except (KeyError, AttributeError, TypeError):
+            pass
         raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
 def _names_no_session(response: dict[str, Any]) -> bool:
-    """A JSON Wire reply is for the session it names, so one that names none, or says NoSuchDriver, has no session."""
+    """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
     try:
         body = json.loads(response.get("value") or "")
     except (TypeError, ValueError):
         return False
     if not isinstance(body, dict):
         return False
-    return body.get("status") == _JSON_WIRE_NO_SUCH_DRIVER or ("sessionId" in body and not body["sessionId"])
+    code = body.get("status")
+    if code == _JSON_WIRE_NO_SUCH_DRIVER:
+        return True
+    return code in (None, _JSON_WIRE_UNKNOWN_ERROR) and "sessionId" in body and not body["sessionId"]
 
 
 _MISSING_DRIVER = re.compile(r"Could not find a driver for automationName '([^']*)'")
@@ -996,9 +1002,13 @@ class Appium(DriverInterface):
             )
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            self.driver.quit()
-            self.driver = None
-            self.event_sdk.send_all_events()
+            try:
+                self.driver.quit()
+            except Exception as e:
+                internal_logger.warning(f"Failed to end Appium session {current_session_id}: {e}")
+            finally:
+                self.driver = None
+                self.event_sdk.send_all_events()
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
@@ -1332,6 +1342,7 @@ class Appium(DriverInterface):
         try:
             driver.tap([(x, y)], 100)
         except WebDriverException as e:
+            raise_if_session_dead(e)
             raise OpticsError(Code.E0401, message=f"Failed to tap at ({x}, {y})", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
@@ -1993,6 +2004,7 @@ class Appium(DriverInterface):
                 timestamp = self.event_sdk.get_current_time_for_events()
                 self._press_target(element).click()
             except Exception as e:
+                raise_if_session_dead(e)
                 raise OpticsError(Code.E0401, message=f"Error occurred while clicking on element: {plain(e)}", cause=e) from e
         if event_name and timestamp is not None:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
