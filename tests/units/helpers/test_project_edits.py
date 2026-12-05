@@ -292,10 +292,14 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     csv_files = {
         **MODULE_FILES["csv"],
         "cases.csv": "test_case,test_step,device\nSmoke,Type,PH1\n",
+        "config.yaml": "devices:\n" + "".join(f"  {d}:\n    driver_sources:\n      - playwright: {{enabled: true}}\n" for d in ("PH1", "PH2")),
     }
     csv_reply = edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
     assert csv_reply.status_code == 200, csv_reply.text
-    assert csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n")
+    assert (csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n"), csv_reply.json()["devices"]) == (True, ["PH1", "PH2"])
+    # A step with no device, or one the devices block does not name, would leave a suite that cannot start.
+    for device in ("", "PH3"):
+        assert_refused(edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": device}]), "devices block")
     test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
     assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
 

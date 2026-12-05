@@ -21,7 +21,7 @@ import yaml
 
 from optics_framework.api.keywords import keyword_shapes
 from optics_framework.common.agent_core import keyword_params, runner_params
-from optics_framework.common.config_handler import compose_yaml, parse_yaml
+from optics_framework.common.config_handler import BASE_KEY, compose_yaml, is_devices_block, parse_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
@@ -253,13 +253,25 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     texts = dict(files)
     expected = _Expected(old)
     newline = _project_newline(files)
+    devices = config_devices(files)
     for change in changes:
         _refuse_secret_marks(change)
+        _refuse_unknown_device(change, devices)
         _apply_change(change, current, texts, expected, newline, changes)
     changed_names = {name for name, text in texts.items() if files.get(name) != text}
     new = read_project(texts, required=targets | changed_names)
     expected.check(new)
     return {name: texts[name] for name in changed_names}, new
+
+
+def _refuse_unknown_device(change: Change, devices: list[str] | None) -> None:
+    """In a project with a devices block, a test case step runs only on a device the block names."""
+    if isinstance(change, AddTestStep) and devices is not None and change.device not in devices:
+        raise refuse(
+            f"config.yaml has a devices block ({', '.join(devices)}), so the test case step needs one of them as its "
+            f"device" + (f", not {change.device}" if change.device else ""),
+            hint="Choose the device the steps were recorded on.",
+        )
 
 
 def _refuse_secret_marks(change: Change) -> None:
@@ -704,21 +716,34 @@ def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, l
 SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_detection")
 
 
-def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
-    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
-    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
+    """Each project YAML file that parses to a map, in name order."""
     for name in sorted(files):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
                 data = parse_yaml(files[name], name)
             except yaml.YAMLError:
                 continue
-            if isinstance(data, dict) and "driver_sources" in data:
-                sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
-                if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
-                    sources["elements_sources"] = data["element_sources"]
-                return sources
-    return {}
+            if isinstance(data, dict):
+                yield data
+
+
+def config_devices(files: Mapping[str, str]) -> list[str] | None:
+    """The devices config.yaml's devices block names, or None when it has none or takes them from ``$from`` at run time."""
+    devices = next((data["devices"] for data in _yaml_maps(files) if is_devices_block(data.get("devices"))), None)
+    return None if devices is None or BASE_KEY in devices else [str(identifier) for identifier in devices]
+
+
+def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
+    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
+    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+    data = next((data for data in _yaml_maps(files) if "driver_sources" in data), None)
+    if data is None:
+        return {}
+    sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
+    if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
+        sources["elements_sources"] = data["element_sources"]
+    return sources
 
 
 def session_csv(project: Project) -> tuple[str, str]:

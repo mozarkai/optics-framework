@@ -135,6 +135,8 @@ async function loadProject() {
   }
   fillList("modules", Object.keys(state.project.modules));
   fillList("test-cases", Object.keys(state.project.test_cases));
+  fillList("test-devices", reply.devices);
+  $("test-device").value ||= reply.devices.length === 1 ? reply.devices[0] : "";
   renderFileChoices();
 }
 
@@ -636,7 +638,8 @@ function changes() {
     keyword: step.keyword, params: step.params, secrets: step.secret ? {[step.secret.param]: step.secret.env} : {},
   }))});
   const testCase = $("test-case").value.trim();
-  if (testCase) list.push({add: "test_step", test_case: testCase, module, file: file("test_cases")});
+  const device = $("test-device").value.trim();
+  if (testCase) list.push({add: "test_step", test_case: testCase, module, device, file: file("test_cases")});
   return list;
 }
 
