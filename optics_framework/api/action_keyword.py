@@ -208,6 +208,9 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
+_ZOOMS = ("in", "out")
+# The fingers never meet at the middle, so a pinch shorter than this barely moves them.
+_MIN_PINCH_PERCENT = 20
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -247,8 +250,10 @@ HEAL_GUIDE = HealGuide(
 through its full ladder (XPath -> text -> OCR -> image), so naming a target by its visible text is \
 more reliable than coordinates. Take exact text, content-desc or resource id from the condensed \
 hierarchy. When CURRENT SCREEN rows are listed, put the ref of the element of `press_element`, \
-`long_press_element` or `enter_text` in `target` instead, and leave it out of `params`. `long_press_element` holds \
-the press, which opens a menu or picks an item up instead of tapping it: use it only to recover a failed long press.
+`long_press_element`, `pinch_element` or `enter_text` in `target` instead, and leave it out of `params`. `long_press_element` holds \
+the press, which opens a menu or picks an item up instead of tapping it: use it only to recover a failed long press. \
+`pinch_element` zooms the element, `in` or `out` as named by its param after the element: use it only to \
+recover a failed pinch.
 
 A failed keyword's typed value shows only as `<value>`. To recover it, call `enter_text` with the \
 field in `target` and `<value>` as the text: the framework types the value there. Other text is typed as written.""",
@@ -344,6 +349,7 @@ class ActionKeyword:
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
+            "pinch_element": self.pinch_element,
             "enter_text": self.enter_text,
             "scroll": self.scroll,
             "swipe_by_percentage": self.swipe_by_percentage,
@@ -889,6 +895,40 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(
+        self, element: str, zoom: str = "in", percent: str = "50", index: str = "0", aoi_x: str = "0", aoi_y: str = "0",
+        aoi_width: str = "100", aoi_height: str = "100", event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Put two fingers on an element and spread them apart or bring them together, as a person zooms a map, a photo
+        or a document. The fingers move side by side through the middle of the part of the element on the screen.
+        Phones and tablets only (Appium on Android and iOS).
+
+        :param element: The element to pinch (text, xpath or image).
+        :param zoom: ``in`` spreads the fingers apart, which zooms in; ``out`` brings them together. Default: in.
+        :param percent: How far each finger travels toward the element's left or right edge, as a percentage of the
+            way from its middle, from 20 to 100. Default: 50.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        wanted = str(zoom).strip().lower()
+        if wanted not in _ZOOMS:
+            raise OpticsError(Code.E0403, message=f"'zoom' must be in or out, got '{str(zoom)[:20]}'")
+        reach = _bounded(percent, "percent", _MIN_PINCH_PERCENT, 100, float)
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Pinching '{element}' to zoom {wanted}")
+            self.driver.pinch(located, wanted, reach, event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (zoom, percent),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 
