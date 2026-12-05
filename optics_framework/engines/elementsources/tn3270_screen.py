@@ -11,7 +11,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.engines.drivers.tn3270_model import Field3270
+from optics_framework.engines.drivers.tn3270_model import Element3270, Field3270, PFKey
 
 
 class Tn3270Screen(EncodedScreenshotSource):
@@ -59,11 +59,11 @@ class Tn3270Screen(EncodedScreenshotSource):
             return False
         return True
 
-    def _find_matches(self, element: str) -> list[Field3270]:
+    def _find_matches(self, element: str) -> list[Element3270]:
         screen = self._require_driver().snapshot(drain=True)
         return screen.locate(element, strict=self._strict_element_match())
 
-    def locate(self, element: Any, index: int | None = None) -> Optional[Field3270]:
+    def locate(self, element: Any, index: int | None = None) -> Optional[Element3270]:
         if not self.can_locate(str(element)):
             return None
         matches = self._find_matches(str(element))
@@ -111,7 +111,7 @@ class Tn3270Screen(EncodedScreenshotSource):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        if not isinstance(element, Field3270):
+        if not isinstance(element, (Field3270, PFKey)):
             return None
         screen = self._require_driver().snapshot(drain=False)
         return element.bbox(screen.cols)

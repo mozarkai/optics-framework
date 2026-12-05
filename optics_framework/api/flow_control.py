@@ -1138,9 +1138,12 @@ class FlowControl:
                 api_har_file_path = os.path.join(api_log_dir, "api_details.har")
 
             start_time = datetime.now(timezone.utc)
-            response = requests.request(
-                method, url, headers=headers, json=body, timeout=30
-            )
+            req_kwargs: dict[str, Any] = {"headers": headers, "timeout": 30}
+            if isinstance(body, str):
+                req_kwargs["data"] = body.encode("utf-8")
+            else:
+                req_kwargs["json"] = body
+            response = requests.request(method, url, **req_kwargs)
             time_taken = response.elapsed.total_seconds() * 1000
 
             if api_log_dir and api_log_file_path is not None:
@@ -1195,9 +1198,17 @@ class FlowControl:
         post_data = None
         request_body_size = 0
         if body:
-            request_body_text = json.dumps(body)
+            if isinstance(body, str):
+                request_body_text = body
+                mime_type = next(
+                    (v for k, v in headers.items() if k.lower() == "content-type"),
+                    "text/plain",
+                )
+            else:
+                request_body_text = json.dumps(body)
+                mime_type = "application/json"
             request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": "application/json", "text": request_body_text}
+            post_data = {"mimeType": mime_type, "text": request_body_text}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
@@ -1254,6 +1265,8 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+        if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+            return
         response_data = self._parse_response_json(response)
         if response_data is None:
             return

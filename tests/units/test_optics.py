@@ -65,7 +65,7 @@ def test_setup_with_a_popup_rule_that_cannot_work():
     with pytest.raises(OpticsError) as caught:
         optics.setup(config=config)
     assert (caught.value.code, caught.value.message) == (
-        Code.E0501, "popup_rules['Rate Us'].action.type: Input should be 'tap', 'back', 'alert', 'module' or 'none' (got 'swipe')")
+        Code.E0501, "popup_rules['Rate Us'].action.type: Input should be 'tap', 'back', 'alert', 'key', 'module' or 'none' (got 'swipe')")
 
 
 class TestAddPopupRules:
