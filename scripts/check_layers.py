@@ -25,7 +25,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("event contract", ("common.events",)),
     ("report", (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
-        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
+        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream", "helper.pool_report",
     )),
     ("drivers", (
         "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen", "common.idle_devices",
@@ -42,7 +42,8 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
-    ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute")),
+    ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
+                          "common.runner.test_runnner", "helper.execute")),
     ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "")),
 )
 

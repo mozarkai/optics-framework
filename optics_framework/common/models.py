@@ -99,7 +99,14 @@ class ModuleNode(Node):
 class TestCaseNode(Node):
     modules_head: Optional[ModuleNode] = None
     kind: CaseKind = CaseKind.TEST
+    repeat_index: int | None = None
+    logical_case: str | None = None
     next: Optional['TestCaseNode'] = None
+
+    def repeat_attributes(self) -> dict[str, str]:
+        if self.repeat_index is None or self.logical_case is None:
+            return {}
+        return {"repeat_index": str(self.repeat_index), "logical_case": self.logical_case}
 
     def add_module(self, module: 'ModuleNode'):
         if not self.modules_head:
@@ -245,6 +252,9 @@ class ElementData(BaseModel):
         """
         register_marked_secret(value)
         self.elements[name] = [*self.elements.get(name, ()), value]
+        written = test_context.step_stores.get()
+        if written is not None:
+            written.add(name)
 
     def for_device(self, device: str, values: Dict[str, Dict[str, str]]) -> "ElementData":
         """This store as ``device`` reads it; ``values`` holds the values of each device of the run."""

@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -13,6 +13,12 @@ step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=Non
 devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
+repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
+
+
+def observe_nested_step(module: str, index: int, keyword: str):
+    recorder = repeat_recorder.get()
+    return recorder.child(module, index, keyword) if recorder is not None else nullcontext()
 
 
 @contextmanager

@@ -651,8 +651,12 @@ def capture_time_stamp() -> str:
     return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
+def capture_file_label(name: str) -> str:
+    return re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+
+
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:
-    name = re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+    name = capture_file_label(name)
     if time_stamp is None:
         time_stamp = capture_time_stamp()
     file_stamp = str(time_stamp).replace(":", "-")
@@ -1482,6 +1486,7 @@ def scale_interactive_element_bounds(
         if not isinstance(bounds, dict):
             continue
         try:
+            el.setdefault("window_bounds", dict(bounds))
             el["bounds"] = {
                 "x1": int(bounds["x1"] * scale_x + offset_x),
                 "y1": int(bounds["y1"] * scale_y + offset_y),
