@@ -301,11 +301,13 @@ class TestRunLoop:
         [
             ("mod", "${foo}", "[1,2]", "${bar}"),  # dangling variable, no iterable
             ("mod", "${foo}", "notalist"),          # iterable is not a list
+            ("mod",),                               # no count and no pairs
         ],
     )
     def test_invalid_args_raise(self, flow_control, args):
-        with pytest.raises(OpticsError):
+        with pytest.raises(OpticsError) as exc:
             flow_control.run_loop(*args)
+        assert exc.value.code == Code.E0403
 
 
 def test_condition_requires_at_least_one_pair(flow_control):
