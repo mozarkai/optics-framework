@@ -59,7 +59,7 @@ from optics_framework.common.runner.step_params import (
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, near_miss, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -670,7 +670,9 @@ class TestRunner(Runner):
         reason = explanation.summary
         status = EventStatus.ERROR if is_dead_session_error(exc) else EventStatus.FAIL
         code = exc.code if isinstance(exc, OpticsError) else Code.X0401
-        self._note_failure(reason, code, status, explanation.hint)
+        screen = self._failure_elements(exc)
+        closest = mask_secrets(near_miss.suggestion(exc, screen) or "")
+        self._note_failure(reason, code, status, " ".join(filter(None, (closest, explanation.hint))) or None)
         execution_logger.debug("Failure detail for %s: %s", keyword_node.name, " <- ".join(explanation.detail))
         keyword_result.reason = reason
         keyword_result.hint = self._last_failure_hint or ""
@@ -688,18 +690,29 @@ class TestRunner(Runner):
             lookups=lookups,
         )
         self._update_status(keyword_result, "FAIL", time.time() - start_time, test_case_result.name)
-        self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
+        self._save_failure_elements(test_case_result.name, keyword_result.resolved_name, screen)
 
-    def _save_failure_elements(self, test_case: str, step: str) -> None:
+    def _save_failure_elements(self, test_case: str, step: str, elements: Optional[list]) -> None:
         """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
-        get_elements = self.keyword_map.get("get_interactive_elements")
-        if get_elements is None or self._capture_dir() is None:
+        if elements is None or not self.config.capture_dir:
             return
         try:
-            record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
+            record = {"test_case": test_case, "step": step, "elements": elements}
             self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
         except Exception as e:
             internal_logger.warning("Element list for the failed step skipped: %s", e)
+
+    def _failure_elements(self, exc: BaseException) -> Optional[list]:
+        """The screen's compact element list after a failed step, read once for failed_steps_elements.json and for
+        the text closest to a missed text locator, or None when neither needs it or the screen cannot be read."""
+        get_elements = self.keyword_map.get("get_interactive_elements")
+        if get_elements is None or is_dead_session_error(exc) or not (self.config.capture_dir or near_miss.missed_texts(exc)) or not self._screen_readable():
+            return None
+        try:
+            return get_elements(compact=True)
+        except Exception as e:
+            internal_logger.warning("Screen's element list after the failed step not read: %s", e)
+            return None
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""

@@ -1,8 +1,10 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+from types import SimpleNamespace
+
 import pytest
 
 from optics_framework.common import test_context
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
@@ -103,6 +105,31 @@ class TestRunAll:
         await runner.run_all()
         assert press.tried == ["//v0"]
         assert events.records()[-3:] == failed("Press Element", status, "miss", code.value, {**SESSION, "hint": hint})
+
+    @pytest.mark.parametrize(("error", "reads", "closest"), [
+        pytest.param(ElementNotFound("Setings"), 1, "The screen shows 'Settings', the text closest to 'Setings'.",
+                     id="a missed text names the closest one"),
+        pytest.param(OpticsError(Code.E0106, message="gone", cause=ElementNotFound("Setings")), 0, None,
+                     id="a session that is gone is not read"),
+    ])
+    async def test_the_screen_is_read_after_a_missed_text_unless_the_session_is_gone(self, error, reads, closest):
+        def press_element(element):
+            raise error
+
+        read = []
+
+        def get_interactive_elements(compact):
+            read.append(compact)
+            return [{"label": "Settings"}]
+
+        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["Setings"])]},
+                               {"press_element": press_element, "get_interactive_elements": get_interactive_elements})
+        runner.session.driver = SimpleNamespace()
+        runner.session.optics = SimpleNamespace(get_element_source=lambda: SimpleNamespace(instances=["source"]))
+        await runner.run_all()
+        assert len(read) == reads
+        hint = events.records()[-1]["extra"].get("hint", "")
+        assert hint.startswith(closest) if closest else "closest" not in hint
 
     async def test_an_unknown_keyword(self):
         runner, events = setup({"T": ["M"]}, {"M": [("Bogus Step", [])]}, {"known": lambda: None})

@@ -357,6 +357,17 @@ def test_a_failed_step_leaves_the_screen_elements(tmp_path):
     assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
+@pytest.mark.parametrize("captures", [True, False])
+def test_a_missed_text_names_the_closest_text_on_the_screen(tmp_path, captures):
+    config = CONFIG if captures else CONFIG + "save_captures: false\n"
+    project = _project(tmp_path, ["Press Element,Sing In"], config=config)
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "The screen shows 'Sign in', the text closest to 'Sing In'." in report
+    assert (tmp_path / "execution_output" / "failed_steps_elements.json").exists() is captures
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 @pytest.mark.parametrize(("enabled", "passes", "teardown"), [
     (False, False, True),

@@ -79,6 +79,7 @@ class FallbackExhausted(OpticsError):
         self, subject: str, failures: Sequence[tuple[Combo, OpticsError]], tried: int, total: int, varying: Sequence[int] = ()
     ) -> None:
         self.last = failures[-1][1]
+        self.errors = tuple(error for _, error in failures)
         self.tried, self.total = tried, total
         self.varying = tuple(varying)
         super().__init__(self.last.code, message=self._describe(subject, failures), cause=self.last)
