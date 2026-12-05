@@ -251,3 +251,13 @@ async def test_a_keyword_tool_types_the_value_of_its_device_and_refuses_it_in_a_
 
     refusal = 'cannot take a ${name} in "app_identifier"'
     assert (refusal in refused, literal, typed, expose_api.session_manager.sessions) == (True, "?q=${email}", "rider@example.com", {})
+
+
+def test_serve_refuses_misspelled_devices_map_instead_of_starting_top_level():
+    with TestClient(expose_api.app) as client:
+        bad = client.post(
+            "/v1/sessions/start",
+            json={"driver_sources": ["playwright"], "devices": {"PH1": {"driver": "appium"}}},
+        )
+    assert bad.status_code == 422
+    assert expose_api.session_manager.sessions == {}

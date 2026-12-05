@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.logging_config import internal_logger, use_secrets
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
@@ -481,6 +481,11 @@ class Optics:
         """Store ``value`` under ``name`` (replacing any previous value), matching a runner step's ``store_as``."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
+        if callable(value):
+            with holding_logs_for_secret(name):
+                value = value()
+                utils.store_result(self._shared_store(), name, value)
+            return value
         utils.store_result(self._shared_store(), name, value)
         return value
 
