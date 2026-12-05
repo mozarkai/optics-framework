@@ -105,7 +105,12 @@ MODULES_CSV = "module_name,module_step,param_1\nDismiss Rate Us,press element,${
 ELEMENTS_CSV = "Element_Name,Element_ID\nmaybe_later,Maybe Later\n"
 
 
-def test_a_session_started_with_modules_and_elements_can_run_them(monkeypatch):
+@pytest.mark.parametrize(("modules_csv", "elements_csv"), [
+    (MODULES_CSV, ELEMENTS_CSV),
+    ("module_name,module_step\nDismiss Rate Us,press element,${maybe_later}\n",
+     "Element Name,Element ID\nmaybe_later,Maybe Later\n"),
+], ids=["named_columns", "a_param_past_the_header_and_spaced_element_columns"])
+def test_a_session_started_with_modules_and_elements_can_run_them(monkeypatch, modules_csv, elements_csv):
     captured = {}
 
     def create_session(config, **kwargs):
@@ -118,9 +123,17 @@ def test_a_session_started_with_modules_and_elements_can_run_them(monkeypatch):
     monkeypatch.setattr(expose_api.session_manager, "create_session", create_session)
     monkeypatch.setattr(expose_api, "execute_keyword", launch_app)
     monkeypatch.setattr(expose_api, "reconfigure_logging", lambda config: None)
-    asyncio.run(expose_api.create_session(SessionConfig(modules_csv=MODULES_CSV, elements_csv=ELEMENTS_CSV)))
+    asyncio.run(expose_api.create_session(SessionConfig(modules_csv=modules_csv, elements_csv=elements_csv)))
     assert captured["modules"].modules == {"Dismiss Rate Us": [("press element", ["${maybe_later}"])]}
     assert captured["elements"].elements == {"maybe_later": ["Maybe Later"]}
+
+
+def test_a_modules_csv_row_with_no_module_name_stops_the_start_as_a_client_error(monkeypatch):
+    with pytest.raises(HTTPException) as caught:
+        _start(monkeypatch, modules_csv=MODULES_CSV + ",press element,${maybe_later}\n", elements_csv=ELEMENTS_CSV)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "E0503"
+    assert "modules_csv row 3 has a step but no module_name" in caught.value.detail["message"]
 
 
 def test_the_modules_of_a_running_session_are_replaced_and_its_elements_added_to(monkeypatch):

@@ -22,10 +22,6 @@ def _write(tmp_path, name, content):
 class TestCSVDataReader:
     reader = CSVDataReader()
 
-    def test_read_modules_skips_rows_missing_name_or_step(self, tmp_path):
-        path = _write(tmp_path, "m.csv", "module_name,module_step,param_1\nM,Launch App,\n,Sleep,1\nM,,2\n")
-        assert self.reader.read_modules(path) == {"M": [("Launch App", [])]}
-
     @pytest.mark.parametrize(("content", "read", "expected"), [
         (
             "module_name,module_step,param_1,param_2\nM,Is Element,${x},invisible,10\n",

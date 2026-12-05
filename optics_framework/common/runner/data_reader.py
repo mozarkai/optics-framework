@@ -26,14 +26,28 @@ _TOKEN = re.compile(r'''(?:[^\s"']|"[^"]*"|'[^']*')+''')
 _WRAPPED = re.compile(r'''^(?P<q>["'])(?P<body>.*)(?P=q)$''', re.S)
 
 
+def column_key(header: str) -> str:
+    """A CSV header as every reader keys it: lower-cased, with each run of spaces, hyphens and underscores as one
+    underscore, so `Element ID`, `element-id` and `Element_ID` name one column."""
+    return re.sub(r"[\s_-]+", "_", header.strip().lower())
+
+
+class CsvRow(dict):
+    """A CSV row keyed by column, with its number as a spreadsheet shows it (the header is row 1)."""
+
+    def __init__(self, cells: dict, number: int):
+        super().__init__(cells)
+        self.number = number
+
+
 def is_element_id_column(header: str) -> bool:
     """Whether a CSV header names a locator column of an elements file: Element_ID, Element_ID_xpath, ..."""
-    return re.sub(r"\s+", "", header).lower().startswith("element_id")
+    return column_key(header).startswith("element_id")
 
 
 def is_elements_header(headers: Set[str]) -> bool:
     """Whether CSV headers are those of an elements file: Element_Name and at least one Element_ID* column."""
-    return "element_name" in {h.strip().lower() for h in headers} and any(map(is_element_id_column, headers))
+    return "element_name" in {column_key(h) for h in headers} and any(map(is_element_id_column, headers))
 
 
 def _element_ids(row: dict) -> list[str]:
@@ -42,7 +56,7 @@ def _element_ids(row: dict) -> list[str]:
     return [unescape_csv_value(value) for value in values if value]
 
 
-def named_locators(rows: list[dict]) -> dict[str, list[str]]:
+def named_locators(rows: list[CsvRow]) -> dict[str, list[str]]:
     """Each element name of an elements file with its locators in column order; a name with none keeps an empty list."""
     elements: dict[str, list[str]] = {}
     for row in rows:
@@ -307,38 +321,74 @@ class DataReader(ABC):
         pass
 
 
-def _overflow_names(header: list[str], count: int) -> list[str]:
-    """Names for ``count`` cells past the header: ``param_2`` continues as ``param_3``, a column with no number as ``name#1``."""
-    last = header[-1] if header else ""
-    stem = last.rstrip("0123456789")
-    digits = last[len(stem):]
-    names: list[str] = []
+def _continuation(column: str, taken: set[str]) -> str:
+    """The first name not in ``taken`` for a cell that continues ``column``: ``param_2`` continues as ``param_3``,
+    a column with no number as ``name#1``."""
+    stem = column.rstrip("0123456789")
+    digits = column[len(stem):]
     n = 0
-    while len(names) < count:
+    while True:
         n += 1
-        name = f"{stem}{int(digits) + n}" if digits else f"{last}#{n}"
-        if name not in header:
-            names.append(name)
-    return names
+        name = f"{stem}{int(digits) + n}" if digits else f"{column}#{n}"
+        if name not in taken:
+            return name
 
 
-def csv_rows(lines: Iterable[str]) -> list:
-    """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
+def _header_keys(written: list[str], source: str) -> list[str]:
+    """The ``column_key`` of each header cell. A padded header's empty cells at the end are dropped, so the cells
+    under them read as cells past the header; an empty cell between two named ones continues the named column to
+    its left. Two headers with one key are refused: one column's cells would silently replace the other's."""
+    while written and not written[-1].strip():
+        written = written[:-1]
+    keys = [column_key(h) for h in written]
+    first: dict[str, str] = {}
+    for text, key in zip(written, keys):
+        if key in first:
+            raise OpticsError(Code.E0503, message=(
+                f'{source} has two columns named "{first[key].strip()}" and "{text.strip()}", which read as one. '
+                "Rename or remove one of them."
+            ))
+        if key:
+            first[key] = text
+    taken = set(keys)
+    left = ""
+    for index, key in enumerate(keys):
+        if key:
+            left = key
+        elif left:
+            keys[index] = _continuation(left, taken)
+            taken.add(keys[index])
+    return keys
+
+
+def csv_columns(lines: Iterable[str], source: str) -> list[str]:
+    """The columns of the CSV text ``source`` holds, in header order, keyed as ``csv_rows`` keys a row's cells."""
+    return _header_keys(next(csv.reader(lines), []), source)
+
+
+def csv_rows(lines: Iterable[str], source: str) -> list[CsvRow]:
+    """The rows of the CSV text ``source`` holds, keyed by ``_header_keys``, with a short row's missing cells empty
+    and cells past the header continuing its last column."""
     reader = csv.reader(lines)
-    header = [h.strip().lower() for h in next(reader, [])]
+    header = _header_keys(next(reader, []), source)
     rows = []
-    for cells in reader:
+    for number, cells in enumerate(reader, 2):
         if not cells:
             continue
-        names = header + _overflow_names(header, len(cells) - len(header))
-        rows.append({name: cells[i] if i < len(cells) else "" for i, name in enumerate(names)})
+        names, taken = list(header), set(header)
+        while len(names) < len(cells):
+            names.append(_continuation(header[-1] if header else "", taken))
+            taken.add(names[-1])
+        rows.append(CsvRow({name: cells[i] if i < len(cells) else "" for i, name in enumerate(names)}, number))
     return rows
 
 
+_STEP = re.compile(r"test_step(?:[_#]?\d+)?")
+
+
 def test_steps(row: dict) -> list[str]:
-    """The non-empty steps of a test_cases row: test_step, then any cells past the header."""
-    names = ["test_step", *(f"test_step#{n}" for n in range(1, len(row)))]
-    return [step for name in names if (step := row.get(name, "").strip())]
+    """The non-empty steps of a test_cases row: the test_step and test_step_<n> columns and the cells past the header, in column order."""
+    return [step for key, cell in row.items() if _STEP.fullmatch(key) and (step := cell.strip())]
 
 
 def named_entries(section: object) -> list[tuple[str, object]]:
@@ -384,45 +434,69 @@ def yaml_steps(written: object) -> list[str]:
     return [str(step).strip() for step in items if step is not None and str(step).strip()]
 
 
-def modules_from_rows(rows: list) -> dict:
-    """Module name to its (module_step, params) steps, from ``module_name,module_step,param_n`` rows."""
+_PARAM = re.compile(r"param(_.*|\d+)|module_step#\d+")
+
+
+def param_columns(columns: Iterable[str]) -> list[str]:
+    """The columns a modules row's params are read from, in column order: the param_* and param<n> columns and the
+    cells past the header that continue module_step."""
+    return [key for key in columns if _PARAM.fullmatch(key)]
+
+
+def modules_from_rows(rows: list[CsvRow], source: str) -> dict:
+    """Module name to its (module_step, params) steps, from ``module_name,module_step,param_n`` rows of ``source``.
+    Params are the param_* and param<n> columns and the cells past the header that continue module_step or a
+    param column, in column order.
+
+    A row that has a step but no module name, or params but no step, is refused: dropping it
+    would leave out a step the user wrote, and the run would pass without it."""
     modules: dict = {}
     for row in rows:
-        if "module_name" not in row or not row["module_name"]:
-            internal_logger.warning(f"Warning: Row missing 'module_name': {row}")
-            continue
-        if "module_step" not in row or not row["module_step"]:
-            internal_logger.warning(f"Warning: Row missing 'module_step': {row}")
-            continue
-        params = [
-            unescape_csv_value(str(row[key]).strip())
-            for key in row
-            if key is not None
-            if key.startswith("param_") and row[key] and str(row[key]).strip()
-        ]
-        modules.setdefault(row["module_name"].strip(), []).append((row["module_step"].strip(), params))
+        name, step = row.get("module_name", "").strip(), row.get("module_step", "").strip()
+        params = [unescape_csv_value(value) for key in param_columns(row) if (value := row[key].strip())]
+        if not step and params:
+            raise OpticsError(Code.E0503, message=(
+                f"{source} row {row.number} has params but no module_step. "
+                "Put the keyword or module it runs in its module_step cell."
+            ))
+        if step and not name:
+            raise OpticsError(Code.E0503, message=(
+                f'{source} row {row.number} has a step but no module_name (step: "{step}"). '
+                "Write the module's name in that row: a name does not carry over from the row above."
+            ))
+        if name and step:
+            modules.setdefault(name, []).append((step, params))
+        elif name:
+            internal_logger.warning(f"{source} row {row.number} names the module {name} but has no step; it is skipped.")
     return modules
 
 
-def elements_from_rows(rows: list) -> dict:
-    """Element name to its locators, in fallback order, from ``Element_Name,Element_ID`` rows."""
+def elements_from_rows(rows: list[CsvRow], source: str) -> dict:
+    """Element name to its locators, in fallback order, from ``Element_Name,Element_ID`` rows of ``source``.
+    A row with a locator but no name is refused, since its locator would be dropped."""
+    for row in rows:
+        if _element_ids(row) and not row.get("element_name", "").strip():
+            raise OpticsError(Code.E0503, message=(
+                f"{source} row {row.number} holds a locator but no Element_Name. "
+                "Write the element's name in that row: a name does not carry over from the row above."
+            ))
     return {name: ids for name, ids in named_locators(rows).items() if ids}
 
 
 class CSVDataReader(DataReader):
     """Concrete implementation of DataReader for CSV files."""
 
-    def read_file(self, file_path: str) -> list:
+    def read_file(self, file_path: str) -> list[CsvRow]:
         """
-        Read a CSV file and return its contents as a list of dictionaries.
+        Read a CSV file and return its rows, keyed as ``csv_rows`` keys them.
 
         :param file_path: Path to the CSV file.
         :type file_path: str
-        :return: A list of dictionaries representing the CSV rows.
-        :rtype: list
+        :return: The CSV rows.
+        :rtype: list[CsvRow]
         """
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            return csv_rows(f)
+            return csv_rows(f, file_path)
 
     def read_test_cases(self, file_path: str) -> dict:
         """
@@ -438,6 +512,11 @@ class CSVDataReader(DataReader):
         for row in self.read_file(file_path):
             test_case = row.get("test_case", "").strip()
             steps = test_steps(row)
+            if steps and not test_case:
+                raise OpticsError(Code.E0503, message=(
+                    f'{file_path} row {row.number} has steps but no test_case (first step: "{steps[0]}"). '
+                    "Write the test case's name in that row: a name does not carry over from the row above."
+                ))
             if test_case and steps:
                 test_cases.setdefault(test_case, []).extend(steps)
         return test_cases
@@ -456,7 +535,7 @@ class CSVDataReader(DataReader):
         :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
         :rtype: dict
         """
-        return modules_from_rows(self.read_file(file_path))
+        return modules_from_rows(self.read_file(file_path), file_path)
 
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module_name column, so the project-wide names pass neither parses
@@ -479,7 +558,7 @@ class CSVDataReader(DataReader):
         """
         if not file_path:
             return {}
-        return elements_from_rows(self.read_file(file_path))
+        return elements_from_rows(self.read_file(file_path), file_path)
 
     def read_error_definitions(self, file_path: str) -> dict:
         """Read error_code, match_string, description, severity columns from a CSV file.
