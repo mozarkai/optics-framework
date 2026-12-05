@@ -87,9 +87,20 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
-    def test_2d_list(self, flow_control):
-        data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
-        assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
+    @pytest.mark.parametrize("query, expected", [
+        ("region == 'north';select=account", ["north-active"]),
+        ("region == 'east' or region == 'west';status == 'active';select=account", ["west-active"]),
+        ("status == 'active';region == 'east' or region == 'west';select=account", ["west-active"]),
+    ], ids=["single-filter", "or-first", "or-last"])
+    def test_filters_and_selects_columns_from_a_list(self, flow_control, query, expected):
+        data = [
+            ["account", "region", "status"],
+            ["east-inactive", "east", "inactive"],
+            ["west-active", "west", "active"],
+            ["west-inactive", "west", "inactive"],
+            ["north-active", "north", "active"],
+        ]
+        assert flow_control.read_data("${accounts}", data, query) == expected
 
     def test_variable_resolved_in_query(self, tmp_path, flow_control):
         (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB,com.b")
