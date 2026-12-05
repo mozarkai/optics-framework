@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import subprocess  # nosec B404
+import sys
 from unittest.mock import patch
 
 import pytest
 
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper import abort, cli
+from optics_framework.helper import abort, cli, doctor, execute
 from optics_framework.helper.environment import EnvKind, Environment
 
 
@@ -19,7 +21,7 @@ class TestExitCodeMapping:
 
 
     def test_unexpected_error_maps_to_1(self):
-        with patch.object(cli, "run_doctor", side_effect=RuntimeError("boom")):
+        with patch.object(doctor, "run_doctor", side_effect=RuntimeError("boom")):
             with pytest.raises(SystemExit) as exc:
                 _run(["doctor"])
         assert exc.value.code == 1
@@ -72,6 +74,40 @@ class TestStartupImportGuard:
         assert "optics-framework" in err
 
 
+    def test_missing_command_dependency_keeps_reinstall_guidance(self, capsys):
+        with patch.dict(cli.sys.modules, {"optics_framework.helper.setup": None}):
+            with pytest.raises(SystemExit) as exc:
+                _run(["setup", "--list"])
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "This Optics command could not load" in err
+        assert "optics_framework.helper.setup" in err
+        assert "Reinstall the package" in err
+
+
+def test_help_works_without_loading_runner_dependencies():
+    script = '''
+import sys
+from optics_framework.helper.cli import main
+
+sys.argv = ["optics", "--help"]
+try:
+    main()
+except SystemExit as stop:
+    assert stop.code == 0
+else:
+    raise AssertionError("help did not exit")
+assert "optics_framework.helper.execute" not in sys.modules
+assert "pandas" not in sys.modules
+assert "pytest" not in sys.modules
+'''
+    ran = subprocess.run(  # nosec B603
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert "usage: optics" in ran.stdout
+
+
 class TestCommandForwarding:
 
     @pytest.mark.parametrize(
@@ -86,6 +122,6 @@ class TestCommandForwarding:
     )
     @pytest.mark.parametrize(("command", "entry"), [("execute", "execute_main"), ("dry_run", "dryrun_main")])
     def test_execute_and_dry_run_forward_the_output_mode(self, command, entry, flags, expected):
-        with patch.object(cli, entry) as run:
+        with patch.object(execute, entry) as run:
             _run([command, "myproj", *flags])
         assert run.call_args.kwargs["output"] is expected

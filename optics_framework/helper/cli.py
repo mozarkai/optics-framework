@@ -6,10 +6,11 @@ from typing import Literal, NoReturn, Optional
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
 
 
-def _abort_on_import_error(exc: ImportError) -> NoReturn:
+def _abort_on_import_error(exc: ImportError, *, during_dispatch: bool = False) -> NoReturn:
     """Report a startup import failure as guidance instead of a traceback."""
     abort_with_panel([
-        "Optics could not load one of its dependencies, so no command can run.",
+        ("This Optics command could not load one of its dependencies." if during_dispatch
+         else "Optics could not load one of its dependencies, so no command can run."),
         "",
         f"Underlying error: {exc}",
         "",
@@ -19,20 +20,11 @@ def _abort_on_import_error(exc: ImportError) -> NoReturn:
 
 try:
     from pydantic import BaseModel
-    from optics_framework.helper.list_keyword import main as list_main
-    from optics_framework.helper.initialize import create_project, available_templates
+    from optics_framework.helper.initialize import available_templates
     from optics_framework.helper.version import VERSION
-    from optics_framework.helper.execute import execute_main, dryrun_main
     from optics_framework.common.runner.event_stream import OutputMode
-    from optics_framework.helper.live import live_main
-    from optics_framework.helper.generate import generate_test_file as generate_framework_code
-    from optics_framework.helper.setup import EngineInstallerApp, SetupError, list_engines, install_extras, resolve_engines, print_install_next_steps
-    from optics_framework.helper.serve import run_uvicorn_server
     from optics_framework.helper.autocompletion import update_shell_rc
-    from optics_framework.helper.config_manager import configure as configure_project
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
-    from optics_framework.helper.doctor import run_doctor
-    from optics_framework.helper.quickstart import run_quickstart
     from optics_framework.helper import updates
     from optics_framework.common.logging_config import mask_secrets
 except ImportError as exc:
@@ -79,6 +71,8 @@ class ListCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.list_keyword import main as list_main
+
         list_main(" ".join(args.keyword) or None)
 
 class AutocompletionCommand(Command):
@@ -111,6 +105,7 @@ class GenerateArgs(BaseModel):
     project_path: str
     framework: str = "pytest"
     output_file: str|None = None
+    keep_secrets: bool = False
 
     def __init__(self, **data):
         super().__init__(**data)
@@ -137,15 +132,27 @@ class GenerateCommand(Command):
             default="pytest",
             help="Test framework to use for code generation (default: pytest)",
         )
+        parser.add_argument(
+            "--keep-secrets",
+            action="store_true",
+            help="Keep literal secrets in generated config instead of redacting to '****' (unsafe; prefer ${ENV_VAR})",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.generate import generate_test_file as generate_framework_code
+
         generate_args = GenerateArgs(
-            project_path=args.project_path, output_file=args.output, framework=args.framework)
+            project_path=args.project_path,
+            output_file=args.output,
+            framework=args.framework,
+            keep_secrets=args.keep_secrets,
+        )
         generate_framework_code(
             generate_args.project_path,
             generate_args.framework,
             generate_args.output_file,
+            keep_secrets=generate_args.keep_secrets,
         )
 
 class ServerArgs(BaseModel):
@@ -171,6 +178,8 @@ class ServerCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.serve import run_uvicorn_server
+
         server_args = ServerArgs(
             host=args.host,
             port=args.port,
@@ -253,6 +262,8 @@ class ConfigureCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.config_manager import configure as configure_project
+
         configure_project(folder=args.folder, edit=args.edit)
 
 
@@ -274,6 +285,8 @@ class ConfigCommand(Command):
             "`optics config` is deprecated; use `optics configure [folder]` — "
             "answering a few questions to configure the project in the current directory."
         )
+        from optics_framework.helper.config_manager import configure as configure_project
+
         configure_project(folder=os.getcwd(), edit=False)
 
 
@@ -293,6 +306,8 @@ class DoctorCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.doctor import run_doctor
+
         raise SystemExit(run_doctor(folder=args.folder, check=args.check))
 
 
@@ -313,6 +328,8 @@ class QuickstartCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.quickstart import run_quickstart
+
         run_quickstart()
 
 
@@ -389,6 +406,8 @@ class InitCommand(Command):
             template=args.template,
             git_init=args.git_init
         )
+        from optics_framework.helper.initialize import create_project
+
         create_project(init_args)
 
 
@@ -479,6 +498,8 @@ class DryRunCommand(Command):
             include=args.include,
             exclude=args.exclude,
         )
+        from optics_framework.helper.execute import dryrun_main
+
         dryrun_main(
             dry_run_args.folder_path,
             dry_run_args.runner,
@@ -523,6 +544,8 @@ class ExecuteCommand(Command):
             include=args.include,
             exclude=args.exclude,
         )
+        from optics_framework.helper.execute import execute_main
+
         execute_main(
             execute_args.folder_path,
             execute_args.runner,
@@ -556,6 +579,8 @@ class LiveCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.live import live_main
+
         live_args = LiveArgs(project_folder=args.project_folder)
         live_main(live_args.project_folder)
 
@@ -573,6 +598,11 @@ class EngineInstaller(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.setup import (
+            EngineInstallerApp, SetupError, install_extras, list_engines,
+            print_install_next_steps, resolve_engines,
+        )
+
         if args.list:
             list_engines()
         elif args.install:
@@ -662,6 +692,8 @@ def _run(args: argparse.Namespace) -> None:
     except ValueError as e:
         print(mask_secrets(f"Error: {e}"), file=sys.stderr)
         sys.exit(3)
+    except ImportError as e:
+        _abort_on_import_error(e, during_dispatch=True)
     except MissingExtraError as e:
         abort_with_panel(str(e).splitlines())
     except Exception as e:
