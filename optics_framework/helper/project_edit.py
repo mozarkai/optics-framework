@@ -256,7 +256,7 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     devices = config_devices(files)
     for change in changes:
         _refuse_secret_marks(change)
-        _refuse_unknown_device(change, devices)
+        _refuse_unknown_device(change, devices, old.test_cases)
         _apply_change(change, current, texts, expected, newline, changes)
     changed_names = {name for name, text in texts.items() if files.get(name) != text}
     new = read_project(texts, required=targets | changed_names)
@@ -264,14 +264,21 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     return {name: texts[name] for name in changed_names}, new
 
 
-def _refuse_unknown_device(change: Change, devices: list[str] | None) -> None:
-    """In a project with a devices block, a test case step runs only on a device the block names."""
-    if isinstance(change, AddTestStep) and devices is not None and change.device not in devices:
+def _refuse_unknown_device(change: Change, devices: list[str] | None, test_cases: Mapping[str, list]) -> None:
+    """In a project with a devices block, a test case step names a device the block has when the suite's steps do,
+    and none when they name none: such a suite runs with ``optics execute --on``, which refuses a step that names one."""
+    if not isinstance(change, AddTestStep) or devices is None:
+        return
+    steps = [step for case in test_cases.values() for step in case]
+    named = any(getattr(step, "device", "") for step in steps)
+    if change.device and change.device not in devices:
+        raise refuse(f"config.yaml's devices block has {', '.join(devices)}, and no device {change.device}",
+                     hint="Choose the device the steps were recorded on.")
+    if steps and bool(change.device) != named:
         raise refuse(
-            f"config.yaml has a devices block ({', '.join(devices)}), so the test case step needs one of them as its "
-            f"device" + (f", not {change.device}" if change.device else ""),
-            hint="Choose the device the steps were recorded on.",
-        )
+            "The test case steps name their devices, so this step needs one too" if named else
+            "The test case steps name no device, so the suite runs with optics execute --on and this step names none",
+            hint="Leave the device empty for a suite run with --on; name it when each step runs on its own device.")
 
 
 def _refuse_secret_marks(change: Change) -> None:
