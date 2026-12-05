@@ -1,12 +1,14 @@
 """End-to-end smoke tests for the public ``Optics`` SDK facade."""
+import importlib.util
 import os
+from typing import Optional
 
 import pytest
 import yaml
 from appium import webdriver as appium_webdriver
 
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.optics import Optics
+from optics_framework.optics import Optics, _install_api_keywords
 from tests.units.fake_appium import AppiumServer
 from tests.units.fakes import Node, Phone, phone_keywords
 from tests.units.popup_helpers import rule, rule_dict
@@ -150,3 +152,43 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+def test_generated_wrappers_preserve_adapters_varargs_and_fallback(phone, optics, tmp_path):
+    optics_phone, server = phone
+    optics_phone.send_app_to_background(2.5)
+    assert server.commands("background_app") == [("background_app", 2.5)]
+
+    target = Phone([Node("Groceries", (50, 20))])
+    local = Optics()
+    kw = phone_keywords(target, tmp_path)
+    local.action_keyword = kw.action_keyword
+    local.verifier = kw.verifier
+
+    local.press_element("Groceries", aoi_x=None, aoi_y="", aoi_width="none", aoi_height=None)
+    local.press_checkbox(["Missing", "Groceries"])
+    local.is_element("Groceries", "visible", "1")
+    assert target.taps == [(50, 20), (50, 20)]
+
+    optics.add_module("Inc", [("Evaluate", ["total", "1 + 1"])])
+    assert optics.run_loop("Inc", "2") == [[2], [2]]
+    assert optics.condition("1 == 1", "Inc") == [2]
+
+
+def test_new_api_keyword_is_auto_exposed_with_robot_name_and_fallback():
+    class ActionKeyword:
+        def custom_tap(self, element: str, retries: str = "1", event_name: Optional[str] = None) -> str:
+            """Tap with custom retries."""
+            if element == "missing":
+                raise OpticsError(Code.E0201, message="not found")
+            return f"{element}:{retries}:{event_name}"
+
+    class DynamicOptics(Optics):
+        pass
+
+    _install_api_keywords(DynamicOptics, (ActionKeyword,))
+    if importlib.util.find_spec("robot") is not None:
+        assert getattr(DynamicOptics.custom_tap, "robot_name", None) == "Custom Tap"
+    facade = DynamicOptics()
+    facade.action_keyword = ActionKeyword()
+    assert facade.custom_tap(["missing", "submit"], retries="2") == "submit:2:None"
