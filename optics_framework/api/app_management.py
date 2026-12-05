@@ -1,10 +1,12 @@
 import time
 from typing import Optional
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.session_logs import LogRecord, check_log_options, select_logs
 from optics_framework.common.strategies import StrategyManager
 
 _WINDOW_POLL_S = 0.25
@@ -100,12 +102,12 @@ class AppManagement:
 
     def close_and_terminate_app(self) -> None:
         """
-        Tears down the active driver session and flushes all pending events.
+        Tears down the active driver session.
 
         Behaviour depends on the configured driver: WebDriver-based drivers
         (Appium, Selenium) call quit(); Playwright closes the page, context,
-        and browser; BLE releases held input and closes the serial port. All variants flush pending
-        EventSDK events and release the driver reference.
+        and browser; BLE releases held input and closes the serial port. Pending
+        EventSDK events are flushed when the owning Optics session ends.
         """
         self.driver.terminate()
 
@@ -172,3 +174,24 @@ class AppManagement:
         self.driver.close_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
+
+    def get_logs(
+        self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
+    ) -> list[LogRecord]:
+        """
+        Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
+        and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
+        and frame), and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
+        session names, a crash included; the iOS system log holds every app on the device, so filter it with
+        contains. A driver that keeps no logs refuses the keyword.
+
+        :param level: The lowest level to return: error, warning, info or all.
+        :param since_last_call: Only lines that arrived after the last Get Logs that set it. Lines that read filters out are not returned later.
+        :param contains: Only lines that hold this text, ignoring case.
+        :param max_lines: At most this many lines, the newest.
+        :return: The lines, oldest first, as {timestamp, level, source, message}.
+        """
+        since = utils.to_bool(since_last_call)
+        # Refused before the read, which moves the since_last_call cursor past lines this call would not return.
+        check_log_options(level, max_lines)
+        return select_logs(self.driver.read_logs(since), level, contains, max_lines, since)

@@ -2,16 +2,11 @@
 
 import json
 import pathlib
-import socket
-import subprocess
-import time
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
 
 pytest.importorskip("selenium")
-
-from selenium.webdriver.common.selenium_manager import SeleniumManager  # noqa: E402
 
 from optics_framework.helper.execute import run_project  # noqa: E402
 
@@ -19,7 +14,8 @@ pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()
-CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
+# A renderer that hangs on a local fixture page fails any journey in 30 s, not chromedriver's default 300 s.
+CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}, "timeouts": {"pageLoad": 30000}}
 
 CONFIG = """\
 driver_sources:
@@ -30,6 +26,8 @@ driver_sources:
         browserName: chrome
         goog:chromeOptions:
           args: ["--headless=new"]
+        timeouts:
+          pageLoad: 30000
 elements_sources:
   - selenium_find_element:
       enabled: true
@@ -51,33 +49,6 @@ Element_Name,Element_ID
 password_field,css=#password
 orders_link,css=#welcome a
 """
-
-
-@pytest.fixture(scope="module")
-def server_url():
-    try:
-        chromedriver = SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
-    except Exception as e:
-        pytest.skip(f"chromedriver is not installed: {e}")
-    if not chromedriver:
-        pytest.skip("chromedriver is not installed")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = subprocess.Popen(
-        [chromedriver, f"--port={port}", "--url-base=/wd/hub"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(50):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.2)
-        yield f"http://127.0.0.1:{port}/wd/hub"
-    finally:
-        server.kill()
-        server.wait()
 
 
 def _project(tmp_path, server_url, steps):
@@ -216,5 +187,73 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
         "Upload File,Attachment,notes.txt",
         "Assert Presence,Attached: notes.txt",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
+        "Press Element,Copy code",
+        "Assert Presence,Copied",
+        "Get Clipboard Text,store_as=copied",
+        "Assert Equality,${copied},REF-2026",
+        "Set Clipboard Text,WELCOME2026",
+        "Press Element,Paste",
+        "Assert Presence,Pasted",
+        "Assert Text,css=#code,WELCOME2026,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
+    from selenium.webdriver.common.by import By
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.error import Code, OpticsError
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    capabilities = {**CAPABILITIES, "browserURL": (FIXTURE / "grab.html").as_uri()}
+    driver = SeleniumDriver({"url": server_url, "capabilities": capabilities}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app()
+    try:
+        browser = driver.require_webdriver()
+        grab, zone = browser.find_element(By.ID, "grab"), browser.find_element(By.ID, "zone")
+        with pytest.raises(OpticsError) as failed:
+            driver.drag(grab, zone)
+        assert (failed.value.code, browser.find_element(By.ID, "buttons").text) == (Code.E0401, "down up")
+    finally:
+        driver.terminate()
+
+
+def test_get_logs_reads_chromes_console_and_page_errors(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app((FIXTURE / "console.html").as_uri())
+        optics.assert_presence("Console ready")
+        errors = optics.get_logs(level="error", since_last_call="true")
+        again = optics.get_logs(level="error", since_last_call="true")
+    finally:
+        optics.quit()
+
+    assert ("console", "checkout failed") in {(r["source"], r["message"]) for r in errors}
+    assert any(r["source"] == "pageerror" and "late failure" in r["message"] for r in errors)
+    assert again == []
+
+
+def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'icons.html').as_uri()}",
+        "Press By Percentage,50,50",
+        "Assert Presence,Saved,2",
     ])
     assert run_project(project, use_printer=False) is True

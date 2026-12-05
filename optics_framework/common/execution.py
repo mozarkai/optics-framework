@@ -29,7 +29,7 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str] = Field(default_factory=list)
+    params: List[str | None] = Field(default_factory=list)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -64,13 +64,17 @@ class BatchExecutor(Executor):
             ))
             raise OpticsError(Code.E0702, message="NO_TEST_CASES_LOADED")
 
+        finish_artifacts = []
+        failed = True
         try:
+            await session.start_run_artifacts(finish_artifacts)
             status = EventStatus.NOT_RUN
             message = "No test case to execute"
             if self.test_case:
                 await runner.run_all()
                 all_passed = all(
                     tc.status == "PASS" for tc in runner.result_printer.test_state.values())
+                failed = not all_passed
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
                 message = "All test cases completed" if all_passed else "Some test cases failed"
             await event_manager.publish_event(Event(
@@ -85,6 +89,8 @@ class BatchExecutor(Executor):
         except Exception as e:
             await event_manager.publish_event(_execution_event(session.session_id, EventStatus.FAIL, EXECUTION_FAILED, e))
             raise
+        finally:
+            await session.finish_run_artifacts(finish_artifacts, failed)
 
 
 class DryRunExecutor(Executor):
@@ -128,7 +134,7 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
+def _deserialize_single_param(param_value: str | None, param_type: Any) -> Any:
     """Deserialize one param when its type is a list; otherwise return as-is."""
     if param_type is None or not _is_list_type(param_type):
         return param_value
@@ -139,7 +145,7 @@ def _deserialize_single_param(param_value: str, param_type: Any) -> Any:
         return param_value
 
 
-def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[Any]:
+def _deserialize_params(method: Callable[..., Any], params: List[str | None]) -> List[Any]:
     """
     Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
@@ -162,7 +168,7 @@ def _deserialize_params(method: Callable[..., Any], params: List[str]) -> List[A
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str], event_manager: EventManager):
+    def __init__(self, keyword: str, params: List[str | None], event_manager: EventManager):
         self.keyword = keyword
         self.params = params
         self.event_manager = event_manager

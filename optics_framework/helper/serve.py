@@ -97,12 +97,46 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         "root": {"handlers": ["console"], "level": "DEBUG"},
     }
 
-    uvicorn.run(
-        APP_STRING,
-        host=host,
-        port=port,
-        log_level="debug",
-        access_log=True,
-        workers=workers,
-        log_config=log_config,
-    )
+    options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config}
+    if workers != 1:
+        _warn_multiworker_drain(workers)
+        uvicorn.run(APP_STRING, workers=workers, **options)
+        return
+    _serve_one_process(options)
+
+
+def _read_server_ops() -> tuple[int, float]:
+    from optics_framework.common.server_ops import drain_timeout_s, max_sessions
+
+    try:
+        return max_sessions(), drain_timeout_s()
+    except ValueError as e:
+        raise SystemExit(f"optics serve: {e}") from e
+
+
+def _warn_multiworker_drain(workers: int) -> None:
+    from optics_framework.common.server_ops import ENV_DRAIN_TIMEOUT_S
+
+    _, timeout_s = _read_server_ops()
+    if timeout_s > 0:
+        internal_logger.warning(
+            "%s=%s applies only to a single worker; running with --workers %d stops workers immediately on SIGTERM.",
+            ENV_DRAIN_TIMEOUT_S, timeout_s, workers,
+        )
+
+
+def _serve_one_process(options: dict) -> None:
+    """Serve in this process, which holds the sessions, so the session limit and a SIGTERM drain apply."""
+    from optics_framework.common import expose_api
+    from optics_framework.common.server_ops import DrainingServer
+
+    limit, timeout_s = _read_server_ops()
+    expose_api.session_manager.limit = limit
+    server = DrainingServer(uvicorn.Config(expose_api.app, **options), expose_api.server_state, timeout_s)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        # Match uvicorn.run's STARTUP_FAILURE (3) when lifespan or socket bind fails.
+        raise SystemExit(3)

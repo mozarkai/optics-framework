@@ -108,7 +108,10 @@ LLM_ENGINES = EngineCategory(
 
 SERVERS = EngineCategory(
     name="Server",
-    engines={"MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"])},
+    engines={
+        "MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"]),
+        "Prometheus metrics": EngineBackend(name="Prometheus metrics", extra="metrics", packages=["prometheus-client"]),
+    },
 )
 
 # Keyed by the checkbox-id prefix of the TUI.
