@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.api.flow_control import FlowControl
+from optics_framework.api.flow_control import FlowControl, StepFailed
 from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
@@ -293,6 +293,19 @@ def test_a_module_condition_runs_the_target_only_when_the_module_holds(flow_cont
     _register(flow_control, run, *modules)
     assert flow_control.condition(*modules) == result
     assert ("target" in run.calls) == (result == ["T"])
+
+
+def test_a_dead_session_in_a_module_condition_stops_the_condition_instead_of_choosing_else(flow_control):
+    dead = OpticsError(Code.E0106, message="the remote server dropped the session")
+    condition_failure = StepFailed.inside("cond", "Press Element", dead)
+    run = _module_runner({"cond": condition_failure, "target": ["T"]})
+    _register(flow_control, run, "cond", "target")
+
+    with pytest.raises(OpticsError) as excinfo:
+        flow_control.condition("cond", "target")
+
+    assert excinfo.value.code == Code.E0106
+    assert "target" not in run.calls
 
 
 class TestRunLoop:
