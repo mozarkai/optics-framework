@@ -35,7 +35,7 @@ from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
-from optics_framework.common.caller_policy import refuse_local_capabilities
+from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -330,6 +330,17 @@ def _refuse_env_references(name: str, url: str | None, capabilities: dict[str, A
         raise OpticsError(Code.E0501, f"{name}: $NAME references are only read from a project's config.yaml; send the value")
 
 
+def _refuse_tn3270_remote(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool) -> None:
+    if name != "tn3270" or not enabled:
+        return
+    if {"ca_cert", "client_cert", "client_key"} & capabilities.keys():
+        raise OpticsError(
+            Code.E0501,
+            "tn3270: TLS certificate paths are read only from a project's config.yaml or a local stdio MCP server",
+        )
+    refuse_tn3270_remote_target(url, capabilities)
+
+
 def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
     """A remote session names a plugged-in airhand dongle by its serial: a port, or any other serial, opens a server device."""
     if "port" in capabilities:
@@ -375,6 +386,7 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
     if "profile" in capabilities:
         # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
         raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")
+    _refuse_tn3270_remote(name, url, capabilities, enabled)
     refuse_local_capabilities(name, capabilities)
 
 

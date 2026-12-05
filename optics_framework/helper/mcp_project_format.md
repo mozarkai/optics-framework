@@ -152,9 +152,14 @@ the environment.
           enabled: true
           url: "wss://<grid>/<path>?<provider options>"
           capabilities:
-            protocol: cdp
-            headers:
-              Authorization: Bearer ${GRID_TOKEN}
+            capabilities:
+              protocol: cdp
+              headers:
+                Authorization: Bearer ${GRID_TOKEN}
+
+## Mainframe (TN3270)
+Mainframe 3270 terminals use `driver_sources: tn3270` and `elements_sources: tn3270_screen` (`url: "tn3270://host:port"` or `"tn3270s://host:port"`, with `capabilities: {model, codepage, lu_name}`).
+Supported locators: `field=<caption_or_label>`, `label=<label>`, `pos=row,col`, `region=r1,c1,r2,c2`, `value=<text>`, `key=<Exit|PF3>`, `//field[...]`, and `//key[...]`. Non-display password fields are masked from XML, CRT screenshots, and `region=`/`value=` reads. Popup rules support `action: {type: key, target: ENTER}`.
 
 ## Control flow & data (author these into modules; the runner executes them)
 A module step is any keyword from the `optics://keywords` catalog — including the
