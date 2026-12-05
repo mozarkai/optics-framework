@@ -309,14 +309,20 @@ def _modules_run_by(keyword: str, params: list[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class _RunTimeNames:
-    """The names steps set while the suite runs: those set before each step the tests reach, and every name any step sets."""
+    """The names a step reads from the session: those every path reaching it sets, and those a path may set over a
+    value the project's elements seed the session with, so the session holds one whichever path ran."""
 
     before: Mapping[tuple[str, int], frozenset[str]]
+    maybe: Mapping[tuple[str, int], frozenset[str]]
+    seeded: frozenset[str]
     everything: frozenset[str]
 
     def at(self, module: str, index: int) -> frozenset[str]:
         # A step no test reaches (a module only a popup rule, Run Loop or Condition runs) may follow any step.
-        return self.before.get((module, index), self.everything)
+        key = (module, index)
+        if key not in self.before:
+            return self.everything
+        return self.before[key] | (self.maybe[key] & self.seeded)
 
 
 class _NameWalk:
@@ -325,6 +331,7 @@ class _NameWalk:
     def __init__(self, modules: "Modules") -> None:
         self.steps_of = {name: [(keyword, params) for keyword, params in steps] for name, steps in modules.items()}
         self.before: dict[tuple[str, int], frozenset[str]] = {}
+        self.maybe: dict[tuple[str, int], frozenset[str]] = {}
         self.everything = frozenset(
             name for steps in self.steps_of.values() for keyword, params in steps if keyword not in self.steps_of
             for name in _names_set_by(keyword, params)
@@ -343,6 +350,7 @@ class _NameWalk:
                 # A generated module runs the same code on every path, so a name counts only if each path sets it.
                 key = (name, index)
                 self.before[key] = self.before[key] & current if key in self.before else current
+                self.maybe[key] = self.maybe.get(key, frozenset()) | current
             if keyword in self.steps_of:
                 current = self.run(keyword, current, reached, running)
                 continue
@@ -353,12 +361,15 @@ class _NameWalk:
         return current
 
 
-def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config", one_session: bool) -> _RunTimeNames:
+def _run_time_names(
+    test_cases: "TestCases", modules: "Modules", elements: "Elements", config: "Config", one_session: bool,
+) -> _RunTimeNames:
     """Walk the test cases in order, as the runner does, so a name counts only after a step it reaches sets it.
 
     With ``one_session``, as in the runner and a generated pytest module, a name set by an earlier test counts in a
     later one; a generated Robot suite opens a session per test, so there each test starts again. A module that several
-    paths reach counts only the names every one of them sets, and a popup rule's module may run before any step."""
+    paths reach counts the names every one of them sets, and those any of them sets over a seeded element value; a
+    popup rule's module may run before any step."""
     walk = _NameWalk(modules)
     popups: frozenset[str] = frozenset()
     for rule in config.get("popup_rules") or []:
@@ -370,7 +381,12 @@ def _run_time_names(test_cases: "TestCases", modules: "Modules", config: "Config
         current = current if one_session else popups
         for module in module_names:
             current = walk.run(module, current, reached=True)
-    return _RunTimeNames(walk.before, walk.everything)
+    # The generated suite seeds its session with each element that has a value (_session_data).
+    seeded = frozenset(
+        name for name, value in elements.items()
+        if any(item not in (None, "") for item in (value if isinstance(value, list) else [value]))
+    )
+    return _RunTimeNames(walk.before, walk.maybe, seeded, walk.everything)
 
 
 @lru_cache(maxsize=None)
@@ -507,7 +523,7 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        runtime_names = _run_time_names(test_cases, modules, config, one_session=True)
+        runtime_names = _run_time_names(test_cases, modules, elements, config, one_session=True)
         session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
@@ -623,7 +639,7 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
-        runtime_names = _run_time_names(test_cases, modules, config, one_session=False)
+        runtime_names = _run_time_names(test_cases, modules, elements, config, one_session=False)
         session = _session_data(modules, elements, config)
         code_parts = [
             self._generate_header(),

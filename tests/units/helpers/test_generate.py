@@ -274,6 +274,18 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'late' not found in elements"):
             generate_test_file(folder, framework="robot")
 
+    @pytest.mark.parametrize("framework,extension,read", [
+        ("pytest", "py", "optics.get_element_value('late')"), ("robot", "robot", "Get Element Value    late"),
+    ])
+    def test_a_seeded_name_one_path_sets_is_read_from_the_session(self, csv_project, framework, extension, read):
+        # The session starts with elements' late=0, so whichever test runs, it holds a value for late.
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "late,0\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nStore,Login Module\nRead,Login Module\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setter,Evaluate,${late},1\nLogin Module,Enter Text,${username_field},${late}\n")
+        generate_test_file(str(csv_project), framework=framework)
+        assert read in (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}").read_text()
+
     def test_robot_counts_a_name_for_a_module_only_when_every_test_reaching_it_sets_it(self, csv_project):
         _write(csv_project, "test_cases.csv", "test_case,test_step\nStore,Setter\nStore,Login Module\nRead,Login Module\n")
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
