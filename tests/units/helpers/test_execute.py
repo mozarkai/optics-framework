@@ -146,20 +146,111 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
     ], ids=["unknown action", "missing detect", "wrong check", "permission value", "permission name", "rules file"])
-    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    @pytest.mark.parametrize(
+        "entry",
+        [execute_module.run_project, execute_module.execute_main, execute_module.dryrun_main],
+        ids=["run_project", "execute", "dry_run"],
+    )
     def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, entry, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
         if rules_file is not None:
             (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
         folder = str(tmp_path)
-        with pytest.raises(SystemExit) as stopped:
-            entry(folder, use_printer=False)
+        if entry is execute_module.run_project:
+            assert entry(folder, use_printer=False) is False
+        else:
+            with pytest.raises(SystemExit) as stopped:
+                entry(folder, use_printer=False)
+            assert stopped.value.code == 1
         shown = capsys.readouterr().err
-        assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
         for text in expected:
             assert text in shown
+
+
+class TestPreSessionStartFailures:
+
+    @pytest.mark.parametrize(
+        "overrides, remove_paths, kwargs, missing_subdir, expected_code, expected_text, cli_status",
+        [
+            pytest.param({}, (), {}, "nope", "E0501", "Invalid project folder", 1, id="missing_folder"),
+            pytest.param({}, ("modules/modules.csv",), {}, None, "E0501", "Missing required files", 1, id="missing_modules"),
+            pytest.param(
+                {"test_cases/test_cases.csv": "test_case,test_step\n"},
+                (), {}, None, "E0702", "No test cases to run", 1, id="no_test_cases",
+            ),
+            pytest.param(
+                {}, (), {"include": ["Compute Totl"]}, None, "E0702", "Did you mean 'Compute Total'?", 3, id="bad_selection",
+            ),
+            pytest.param(
+                {"modules/modules.csv": "module_name,module_step\nCompute,Launch App,\n"},
+                (), {}, None, "E0104", "No driver enabled", 1, id="no_driver",
+            ),
+            pytest.param(
+                {"config.yaml": "driver_sources:\n  - no_such_driver:\n      enabled: true\nelements_sources: []\n"},
+                (), {}, None, "E0601", "no_such_driver", 1, id="unknown_driver",
+            ),
+            pytest.param(
+                {"elements.csv": "Element_Name,Element_Locator\nBtn,//button\n"},
+                (), {}, None, "E0503", "Element_ID", 1, id="bad_elements",
+            ),
+            pytest.param(
+                {"apis.yaml": "api:\n  collections: bad\n"},
+                (), {}, None, "E0503", "Invalid API data structure", 1, id="bad_api",
+            ),
+        ],
+    )
+    def test_start_failures_return_false_for_run_project_and_exit_for_cli(
+        self, tmp_path, monkeypatch, capsys, overrides, remove_paths, kwargs, missing_subdir,
+        expected_code, expected_text, cli_status,
+    ):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCompute Total,Compute\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCompute,Evaluate,${total},1 + 1\n"
+        )
+        for rel_path, content in overrides.items():
+            (tmp_path / rel_path).write_text(content)
+        for rel_path in remove_paths:
+            (tmp_path / rel_path).unlink()
+
+        folder = str(tmp_path / missing_subdir) if missing_subdir else str(tmp_path)
+        assert execute_module.run_project(folder, use_printer=False, **kwargs) is False
+        err = capsys.readouterr().err
+        assert f"Cannot start: {expected_code}" in err
+        assert expected_text in err
+
+        for cli_entry in (execute_module.execute_main, execute_module.dryrun_main):
+            with pytest.raises(SystemExit) as stopped:
+                cli_entry(folder, use_printer=False, **kwargs)
+            assert stopped.value.code == cli_status
+            cli_err = capsys.readouterr().err
+            assert f"Cannot start: {expected_code}" in cli_err
+            assert expected_text in cli_err
+
+    def test_startup_error_preserves_cause_chain(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Compute\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCompute,Evaluate,${total},1 + 1\n"
+        )
+        (tmp_path / "apis.yaml").write_text("api:\n  collections: bad\n")
+        args = execute_module.RunnerArgs(folder_path=str(tmp_path), use_printer=False)
+        with pytest.raises(execute_module.OpticsError) as exc:
+            execute_module.ExecuteRunner(args)
+        assert exc.value.code.value == "E0503"
+        assert isinstance(exc.value.__cause__, ValueError)
+
+    def test_unparsable_api_yaml_is_skipped_by_discovery(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Compute\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCompute,Evaluate,${total},1 + 1\n"
+        )
+        (tmp_path / "broken_api.yaml").write_text("api: [unclosed\n")
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
 def _config_for(driver: str, **dep_kwargs) -> Config:

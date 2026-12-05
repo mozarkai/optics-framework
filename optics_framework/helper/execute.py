@@ -195,10 +195,36 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
                                     "With no config, the run uses the default settings and writes execution_output/ to the current folder.")
         return current_config
     except OpticsError as e:
-        abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
+        raise _file_start_error(e, file_path) from e
     except Exception as e:
         internal_logger.error(f"Failed to load config from {file_path}: {e}")
         return current_config
+
+
+class _StartError(OpticsError):
+    """Startup error whose underlying cause stays on ``__cause__`` without repeating in ``summary``."""
+
+    show_cause = False
+
+
+def _file_start_error(error: OpticsError, file_path: str) -> OpticsError:
+    """Attach the offending project file path to a startup error while keeping ``error`` as ``__cause__``."""
+    return _StartError(
+        error.code,
+        message=f"{error.message}\n\nFix it in {file_path}, then re-run.",
+        details=error.details,
+        cause=error,
+        meta=error.meta,
+    )
+
+
+def _exit_status(error: OpticsError) -> int:
+    """Exit code carried on a startup error's metadata, defaulting to 1."""
+    if isinstance(error.meta, dict):
+        code = error.meta.get("exit_code")
+        if isinstance(code, int):
+            return code
+    return 1
 
 
 def _is_config_file(yaml_data: dict) -> bool:
@@ -213,7 +239,7 @@ def _process_csv_file(file_path: str, file_collections: dict):
     try:
         _categorize_file_by_content(file_path, file_collections)
     except OpticsError as e:
-        abort_with_panel([e.message, "", f"Fix it in {file_path}, then re-run."], e.code.value)
+        raise _file_start_error(e, file_path) from e
 
 
 def _categorize_file_by_content(file_path: str, file_collections: dict):
@@ -342,7 +368,7 @@ def validate_required_files(
             "Run `optics init <name>` to scaffold a complete project."
         )
         internal_logger.error(error_msg)
-        abort_with_panel([error_msg], Code.E0501.value)
+        raise OpticsError(Code.E0501, message=error_msg)
 
 
 def filter_test_cases(
@@ -822,7 +848,14 @@ class BaseRunner:
         self.api_data: ApiData = ApiData()
         for file_path in api_files:
             reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            try:
+                self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            except ValueError as e:
+                raise _StartError(
+                    Code.E0503,
+                    message=f"{e}\n\nFix it in {file_path}, then re-run.",
+                    cause=e,
+                ) from e
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
@@ -836,7 +869,11 @@ class BaseRunner:
         try:
             self.config.popup_rules = merge_project_popup_rules(self.config.popup_rules, self.folder_path)
         except OpticsError as e:
-            abort_with_panel([e.message, "", "Fix that popup_rules.json, then re-run."], e.code.value)
+            raise _StartError(
+                e.code,
+                message=f"{e.message}\n\nFix that popup_rules.json, then re-run.",
+                cause=e,
+            ) from e
 
     def _load_templates(self):
         """Load template data by discovering image files in the project directory."""
@@ -848,24 +885,24 @@ class BaseRunner:
 
     def _filter_and_build_execution_queue(self):
         if not self.test_cases_data:
-            self._exit_no_test_cases()
+            raise self._no_test_cases_error()
         try:
             categorize_test_cases(self.test_cases_data)
         except OpticsError as e:
             internal_logger.error(e.message)
-            abort_with_panel(e.message.splitlines(), e.code.value)
+            raise
         try:
             self.filtered_test_cases: Dict[str, Any] = filter_test_cases(
                 self.test_cases_data, self.config.include, self.config.exclude
             )
         except OpticsError as e:
-            self._exit_invalid_selection(e)
+            raise self._invalid_selection_error(e) from e
         self.execution_queue: TestCaseNode = build_linked_list(
             self.filtered_test_cases, self.modules_data
         )
 
-    def _exit_no_test_cases(self) -> None:
-        """Exit with actionable guidance when the project has no test cases."""
+    def _no_test_cases_error(self) -> OpticsError:
+        """Build an actionable startup error when the project has no test cases."""
         message = (
             f"No test cases to run in {self.folder_path}.\n"
             "Your test_cases file has no rows yet — a freshly created project "
@@ -877,28 +914,32 @@ class BaseRunner:
             f"Then re-run:  optics dry_run {self.folder_path}"
         )
         internal_logger.error("No test cases found in %s", self.folder_path)
-        abort_with_panel(message.splitlines(), Code.E0702.value)
+        return OpticsError(Code.E0702, message=message)
 
-    def _exit_invalid_selection(self, error: OpticsError) -> NoReturn:
+    def _invalid_selection_error(self, error: OpticsError) -> OpticsError:
         source = (
             "--include/--exclude"
             if self.selection_override
             else "include/exclude in the project's config.yaml"
         )
         internal_logger.debug("Invalid test case selection: %s", error.message)
-        abort_with_panel([
-            *error.message.splitlines(),
-            "",
-            f"Fix the names given via {source}; matching ignores case and accepts * and ? wildcards.",
-        ], error.code.value, status=3)
+        return _StartError(
+            error.code,
+            message=(
+                f"{error.message}\n\n"
+                f"Fix the names given via {source}; matching ignores case and accepts * and ? wildcards."
+            ),
+            cause=error,
+            meta={"exit_code": 3},
+        )
 
     def _setup_session(self):
         if not self._has_enabled_driver() and self._needs_driver():
             config_path = os.path.join(self.folder_path, "config.yaml")
-            abort_with_panel([
-                f"No driver enabled in {config_path}.",
-                f"Run `optics configure {self.folder_path}`, then re-run.",
-            ], Code.E0104.value)
+            raise OpticsError(
+                Code.E0104,
+                message=f"No driver enabled in {config_path}.\nRun `optics configure {self.folder_path}`, then re-run.",
+            )
         self.manager: SessionManager = SessionManager()
         try:
             self.session_id: str = self.manager.create_session(
@@ -911,11 +952,11 @@ class BaseRunner:
                 self.error_definitions_data,
             )
         except OpticsError as error:
-            abort_with_panel([
-                error.summary,
-                "",
-                f"Check the setup with:  optics doctor {self.folder_path}",
-            ], error.code.value)
+            raise _StartError(
+                error.code,
+                message=f"{error.summary}\n\nCheck the setup with:  optics doctor {self.folder_path}",
+                cause=error,
+            ) from error
         self.engine: ExecutionEngine = ExecutionEngine(self.manager)
 
     def _has_enabled_driver(self) -> bool:
@@ -1017,8 +1058,39 @@ def execute_main(
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
-    if not run_project(folder_path, runner, use_printer, include, exclude, output):
-        sys.exit(1)
+    passed, exit_code = _run_project_outcome(
+        folder_path, runner, use_printer, include, exclude, output
+    )
+    if not passed:
+        sys.exit(exit_code)
+
+
+def _run_project_outcome(
+    folder_path: str,
+    runner: str = "test_runner",
+    use_printer: bool = True,
+    include: list[str] | None = None,
+    exclude: list[str] | None = None,
+    output: OutputMode | None = None,
+) -> tuple[bool, int]:
+    """Execute a project and return ``(passed, exit_code)`` without calling ``sys.exit``."""
+    try:
+        args = RunnerArgs(
+            folder_path=folder_path, runner=runner, use_printer=use_printer,
+            output=output, include=include, exclude=exclude,
+        )
+        runner_instance = ExecuteRunner(args)
+    except OpticsError as error:
+        show_start_panel(error.summary.splitlines(), error.code.value)
+        return False, _exit_status(error)
+    problem = _preflight(getattr(runner_instance, "config", None), folder_path)
+    if problem is not None:
+        show_start_panel(problem.lines, problem.code)
+        runner_instance.report_start_failure(problem)
+        runner_instance.cleanup()
+        return False, 1
+    results = _run_until_stopped(runner_instance.execute())
+    return not _has_failed_results(results), 1
 
 
 def run_project(
@@ -1037,19 +1109,10 @@ def run_project(
     report and returns False. Split out of ``execute_main`` so an in-process
     caller can read the outcome instead of catching the ``SystemExit`` the CLI
     reports failure with."""
-    args = RunnerArgs(
-        folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+    passed, _ = _run_project_outcome(
+        folder_path, runner, use_printer, include, exclude, output
     )
-    runner_instance = ExecuteRunner(args)
-    problem = _preflight(getattr(runner_instance, "config", None), folder_path)
-    if problem is not None:
-        show_start_panel(problem.lines, problem.code)
-        runner_instance.report_start_failure(problem)
-        runner_instance.cleanup()
-        return False
-    results = _run_until_stopped(runner_instance.execute())
-    return not _has_failed_results(results)
+    return passed
 
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
@@ -1086,11 +1149,14 @@ def dryrun_main(
 ):
     """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
-    args = RunnerArgs(
-        folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
-    )
-    runner_instance = DryRunRunner(args)
+    try:
+        args = RunnerArgs(
+            folder_path=folder_path, runner=runner, use_printer=use_printer,
+            output=output, include=include, exclude=exclude,
+        )
+        runner_instance = DryRunRunner(args)
+    except OpticsError as error:
+        abort_with_panel(error.summary.splitlines(), error.code.value, status=_exit_status(error))
     results = _run_until_stopped(runner_instance.execute())
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
