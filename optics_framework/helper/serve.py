@@ -1,7 +1,7 @@
 import logging
 import uvicorn
 
-from optics_framework.common.http_guard import warn_if_exposed
+from optics_framework.common.http_guard import check_http_guards, warn_if_exposed
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.helper import updates
 
@@ -66,6 +66,8 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
         port (int, optional): Port number. Defaults to 8000.
         workers (int, optional): Number of worker processes. Defaults to 1.
     """
+    # Before uvicorn: one that cannot build the guards still listens, answering every request with 500.
+    check_http_guards()
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
     warn_if_exposed("optics serve", host)

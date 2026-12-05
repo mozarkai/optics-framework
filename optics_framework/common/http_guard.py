@@ -185,18 +185,36 @@ class TokenGuard:
         return found
 
 
-def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
-    # A bad value stops the server at startup, not at its first request.
+class CorsGuard:
+    """The ``OPTICS_CORS_ORIGINS`` allowlist, read when the app builds its middleware, as it starts."""
+
+    def __init__(self, app: Any, expose_headers: tuple[str, ...] = ()) -> None:
+        origins = cors_origins()
+        self.app = CORSMiddleware(
+            app, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+            expose_headers=expose_headers,
+        ) if origins else app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self.app(scope, receive, send)
+
+
+def check_http_guards() -> None:
+    """Refuse a bad guard variable, so a server stops at startup, not at its first request."""
     allowed_hosts()
     api_callers()
-    origins = cors_origins()
-    cors = [Middleware(
-        CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-        expose_headers=expose_headers,
-    )] if origins else []
+    cors_origins()
+
+
+def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
+    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app.
+
+    Building the list reads no variable: other commands import the app of ``optics serve``. The guards read them when
+    the app runs, and a server calls ``check_http_guards`` as it starts.
+    """
     # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
+    return [Middleware(HostGuard), Middleware(CorsGuard, expose_headers=expose_headers),
+            Middleware(TokenGuard, open_paths=open_paths)]
 
 
 def add_http_guards(app: Any) -> None:
