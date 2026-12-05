@@ -950,7 +950,12 @@ class ActionKeyword:
 
         The request must start after the latest action, including Enter Text, Scroll, Execute Script
         and Execute Main Script. Consecutive waits consume one response each in completion order.
-        Server-sent-event streams are never delivered. The ``set-cookie`` header value is hidden.
+        Each server-sent event an EventSource receives is delivered on its own, as ``url``, ``event``,
+        ``data`` (JSON when it parses) and ``id``; it counts from when it arrives, and ``path`` and
+        ``condition`` check its ``data``. Only messages and the named events the page listens for are
+        seen. A page open before Optics attached is recorded from its next navigation. A wait with
+        ``method`` or ``status`` never claims an event. Other streaming responses, including streams
+        read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
         ``body=None`` and a ``reason``.

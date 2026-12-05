@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from html import escape
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -1648,8 +1648,8 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route == "/network.html":
-            self._send(200, "text/html", (FIXTURE / "network.html").read_bytes())
+        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press"):
+            self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
         elif route == "/api/fail":
@@ -1714,6 +1714,56 @@ class _Shop(BaseHTTPRequestHandler):
             self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
             self.server.release.wait(10)
 
+    def _send_page_or_updates(self, route):
+        if route == "/api/events":
+            self._send_events()
+        elif route == "/api/named":
+            self._send_named_event()
+        elif route == "/api/press":
+            self.server.pressed.set()
+            self._send_json(200, {})
+        else:
+            self._send(200, "text/html", (FIXTURE / route.lstrip("/")).read_bytes())
+
+    def _send_events(self):
+        # EventSource needs HTTP/1.1 to keep the stream open between events.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        events = [
+            (None, {"n": 0, "kind": "hello"}),
+            ("order", {"n": 1, "kind": "progress"}),
+            (None, {"n": 2, "kind": "progress"}),
+            (None, {"n": 3, "kind": "done"}),
+        ]
+        for index, (name, data) in enumerate(events):
+            if index == 1:
+                self.server.pressed.wait(10)
+            head = f"event: {name}\n" if name else ""
+            self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+        self.server.release.wait(10)
+
+    def _send_named_event(self):
+        # One event with the query's name and data; `data:` with nothing after it is a valid empty event.
+        # Without data in the query the stream is a 404, so the browser fails the connection.
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if "data" not in query:
+            self._send(404, "text/plain", b"")
+            return
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(f"event: {query['name'][0]}\ndata: {query['data'][0]}\n\n".encode())
+        self.wfile.flush()
+        self.server.release.wait(10)
+
     def _send_json(self, status, body):
         self._send(status, "application/json", json.dumps(body).encode())
 
@@ -1735,6 +1785,7 @@ def shop():
     server.orders = itertools.count(1)
     server.held = threading.Event()
     server.release = threading.Event()
+    server.pressed = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -1918,6 +1969,57 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     failure = _failure(project)
     assert "No response to '/api/stream' came within 1s" in failure
     assert "streaming response" in failure
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        # URL-only waits: the hello event arrived before the press, so the first claim is n=1.
+        "Wait For Response,/api/events,store_as=first",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,store_as=second",
+        """Evaluate,${second_ok},'"n": 2' in '${second}'""",
+        "Assert Equality,${second_ok},True",
+        "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("name", "data"), [
+    ("error", '{"n": 1}'),
+    ("open", '{"n": 2}'),
+    ("error", ""),
+], ids=["error with data", "open with data", "error with empty data"])
+def test_a_server_event_named_open_or_error_is_claimed(tmp_path, shop, engine, name, data):
+    # Server events can use the names of EventSource's own signals; they are MessageEvents and carry data.
+    stored = json.dumps({"event": name, "data": json.loads(data) if data else ""})[1:-1]
+    project = _project(tmp_path, [
+        _step("Launch App", f"{shop}/named-events.html?" + urlencode({"name": name, "data": data})),
+        "Press Element,Connect",
+        f"Assert Presence,Got {name} with data,5",
+        "Wait For Response,/api/named,store_as=named",
+        _step("Evaluate", "${named_ok}", f"'{stored}' in '${{named}}'"),
+        "Assert Equality,${named_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
+    # The stream is a 404: the page's error listener gets the browser's plain Event, which is not a response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/named-events.html?name=error",
+        "Press Element,Connect",
+        "Assert Presence,Got error,5",
+        "Wait For Response,/api/named,timeout=2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is False
+    assert "No response to '/api/named' came within 2s" in _failure(project)
 
 
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
