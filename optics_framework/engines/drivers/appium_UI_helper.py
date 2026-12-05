@@ -107,8 +107,7 @@ class UIHelper:
         Fetch the current UI tree (page source) from the Appium driver.
         """
         time_stamp = utils.get_timestamp()
-        page_source = self.driver.driver.page_source
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+        self.tree, page_source = utils.masked_xml(self.driver.driver.page_source)
         self.root = self.tree.getroot()
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
@@ -130,7 +129,7 @@ class UIHelper:
             return None, time_stamp
 
         self.prev_hash = new_hash
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+        self.tree, page_source = utils.masked_xml(page_source)
         self.root = self.tree.getroot()
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp

@@ -1,6 +1,5 @@
 import time
 from typing import Optional, Any, Tuple, List
-from lxml import etree  # type: ignore
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import NoSuchElementException
@@ -64,8 +63,7 @@ class AppiumPageSource(ElementSourceInterface):
         time_stamp = utils.get_timestamp()
 
         driver = self._require_webdriver()
-        page_source = driver.page_source
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
+        self.tree, page_source = utils.masked_xml(driver.page_source)
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:
