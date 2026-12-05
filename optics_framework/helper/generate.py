@@ -13,14 +13,16 @@ import logging
 import pandas as pd
 import json
 from urllib.parse import unquote
+from pydantic import TypeAdapter, ValidationError
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
-from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults
+from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults, resolve_config_file
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, named_entries
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -691,24 +693,52 @@ class RobotGenerator(TestFrameworkGenerator):
         ]
 
 
+def _resolve_engine_flag(settings: Mapping[str, Any], folder_path: str) -> Any:
+    # An explicit flag makes runtime settings from the base unnecessary for export.
+    key = "enabled" if "enabled" in settings else BASE_KEY
+    if key not in settings:
+        return None
+    resolved = resolve_config_file({"engine": {key: settings[key]}}, folder_path)
+    return resolved["engine"].get("enabled")
+
+
+def _enabled_engine_names(config: Mapping[str, Any], folder_path: str) -> Iterator[str]:
+    enabled_type = TypeAdapter(bool)
+    for section in ("driver_sources", "text_detection", "image_detection", "llm_models"):
+        for name, settings in named_entries(config.get(section)):
+            if not isinstance(name, str) or not isinstance(settings, Mapping):
+                continue
+            try:
+                enabled = enabled_type.validate_python(_resolve_engine_flag(settings, folder_path))
+            except ValidationError:
+                continue
+            if enabled:
+                yield name.replace("-", "_")
+
+
+def _generated_requirements(config: Mapping[str, Any], framework: str, folder_path: str) -> list[str]:
+    extras_by_engine = {
+        key.replace("-", "_"): engine.extra
+        for engine in ALL_ENGINES.values()
+        for key in (engine.extra, *engine.aliases)
+    }
+    extras = {
+        extras_by_engine[name] for name in _enabled_engine_names(config, folder_path) if name in extras_by_engine
+    }
+    optics = f"{DISTRIBUTION_NAME}[{','.join(sorted(extras))}]" if extras else DISTRIBUTION_NAME
+    return [optics, "pytest" if framework == "pytest" else "robotframework"]
+
+
 class FileWriter:
     """Writes generated code and requirements under a generated folder, never through a symlink."""
 
     def write(
-        self, folder_path: str, filename: str, content: str, framework: str
+        self, folder_path: str, filename: str, content: str, requirements: list[str]
     ) -> None:
         output_file = safe_fs.write_text(
             os.path.join(folder_path, "Tests", filename), content, root=folder_path
         )
         logger.info(f"Generated test file: {output_file}")
-        requirements = [
-            "optics-framework",
-            "Appium-Python-Client",
-            "pytest" if framework == "pytest" else "robotframework",
-            "easyocr",
-            "airhand",
-            "pytest-tagging",
-        ]
         requirements_file = safe_fs.write_text(
             os.path.join(folder_path, "requirements.txt"), "\n".join(requirements) + "\n", root=folder_path
         )
@@ -1056,8 +1086,9 @@ def generate_test_file(
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
     output_filename = output_filename or default_filename
+    requirements = _generated_requirements(config, framework, folder_path)
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
     code = generator.generate(test_cases, modules, elements, config)
-    FileWriter().write(generated_folder, output_filename, code, framework)
+    FileWriter().write(generated_folder, output_filename, code, requirements)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)
