@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from multiprocessing.connection import Connection, wait
@@ -27,6 +27,8 @@ from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_pl
 from optics_framework.common.logging_config import console_logs_to_stderr
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
+from optics_framework.common.runner.flaky_runs import emit_flaky_cases
+from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
@@ -95,11 +97,17 @@ class _Pool:
     def __init__(self, project: _Project, split: bool):
         self.project, self.split = project, split
         self.output_dir = Path(project.config.execution_output_path or Path(project.folder_path) / "execution_output")
+        self.trace = RepeatTrace(self.output_dir) if project.repeat > 1 else None
         self.plan = run_plan(project.execution_queue)
         tests = [case.name for case in self.plan if case.kind == CaseKind.TEST.value]
         # Shared when the devices split the suite; each device's own, in file order, when each runs it all.
-        self.queue: deque[str] = deque(_longest_first(tests, _times(self.output_dir / "junit_output.xml")) if split else ())
+        if split and self.trace is None:
+            tests = _longest_first(tests, _times(self.output_dir / "junit_output.xml"))
+        self.queue: deque[str] = deque(tests if split else ())
         self.own = {device: deque(tests) for device in ([] if split else project.devices)}
+        # A repeat compares devices, so no device runs ahead of another on attempts of the same test case.
+        self.attempt_of = {case.name: case.repeat["logical_case"] for case in self.plan if case.repeat}
+        self.attempts: dict[str, Counter] = defaultdict(Counter)
         self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
         self.devices: dict[Connection, _Device] = {}
@@ -145,14 +153,19 @@ class _Pool:
                         self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
+                flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
                 elapsed = time.monotonic() - started
                 page = write_report(PoolRun(
                     project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
                     split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                    output_dir=self.output_dir))
+                    output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky,
+                    case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
                 self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+                emit_flaky_cases(flaky, self.project.output)
             finally:
                 self.loop.close()
+                if self.trace is not None:
+                    self.trace.close()
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
@@ -210,8 +223,9 @@ class _Pool:
         stop_read, stop_write = context.Pipe(duplex=False)
         entry = project.entries[name]
         leased = project.config.devices[entry].lease is not None
+        trace_target = self.trace.target() if self.trace is not None else None
         assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
-                                entry, capabilities, leased=leased)
+                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target)
         process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
         process.start()
         theirs.close()
@@ -257,6 +271,8 @@ class _Pool:
                 self.broker.opened(device.name, body[0])
             case Ask.GIVE_BACK:
                 self._give_back(device)
+                if device.assigned in self.attempt_of:
+                    self.attempts[device.name][self.attempt_of[device.assigned]] -= 1
                 self.queue.appendleft(device.assigned)
                 device.assigned, device.case, device.held = None, None, []
                 _tell(device.link, (Answer.LOST,) if device.lost or self.stopping else (Answer.DONE,))
@@ -326,21 +342,40 @@ class _Pool:
         """Answer the devices that wait for a test case, in the order they asked.
 
         When they split the suite and the queue is empty, a device waits while another still runs a case: a device
-        lost on it hands it back."""
+        lost on it hands it back. In a repeat, a device that is ahead on every queued case waits for the others."""
+        still: deque[_Device] = deque()
         while self.waiting:
-            device = self.waiting[0]
-            queue = self.queue if self.split else self.own[device.name]
-            if device.lost or self.stopping:
-                answer: tuple = (Answer.LOST,)
-            elif queue:
-                device.assigned = queue.popleft()
-                answer = (Answer.RUN, device.assigned)
-            elif self.split and any(other.assigned for other in self.devices.values()):
-                return
+            device = self.waiting.popleft()
+            answer = self._answer(device)
+            if answer is None:
+                still.append(device)
             else:
-                answer = (Answer.DONE,)
-            self.waiting.popleft()
-            _tell(device.link, answer)
+                _tell(device.link, answer)
+        self.waiting = still
+
+    def _answer(self, device: _Device) -> Optional[tuple]:
+        """What to tell a waiting device now, or None while it must keep waiting."""
+        queue = self.queue if self.split else self.own[device.name]
+        if device.lost or self.stopping:
+            return (Answer.LOST,)
+        if queue:
+            device.assigned = self._take(queue, device)
+            return None if device.assigned is None else (Answer.RUN, device.assigned)
+        if self.split and any(other.assigned for other in self.devices.values()):
+            return None
+        return (Answer.DONE,)
+
+    def _take(self, queue: deque[str], device: _Device) -> Optional[str]:
+        """The first queued case ``device`` is not ahead on; every case outside a repeat qualifies."""
+        live = [other.name for other in self.devices.values() if not other.lost and other.name not in self.stopped] or [device.name]
+        for case in queue:
+            attempt = self.attempt_of.get(case)
+            if attempt is None or self.attempts[device.name][attempt] <= min(self.attempts[name][attempt] for name in live):
+                queue.remove(case)
+                if attempt is not None:
+                    self.attempts[device.name][attempt] += 1
+                return case
+        return None
 
     def _give_back(self, device: _Device) -> None:
         """Note why ``device`` hands its test case back: the reason its run skipped the case, as a failed suite setup."""
@@ -538,6 +573,8 @@ def run_pool(
     output: Optional[OutputMode] = None,
     use_printer: bool = True,
     runner: str = "test_runner",
+    *,
+    repeat: int = 1,
 ) -> bool:
     """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
 
@@ -545,8 +582,9 @@ def run_pool(
     ``execution_output/junit_output.xml`` holds one test suite for each device."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
+        repeat=repeat,
     )
-    return _Pool(_Project(args, on), split).run()
+    return _Pool(_Project(args, on), split or repeat > 1).run()
 
 
 def pool_main(
@@ -557,13 +595,15 @@ def pool_main(
     exclude: Optional[list[str]] = None,
     output: Optional[OutputMode] = None,
     runner: str = "test_runner",
+    *,
+    repeat: int = 1,
 ) -> None:
     """Entry point for ``optics execute --on``."""
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
     try:
-        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner)
+        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
         # with 0xC000013A.
