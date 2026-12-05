@@ -436,13 +436,7 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
 def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
     from optics_framework.engines.drivers.playwright import Playwright
 
-    driver = Playwright({"capabilities": {
-        "headless": True,
-        "trace_on_failure": True,
-        "connect_timeout_ms": 1000,
-        "navigation_timeout_ms": 1000,
-        "action_timeout_ms": 1000,
-    }})
+    driver = Playwright({"capabilities": {"headless": True, "trace_on_failure": True}})
 
     async def slow_export(tracing, **options):
         # Hold this export beyond the configured ordinary launch budget.
@@ -456,6 +450,9 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         driver.run(driver.page.close())
         tracing_type = type(driver._context.tracing)
         stop = tracing_type.stop
+        # Short budgets only for the relaunch: a cold first start of Chromium can take longer than 3 seconds.
+        driver.config["capabilities"].update(
+            connect_timeout_ms=1000, navigation_timeout_ms=1000, action_timeout_ms=1000)
         with monkeypatch.context() as patch:
             patch.setattr(tracing_type, "stop", slow_export)
             assert driver.launch_app() == "PLAYWRIGHT_SESSION"
