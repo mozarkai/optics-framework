@@ -131,3 +131,29 @@ def test_a_session_that_died_offline_leaves_the_restore_to_the_next_one(monkeypa
 
     assert sent(server) == [OFFLINE, CONNECTED, CONNECTED]
     assert server.log[-2:] == [("mobile: setConnectivity", CONNECTED), ("quit",)]
+
+
+
+def test_a_phone_left_offline_gets_its_own_network_back_and_never_another_phones(monkeypatch):
+    phone_a, phone_b = {"deviceUDID": "emulator-5554"}, {"deviceUDID": "emulator-5556"}
+    wifi_only = {"wifi": True, "data": False, "airplaneMode": False}
+    driver, server = android(monkeypatch)
+    server.device = phone_a
+    driver.start_session()
+    driver.set_network("offline")
+    server.answers["mobile: setConnectivity"] = InvalidSessionIdException("session-2 is gone")
+
+    server.device = phone_b
+    driver.start_session()
+    del server.answers["mobile: setConnectivity"]
+    driver.terminate()
+    assert sent(server) == [OFFLINE, CONNECTED]
+
+    server.answers["mobile: getConnectivity"] = lambda _: dict(wifi_only)
+    driver.start_session()
+    driver.set_network("offline")
+    driver.terminate()
+    server.device = phone_a
+    driver.start_session()
+    driver.terminate()
+    assert sent(server) == [OFFLINE, CONNECTED, OFFLINE, wifi_only, CONNECTED]
