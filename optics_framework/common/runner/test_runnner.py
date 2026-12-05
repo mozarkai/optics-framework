@@ -696,8 +696,7 @@ class TestRunner(Runner):
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
-        """Note the failed step: its test case's capture lists the screen's compact element list for
-        failed_steps_elements.json, to fix the step's locators, from the read that saves the screen's page source."""
+        """Queue the failed step for an element read before a halt or retry, or during case capture."""
         self._failed_steps.append((test_case, step))
 
     def _list_failed_steps_elements(self) -> None:
@@ -779,8 +778,7 @@ class TestRunner(Runner):
         )
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save the screenshot, the element list and the page source a failed test case ended on, from one page read;
-        nothing acts on the screen between the failed step and here."""
+        """Save the case's screenshot and source, sharing one page read with any pending element lists."""
         with one_page_read():
             self._list_failed_steps_elements()
             self._save_failure_screen(test_case)
