@@ -1513,7 +1513,7 @@ def split_locators(elements: str) -> list[str]:
     parts, start = [], 0
     while True:
         end = _locator_end(elements, start)
-        parts.append(elements[start:end])
+        parts.append(elements[start:end].strip())
         if end == len(elements):
             return parts
         start = end + 1

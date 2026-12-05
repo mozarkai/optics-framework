@@ -51,7 +51,13 @@ class TestAssertVisibility:
         assert keywords.flow_control.execute_module("check") == [found]
 
     @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
+    @pytest.mark.parametrize("elements", [
+        "Option 47|button.png",
+        "Submit|missing.png",
+        # A list written with spaces around the | names the same two locators.
+        "Option 47 | button.png",
+        "button.png | Option 47",
+    ])
     def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):
         shown = verifier(Node("Submit", SUBMIT), Node("", (50, 60), image="button.png"), images=True)
         assert getattr(shown, check)(elements, "0") is True
