@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -137,3 +139,75 @@ class TestGenerateTestFile:
         copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
         assert copied.exists()
         assert copied.read_bytes() == b"fake-png"
+
+
+    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
+    def test_generated_suite_uses_values_defined_during_execution(self, csv_project, monkeypatch, framework, extension):
+        if framework == "robot":
+            pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        monkeypatch.setenv("OPTICS_GENERATE_SAMPLE", "ready")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nseed,1\nquote,'\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Str\nRuntime,Check\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2,param_3,param_4\n"
+               "Str,Evaluate,${total},${seed} + 2,\n"
+               "Check,Evaluate,${word},r${quote}hello${quote},\n"
+               "Check,Assert Equality,${word},hello,\n"
+               "Check,Assert Equality,${total},3,\n"
+               "Check,Assert Equality,total=${total},total=3,\n"
+               "Check,Evaluate,param1=${seven},param2=${total} + 4,\n"
+               "Check,Assert Equality,output=${seven},expression=7,\n"
+               "Check,Date Evaluate,${tomorrow},2025-04-25,+1 day,%Y-%m-%d\n"
+               "Check,Assert Equality,${tomorrow},2025-04-26,\n"
+               "Check,Read Data,${state},ENV:OPTICS_GENERATE_SAMPLE,\n"
+               "Check,Assert Equality,${state},ready,\n")
+
+        result = self._run_generated(csv_project, framework, extension)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+
+    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
+    def test_inline_project_lookup_without_runtime_outputs(self, csv_project, framework, extension):
+        if framework == "robot":
+            pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nseed,1\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Str\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Str,Assert Equality,$${unused}: ${seed},$${unused}: 1\n")
+        result = self._run_generated(csv_project, framework, extension)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+
+    @staticmethod
+    def _run_generated(csv_project, framework, extension):
+        generate_test_file(str(csv_project), framework=framework)
+        generated = csv_project / "generated" / "Tests" / f"test_{csv_project.name}.{extension}"
+        args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(csv_project / "robot-results")]
+        return subprocess.run(
+            [sys.executable, "-m", framework, *args, str(generated)],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("step", [
+        "Evaluate,${result},${missing} + 1", "Evaluate,${result},missing + 1",
+        "Evaluate,${result},missing + '${username_field}'",
+        "Assert Equality,output=${missing},expression=1", "Assert Equality,hello ${missing},hello",
+    ])
+    def test_generation_rejects_undefined_input(self, csv_project, framework, step):
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"Sign In,{step}\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
+    def test_generation_rejects_a_name_with_no_definition(self, csv_project):
+        _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
+            generate_test_file(folder, framework="pytest")

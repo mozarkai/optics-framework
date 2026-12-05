@@ -1333,3 +1333,31 @@ def _point_scroll_journey(optics, tmp_path):
             _assert_scroll_offset(optics, read_offset, percentage_offset)
             optics.swipe_by_percentage("12", "16", backward, "10")
             _assert_scroll_offset(optics, read_offset, [0, 0])
+
+
+@pytest.mark.parametrize(("framework", "extension"), [("pytest", "py"), ("robot", "robot")])
+def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extension):
+    from optics_framework.helper.generate import generate_test_file
+
+    if framework == "robot":
+        pytest.importorskip("robot")
+    page = tmp_path / "fallback.html"
+    page.write_text("""<button id="actual" onclick="this.textContent='Signed in'">Continue</button>""")
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nLogin Test,Sign In\n")
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\ntarget,#stale\ntarget,#actual\n")
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        f"Sign In,Launch App,{page.as_uri()},\n"
+        "Sign In,Press Element,${target},\n"
+        "Sign In,Assert Presence,Signed in,\n"
+        "Sign In,Evaluate,${target},3\n"
+        "Sign In,Close And Terminate App,,\n"
+    )
+    generate_test_file(str(tmp_path), framework=framework)
+    suite = tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.{extension}"
+    args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(tmp_path)]
+    result = subprocess.run([sys.executable, "-m", framework, *args, str(suite)],
+                            capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout

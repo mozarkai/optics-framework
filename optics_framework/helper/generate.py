@@ -1,18 +1,20 @@
+import ast
 import re
 import os
 import inspect
 import keyword as keyword_module
 import unicodedata
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
 
 from optics_framework.common import safe_fs
+from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
@@ -92,6 +94,8 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     name, value = match.groups()
     return name, value
 
+_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "element"}
+
 TestCaseKey = "Test Cases"
 
 _CONFIG_SECTIONS = {
@@ -103,7 +107,7 @@ _CONFIG_SECTIONS = {
     "permissions": {},
 }
 _PYTEST_RESERVED = frozenset(
-    {"os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "POPUP_MODULES", "PROJECT_PATH",
+    {"str", "os", "pytest", "Optics", "load_config", "optics", "CONFIG", "ELEMENTS", "SESSION_DATA", "PROJECT_PATH",
      "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
@@ -120,6 +124,9 @@ class _Arg:
     name: str | None = None
     element: bool = False
     looks_named: bool = False
+    runtime: bool = False
+    fallback: bool = False
+    inline: tuple[tuple[str, bool], ...] = ()
 
 
 class _Identifiers:
@@ -169,7 +176,7 @@ def _robot_cell(value: str) -> str:
         return "${EMPTY}"
     cell = "".join(_ROBOT_ESCAPES.get(c, c if c.isprintable() else _robot_codepoint(c)) for c in value)
     cell = re.sub(r"[$@&%]\{", lambda m: "\\" + m.group(), cell)
-    cell = re.sub(r"^ | $|(?<= ) ", r"\\ ", cell)
+    cell = re.sub(r"^ | $|(?<= ) ", r"\\x20", cell)
     if cell[0] in "#|[" or cell == "..." or cell in _ROBOT_CONTROL_WORDS:
         cell = "\\" + cell
     return cell
@@ -214,43 +221,149 @@ class TestFrameworkGenerator(ABC):
         return method
 
     def _arguments(
-        self, params: list[str], elements: Mapping[str, Any], method_name: str
+        self, params: list[str], elements: Mapping[str, Any], method_name: str, runtime_names: set[str] | None = None,
     ) -> list[_Arg]:
-        accepted = _sdk_parameters(method_name)
-        kwargs = [_keyword_argument(param, accepted) for param in params]
-        # Named arguments can only follow the positional ones, so only a trailing run
-        # counts: in `Enter Text text=Email hello`, `text=Email` is the element.
-        first_named = len(params)
-        while first_named and kwargs[first_named - 1]:
-            first_named -= 1
-        by_name_from, names = _positions_to_names(method_name, first_named, accepted)
-        return [
-            _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
-            else _positional(param, elements, looks_named=bool(kwarg) and accepted is not None,
-                             name=names[i - by_name_from] if i >= by_name_from else None)
-            for i, (param, kwarg) in enumerate(zip(params, kwargs))
-        ]
+        written = _written_args(params, method_name)
+        first_named = next((i for i, arg in enumerate(written) if arg.name is not None), len(written))
+        by_name_from, names = _positions_to_names(method_name, first_named, _sdk_parameters(method_name))
+        resolved = []
+        for i, arg in enumerate(written):
+            item = _resolve_argument(arg, i, method_name, elements, runtime_names)
+            if by_name_from <= i < first_named:
+                item = replace(item, name=names[i - by_name_from], looks_named=False)
+            resolved.append(item)
+        return resolved
 
 
-def _positional(param: str, elements: Mapping[str, Any], looks_named: bool, name: Optional[str] = None) -> _Arg:
-    if param.startswith("${") and param.endswith("}"):
-        var_name = param[2:-1]
-        if var_name not in elements:
-            raise ValueError(f"Element '{var_name}' not found in elements.")
-        return _Arg(var_name, name=name, element=True)
-    return _Arg(param, name=name, looks_named=looks_named and name is None)
+def _written_args(params: list[str], method_name: str) -> list[_Arg]:
+    accepted = _sdk_parameters(method_name)
+    kwargs = [_keyword_argument(param, accepted) for param in params]
+    # In `Enter Text text=Email hello`, `text=Email` is the locator.
+    first_named = len(params)
+    while first_named and kwargs[first_named - 1]:
+        first_named -= 1
+    return [
+        _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
+        else _Arg(param, looks_named=bool(kwarg) and accepted is not None)
+        for i, (param, kwarg) in enumerate(zip(params, kwargs))
+    ]
 
 
-def _popup_modules(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
-    """Every module and element once a rule runs a module, since its steps may reach any other module."""
-    if not any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or []):
+def _is_output(arg: _Arg, position: int, method_name: str) -> bool:
+    parameter = _OUTPUT_VARIABLE_PARAMS.get(method_name)
+    return parameter is not None and (arg.name == parameter or (arg.name is None and position == 0))
+
+
+def _runtime_names(modules: Modules) -> set[str]:
+    names = set()
+    for steps in modules.values():
+        for keyword, params in steps:
+            method = "_".join(keyword.lower().split())
+            if keyword not in modules and method in _OUTPUT_VARIABLE_PARAMS:
+                names.update(
+                    whole_var_name(arg.value) or arg.value.strip()
+                    for i, arg in enumerate(_written_args(params, method)) if _is_output(arg, i, method)
+                )
+    return names
+
+
+@lru_cache(maxsize=None)
+def _fallback_parameters(method_name: str) -> tuple[tuple[str, ...], frozenset[str]]:
+    from optics_framework.optics import Optics, _extract_fallback_keys
+
+    method = getattr(Optics, method_name, None)
+    if method is None:
+        return (), frozenset()
+    positional = tuple(name for name in inspect.signature(method).parameters if name != "self")
+    return positional, frozenset(_extract_fallback_keys(method))
+
+
+def _resolve_argument(
+    arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str] | None,
+) -> _Arg:
+    if _is_output(arg, position, method):
+        return arg
+
+    runtime_names = runtime_names or set()
+    if method == "evaluate":
+        _validate_expression(arg.value, elements, runtime_names)
+        return arg
+
+    name = whole_var_name(arg.value)
+    if name in runtime_names:
+        positional, fallback = _fallback_parameters(method)
+        parameter = arg.name or (positional[position] if position < len(positional) else None)
+        return _Arg(name, name=arg.name, runtime=True, fallback=parameter in fallback)
+    if name is None:
+        return _resolve_inline_argument(arg, method, elements, runtime_names)
+    if name not in elements:
+        raise ValueError(f"Element '{name}' not found in elements.")
+    return arg if arg.name else _Arg(name, element=True)
+
+
+def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names: set[str]) -> None:
+    refs = tuple(var_refs(value))
+    marker = "_optics_reference"
+    if refs:
+        _validate_refs(refs, elements, runtime_names)
+        # Two substitutions can surround arbitrary text with quotes at execution time.
+        if len(refs) > 1 or refs[0].escaped:
+            return
+        while marker in value:
+            marker += "_"
+        value = substitute_vars(value, lambda ref: marker)
+    try:
+        tree = ast.parse(value.strip(), mode="eval")
+    except (SyntaxError, ValueError):
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not (refs and marker in node.id) and node.id not in elements and node.id not in runtime_names:
+            raise ValueError(f"Element '{node.id}' not found in elements.")
+
+
+def _resolve_inline_argument(arg: _Arg, method: str, elements: Mapping[str, Any], runtime_names: set[str]) -> _Arg:
+    if method in {"condition", "read_data"}:
+        return arg
+    refs = tuple(var_refs(arg.value))
+    _validate_refs(refs, elements, runtime_names)
+    if not any(ref.escaped or ref.name.strip() in runtime_names for ref in refs):
+        return arg
+    return _Arg(arg.value, name=arg.name, inline=_inline_parts(arg.value, refs))
+
+
+def _validate_refs(refs: Iterable[VarRef], elements: Mapping[str, Any], runtime_names: set[str]) -> None:
+    for ref in refs:
+        name = ref.name.strip()
+        if not ref.escaped and name not in runtime_names and name not in elements:
+            raise ValueError(f"Element '{name}' not found in elements.")
+
+
+def _inline_parts(text: str, refs: Iterable[VarRef]) -> tuple[tuple[str, bool], ...]:
+    parts = []
+    start = 0
+    for ref in refs:
+        end = ref.start - int(ref.escaped)
+        if end > start:
+            parts.append((text[start:end], False))
+        parts.append((text[ref.start:ref.end] if ref.escaped else ref.name.strip(), not ref.escaped))
+        start = ref.end
+    if start < len(text):
+        parts.append((text[start:], False))
+    return tuple(parts)
+
+
+def _session_data(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
+    """Seed variables for runtime expressions and modules that popup rules may call."""
+    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or [])
+    if not popup_modules and not elements:
         return {}
     named = {
         name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
         for name, value in elements.items()
     }
     return {
-        "modules": {name: [[keyword, list(params)] for keyword, params in steps] for name, steps in modules.items()},
+        "modules": {name: [[keyword, list(params)] for keyword, params in steps]
+                    for name, steps in modules.items()} if popup_modules else {},
         "elements": {name: values for name, values in named.items() if values},
     }
 
@@ -265,12 +378,12 @@ _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
     optics.setup(config=CONFIG)
-{popup}    yield optics
+{session}    yield optics
     optics.quit()
 """
-_PYTEST_POPUP_SETUP = """    for name, steps in POPUP_MODULES['modules'].items():
+_PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items():
         optics.add_module(name, steps)
-    for name, values in POPUP_MODULES['elements'].items():
+    for name, values in SESSION_DATA['elements'].items():
         for value in values:
             optics.add_element(name, value)
 """
@@ -287,19 +400,20 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        popup = _popup_modules(modules, elements, config)
+        runtime_names = _runtime_names(modules)
+        session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(config),
             self._generate_elements(elements),
-            *([f"POPUP_MODULES = {_python_literal(popup)}\n"] if popup else []),
-            _PYTEST_SETUP.format(popup=_PYTEST_POPUP_SETUP if popup else ""),
+            *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
+            _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
         for module_name, steps in modules.items():
             code_parts.append(
-                self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs)
+                self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
             )
         code_parts.append("# Test functions\n")
         for test_case_name, module_names in test_cases.items():
@@ -337,12 +451,26 @@ class PytestGenerator(TestFrameworkGenerator):
         lines.append("}\n")
         return "\n".join(lines)
 
-    def _resolve_params(self, params: list[str], elements: Elements, method_name: str) -> list[str]:
-        return [self._render(arg) for arg in self._arguments(params, elements, method_name)]
+    def _resolve_params(
+        self, params: list[str], elements: Elements, method_name: str, runtime_names: set[str] | None = None,
+    ) -> list[str]:
+        return [self._render(arg) for arg in self._arguments(params, elements, method_name, runtime_names)]
 
     @staticmethod
     def _render(arg: _Arg) -> str:
-        value = f"ELEMENTS[{_python_literal(arg.value)}]" if arg.element else _python_literal(arg.value)
+        if arg.element:
+            value = f"ELEMENTS[{_python_literal(arg.value)}]"
+        elif arg.runtime:
+            value = f"optics.get_element_value({_python_literal(arg.value)})"
+            if not arg.fallback:
+                value += "[0]"
+        elif arg.inline:
+            value = " + ".join(
+                f"str(optics.get_element_value({_python_literal(part)})[0])" if lookup else _python_literal(part)
+                for part, lookup in arg.inline
+            )
+        else:
+            value = _python_literal(arg.value)
         return f"{arg.name}={value}" if arg.name else value
 
     def _generate_module_function(
@@ -351,6 +479,7 @@ class PytestGenerator(TestFrameworkGenerator):
         steps: List[Tuple[str, List[str]]],
         elements: Elements,
         module_funcs: Mapping[str, str],
+        runtime_names: set[str],
     ) -> str:
         lines = [f"def {func_name}(optics: Optics) -> None:"]
         for keyword, params in steps:
@@ -358,7 +487,7 @@ class PytestGenerator(TestFrameworkGenerator):
                 lines.append(f"    {module_funcs[keyword]}(optics)")
                 continue
             method_name = self._method_name(keyword)
-            param_str = ", ".join(self._resolve_params(params, elements, method_name))
+            param_str = ", ".join(self._resolve_params(params, elements, method_name, runtime_names))
             lines.append(f"    optics.{method_name}({param_str})")
         return "\n".join(lines) + "\n"
 
@@ -380,12 +509,13 @@ class RobotGenerator(TestFrameworkGenerator):
     ) -> str:
         names = _Identifiers()
         keys = {name: names.module(name) for name in elements}
-        popup = _popup_modules(modules, elements, config)
+        runtime_names = _runtime_names(modules)
+        session = _session_data(modules, elements, config)
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, popup),
+            self._generate_variables(elements, keys, config, session),
             self._generate_test_cases(test_cases),
-            self._generate_keywords(modules, keys, popup),
+            self._generate_keywords(modules, keys, session, runtime_names),
         ]
         return "\n".join(code_parts)
 
@@ -417,7 +547,7 @@ class RobotGenerator(TestFrameworkGenerator):
                 transformed[key] = config[key]
         return transformed
 
-    def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, popup: Dict[str, Any]) -> str:
+    def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, session: Dict[str, Any]) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
         lines = ["*** Variables ***"]
@@ -435,9 +565,9 @@ class RobotGenerator(TestFrameworkGenerator):
         lines.append("")
         config_json = json.dumps(_plain(self._transform_config_structure(config)), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
-        if popup:
-            popup_json = json.dumps(_plain(popup), separators=(",", ":"))
-            lines.extend([f"${{OPTICS_POPUP_JSON}}=    {_robot_cell(popup_json)}", ""])
+        if session:
+            session_json = json.dumps(_plain(session), separators=(",", ":"))
+            lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
         return "\n".join(lines)
 
     def _generate_test_cases(self, test_cases: TestCases) -> str:
@@ -450,8 +580,39 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.append("")
         return "\n".join(lines)
 
-    def _resolve_params(self, params: list[str], keys: dict[str, str], method_name: str) -> list[str]:
-        return [self._render(arg, keys) for arg in self._arguments(params, keys, method_name)]
+    def _resolve_params(
+        self, params: list[str], keys: dict[str, str], method_name: str,
+        runtime_names: set[str] | None = None, lines: list[str] | None = None,
+    ) -> list[str]:
+        return [
+            self._render_parameter(arg, keys, i, lines)
+            for i, arg in enumerate(self._arguments(params, keys, method_name, runtime_names))
+        ]
+
+    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None) -> str:
+        if lines is None or not (arg.runtime or arg.inline):
+            return self._render(arg, keys)
+        if arg.runtime:
+            variable = f"${{optics_runtime_{index}}}"
+            lines.append(f"    {variable}=    Get Element Value    {_robot_cell(arg.value)}")
+            value = variable if arg.fallback else f"{variable}[0]"
+        else:
+            value = self._render_inline(arg, index, lines)
+        return f"{arg.name}={value}" if arg.name else value
+
+    @staticmethod
+    def _render_inline(arg: _Arg, index: int, lines: list[str]) -> str:
+        parts = []
+        for part_index, (part, lookup) in enumerate(arg.inline):
+            if lookup:
+                variable = f"${{optics_runtime_{index}_{part_index}}}"
+                lines.append(f"    {variable}=    Get Element Value    {_robot_cell(part)}")
+                parts.append(f"{variable}[0]")
+            else:
+                parts.append(_robot_cell(part).replace("=", r"\=", 1))
+        value = f"${{optics_text_{index}}}"
+        lines.append(f"    {value}=    BuiltIn.Catenate    SEPARATOR=${{EMPTY}}    " + "    ".join(parts))
+        return value
 
     @staticmethod
     def _render(arg: _Arg, keys: dict[str, str]) -> str:
@@ -464,14 +625,16 @@ class RobotGenerator(TestFrameworkGenerator):
         # The name part is an identifier, so the first "=" is the one Robot would split on.
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
-    def _generate_keywords(self, modules: Modules, keys: dict[str, str], popup: Dict[str, Any]) -> str:
+    def _generate_keywords(
+        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str],
+    ) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
             "    ${config}=    BuiltIn.Evaluate    json.loads($OPTICS_CONFIG_JSON)    modules=json",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
-            *(self._popup_setup() if popup else []),
+            *(self._session_setup() if session else []),
             "",
             "Quit Optics",
             "    Quit",
@@ -480,21 +643,24 @@ class RobotGenerator(TestFrameworkGenerator):
         for module_name, steps in modules.items():
             lines.append(_robot_cell(str(module_name)))
             for keyword, params in steps:
-                cells = [_robot_cell(" ".join(keyword.split()))]
-                cells.extend(self._resolve_params(params, keys, self._method_name(keyword)))
+                method = self._method_name(keyword)
+                name = " ".join(keyword.split())
+                if method == "evaluate" and keyword not in modules:
+                    # Robot also has a built-in Evaluate with a different signature.
+                    name = "optics_framework.optics.Optics.Evaluate"
+                cells = [_robot_cell(name), *self._resolve_params(params, keys, method, runtime_names, lines)]
                 lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
 
-
     @staticmethod
-    def _popup_setup() -> List[str]:
+    def _session_setup() -> List[str]:
         return [
-            "    ${popup}=    BuiltIn.Evaluate    json.loads($OPTICS_POPUP_JSON)    modules=json",
-            "    FOR    ${name}    ${steps}    IN    &{popup}[modules]",
+            "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
+            "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
             "        Add Module    ${name}    ${steps}",
             "    END",
-            "    FOR    ${name}    ${values}    IN    &{popup}[elements]",
+            "    FOR    ${name}    ${values}    IN    &{session_data}[elements]",
             "        FOR    ${value}    IN    @{values}",
             "            Add Element    ${name}    ${value}",
             "        END",
