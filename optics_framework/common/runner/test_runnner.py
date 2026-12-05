@@ -12,7 +12,7 @@ import sys
 import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, NoReturn, Optional, Any
+from typing import Callable, Dict, List, NoReturn, Optional, Any, Tuple
 import pytest
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
@@ -20,8 +20,8 @@ from optics_framework.common.runner.keyword_register import keyword_not_found, s
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX,
-    mask_secret_values,
-    mask_secrets,
+    redact_values,
+    redact_text,
     use_secrets,
     internal_logger,
     execution_logger,
@@ -58,6 +58,7 @@ from optics_framework.common.runner.step_params import (
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
+from optics_framework.common.page_reads import one_page_read
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
@@ -236,7 +237,7 @@ def heal_extra(heal: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, s
     return {
         "healed": "true",
         "heal_summary": heal["summary"],
-        "heal_steps": json.dumps(mask_secret_values(steps)),
+        "heal_steps": json.dumps(redact_values(steps)),
     }
 
 
@@ -272,6 +273,7 @@ class TestRunner(Runner):
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
+        self._failed_steps: List[Tuple[str, str]] = []  # (test case, step) whose screen the case's capture lists
         self.result_printer = result_printer
         self.config = session.config
         self.event_manager = event_manager
@@ -300,7 +302,7 @@ class TestRunner(Runner):
                 resolved_params = [
                     self._safe_resolve_param(param) for param in current_keyword.params
                 ]
-                resolved_name = mask_secrets(
+                resolved_name = redact_text(
                     f"{current_keyword.name} ({', '.join(str(p) for p in resolved_params)})"
                     if resolved_params
                     else current_keyword.name
@@ -560,6 +562,8 @@ class TestRunner(Runner):
             if result is not None:
                 return result
 
+            if self.config.halt_duration > 0:
+                self._list_failed_steps_elements()
             await asyncio.sleep(self.config.halt_duration)
             should_retry = await self._process_commands(keyword_node, module_node)
         finally:
@@ -567,6 +571,7 @@ class TestRunner(Runner):
             await self._publish_popup_events(keyword_node, module_node)
 
         if should_retry:
+            self._list_failed_steps_elements()  # the screen the step failed on, before the retry changes it
             return await self._execute_keyword(
                 keyword_node, module_node, test_case_result, extra
             )
@@ -691,15 +696,21 @@ class TestRunner(Runner):
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
-        """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
+        """Queue the failed step for an element read before a halt or retry, or during case capture."""
+        self._failed_steps.append((test_case, step))
+
+    def _list_failed_steps_elements(self) -> None:
+        """The compact element list of the screen each noted failed step ended on."""
+        failed, self._failed_steps = self._failed_steps, []
         get_elements = self.keyword_map.get("get_interactive_elements")
-        if get_elements is None or self._capture_dir() is None:
+        if not failed or get_elements is None or self._capture_dir() is None:
             return
-        try:
-            record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
-            self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
-        except Exception as e:
-            internal_logger.warning("Element list for the failed step skipped: %s", e)
+        for test_case, step in failed:
+            try:
+                record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
+                self._failed_steps_elements.append(json.dumps(redact_values(record), indent=2, ensure_ascii=False))
+            except Exception as e:
+                internal_logger.warning("Element list for the failed step skipped: %s", e)
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
@@ -767,7 +778,13 @@ class TestRunner(Runner):
         )
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save the screenshot and page source a failed test case ended on, both named after it."""
+        """Save the case's screenshot and source, sharing one page read with any pending element lists."""
+        with one_page_read():
+            self._list_failed_steps_elements()
+            self._save_failure_screen(test_case)
+
+    def _save_failure_screen(self, test_case: str) -> None:
+        """The screenshot and page source of the failed test case, both named after it."""
         output_dir = self._capture_dir()
         if output_dir is None:
             return
@@ -778,7 +795,7 @@ class TestRunner(Runner):
             utils.save_screenshot(strategy_manager.capture_screenshot(), label, output_dir, time_stamp)
             if strategy_manager.pagesource_strategies:
                 page_source, _ = strategy_manager.capture_pagesource()
-                utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
+                utils.save_page_source_file(redact_text(page_source), label, output_dir, time_stamp)
         except Exception as e:
             internal_logger.warning("Failure capture for '%s' skipped: %s", test_case, e)
 
@@ -801,7 +818,7 @@ class TestRunner(Runner):
             if output_dir is None:
                 return page_source, timestamp
             save = utils.save_page_source_html if utils.is_html_source(page_source) else utils.save_page_source
-            save(mask_secrets(page_source), timestamp, output_dir)
+            save(redact_text(page_source), timestamp, output_dir)
             internal_logger.debug("End-of-run page source saved.")
             return page_source, timestamp
         except Exception as e:
@@ -1052,7 +1069,7 @@ class TestRunner(Runner):
         for name in defined_variables(method, keyword_node.params):
             self.elements.store(name, dry_run_placeholder(name))
         if isinstance(keyword_result, KeywordResult):
-            keyword_result.resolved_name = mask_secrets(
+            keyword_result.resolved_name = redact_text(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
@@ -1210,6 +1227,7 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             test_context.popup_run.reset(popup_binding)
+            self._list_failed_steps_elements()  # a failed step whose test case was not captured
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
@@ -1238,7 +1256,7 @@ class TestRunner(Runner):
 
 def _fail(reason: str) -> NoReturn:
     """Fail the pytest case with the reason alone: its frames add nothing and would print their arguments unmasked."""
-    pytest.fail(mask_secrets(reason), pytrace=False)
+    pytest.fail(redact_text(reason), pytrace=False)
 
 
 class PytestRunner(Runner):

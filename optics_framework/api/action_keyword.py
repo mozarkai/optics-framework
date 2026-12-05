@@ -14,9 +14,10 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.strategies import (
-    NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
-    one_capture_per_source, read_again,
+    NoLocatorSource, StrategyManager, boxed_frame, changing_frames, changing_screen, drop_held_frames, held_frames,
+    holding_view, one_capture_per_source, read_again,
 )
+from optics_framework.common.page_reads import drop_page_reads, one_page_read
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, test_context, utils
@@ -623,17 +624,21 @@ class ActionKeyword:
     def _popup_step(self, func_name: str, element: Any, attempt: Callable[[], Any], begin: bool = True) -> Any:
         """``attempt`` as one step under the popup guard: the before-every-step rules run before each pass, and a pass
         that ends in E0409 (popup dismissed) makes the step try again. ``begin=False`` keeps the step open, for a
-        keyword that runs several of these under one step."""
+        keyword that runs several of these under one step.
+
+        Each pass reads the page once: the guard's read is the one the lookups after it use, until an action, a
+        dismissed popup or a poll moves the screen on (``changing_screen``)."""
         if begin and self._popup.active:
             self._popup.begin_step(func_name, element)
         while True:
-            if self._popup.active:
-                self._raise_popup_stop(self._popup.before_step())
-            try:
-                return attempt()
-            except OpticsError as e:
-                if e.code != Code.E0409:
-                    raise
+            with one_page_read():
+                if self._popup.active:
+                    self._raise_popup_stop(self._popup.before_step())
+                try:
+                    return attempt()
+                except OpticsError as e:
+                    if e.code != Code.E0409:
+                        raise
 
     def _assert_step(self, func_name: str, element: Any, look: Callable[[], Any], begin: bool = True) -> Any:
         """An assertion's ``look`` as one popup-guarded step. A look changes nothing, so a miss asks about a popup and
@@ -778,6 +783,9 @@ class ActionKeyword:
         return read(source)
 
     def _popup_read_source(self) -> str:
+        """The screen as it is now: the guard looks for a popup that may have come up during the lookup, and waits for
+        a dismissed one to go, so it never takes a held read; the lookups after it share the read it takes."""
+        drop_page_reads()
         page, source = self.strategy_manager.capture_pagesource_from()
         self._popup_source_driver = getattr(source, "driver", None)
         return (page or ("",))[0]
@@ -788,7 +796,8 @@ class ActionKeyword:
             getattr(self.driver, method)(*args)
 
     def _fresh_screenshot(self) -> Any:
-        with changing_screen():
+        """A new screenshot; taking one does not change the screen, so the page read stays held."""
+        with changing_frames():
             return self._capture_screenshot_safe()
 
     def _popup_run_module(self, name: str) -> None:
@@ -1019,6 +1028,10 @@ class ActionKeyword:
         :param timeout: Seconds to wait for the element to appear.
         :param event_name: The event triggering the press.
         """
+        with one_page_read():  # the press looks at the screen the check found the element on
+            self._detect_and_press(element, timeout, event_name)
+
+    def _detect_and_press(self, element: str, timeout: str, event_name: Optional[str]) -> None:
         try:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")

@@ -5,6 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
 from optics_framework.common import fallback, utils
+from optics_framework.common.page_reads import drop_page_reads
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -151,7 +152,7 @@ class Verifier:
         changing shows the element for a moment. Each look is one pass of the open step, so the popup rules run again."""
         deadline = time.monotonic() + seconds
         while (found := self._any_present(locators)) and time.monotonic() < deadline:
-            time.sleep(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
+            _pause(min(_GONE_POLL_S, max(0.0, deadline - time.monotonic())))
         return found
 
     def _check_state(self, element: str, state: str) -> None:
@@ -213,7 +214,7 @@ class Verifier:
                 return
             if time.monotonic() >= deadline:
                 raise self._text_failure(element, written, sensitive, actual, result, miss)
-            time.sleep(self._TEXT_POLL_INTERVAL_S)
+            _pause(self._TEXT_POLL_INTERVAL_S)
 
     def _text_failure(
         self, element: str, want: str, sensitive: bool,
@@ -609,3 +610,10 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+
+def _pause(seconds: float) -> None:
+    """Wait before looking again: the screen may have changed meanwhile, so the next look reads it afresh, not the read
+    the step's first look holds."""
+    time.sleep(seconds)
+    drop_page_reads()

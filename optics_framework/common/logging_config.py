@@ -117,7 +117,7 @@ _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", def
 _config_secrets: frozenset[str] = frozenset()
 _unscoped_secrets: tuple[str, ...] = ()
 _MAX_UNSCOPED_SECRETS = 256
-# Both kinds, longest first, so overlapping secrets mask whole without a sort per record.
+# Snapshot both kinds for readers that mask without taking the lock.
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
@@ -217,21 +217,22 @@ def is_secret_value(text: str) -> bool:
 
 
 def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
-    known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
-    # Report fields such as a stored response can already be JSON strings.
+    """Compatibility wrapper for callers that mask text before logging it."""
+    return redact_text(text, extra)
+
+
+def redact_text(text: str, extra: Collection[str] = ()) -> str:
+    """Return text with known and inline sensitive values removed."""
+    forms = {*(_active_secrets.get() or ()), *_process_order, *filter(None, extra)}
+    # Some strings already contain JSON-escaped values.
     if "\\" in text:
-        escaped = {
-            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
-            for secret in ordered
-            for ascii_only in (True, False)
-        }.difference(ordered)
-        for secret in sorted(escaped, key=len, reverse=True):
-            text = text.replace(secret, "****")
-    for secret in ordered:
-        text = text.replace(secret, "****")
+        forms = {written for value in forms for written in _written_forms(value)}
+    return _redact_structured_text(_mask_spans(text, _matching_spans(text, forms)))
+
+
+def _redact_structured_text(text: str) -> str:
     text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = _QUERY_PARAM.sub(_mask_secret_param, text)
+    text = _QUERY_PARAM.sub(_redact_query_param, text)
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
 
@@ -245,17 +246,42 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
     such end is masked, since one character of a password is still one.
     """
-    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
-    spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+    forms = {form for value in {*(_active_secrets.get() or ()), *_process_order} for form in _written_forms(value)}
+    spans = _matching_spans(text, forms)
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
-    masked, at = [], 0
-    for start, stop in sorted(spans):
-        if start > at or not masked:
-            masked += [text[at:start], "****"]
-        at = max(at, stop)
-    return mask_secrets("".join([*masked, text[at:]]))
+    return _redact_structured_text(_mask_spans(text, spans))
+
+
+def _matching_spans(text: str, forms: set[str]) -> list[tuple[int, int]]:
+    return [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Mask all matches from the original text so substitutions cannot hide an overlapping match."""
+    if not spans:
+        return text
+    pending = iter(sorted(spans))
+    match = next(pending, None)
+    stop = 0
+    visible_start: int | None = 0
+    parts = []
+    for offset, _ in enumerate(text):
+        while match is not None and match[0] == offset:
+            stop = max(stop, match[1])
+            match = next(pending, None)
+        if offset < stop:
+            if visible_start is not None:
+                parts.extend((text[visible_start:offset], "****"))
+                visible_start = None
+        elif visible_start is None:
+            visible_start = offset
+        if match is None and visible_start is not None:
+            break
+    if visible_start is not None:
+        parts.append(text[visible_start:])
+    return "".join(parts)
 
 
 def _written_forms(secret: str) -> set[str]:
@@ -282,17 +308,22 @@ def escape_control(text: str) -> str:
 
 
 def mask_secret_values(value: Any) -> Any:
-    """``value`` with every string in it, including those nested in dicts and lists, passed through ``mask_secrets``."""
+    """Compatibility wrapper for callers that mask structured values."""
+    return redact_values(value)
+
+
+def redact_values(value: Any) -> Any:
+    """Return a value with its text redacted, including text nested in dicts and lists."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else redact_text(value)
     if isinstance(value, dict):
-        return {key: mask_secret_values(item) for key, item in value.items()}
+        return {key: redact_values(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [mask_secret_values(item) for item in value]
+        return [redact_values(item) for item in value]
     return value
 
 
-def _mask_secret_param(param: re.Match[str]) -> str:
+def _redact_query_param(param: re.Match[str]) -> str:
     return f"{param.group(1)}****" if is_secret_name(param.group(2)) else param.group(0)
 
 
