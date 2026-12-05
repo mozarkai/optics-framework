@@ -1372,7 +1372,7 @@ class ActionKeyword:
         deadline = time.monotonic() + int(timeout)
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
+                if self.verifier.assert_presence(element, timeout=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
                 if e.code != Code.E0201 or isinstance(e, NoLocatorSource):

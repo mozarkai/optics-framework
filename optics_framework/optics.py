@@ -1378,7 +1378,7 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.verifier.assert_presence(
             elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
+            timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
             fail=fail,
@@ -1399,7 +1399,7 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.verifier.assert_visibility(
             elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
+            timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
             fail=fail,

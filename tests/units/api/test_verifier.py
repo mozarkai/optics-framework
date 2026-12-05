@@ -42,10 +42,11 @@ class TestAssertVisibility:
         assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
 
     @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
+    @pytest.mark.parametrize("timeout", ["timeout=0", "timeout_str=0"])
     @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found):
+    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, timeout, locators, found):
         keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [(check, ["${login}", "timeout_str=0", "fail=false"])]})
+                                  modules={"check": [(check, ["${login}", timeout, "fail=false"])]})
         for locator in locators:
             keywords.flow_control.session.elements.add_element("login", locator)
         assert keywords.flow_control.execute_module("check") == [found]
