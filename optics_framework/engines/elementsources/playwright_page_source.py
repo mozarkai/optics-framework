@@ -1313,7 +1313,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
         )
-        self.tree = etree.HTML(html)
+        self.tree, html = masked_page(html)
         self.root = self.tree
         self._frames = read_frames(self.driver, page) if self.tree is not None else []
         for _, document in self._frames:
