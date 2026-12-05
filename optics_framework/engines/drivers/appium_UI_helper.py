@@ -1,4 +1,6 @@
 import re
+import threading
+from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
 from fuzzywuzzy import fuzz
 from lxml import etree
@@ -173,17 +175,46 @@ class UIHelper:
         self.tree = None
         self.root = None
         self.prev_hash = None
+        self._held = threading.local()
+
+    @contextmanager
+    def one_read(self):
+        """Every ``get_page_source`` inside the block, on this thread, returns the block's first read.
+
+        A text lookup resolves the name, its view XPath and that XPath's match, each of which used to fetch the
+        page source again; one read keeps them on the same screen and saves the driver round trips. Blocks nest;
+        the read is dropped when the outermost one ends, so a poll that enters the block again reads afresh.
+        """
+        depth = getattr(self._held, "depth", 0)
+        self._held.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._held.depth = depth
+            if depth == 0:
+                self._held.read = None
 
     def get_page_source(self):
         """
         Fetch the current UI tree (page source) from the Appium driver.
         """
-        time_stamp = utils.get_timestamp()
-        page_source = self.driver.page_source()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
-        self.root = self.tree.getroot()
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
+        page_source, time_stamp, _ = self.read()
         return page_source, time_stamp
+
+    def read(self):
+        """``(page_source, time_stamp, tree)`` from one read, kept together whatever another thread reads meanwhile."""
+        held = getattr(self._held, "read", None)
+        if held is not None:
+            page_source, time_stamp, tree = held
+        else:
+            time_stamp = utils.get_timestamp()
+            page_source = self.driver.page_source()
+            tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+            if getattr(self._held, "depth", 0):
+                self._held.read = (page_source, time_stamp, tree)
+            internal_logger.debug(f"Page source fetched at: {time_stamp}")
+        self.tree, self.root = tree, tree.getroot()
+        return page_source, time_stamp, tree
 
     # fetching page source and handling UI tree
     def get_distinct_page_source(self):
