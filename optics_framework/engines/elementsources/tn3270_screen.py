@@ -55,7 +55,7 @@ class Tn3270Screen(EncodedScreenshotSource):
         el_type = utils.determine_element_type(element)
         if el_type in ("Image", "CSS", "Class"):
             return False
-        if el_type == "XPath" and (utils.is_dom_only_xpath(element) or utils.is_native_xpath(element)):
+        if el_type == "XPath" and utils.is_dom_only_xpath(element):
             return False
         return True
 

@@ -43,12 +43,11 @@ _COLOR_BGR: dict[int, tuple[int, int, int]] = {
 }
 _HIGHLIGHT_NAMES: dict[int, str] = {0x00: "none", 0xF1: "blink", 0xF2: "reverse", 0xF4: "underscore"}
 _POS_RE = re.compile(r"^\s*pos\s*=\s*(\d+)\s*,\s*(\d+)\s*$", re.IGNORECASE)
-_LABEL_PUNCT_RE = re.compile(r"[\s.:=>\-]+$")
 _FIELD_PREFIXES = ("field=", "label=")
 
 
 def _clean_caption(text: str) -> str:
-    return _LABEL_PUNCT_RE.sub("", text.strip())
+    return text.strip().rstrip(" \t\r\n.:=>-")
 
 
 def _decode_plane(plane_dc: bytes, encoding: str) -> list[str]:
@@ -511,7 +510,7 @@ class Screen3270:
         frame = np.full((self.rows * cell_h, self.cols * cell_w, 3), CRT_BG_BGR, dtype=np.uint8)
         for f in self.fields:
             if not f.protected and f.length > 0:
-                (x1, y1), (x2, y2) = f.bbox(self.cols, cell_w, cell_h)
+                (x1, _), (x2, y2) = f.bbox(self.cols, cell_w, cell_h)
                 cv2.line(frame, (x1 + 1, y2 - 2), (x2 - 2, y2 - 2), _INPUT_LINE_BGR, 1)
         cy1 = (self.cursor_row - 1) * cell_h
         cx1 = (self.cursor_col - 1) * cell_w

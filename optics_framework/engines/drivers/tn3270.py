@@ -78,9 +78,10 @@ class Tn3270Capabilities(BaseModel):
             codecs.lookup(value)
         except LookupError as exc:
             raise ValueError(f"unknown EBCDIC codepage '{value}'") from exc
-        if not re.search(r"\d+$", value.strip()):
+        cleaned = value.strip()
+        if not cleaned or not cleaned[-1].isdigit():
             raise ValueError(f"codepage '{value}' must end in a numeric codepage id (e.g. cp037, cp1047)")
-        return value.strip()
+        return cleaned
 
     @model_validator(mode="after")
     def _validate_scroll_keys(self) -> "Tn3270Capabilities":
@@ -112,9 +113,7 @@ def _normalize_key(raw: str | utils.SpecialKey) -> str:
     if match := _TOKEN_KEY_RE.match(token):
         token = match.group(1).strip()
     upper = token.upper().replace("-", "").replace("_", "")
-    if upper.startswith("KEY") and len(upper) > 3:
-        upper = upper[3:]
-    elif upper.startswith("AID") and len(upper) > 3:
+    if upper.startswith(("KEY", "AID")) and len(upper) > 3:
         upper = upper[3:]
     return _SPECIAL_ALIASES.get(upper, upper)
 
@@ -146,6 +145,7 @@ class Tn3270(DriverInterface):
             ) from None
         self._transport_factory = transport_factory or TnzTransport
         self._transport: Optional[Transport] = None
+        self._endpoint_key: str = ""
         self._endpoint_label: str = ""
         self._generation = 0
         self._cached_gen = -1
@@ -229,7 +229,7 @@ class Tn3270(DriverInterface):
         target_url = app_identifier if (app_identifier and "://" in app_identifier) else self.url
         host, port, use_tls = _parse_endpoint(target_url, self.capabilities)
         label = f"{host}:{port}"
-        if self._transport is not None and self._transport.is_connected() and self._endpoint_label == label:
+        if self._transport is not None and self._transport.is_connected() and self._endpoint_key == label:
             return self._endpoint_label
         if self._transport is not None:
             self.terminate()
@@ -254,6 +254,7 @@ class Tn3270(DriverInterface):
         transport = self._transport_factory(spec)
         transport.connect()
         self._transport = transport
+        self._endpoint_key = label
         self._endpoint_label = self.capabilities.lu_name or label
         self._bump()
         if event_name:

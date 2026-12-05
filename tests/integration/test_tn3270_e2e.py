@@ -90,14 +90,15 @@ def _write_project(root: Path, url: str) -> None:
     )
 
 
-def _new_driver(url: str) -> tuple[Tn3270, Tn3270Screen]:
+def _new_driver(url: str, extra_caps: dict | None = None) -> tuple[Tn3270, Tn3270Screen]:
+    caps = {"settle_quiet_ms": 30, **(extra_caps or {})}
     cfg = Config(
-        driver_sources=[{"tn3270": DependencyConfig(enabled=True, url=url, capabilities={"settle_quiet_ms": 30})}],
+        driver_sources=[{"tn3270": DependencyConfig(enabled=True, url=url, capabilities=caps)}],
         elements_sources=[{"tn3270_screen": DependencyConfig(enabled=True)}],
         save_captures=False,
     )
     sdk = EventSDK(ConfigHandler(cfg))
-    driver = Tn3270({"url": url, "capabilities": {"settle_quiet_ms": 30}}, event_sdk=sdk)
+    driver = Tn3270({"url": url, "capabilities": caps}, event_sdk=sdk)
     return driver, Tn3270Screen(driver)
 
 
@@ -257,3 +258,32 @@ def test_screen_assert_elements_line_xpath_and_tls_endpoint_helpers() -> None:
     assert _parse_endpoint(None, Tn3270Capabilities(host="zos.example.com")) == ("zos.example.com", 23, False)
     assert _build_ssl_context(ConnectionSpec(host="zos.example.com", port=992, use_tls=True, verify_tls=True)).check_hostname is True
     assert _build_ssl_context(ConnectionSpec(host="zos.example.com", port=992, use_tls=True, verify_tls=False)).check_hostname is False
+
+
+def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url, extra_caps={"lu_name": "LU001"})
+        try:
+            first_label = driver.launch_app()
+            first_transport = driver._transport
+            assert first_label == "LU001"
+            assert driver.launch_app() == "LU001"
+            assert driver._transport is first_transport
+
+            assert screen_src.can_locate("//field[@label='USERID']") is True
+            userid = screen_src.locate("//field[@label='USERID']")
+            assert userid is not None
+            assert userid.id == "r8c25"
+
+            for row in screen_src.get_interactive_elements(compact=True):
+                assert screen_src.can_locate(row["loc"]) is True
+                assert screen_src.locate(row["loc"]) is not None
+
+            resolved_id = utils.resolve_locator("id:r8c25")
+            assert screen_src.can_locate(resolved_id) is True
+            assert screen_src.locate(resolved_id) is not None
+            assert first_transport is not None
+            first_transport.close()
+            first_transport.close()
+        finally:
+            driver.terminate()

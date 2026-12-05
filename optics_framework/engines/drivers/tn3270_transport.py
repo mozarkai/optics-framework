@@ -121,13 +121,12 @@ def resolve_model_geometry(model: str) -> tuple[int, int, str]:
 
 
 def _build_ssl_context(spec: ConnectionSpec) -> ssl.SSLContext:
-    ctx = ssl.create_default_context(cafile=spec.ca_cert) if spec.ca_cert else ssl.create_default_context()
-    if not spec.verify_tls:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+    if spec.verify_tls:
+        ctx = ssl.create_default_context(cafile=spec.ca_cert)
     else:
-        ctx.check_hostname = True
-        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx = ssl.create_default_context(cafile=spec.ca_cert)  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
+        ctx.check_hostname = False  # NOSONAR verify_tls=False is explicit opt-in for lab/self-signed TN3270S hosts
+        ctx.verify_mode = ssl.CERT_NONE
     if spec.client_cert:
         ctx.load_cert_chain(
             certfile=spec.client_cert,
@@ -146,6 +145,7 @@ class TnzTransport:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._tnz: Any = None
         self._connected = False
+        self._closed = False
 
     def _run(self, fn: Callable[[], Any]) -> Any:
         return self._executor.submit(fn).result()
@@ -194,12 +194,20 @@ class TnzTransport:
         def _do() -> None:
             self._init_worker_loop()
             client = self._create_tnz()
-            client.connect(
-                host=self.spec.host,
-                port=self.spec.port,
-                secure=self.spec.use_tls,
-                verifycert=self.spec.verify_tls,
-            )
+            try:
+                client.connect(
+                    host=self.spec.host,
+                    port=self.spec.port,
+                    secure=self.spec.use_tls,
+                    verifycert=self.spec.verify_tls,
+                )
+            except (OSError, ssl.SSLError) as exc:
+                self.close_in_worker()
+                raise OpticsError(
+                    Code.E0102,
+                    message=f"Failed to connect TN3270E to {self.spec.host}:{self.spec.port}: {exc}",
+                    cause=exc,
+                ) from exc
             self._tnz = client
             self._connected = True
             self._wait_initial_banner(client)
@@ -249,6 +257,9 @@ class TnzTransport:
             self._loop = None
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         try:
             self._run(self.close_in_worker)
         finally:
