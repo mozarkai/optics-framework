@@ -563,11 +563,12 @@ class UIHelper:
         self, element: str, strategies: List[str], time_stamp: str
     ) -> Optional[Dict]:
         """First pass: return match dict for exact or suffix match, or None."""
+        wanted = utils.plain_punctuation(element)
         for strategy_name in strategies:
             for elem, value in strategy_values(self.tree, strategy_name):
                 if not value:
                     continue
-                if value == element:
+                if utils.plain_punctuation(value) == wanted:
                     internal_logger.debug("Exact match found.")
                     internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
                     return {
@@ -753,7 +754,7 @@ class UIHelper:
                 "position": elem["position"],
                 "node": elem["node"],
             }
-            if val == element or _suffix_match(elem["strategy"], val, element):
+            if utils.plain_punctuation(val) == utils.plain_punctuation(element) or _suffix_match(elem["strategy"], val, element):
                 exact_matches.append(match)
             elif not strict and utils.compare_text(val, element):
                 fuzzy_matches.append(match)

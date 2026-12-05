@@ -129,6 +129,8 @@ class TestPointOf:
         pytest.param(android(node(BUTTON, text="Later", x="1", y="2", width="0", height="4")), "Later", None,
                      id="x, y, width and height with no width"),
         pytest.param(None, "Allow", None, id="no page source"),
+        pytest.param(android(node(BUTTON, text="Don’t Allow", bounds="[100,200][300,260]")), "Don't Allow", (200, 230),
+                     id="a curly apostrophe on the screen"),
     ])
     def test_point_of(self, source, target, point):
         assert AppiumScreen(source).point_of(target) == point
