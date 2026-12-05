@@ -1,6 +1,7 @@
 """Submit through the TUI input while a controller operation is held in flight."""
 import asyncio
 import threading
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -302,6 +303,36 @@ def test_quitting_waits_for_active_work_and_drops_the_queue(monkeypatch, quit_co
             submit(tui, "/quit")
         assert app.exited is True
         assert ctrl.calls == [("launch_app", "first")]
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("initial_failure", [True, False])
+def test_monitor_handles_new_connections_after_startup(monkeypatch, initial_failure):
+    async def journey():
+        ctrl, tui, app = session(monkeypatch)
+        first_poll = ["first", "second"]
+        polls = iter([first_poll, ["first", "second"], ["first", "second"]])
+
+        def devices():
+            result = next(polls, None)
+            if result is None:
+                raise asyncio.CancelledError
+            if initial_failure and result is first_poll:
+                raise subprocess.TimeoutExpired("adb", 10)
+            return result
+
+        ctrl.list_android_devices = devices
+        ctrl.supports_adb_hotplug = lambda: True
+        ctrl.active_target_label = "first"
+        switches = []
+        monkeypatch.setattr(tui, "_auto_init_device", lambda serial, app: switches.append(serial))
+        sleep = asyncio.sleep
+        monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleep(0))
+        tui._start_device_monitor()
+        with pytest.raises(asyncio.CancelledError):
+            await app.finish()
+        assert switches == (["second"] if initial_failure else [])
+
     asyncio.run(journey())
 
 
