@@ -1,4 +1,6 @@
 import re
+import threading
+from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
 from fuzzywuzzy import fuzz
 from lxml import etree
@@ -138,7 +140,7 @@ class XPathUniquenessIndex(XPathIndex):
         super().__init__(root, XPATH_INDEXED_ATTRIBUTES)
 
 
-_LOCATOR_ATTRIBUTES = ("resource-id", "text", "content-desc", "name", "value", "label")
+_LOCATOR_ATTRIBUTES = ("resource-id", "text", "content-desc", "name", "value", "label", "hint")
 _ANCHOR_ATTRIBUTES = ("resource-id", "name", "label")
 
 
@@ -173,17 +175,46 @@ class UIHelper:
         self.tree = None
         self.root = None
         self.prev_hash = None
+        self._held = threading.local()
+
+    @contextmanager
+    def one_read(self):
+        """Every ``get_page_source`` inside the block, on this thread, returns the block's first read.
+
+        A text lookup resolves the name, its view XPath and that XPath's match, each of which used to fetch the
+        page source again; one read keeps them on the same screen and saves the driver round trips. Blocks nest;
+        the read is dropped when the outermost one ends, so a poll that enters the block again reads afresh.
+        """
+        depth = getattr(self._held, "depth", 0)
+        self._held.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._held.depth = depth
+            if depth == 0:
+                self._held.read = None
 
     def get_page_source(self):
         """
         Fetch the current UI tree (page source) from the Appium driver.
         """
-        time_stamp = utils.get_timestamp()
-        page_source = self.driver.page_source()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
-        self.root = self.tree.getroot()
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
+        page_source, time_stamp, _ = self.read()
         return page_source, time_stamp
+
+    def read(self):
+        """``(page_source, time_stamp, tree)`` from one read, kept together whatever another thread reads meanwhile."""
+        held = getattr(self._held, "read", None)
+        if held is not None:
+            page_source, time_stamp, tree = held
+        else:
+            time_stamp = utils.get_timestamp()
+            page_source = self.driver.page_source()
+            tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+            if getattr(self._held, "depth", 0):
+                self._held.read = (page_source, time_stamp, tree)
+            internal_logger.debug(f"Page source fetched at: {time_stamp}")
+        self.tree, self.root = tree, tree.getroot()
+        return page_source, time_stamp, tree
 
     # fetching page source and handling UI tree
     def get_distinct_page_source(self):
@@ -564,7 +595,7 @@ class UIHelper:
         """
         _, time_stamp = self.get_page_source()
 
-        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", *dom_strategies(self.root)]
+        strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
 
         exact = self._find_exact_or_suffix_match(element, strategies, time_stamp)
         if exact is not None:
@@ -644,7 +675,7 @@ class UIHelper:
         Args:
             element (str): The element identifier to search for.
             index (int): zero indexing
-            strategy (str): supported attributes in string, 'resource-id', 'text', 'content-desc', 'name', 'value', 'label'
+            strategy (str): supported attributes in string, 'resource-id', 'text', 'content-desc', 'name', 'value', 'label', 'hint'
             strict (bool): if True, only exact/suffix matches are considered -- no partial/fuzzy fallback.
 
         Returns:
@@ -661,6 +692,7 @@ class UIHelper:
             "name",
             "value",
             "label",
+            "hint",
             *dom_strategies(self.root),
         ]  # Supported attributes
         all_elements = []
@@ -913,8 +945,8 @@ class UIHelper:
             names: tuple[str, ...] = ("name", "label") if described else ("name",)
         else:
             names = ("label", "name")
-        keys = ("value", "text", "content-desc", *names) if node.attrib.get("editable") == "true" else (
-            "text", "content-desc", *names, "value")
+        keys = ("value", "text", "content-desc", *names, "hint") if node.attrib.get("editable") == "true" else (
+            "text", "content-desc", *names, "value", "hint")
         for key in keys:
             val = (node.attrib.get(key) or "").strip()
             if val:
@@ -1327,17 +1359,19 @@ class UIHelper:
         return candidate
 
     def nth_view_locator(self, strategy: str, locator: str, occurrence: int) -> str:
+        node = self._nodes_with(strategy, locator)[occurrence - 1]
         if self._on_dom():
-            return self.tree.getpath(self._nodes_with(strategy, locator)[occurrence - 1])
-        return f"(//*[@{strategy}={utils.xpath_literal(locator)}])[{occurrence}]"
+            return self.tree.getpath(node)
+        raw = node.attrib[strategy]
+        raw_occurrence = self.tree.xpath(f"//*[@{strategy}=$value]", value=raw).index(node) + 1
+        return f"(//*[@{strategy}={utils.xpath_literal(raw)}])[{raw_occurrence}]"
 
     def _nodes_with(self, strategy: str, locator: str) -> list:
         """The nodes ``strategy`` finds for ``locator``. A TV page's are told apart by position: the app still counts
         the nodes the snapshot leaves out (the head, an svg, a hidden menu), so an nth match or a shared name there
         can be another node."""
-        if self._on_dom():
-            return [node for node, value in strategy_values(self.tree, strategy) if value == locator]
-        return self.tree.xpath(f"//*[@{strategy}=$value]", value=locator)
+        target = locator.strip()
+        return [node for node, value in strategy_values(self.tree, strategy) if value == target]
 
     def _on_dom(self) -> bool:
         return self.root is not None and self.root.tag == DOM_ROOT

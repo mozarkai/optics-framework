@@ -49,6 +49,76 @@ class TestNoEnabledDriverGate:
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
+class TestYamlSectionKeys:
+    """A YAML file's sections are read under every key that sorts the file, so no test case is dropped."""
+
+    @pytest.mark.parametrize("test_cases, modules, elements, written_as", [
+        ("Test Cases", "Modules", "Elements", "mapping"),
+        ("test_cases", "modules", "elements", "mapping"),
+        ("TEST-CASES", "MODULES", "ELEMENTS", "mapping"),
+        ("testcases", "Modules", "Elements", "list"),
+    ], ids=["title case", "snake case", "upper with dash", "list form"])
+    def test_every_yaml_test_case_runs_beside_the_csv_ones(self, tmp_path, test_cases, modules, elements, written_as):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCSV Test,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        sections = {
+            test_cases: {"YAML Test": ["Add One"]},
+            modules: {"Add One": ['Evaluate ${total} "${start} + 1"']},
+            elements: {"start": "1"},
+        }
+        if written_as == "list":
+            sections = {key: [{name: value} for name, value in entries.items()] for key, entries in sections.items()}
+        (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
+
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        assert 'name="CSV Test"' in report
+        assert 'name="YAML Test"' in report
+
+    def test_a_section_under_two_keys_is_read_whole_and_a_repeated_name_keeps_the_later_one(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        sections = {
+            "Test Cases": {"First": ["Passes"], "Twice": ["Fails"]},
+            "test_cases": {"Second": ["Passes"], "Twice": ["Passes"]},
+            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"'], "Fails": ['Evaluate ${total} "1 +"']},
+        }
+        (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
+
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        for name in ("First", "Second", "Twice"):
+            assert report.count(f'<testcase name="{name}"') == 1
+
+
+class TestPartialConfigIsNamed:
+
+    @pytest.mark.parametrize("config_text, warned", [
+        ("driver_sources:\n  - selenium:\n      enabled: false\n", True),
+        ("elements_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
+        ("element_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
+        (_ALL_DISABLED_CONFIG, False),
+    ])
+    def test_a_skipped_config_is_named_and_an_api_file_is_not(self, tmp_path, monkeypatch, internal_log, config_text, warned):
+        project = tmp_path / "project"
+        project.mkdir()
+        _make_project(project, config_text)
+        (project / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nLaunch App,Evaluate,total,1 + 1\n"
+        )
+        (project / "api.yaml").write_text("api:\n  collections: {}\n")
+        monkeypatch.chdir(tmp_path)
+
+        assert execute_module.run_project(str(project), use_printer=False) is True
+        named = [text for level, text in internal_log if level == "WARNING" and "is not read as the config" in text]
+        assert named == ([f"{project / 'config.yaml'} is not read as the config: a config needs driver_sources and "
+                          "elements_sources (or its alias element_sources); add the one that is missing, an empty list works. "
+                          "With no config, the run uses the default settings and writes execution_output/ to the current folder."]
+                         if warned else [])
+
+
 _APPIUM_CONFIG = """\
 driver_sources:
   - appium:

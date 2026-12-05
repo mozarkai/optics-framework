@@ -1,6 +1,7 @@
 """How a step's written params become a keyword's arguments: ``${name}`` values, ``key=value`` params and ``store_as``."""
 import inspect
 import re
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -48,6 +49,33 @@ def is_keyword_param(param: str) -> bool:
     return bool(re.search(r'(?<![=!<>])=(?!=)', param))
 
 
+def _split_params_with_slots(
+    method: Callable, param_strings: List[str]
+) -> Tuple[List[str], Dict[str, str], List[int], Dict[str, int]]:
+    signature = readable_signature(method)
+    names = list(signature.parameters) if signature else []
+    valid: Optional[set] = set(names) if signature else None
+    positional: List[str] = []
+    pos_slots: List[int] = []
+    keywords: Dict[str, str] = {}
+    named_slots: Dict[str, int] = {}
+    named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
+    locator_first = names[:1] == ["element"] and "element" not in named
+    for i, param in enumerate(param_strings):
+        if is_keyword_param(param):
+            key, value = param.split("=", 1)
+            key = key.strip()
+            element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
+            if (valid is None or key in valid) and not element_slot:
+                keywords[key] = value.strip(" ")
+                named_slots[key] = i
+                continue
+        # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
+        positional.append(param.strip(" "))
+        pos_slots.append(i)
+    return positional, keywords, pos_slots, named_slots
+
+
 def split_params_by_signature(
     method: Callable, param_strings: List[str]
 ) -> Tuple[List[str], Dict[str, str]]:
@@ -64,51 +92,84 @@ def split_params_by_signature(
     ``Enter Text,text=Name,Ava`` locates ``text=Name`` instead of typing "Name". When the signature cannot be read the historical behaviour
     is kept (every ``key=value`` is a keyword argument).
     """
-    signature = readable_signature(method)
-    names = list(signature.parameters) if signature else []
-    valid: Optional[set] = set(names) if signature else None
-    positional: List[str] = []
-    keywords: Dict[str, str] = {}
-    named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
-    locator_first = names[:1] == ["element"] and "element" not in named
-    for i, param in enumerate(param_strings):
-        if is_keyword_param(param):
-            key, value = param.split("=", 1)
-            key = key.strip()
-            element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
-            if (valid is None or key in valid) and not element_slot:
-                keywords[key] = value.strip(" ")
-                continue
-        # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
-        positional.append(param.strip(" "))
+    positional, keywords, _, _ = _split_params_with_slots(method, param_strings)
     return positional, keywords
 
 
-def name_locators(params: Iterable[str], locators: Callable[[str], list[str] | None]) -> None:
+def _expandable_named_params(method: Callable) -> set[str]:
+    """Non-raw named parameters of ``method`` whose ``key=${name}`` form can expand."""
+    if getattr(method, "_substitutes_own_vars", False):
+        return set()
+    signature = readable_signature(method)
+    if signature is None:
+        return set()
+    raw = utils.raw_param_indices(method)
+    return {
+        p.name
+        for i, p in enumerate(signature.parameters.values())
+        if i not in raw
+        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+
+
+def _named_param_var(param: Any, valid_named: Optional[Iterable[str]] = None) -> Optional[Tuple[str, str]]:
+    """For ``key=${name}`` when ``key`` is an expandable parameter, return ``(key, name)``, else ``None``."""
+    if not isinstance(param, str) or not is_keyword_param(param):
+        return None
+    key, rhs = param.split("=", 1)
+    key = key.strip()
+    if valid_named is not None and key not in valid_named:
+        return None
+    name = utils.whole_var_name(rhs)
+    return (key, name) if name is not None else None
+
+
+def name_locators(
+    params: Iterable[str],
+    locators: Callable[[str], list[str] | None],
+    valid_named: Optional[Iterable[str]] = None,
+) -> None:
     """Record, for the keyword about to run, the element name each locator of its ``${name}`` params comes from; the first name wins."""
     names: dict[str, str] = {}
-    for name in filter(None, map(utils.whole_var_name, params)):
+    for param in params:
+        named_var = _named_param_var(param, valid_named) if valid_named is not None else None
+        name = utils.whole_var_name(param) or (named_var[1] if named_var else None)
+        if not name:
+            continue
         for value in locators(name) or []:
             names.setdefault(value, name)
     test_context.element_names.set(names)
 
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
-    """Each param's values for the fallback ladder: every value of a whole ``${name}`` param, else the param itself."""
+    """Each param's values for the fallback ladder: every value of a whole ``${name}`` or expandable ``key=${name}`` param, else the param itself."""
     raw = utils.raw_param_indices(method)
+    valid_named = _expandable_named_params(method)
     candidates = []
     for i, param in enumerate(params):
-        name = None if i in raw else utils.whole_var_name(param)
-        values = [param] if name is None else elements.get_element(name)
+        if i in raw:
+            candidates.append([param])
+            continue
+        name = utils.whole_var_name(param)
+        prefix = None
+        if name is None:
+            named_var = _named_param_var(param, valid_named)
+            if named_var is not None:
+                prefix, name = named_var
+        if name is None:
+            candidates.append([param])
+            continue
+        values = elements.get_element(name)
         if not values:
             raise undefined(str(name))
-        candidates.append(list(values))
-    name_locators(params, elements.get_element)
+        candidates.append([f"{prefix}={v}" for v in values] if prefix else list(values))
+    name_locators(params, elements.get_element, valid_named)
     return candidates
 
 
-def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
-    """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
+def _bind_combo(
+    method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
+) -> Tuple[List[Any], Dict[str, Any], Optional[int]]:
     def resolve(param: Any) -> Any:
         name = utils.whole_var_name(param)
         if name is None:
@@ -118,13 +179,43 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
             raise undefined(name)
         return value
 
-    params = utils.substitute_inline(method, list(combo), elements)
-    positional, named = split_params_by_signature(method, params)
+    params = utils.substitute_inline(method, combo_list, elements)
+    positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
     raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
-    raw_names = {p.name for i, p in enumerate(signature.parameters.values()) if i in raw} if signature else set()
+    sig_params = list(signature.parameters.values()) if signature else []
+    raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
-    return args, {key: value if key in raw_names else resolve(value) for key, value in named.items()}
+    kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}
+    if "element" in named_slots:
+        element_slot: Optional[int] = named_slots["element"]
+    elif pos_slots and sig_params and sig_params[0].name == "element":
+        element_slot = pos_slots[0]
+    else:
+        element_slot = None
+    return args, kwargs, element_slot
+
+
+def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
+    """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
+    combo_list = list(combo)
+    args, kwargs, element_slot = _bind_combo(method, combo_list, elements, undefined)
+    candidates = test_context.fallback_candidates.get()
+    if candidates is not None and element_slot is not None and element_slot < len(candidates):
+        pool = candidates[element_slot]
+        if len(pool) > 1:
+            def resolve_alternatives() -> List[Any]:
+                resolved = []
+                for alt in pool:
+                    alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
+                    alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
+                    resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
+                return resolved
+
+            bound = dict(test_context.fallback_alternatives.get() or ())
+            bound["element"] = resolve_alternatives
+            test_context.fallback_alternatives.set(bound)
+    return args, kwargs
 
 
 def resolve_scalar_param(session: Any, param: str) -> str:
@@ -151,3 +242,97 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     if not value:
         raise OpticsError(Code.E0201, message=f"{param} has no value in the project's elements")
     return str(value[0])
+
+
+def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """``names(params)`` lists the variables a step with these written params sets, so a dry run counts them as defined."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._defined_variables = names  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
+def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
+
+    What it raises fails the step; it returns the names the step defines.
+    """
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
+def dry_run_placeholder(name: str) -> str:
+    """What a dry run stores for a name only the run gives a value."""
+    return f"<{name}>"
+
+
+def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
+    """Whether ``value`` holds the placeholder a dry run stored for a name, so only the run knows it."""
+    return any(
+        dry_run_placeholder(name) in value and values[:1] == [dry_run_placeholder(name)] for name, values in elements.elements.items()
+    )
+
+
+def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
+    """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
+    written, store_as = utils.split_store_as(params)
+    declared = getattr(method, "_defined_variables", None)
+    names = [name for name in declared(written) if name] if declared is not None else []
+    return [*names, store_as] if store_as else names
+
+
+def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
+    """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
+    _, defines = getattr(method, "_dry_run_defines", (None, None))
+    unknown = defines(method.__self__, None) if defines is not None else []  # type: ignore[union-attr]
+    return [*defined_variables(method, params), *unknown]
+
+
+def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
+    try:
+        return signature.bind(*positional, **keywords).arguments.get(param)
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check, after it defines its names.
+        return None
+
+
+def _referenced_names(*values: Any) -> set[str]:
+    return {
+        ref.name.strip()
+        for text in values
+        if isinstance(text, str)
+        for ref in utils.var_refs(text)
+        if not ref.escaped
+    }
+
+
+def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
+    """The value of the param a keyword checks in a dry run, read before the step defines its own names.
+
+    ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
+    another step of the project may define (``project_names`` counts what every step may define), or it
+    holds a dry run's placeholder.
+    """
+    param, _ = getattr(method, "_dry_run_defines", (None, None))
+    signature = readable_signature(method) if param is not None else None
+    if signature is None:
+        return None
+    written, _ = utils.split_store_as(params)
+    raw = _bound_param(signature, param, *split_params_by_signature(method, written))
+    if raw is None:
+        return None
+    expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
+    candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    if _referenced_names(raw, candidate) & others.keys():
+        return None
+    value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
+    return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+
+
+def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
+    """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
+    _, defines = getattr(method, "_dry_run_defines", (None, None))
+    return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
