@@ -1388,8 +1388,14 @@ class FlowControl:
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
             )
 
+        expected = api_def.expected_result
+        if not (expected.extract or expected.jsonpath_assertions or expected.json_schema is not None):
+            return
+
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+        if not response.content.strip():
+            raise OpticsError(Code.E0410, message="API response body is empty; a JSON body is required for this check.")
         response_data = self._parse_response_json(response)
         if response_data is None:
             return

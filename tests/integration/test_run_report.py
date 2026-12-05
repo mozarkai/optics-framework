@@ -242,3 +242,48 @@ def test_run_project_on_a_run_that_cannot_start_returns_false_with_its_report(tm
     assert run_project(str(tmp_path), use_printer=False) is False
     cases, _ = _report(tmp_path)
     assert cases["TC One"].find("error").get("code") == "E0102"
+
+
+class _NoContent(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expectation, passed, reason",
+    [
+        ("expected_status: 204", True, ""),
+        ("expected_status: 200", False, "returned status 204, expected 200"),
+        ("expected_status: 204\n            extract: {id: '$.id'}", False, "API response body is empty"),
+    ],
+)
+def test_api_no_content_only_needs_json_for_body_checks(tmp_path, expectation, passed, reason):
+    with ThreadingHTTPServer(("127.0.0.1", 0), _NoContent) as server:
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        try:
+            (tmp_path / "apis.yaml").write_text(
+                "api:\n  collections:\n    local:\n      name: Local\n"
+                f"      base_url: http://127.0.0.1:{server.server_port}\n"
+                "      apis:\n        empty:\n          name: Empty\n          endpoint: /empty\n"
+                "          request: {method: GET}\n          expected_result:\n"
+                f"            {expectation}\n",
+                encoding="utf-8",
+            )
+            _project(tmp_path, "API check,Call API\n", modules=_MODULES + "Call API,Invoke API,local.empty,\n")
+            assert run_project(str(tmp_path), use_printer=False) is passed
+        finally:
+            server.shutdown()
+
+    cases, _ = _report(tmp_path)
+    case = cases["API check"]
+    assert case.get("status") == ("PASS" if passed else "FAIL")
+    failure = case.find("failure")
+    assert (failure is None) is passed
+    if failure is not None:
+        assert reason in failure.get("message", "")
+        if "extract:" in expectation:
+            assert failure.get("code") == "E0410"
