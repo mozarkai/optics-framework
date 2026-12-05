@@ -536,6 +536,7 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -549,6 +550,7 @@ class ActionKeyword:
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
         ``value`` is the text the keyword types: self-heal may choose where it goes, but never sees it.
         A covered point is skipped like a failed action; a keyword that only reads it sets ``allow_covered``.
+        ``heal=False`` skips self-heal, for a keyword that no heal step can redo.
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
@@ -565,7 +567,8 @@ class ActionKeyword:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value,
+                    heal=heal,
                 )
 
         return self._popup_step(func_name, element, attempt)
@@ -901,13 +904,14 @@ class ActionKeyword:
     ) -> None:
         """
         Put two fingers on an element and spread them apart or bring them together, as a person zooms a map, a photo
-        or a document. The fingers move side by side through the middle of the part of the element on the screen.
-        Phones and tablets only (Appium on Android and iOS).
+        or a document. The fingers stay in the largest square centred on the part of the element on the screen, so on
+        a tall full-screen map they keep off the bars at its top and bottom. Phones and tablets only (Appium on Android
+        and iOS). AI self-heal does not redo a pinch: a failed pinch fails the step.
 
         :param element: The element to pinch (text, xpath or image).
         :param zoom: ``in`` spreads the fingers apart, which zooms in; ``out`` brings them together. Default: in.
-        :param percent: How far from the middle the fingers are when spread, as a percentage of the way to the
-            element's left and right edges, from 20 to 100. When together, they are a tenth of the way out. Default: 50.
+        :param percent: How far from the square's centre the fingers are when spread, as a percentage of the way to
+            its left and right sides, from 20 to 100. When together, they are a tenth of the way out. Default: 50.
         :param index: Index of the element if multiple matches are found.
         :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
         :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
@@ -926,7 +930,7 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "pinch_element", act, (zoom, percent),
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), heal=False,
         )
 
     def upload_file(self, element: str, paths: str, index: str = "0", event_name: Optional[str] = None) -> None:

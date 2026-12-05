@@ -188,3 +188,12 @@ class TestLongPressElement:
         action = phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, HOLD_LOGIN)).action_keyword
         action.long_press_element("Sign in", duration="2")
         assert (phone.swipes, phone.holds) == (["down"], [(LOGIN, 2.0)])
+
+
+class TestPinchElement:
+    def test_a_pinch_that_finds_nothing_fails_instead_of_healing_with_another_action(self, tmp_path):
+        phone, model = below_the_fold(), ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)
+        action = phone_keywords(phone, tmp_path, llm=model).action_keyword
+        with pytest.raises(OpticsError) as missed:
+            action.pinch_element("Sign in")
+        assert (missed.value.code, model.prompts, phone.taps, phone.pinches) == (Code.E0201, [], [], [])
