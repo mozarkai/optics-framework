@@ -655,6 +655,61 @@ def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, sit
     assert "HeadlessChrome" in received[-1]["user-agent"]
 
 
+GENERATED_TOKEN = "orange-kite-41"
+
+
+@pytest.mark.parametrize("framework", ["pytest", "robot"])
+def test_a_generated_suite_keeps_what_a_step_stores(tmp_path, framework):
+    if framework == "robot":
+        pytest.importorskip("robot")
+    from optics_framework.helper.generate import generate_test_file
+
+    project, out = tmp_path / "shop", tmp_path / "out"
+    steps = [
+        f"Launch App,{(FIXTURE / 'console.html').as_uri()}",
+        "Assert Presence,Console ready",
+        "Get Logs,level=error,contains=checkout,store_as=errors",
+        "Evaluate,${hit},'checkout failed' in errors",
+        "Assert Equality,${hit},True",
+        "Get Logs,level=error,contains=cart,store_as=quiet",
+        "Assert Equality,${quiet},[]",
+        # The token is built in the page, so it appears in no file but the logs a leak would write.
+        "Execute Script,() => 'orange-' + 'kite-' + (6 * 7 - 1),store_as=api_token",
+        "Evaluate,${live},'kite' in api_token",
+        "Assert Equality,${live},True",
+    ]
+    files = {
+        "config.yaml": "driver_sources:\n  - playwright:\n      enabled: true\n      capabilities:\n        headless: true\n"
+                       "elements_sources:\n  - playwright_find_element:\n      enabled: true\n",
+        "test_cases.csv": "test_case,test_step\nShop,Journey\n",
+        "modules.csv": "module_name,module_step,param_1,param_2,param_3\n" + "".join(f"Journey,{step}\n" for step in steps),
+        "elements.csv": "Element_Name,Element_ID\n",
+    }
+    for name, content in files.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(content, encoding="utf-8")
+
+    generate_test_file(str(project), framework=framework)
+    suite = project / "generated" / "Tests" / f"test_shop.{'py' if framework == 'pytest' else 'robot'}"
+    logging = {"log_level": "DEBUG", "file_log": True, "execution_output_path": str(out)}
+    if framework == "pytest":
+        command = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=", str(suite)]
+        env = {**os.environ, "TEST_SESSION_ENV_VARIABLES": json.dumps(logging)}
+    else:
+        # The generated Robot setup reads its config from this variable alone.
+        config = {"driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+                  "elements_sources": [{"playwright_find_element": {"enabled": True}}], **logging}
+        command = ["-m", "robot", "--outputdir", str(out), "--variable", f"OPTICS_CONFIG_JSON:{json.dumps(config)}", str(suite)]
+        env = dict(os.environ)
+    ran = subprocess.run([sys.executable, *command], capture_output=True, text=True, timeout=180, env=env, cwd=project)
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    internal = (out / "internal_logs.log").read_text(encoding="utf-8")
+    assert "Script execution result: ****" in internal
+    written = [internal, ran.stdout, ran.stderr, *(path.read_text(errors="replace") for path in out.glob("*.xml"))]
+    assert not [text for text in written if GENERATED_TOKEN in text]
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

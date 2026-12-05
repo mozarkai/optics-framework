@@ -207,6 +207,19 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework=framework)
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("setter", [
+        "Spare,Evaluate,${late},1", "Login Module,Evaluate,${late},1", "Login Module,Get Text,${login_button},store_as=late",
+    ], ids=["in a module no test runs", "after the read", "stored after the read"])
+    def test_generation_rejects_a_name_read_before_a_step_that_runs_sets_it(self, csv_project, framework, setter):
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Enter Text,${username_field},${late}\n"
+               f"{setter}\n"
+               "Verify Module,Validate Element,${login_button},\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
         folder = str(csv_project)
