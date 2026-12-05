@@ -1,5 +1,6 @@
 """Set Network on an Android emulator: the device goes offline and back online, and the session's end restores it."""
 import time
+import urllib.request
 
 import pytest
 
@@ -28,19 +29,30 @@ def _until(serial, connected, deadline_s=30.0):
         time.sleep(0.5)
 
 
-def test_the_phone_goes_offline_and_back_and_ends_the_session_as_it_started(tmp_path, emulator):
-    before = _network(emulator)
-    if not before["connected"]:
-        pytest.skip(f"{emulator} has no network to cut")
+def _connected(serial):
+    """The device's network, when it has one to cut."""
+    network = _network(serial)
+    if not network["connected"]:
+        pytest.skip(f"{serial} has no network to cut")
+    return network
+
+
+def _settings(tmp_path, serial):
     optics = Optics()
     optics.setup(config={
         "driver_sources": [{"appium": {"enabled": True, "url": APPIUM_URL, "capabilities": {
-            "platformName": "Android", "automationName": "UiAutomator2", "udid": emulator,
+            "platformName": "Android", "automationName": "UiAutomator2", "udid": serial,
             "appPackage": "com.android.settings", "appActivity": ".Settings",
         }}}],
         "elements_sources": [{"appium_find_element": {"enabled": True}}],
         "execution_output_path": str(tmp_path / "out"),
     })
+    return optics
+
+
+def test_the_phone_goes_offline_and_back_and_ends_the_session_as_it_started(tmp_path, emulator):
+    before = _connected(emulator)
+    optics = _settings(tmp_path, emulator)
     try:
         optics.launch_app()
         optics.set_network("offline")
@@ -55,4 +67,23 @@ def test_the_phone_goes_offline_and_back_and_ends_the_session_as_it_started(tmp_
 
     assert offline == {"airplane": "0", "wifi": "0", "data": "0", "connected": False}
     assert online == {**before, "airplane": "0", "connected": True}
+    assert after == before
+
+
+def test_a_session_that_dies_offline_leaves_the_restore_to_the_next_session(tmp_path, emulator):
+    before = _connected(emulator)
+    optics = _settings(tmp_path, emulator)
+    try:
+        optics.launch_app()
+        optics.set_network("offline")
+        _until(emulator, connected=False)
+        ended = urllib.request.Request(f"{APPIUM_URL}/session/{optics.get_driver_session_id()}", method="DELETE")
+        urllib.request.urlopen(ended, timeout=30).close()  # nosec
+        optics.launch_app()
+        offline = _until(emulator, connected=False, deadline_s=0)
+    finally:
+        optics.quit()
+    after = _until(emulator, connected=True)
+
+    assert offline["connected"] is False
     assert after == before

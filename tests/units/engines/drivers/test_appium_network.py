@@ -1,6 +1,6 @@
 """Set Network on Appium: Android's Wi-Fi, mobile data and airplane mode, put back as they were when the session ends."""
 import pytest
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
 
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer, started_driver
@@ -99,3 +99,35 @@ def test_ios_and_desktop_refuse_set_network_with_e0105_and_send_nothing(monkeypa
 
     assert caught.value.code == Code.E0105
     assert server.commands(*CONNECTIVITY) == []
+
+
+@pytest.mark.parametrize("replacement_starts", [True, False], ids=["replacement starts", "replacement fails"])
+def test_a_new_session_puts_the_network_back_before_the_old_one_quits(monkeypatch, replacement_starts):
+    driver, server = android(monkeypatch)
+    driver.set_network("offline")
+
+    if replacement_starts:
+        driver.start_session()
+    else:
+        server.answers["new_session"] = WebDriverException("could not start a new session")
+        with pytest.raises(OpticsError):
+            driver.start_session()
+
+    assert sent(server) == [OFFLINE, CONNECTED]
+    assert server.log.index(("mobile: setConnectivity", CONNECTED)) < server.log.index(("quit",))
+    if replacement_starts:
+        driver.set_network("offline")
+        assert len(server.commands("mobile: getConnectivity")) == 2
+
+
+def test_a_session_that_died_offline_leaves_the_restore_to_the_next_one(monkeypatch):
+    driver, server = android(monkeypatch)
+    driver.set_network("offline")
+    server.answers["mobile: setConnectivity"] = InvalidSessionIdException("session-1 is gone")
+
+    driver.start_session()
+    del server.answers["mobile: setConnectivity"]
+    driver.terminate()
+
+    assert sent(server) == [OFFLINE, CONNECTED, CONNECTED]
+    assert server.log[-2:] == [("mobile: setConnectivity", CONNECTED), ("quit",)]
