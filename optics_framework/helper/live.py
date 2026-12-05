@@ -1134,6 +1134,11 @@ class LiveController:
             return caps.get("browser")
         elif self.driver_type == "ble":
             return caps.get("serial") or caps.get("port") or caps.get("platform")
+        elif self.driver_type == "tn3270":
+            return caps.get("lu_name") or caps.get("host") or next(
+                (d.url for item in self.config.driver_sources for d in item.values() if d.enabled and d.url),
+                None,
+            )
         return None
 
     def active_target(self) -> str:

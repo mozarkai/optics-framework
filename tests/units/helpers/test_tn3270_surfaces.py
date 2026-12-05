@@ -14,7 +14,7 @@ from optics_framework.common.config_handler import Config, ConfigHandler, Depend
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
-from optics_framework.helper import doctor, generate, initialize, live, mcp_server, project_config, quickstart
+from optics_framework.helper import doctor, generate, initialize, live, mcp_server, project_config
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
 
 
@@ -67,7 +67,7 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
         expose_api._refuse_server_side_reads("tn3270", "tn3270://zos.corp:3270", {}, True)
     assert no_allow.value.code == Code.E0501
 
-    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1,*.zos.corp,10.0.0.0/8")
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1:3270,*.zos.corp,10.0.0.0/8,[::1]:3270")
 
     with pytest.raises(OpticsError) as cert_err:
         expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {"ca_cert": "/etc/passwd"}, True)
@@ -75,6 +75,11 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
 
     expose_api._refuse_server_side_reads("tn3270", "tn3270://10.1.2.3:3270", {}, True)
     expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {}, True)
+    caller_policy.refuse_tn3270_remote_target("tn3270://[::1]:3270", {})
+
+    with pytest.raises(OpticsError) as wrong_port:
+        caller_policy.refuse_tn3270_remote_target("tn3270://127.0.0.1:9999", {})
+    assert wrong_port.value.code == Code.E0501
 
     with pytest.raises(OpticsError) as denied:
         expose_api._refuse_server_side_reads("tn3270", "tn3270://evil.example.com:3270", {}, True)
@@ -89,7 +94,26 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
         caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": False})
     assert noverify_err.value.code == Code.E0501
 
-    caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": True})
+    with pytest.raises(OpticsError) as str_noverify_err:
+        caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": "false"})
+    assert str_noverify_err.value.code == Code.E0501
+
+    monkeypatch.setattr(
+        caller_policy.socket,
+        "getaddrinfo",
+        lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 992))],
+    )
+    pinned = caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": True}, resolve_dns=True)
+    assert pinned == "93.184.216.34"
+
+    monkeypatch.setattr(
+        caller_policy.socket,
+        "getaddrinfo",
+        lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 992))],
+    )
+    with pytest.raises(OpticsError) as rebind_err:
+        caller_policy.refuse_tn3270_remote_target("tn3270s://app.zos.corp:992", {"verify_tls": True}, resolve_dns=True)
+    assert rebind_err.value.code == Code.E0501
 
     cfg = Config(
         driver_sources=[{"tn3270": DependencyConfig(enabled=True, url="tn3270://127.0.0.1:3270")}],
@@ -118,10 +142,17 @@ def test_mainframe_onboarding_starter_and_quickstart(typed, tmp_path: Path) -> N
     checks = doctor.validate_project(str(proj))
     assert any(c.name == "config: project" and c.status == "ok" for c in checks)
 
-    starter = yaml.safe_load(initialize._STARTER_CONFIG.format(ocr_entry="  - rapidocr:"))
+    starter_dir = tmp_path / "starter_proj"
+    from types import SimpleNamespace
+    initialize.create_project(
+        SimpleNamespace(name="starter_proj", path=str(tmp_path), force=False, template=None, git_init=False),
+        show_next_steps=False,
+        pick_template=False,
+    )
+    starter = yaml.safe_load((starter_dir / "config.yaml").read_text(encoding="utf-8"))
     assert any("tn3270" in d for d in starter["driver_sources"])
     assert any("tn3270_screen" in s for s in starter["elements_sources"])
-    assert quickstart._DOMAIN_SAMPLE["mainframe"] == "mainframe"
+    assert "mainframe" in initialize.available_templates()
 
 
 def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> None:
@@ -133,6 +164,10 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
     bad_rows = doctor.validate_project(str(bad_dir))
     assert any(r.name == "config: tn3270 settings" and r.status == "fail" for r in bad_rows)
 
+    bad_port_dir = _write_tn3270_project(tmp_path / "bad_port", "tn3270://127.0.0.1:notaport")
+    bad_port_rows = doctor.validate_project(str(bad_port_dir))
+    assert any(r.name == "config: tn3270 settings" and r.status == "fail" for r in bad_port_rows)
+
     missing_cert_dir = _write_tn3270_project(
         tmp_path / "nocert",
         "tn3270s://127.0.0.1:992",
@@ -140,6 +175,15 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
     )
     nocert_rows = doctor.validate_project(str(missing_cert_dir))
     assert any(r.name == "config: tn3270 settings" and "ca_cert not found" in r.detail for r in nocert_rows)
+
+    present_cert_dir = _write_tn3270_project(
+        tmp_path / "withcert",
+        "tn3270s://127.0.0.1:992",
+        extra_caps="        ca_cert: ca.pem",
+    )
+    (present_cert_dir / "ca.pem").write_text("dummy", encoding="utf-8")
+    present_rows = doctor.validate_project(str(present_cert_dir))
+    assert all(r.status == "ok" for r in present_rows if r.name == "config: tn3270 settings")
 
     with MockTn3270Server(tn3270e=True) as server:
         ok_dir = _write_tn3270_project(tmp_path / "ok", server.url)
@@ -180,8 +224,20 @@ def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch)
 
     with MockTn3270Server(tn3270e=True) as mock_srv:
         start_text, obs_text, press_text = asyncio.run(_run_session(mock_srv.url))
+        # Also verify capability host/port launches when url is empty.
+        monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, f"127.0.0.1:{mock_srv.port}")
+        async def _caps_launch() -> str:
+            async with fastmcp.Client(server_app) as client:
+                started = await client.call_tool(
+                    "start_session",
+                    {"driver": "tn3270", "capabilities": {"host": "127.0.0.1", "port": mock_srv.port}},
+                )
+                await client.call_tool("terminate_session", {})
+                return started.content[0].text
+        cap_start_text = asyncio.run(_caps_launch())
 
     assert "tn3270" in start_text
+    assert "tn3270" in cap_start_text
     assert "USERID" in obs_text
     assert "SIMBANK MAIN MENU" in press_text
 
@@ -190,13 +246,17 @@ def test_live_controller_and_generate_for_tn3270(tmp_path: Path) -> None:
     proj = _write_tn3270_project(tmp_path / "live_proj", "tn3270://127.0.0.1:3270")
     generate.generate_test_file(str(proj), framework="pytest", output_filename="generated_test.py")
     gen_code = (proj / "generated" / "Tests" / "generated_test.py").read_text(encoding="utf-8")
+    reqs = (proj / "generated" / "requirements.txt").read_text(encoding="utf-8")
     assert "tn3270" in gen_code
     assert "press_keycode" in gen_code
+    assert "tnz" in reqs
+    assert "ebcdic" in reqs
 
     with MockTn3270Server(tn3270e=True) as mock_srv:
         live_dir = _write_tn3270_project(tmp_path / "live_run", mock_srv.url)
         controller = live.LiveController(str(live_dir))
         try:
+            assert controller.active_target().startswith("tn3270:")
             r1 = controller.run_keyword("Launch App")
             r2 = controller.run_keyword('Assert Presence "FIRST NATIONAL BANK" 5')
             r3 = controller.run_keyword("Enter Text label=USERID IBMUSER")

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
@@ -30,6 +31,29 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
+_SENSITIVE_API_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-zosmf-csrf-header",
+})
+
+
+def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    return {
+        k: ("***" if k.lower() in _SENSITIVE_API_HEADERS else v)
+        for k, v in headers.items()
+    }
+
+
+def _is_json_content_type(headers: Mapping[str, str]) -> bool:
+    ct = next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+    mime = ct.split(";", 1)[0].strip().lower()
+    return mime == "application/json" or mime.endswith("+json")
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1096,7 +1120,9 @@ class FlowControl:
         internal_logger.debug(f"[INVOKE_API] Retrieved API definition: {api_name}")
 
         url, headers, body = self._prepare_request_details(collection, api_def)
-        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
+        internal_logger.debug(
+            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
+        )
         response = self._execute_request(url, headers, body, api_def.request.method)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         self._process_response(response, api_def)
@@ -1185,7 +1211,7 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             req_kwargs: dict[str, Any] = {"headers": headers, "timeout": 30}
-            if isinstance(body, str):
+            if isinstance(body, str) and not _is_json_content_type(headers):
                 req_kwargs["data"] = body.encode("utf-8")
             else:
                 req_kwargs["json"] = body
@@ -1218,7 +1244,7 @@ class FlowControl:
             "timestamp": datetime.now().isoformat(),
             "method": method,
             "url": url,
-            "headers": headers,
+            "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
             "response_body": self._response_body(response),
@@ -1240,11 +1266,13 @@ class FlowControl:
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
         query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        safe_req_headers = _redact_headers(headers)
+        safe_resp_headers = _redact_headers(response.headers)
 
         post_data = None
         request_body_size = 0
         if body:
-            if isinstance(body, str):
+            if isinstance(body, str) and not _is_json_content_type(headers):
                 request_body_text = body
                 mime_type = next(
                     (v for k, v in headers.items() if k.lower() == "content-type"),
@@ -1264,7 +1292,7 @@ class FlowControl:
                 "url": url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
@@ -1276,7 +1304,7 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in response.headers.items()
+                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
