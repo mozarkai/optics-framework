@@ -805,7 +805,8 @@ class Playwright(DriverInterface):
     def dialog_message(self) -> Optional[str]:
         return self._dialog_message
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is the session's own unless it adopted a browser, which unscoped_logs reports instead.
         return self._logs.read(since_last_call)
 
     @network_action
@@ -1537,6 +1538,11 @@ class Playwright(DriverInterface):
         if self._setting("app", None) or self.config.get("url"):
             return True
         return not self._setting("headless", False)
+
+    def unscoped_logs(self) -> Optional[str]:
+        if self.config.get("url") and self._setting("context", "new") == "existing":
+            return "context: existing reads the console of every tab of the browser it adopted"
+        return None
 
     def get_clipboard_text(self) -> str:
         """The text on the clipboard of the browser, as the page would paste it."""

@@ -57,7 +57,8 @@ class AppLogcat:
     push a crash out of the newest lines Get Logs returns. The app's process ids come from the lines ActivityManager
     writes when it starts one ("Start proc 7823:in.app/u0a190") and from a crash report ("Process: in.app, PID:
     7823"). Until one of them has been seen, such as when the session attached to an app already running, every
-    line is kept, since none can be told apart.
+    line is kept, since none can be told apart; for a reader that must see only the app's own lines (``own_only``),
+    only those that name it.
     """
 
     def __init__(self, package: str):
@@ -66,14 +67,14 @@ class AppLogcat:
         self._named = re.compile(rf"(?<![\w.]){name}(?!\w|\.\w)")
         self._pids: set[str] = set()
 
-    def lines(self, records: list[LogRecord]) -> list[LogRecord]:
+    def lines(self, records: list[LogRecord], own_only: bool = False) -> list[LogRecord]:
         """The app's lines of one read; a process id learned anywhere in it counts for the whole read, so the
         "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it."""
         for record in records:
             found = self._started.search(record["message"])
             if found:
                 self._pids.add(found.group(1) or found.group(2))
-        if not self._pids:
+        if not self._pids and not own_only:
             return records
         return [record for record in records if self._is_the_apps(record["message"])]
 
