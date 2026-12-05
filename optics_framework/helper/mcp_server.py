@@ -716,7 +716,10 @@ async def _new_slot(sid: str) -> _Slot:
         name: fn for name, fn in catalog.items() if runs_on(fn, lambda method: any(d.supports(method) for d in drivers))
     }
     read = partial(_driver_read, session, read_screen, observer)
-    agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT)
+    agent = AgentSession(
+        read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT,
+        protected_elements=session.elements.elements,
+    )
     # The names the session holds: a typed ${name} of one of them is recorded as it was written.
     agent.recorder.existing = session.elements.elements
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
@@ -1166,7 +1169,9 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
 async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
     """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
     try:
-        response = await expose_api.start_session(config)
+        response = await expose_api.start_session(
+            config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
+        )
     except HTTPException as exc:
         code, message = error_parts(exc)
         hint = error_hint(exc)
@@ -1197,7 +1202,19 @@ async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionRe
     shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
     if not response.devices:
         return shown[0]
-    return _reply([*(reply.content[0].text for reply in shown), _DEVICES_NOTE], is_error=any(reply.is_error for reply in shown))
+    budget = max(400, (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - 160) // len(shown))
+    parts = [_cap_text(reply.content[0].text, budget) for reply in shown]
+    return _reply([*parts, _DEVICES_NOTE], is_error=any(reply.is_error for reply in shown))
+
+
+def _cap_text(text: str, limit: int) -> str:
+    """Keep a device's header and as many lines as fit in ``limit`` so later devices' session ids are never cut."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    ends = list(itertools.accumulate(len(line) + 1 for line in lines))
+    kept = max(1, bisect.bisect_right(ends, max(limit - 80, len(lines[0]) + 1)))
+    return "\n".join([*lines[:kept], f'… {len(lines) - kept} more lines cut; observe(query="…") to find one'])
 
 
 async def _start_each(own: _Device, devices: dict[str, dict[str, Any]], engines: dict[str, Any], fields: dict[str, Any]) -> Any:
