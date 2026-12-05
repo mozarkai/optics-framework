@@ -11,7 +11,7 @@ import pytest
 pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
-CHROME = {"headless": True, "channel": "chrome"}
+CHROME = {"headless": True}
 SELENIUM_CHROME = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
 
 
@@ -26,8 +26,8 @@ def site():
 
 
 def _playwright(sources):
-    def config(_request):
-        pytest.importorskip("playwright")
+    def config(request):
+        request.getfixturevalue("chromium")
         return {"driver_sources": [{"playwright": {"capabilities": CHROME}}], "elements_sources": sources}
     return config
 
@@ -41,6 +41,7 @@ def _selenium(sources):
 
 def _texts(reply):
     """Every string in a JSON reply as a page would show it, so an HTML-escaped password still counts."""
+    assert reply.status_code == 200, reply.text
     stack = [reply.json()]
     while stack:
         value = stack.pop()
@@ -101,6 +102,7 @@ def test_serve_never_returns_a_typed_password(request, site, session_config, pas
 
     for texts in (deep_source, *deep_lists):
         assert not any(password in text for text in texts)
+    assert any("Unlock" in text for text in deep_source)
     for texts in (source, *lists):
         assert not any(password in text for text in texts)
     assert any("ann@example.com" in text for text in source)

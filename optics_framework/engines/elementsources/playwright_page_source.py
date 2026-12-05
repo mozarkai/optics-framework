@@ -261,12 +261,13 @@ def masked_page(html: str) -> Tuple[Any, str]:
     A page that holds the word "password" anywhere is returned as the masked tree's HTML, never as it came: lxml
     drops what is nested 255 levels deep, so a field it did not keep would otherwise come back with its value.
     """
-    tree = etree.HTML(html)
+    tree = etree.HTML(html.encode("utf-8"), parser=etree.HTMLParser(encoding="utf-8"))
     if tree is None:
         return tree, html
-    for field in tree.xpath(_FILLED_PASSWORDS):
+    fields = tree.xpath(_FILLED_PASSWORDS)
+    for field in fields:
         field.set("value", MASKED_VALUE)
-    if "password" not in html.casefold():
+    if not fields and "password" not in html.casefold():
         return tree, html
     return tree, etree.tostring(tree.getroottree(), method="html", encoding="unicode")
 
