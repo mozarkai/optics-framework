@@ -769,6 +769,16 @@ def _prepare_self_heal_engine(session: Session) -> None:
         )
 
 
+def _reserve_session_place(caller: Optional[str]) -> None:
+    try:
+        refused = session_owners.reserve(caller, _session_is_live, STOP_SESSION_WITH)
+    except OpticsError as e:
+        internal_logger.error("Refusing a session start: %s", e)
+        raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
+    if refused:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+
+
 @app.post(
     "/v1/sessions/start",
     response_model=SessionResponse,
@@ -839,13 +849,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
         counted = not server_reads_allowed
         if counted:
-            try:
-                refused = session_owners.reserve(caller, _session_is_live, STOP_SESSION_WITH)
-            except OpticsError as e:
-                internal_logger.error("Refusing a session start: %s", e)
-                raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
-            if refused:
-                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+            _reserve_session_place(caller)
         creating = asyncio.ensure_future(asyncio.to_thread(
             session_manager.create_session,
             session_config,
