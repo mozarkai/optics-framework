@@ -63,7 +63,8 @@ class _Project(BaseRunner):
             for keyword, params in modules[name]:
                 if "_".join(keyword.split()).lower() in _MEETING_KEYWORDS:
                     return True
-                pending.extend([keyword, *params])
+                # A module named through a param, positional or `module_name=Meeting`, is followed as the runner binds it.
+                pending.extend([keyword, *params, *(param.partition("=")[2] for param in params)])
         return False
 
     def _exit_wrong_devices(self) -> None:
