@@ -9,9 +9,11 @@ import asyncio
 import multiprocessing
 import signal
 import sys
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -28,6 +30,7 @@ from optics_framework.common.runner.event_stream import OutputMode, output_mode_
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
+from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
@@ -58,9 +61,12 @@ class _Project(BaseRunner):
                 "--on runs a suite whose steps name no device, on each device it names.",
             ], Code.E0503.value)
         try:
-            self.devices = select_devices(list(self.config.devices), self.on)
+            selected = select_devices(list(self.config.devices), self.on)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+        # An entry that leases several devices is that many devices of the pool, each named after it.
+        self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
+        self.devices = list(self.entries)
 
     def _setup_session(self) -> None:
         return None
@@ -109,6 +115,14 @@ class _Pool:
         self.opened: set[str] = set()
         self.stopping = 0
         self.loop = asyncio.new_event_loop()
+        run = f"{self.report.suite_name or Path(project.folder_path).name} {datetime.now():%Y-%m-%d %H:%M:%S}"
+        try:
+            self.broker = Broker(project.config, project.entries, run)
+        except OpticsError as error:
+            abort_with_panel(error.message.splitlines(), error.code.value)
+        self._idle = threading.Event()
+        self.leased: dict[str, str] = {}
+        self.aborted_meetings: set[tuple[Optional[str], str]] = set()
 
     def run(self) -> bool:
         started = time.monotonic()
@@ -120,8 +134,15 @@ class _Pool:
         with stops(self._stop):
             try:
                 with self.view:
-                    self._start()
-                    self._serve()
+                    try:
+                        for name, error in self.broker.check().items():
+                            self._problem(name, [error.summary], error.code.value)
+                        self._start_due()
+                        self._serve()
+                    finally:
+                        self.leased = self.broker.finish()
+                    for name, phone in self.leased.items():
+                        self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
                 elapsed = time.monotonic() - started
@@ -138,35 +159,66 @@ class _Pool:
         return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
 
     def _serve(self) -> None:
-        """Read every device's pipes until the last device ends."""
-        while self.devices:
+        """Read every device's pipes until the last device ends and no leased device waits to start."""
+        while self.devices or self.broker.waiting():
             # A stop comes in a signal handler, which sends nothing: the loop answers the waiting devices.
             meetings = {device.meeting: device for device in self.devices.values() if device.meeting}
-            for link in wait([*self.devices, *meetings], timeout=_STOP_CHECK_S):
+            links = [*self.devices, *meetings]
+            if not links:
+                # Only leased devices that wait to start: nothing to read until one starts.
+                self._idle.wait(_STOP_CHECK_S)
+            for link in wait(links, timeout=_STOP_CHECK_S) if links else ():
                 # A device that ended in this round closed both its pipes; the other may be in the list too.
                 if link in meetings and meetings[link].meeting is link:
                     self._meet(meetings[link])
                 elif link in self.devices:
                     self._read(self.devices[link])
             self._hand_out()
+            self._start_due()
             self._release()
 
-    def _start(self) -> None:
+    def _start_due(self) -> None:
+        """Start each device whose provider has a device for it now; start none once the run stops, or, when the
+        devices split the suite, once every test case has a device."""
+        if self.stopping or (self.split and not self.queue and not self._busy()):
+            self._cancel_waiting()
+            return
+        if self.split and not self.queue:
+            self.broker.pause()
+            return
+        starting, refused = self.broker.due()
+        for name, error in refused.items():
+            self._problem(name, [error.summary], error.code.value)
+        for name, capabilities in starting:
+            if not self.stopping:
+                self._start(name, capabilities)
+
+    def _cancel_waiting(self) -> None:
+        for name in self.broker.cancel():
+            if not self.stopping:
+                self._note(name, "not started: every test case had a device", status=EventStatus.NOT_RUN)
+
+    def _busy(self) -> bool:
+        return any(device.assigned or device.case for device in self.devices.values())
+
+    def _start(self, name: str, capabilities: Optional[dict]) -> None:
         # spawn on every OS: fork is unsafe once a process has threads, and macOS libraries start them.
         context = multiprocessing.get_context("spawn")
         project = self.project
-        for name in project.devices:
-            ours, theirs = context.Pipe()
-            meet_ours, meet_theirs = context.Pipe()
-            stop_read, stop_write = context.Pipe(duplex=False)
-            assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split)
-            process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
-            process.start()
-            theirs.close()
-            meet_theirs.close()
-            # The device's end only: when this process ends, however it ends, the device reads the end of the pipe.
-            stop_read.close()
-            self.devices[ours] = _Device(name, process, ours, stop_write, meeting=meet_ours)
+        ours, theirs = context.Pipe()
+        meet_ours, meet_theirs = context.Pipe()
+        stop_read, stop_write = context.Pipe(duplex=False)
+        entry = project.entries[name]
+        leased = project.config.devices[entry].lease is not None
+        assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
+                                entry, capabilities, leased=leased)
+        process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
+        process.start()
+        theirs.close()
+        meet_theirs.close()
+        # The device's end only: when this process ends, however it ends, the device reads the end of the pipe.
+        stop_read.close()
+        self.devices[ours] = _Device(name, process, ours, stop_write, meeting=meet_ours)
 
     def _stop(self, signum: int, _frame: object) -> None:
         if self.stopping:
@@ -194,13 +246,15 @@ class _Pool:
                         _send(device, self.stopping)
                 self._event(device, Event.model_validate(body[0]))
             case Ask.PROBLEM:
-                self._problem(device, *body)
+                self._problem(device.name, *body)
             case Ask.TAKE:
                 self._settle(device)
                 device.assigned = None
                 self.waiting.append(device)
             case Ask.BEGIN:
                 device.case = body[0]
+            case Ask.SESSION:
+                self.broker.opened(device.name, body[0])
             case Ask.GIVE_BACK:
                 self._give_back(device)
                 self.queue.appendleft(device.assigned)
@@ -242,6 +296,11 @@ class _Pool:
             return
         self.points.setdefault((case, point), {})[device.name] = (number, value)
 
+    def _coming_for_meeting(self, here: dict[str, _Device], case: Optional[str]) -> set[str]:
+        if self.split:
+            return {name for name, device in here.items() if case is not None and device.assigned == case}
+        return {name for name, device in here.items() if case not in device.finished} | self.broker.waiting_names()
+
     def _release(self) -> None:
         """Let a meeting go once every device that will come is there: all at once, each with every value.
 
@@ -249,18 +308,19 @@ class _Pool:
         holds that test case now; a device that ended the test case without coming is not waited for. With a split
         suite, a meeting in a suite setup or teardown waits for no other device: an idle one runs neither."""
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
-
-        def coming(case: Optional[str]) -> set[str]:
-            if self.split:
-                return {name for name, device in here.items() if case is not None and device.assigned == case}
-            return {name for name, device in here.items() if case not in device.finished}
-
-        ready = [meeting for meeting, arrived in self.points.items() if coming(meeting[0]) <= arrived.keys()]
+        blocked = not self.split and self.broker.blocked()
+        ready = [
+            meeting for meeting, arrived in self.points.items()
+            if meeting in self.aborted_meetings or blocked or self._coming_for_meeting(here, meeting[0]) <= arrived.keys()
+        ]
         for meeting in ready:
             arrived = self.points.pop(meeting)
+            aborted = blocked or meeting in self.aborted_meetings
+            if aborted:
+                self.aborted_meetings.add(meeting)
             values = {name: arrived[name][1] for name in self.project.devices if name in arrived and name in here}
             for name in values:
-                _tell(here[name].meeting, (arrived[name][0], values))
+                _tell(here[name].meeting, (arrived[name][0], None if aborted else values))
 
     def _hand_out(self) -> None:
         """Answer the devices that wait for a test case, in the order they asked.
@@ -310,19 +370,20 @@ class _Pool:
         for event in held:
             self._commit(event)
 
-    def _note(self, device: str, message: str, code: Optional[str] = None) -> None:
+    def _note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
         self.notes[device].append(message + (f" [{code}]" if code else ""))
-        self.view.note(device, message, code)
+        self.view.note(device, message, code, status)
 
     def _others(self, device: _Device) -> bool:
-        return any(other is not device and not other.lost for other in self.devices.values())
+        """Another device may still run a case: one that runs and is not lost, or a leased one that waits to start."""
+        return self.broker.waiting() or any(other is not device and not other.lost for other in self.devices.values())
 
-    def _problem(self, device: _Device, lines: list[str], code: str) -> None:
-        self.problems[device.name] = lines[0]
-        self.stopped[device.name] = (f"did not start: {lines[0]}", code)
-        self._note(device.name, f"did not start: {lines[0]}", code)
+    def _problem(self, name: str, lines: list[str], code: str) -> None:
+        self.problems[name] = lines[0]
+        self.stopped[name] = (f"did not start: {lines[0]}", code)
+        self._note(name, f"did not start: {lines[0]}", code)
         if not self.split:
-            self.report.plan_run(device.name, self.plan, start_error=lines[0], start_code=code)
+            self.report.plan_run(name, self.plan, start_error=lines[0], start_code=code)
 
     def _ended(self, device: _Device) -> None:
         del self.devices[device.link]
@@ -334,6 +395,7 @@ class _Pool:
             device.meeting.close()
             device.meeting = None
         device.process.join()
+        self.broker.ended(device.name)
         code = device.process.exitcode
         begun = device.case is not None
         self._settle(device, ended=code != 0)
@@ -355,7 +417,9 @@ class _Pool:
             reason, code = None, ""
         elif self.problems.keys() >= set(self.project.devices):
             reason = "No device started: " + "; ".join(f"{name}: {self.problems[name]}" for name in self.project.devices)
-            code = Code.E0102.value
+            causes = {self.stopped[name][1] for name in self.project.devices}
+            lease_codes = ({Code.E0107.value}, {Code.E0108.value})
+            code = causes.pop() if causes in lease_codes else Code.E0102.value
         else:
             why = [(name, *self.stopped[name]) for name in self.project.devices if name in self.stopped]
             reason = "No device was left to run it" + (": " + "; ".join(f"{name}: {text.rstrip('.')}" for name, text, _ in why) if why else "") + "."
@@ -383,12 +447,16 @@ class _Pool:
         ran = sum(len(by_device) for by_device in self.results.values())
         busy = sum(result.elapsed or 0.0 for by_device in self.results.values() for result in by_device.values())
         devices = len(self.project.devices)
+        if any(self.project.config.devices[entry].lease for entry in self.project.entries.values()):
+            devices = len({device for by_device in self.results.values() for device in by_device})
         lines = [f"{ran} test case runs on {devices} device{'s' * (devices > 1)} in {_duration(elapsed)}"
                  + (f" ({_duration(busy)} of test case time)" if self.split else "")]
         order = self.project.devices
         differs = [line for case, by_device in self.results.items() if (line := _differs(case, by_device, order))]
         if differs:
             lines += ["", "Differs by device:", *differs]
+        if self.leased:
+            lines += ["", "Leased:", *(f"  {device}: {phone}" for device, phone in self.leased.items())]
         if self.moved:
             lines += ["", "Moved:", *(f'  "{case}": from {origin} ({why}) to {self._ran_on(case)}'
                                       for case, (origin, why) in self.moved.items())]

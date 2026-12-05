@@ -26,8 +26,9 @@ class PoolView(EventSubscriber):
     async def on_event(self, event: Event) -> None:
         return None
 
-    def note(self, device: str, message: str, code: Optional[str] = None) -> None:
-        """Something that happened to ``device`` itself: it did not start, or the run lost it."""
+    def note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
+        """Something that happened to ``device`` itself: it did not start, or the run lost it; NOT_RUN when the run
+        had no work left for it."""
 
     def moved(self, case: str, device: str) -> None:
         """``case`` left ``device`` for another device."""
@@ -45,8 +46,8 @@ class Lines(PoolView):
     async def on_event(self, event: Event) -> None:
         await self.printer.on_event(event)
 
-    def note(self, device: str, message: str, code: Optional[str] = None) -> None:
-        event = Event(entity_type=EntityType.SESSION, entity_id=device, name=device, status=EventStatus.ERROR,
+    def note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
+        event = Event(entity_type=EntityType.SESSION, entity_id=device, name=device, status=status,
                       message=message, code=code, extra={"device": device})
         if self.printer.mode is OutputMode.JSONL:
             self._write(EventStreamPrinter.format_jsonl(event))
@@ -96,8 +97,9 @@ class Grid(PoolView):
         if event.entity_type == EntityType.TEST_CASE and device and event.name in self.cases:
             self.cells[(event.name, device)] = _cell(event)
 
-    def note(self, device: str, message: str, code: Optional[str] = None) -> None:
-        self.notes.append(Text(f"{device}: {message}" + (f" [{code}]" if code else ""), style="red"))
+    def note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
+        style = "red" if status is EventStatus.ERROR else "grey50"
+        self.notes.append(Text(f"{device}: {message}" + (f" [{code}]" if code else ""), style=style))
 
     def moved(self, case: str, device: str) -> None:
         self.cells[(case, device)] = Text("MOVED", style="grey50")
