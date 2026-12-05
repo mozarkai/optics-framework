@@ -26,6 +26,7 @@ try:
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
+    from optics_framework.helper.console import write_safe
     from optics_framework.common.logging_config import mask_secrets
 except ImportError as exc:
     _abort_on_import_error(exc)
@@ -616,7 +617,7 @@ class EngineInstaller(Command):
                 print("Use `optics setup --list` to see available engines")
                 sys.exit(1)
             success, message = install_extras(engines)
-            print(message)
+            write_safe(f"{message}\n", flush=True)
             if not success:
                 sys.exit(1)
             print_install_next_steps()

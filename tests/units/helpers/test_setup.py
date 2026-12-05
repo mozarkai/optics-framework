@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import re
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -9,7 +11,7 @@ import tomllib
 from textual.widgets import Static
 
 from optics_framework.helper import setup
-from optics_framework.helper.environment import Environment, EnvKind
+from optics_framework.helper.environment import Environment, EnvKind, InstallPlan
 from optics_framework.helper.setup import (
     ALL_ENGINES,
     EngineInstallerApp,
@@ -74,6 +76,67 @@ class TestInstallExtras:
         ok, message = install_extras(resolve_engines(tokens)[0])
         assert ok is True
         assert message.splitlines()[:len(lines)] == lines
+
+    def test_subprocess_decodes_non_ascii_tool_output_as_utf8(self, tools, monkeypatch, capfd):
+        seen_encodings = []
+        orig_popen = subprocess.Popen
+        orig_run = subprocess.run
+
+        def spy_popen(*args, **kwargs):
+            seen_encodings.append((
+                "popen",
+                kwargs.get("encoding"),
+                kwargs.get("errors"),
+                (kwargs.get("env") or {}).get("PYTHONIOENCODING"),
+            ))
+            return orig_popen(*args, **kwargs)
+
+        def spy_run(*args, **kwargs):
+            seen_encodings.append((
+                "run",
+                kwargs.get("encoding"),
+                kwargs.get("errors"),
+                (kwargs.get("env") or {}).get("PYTHONIOENCODING"),
+            ))
+            return orig_run(*args, **kwargs)
+
+        monkeypatch.setattr(setup.subprocess, "Popen", spy_popen)
+        monkeypatch.setattr(setup.subprocess, "run", spy_run)
+        tools("|■■■| Tokyo 東京\n")
+        assert install_extras(_reqs("Appium"), stream=True)[0] is True
+        assert "|■■■| Tokyo 東京" in capfd.readouterr().out
+        assert seen_encodings == [("popen", "utf-8", "replace", "utf-8")]
+
+        seen_encodings.clear()
+        tools("café 東京 detail", status=1)
+        ok, msg = install_extras(_reqs("Appium"), stream=False)
+        assert ok is False
+        assert "café 東京 detail" in msg
+        assert ("run", "utf-8", "replace", "utf-8") in seen_encodings
+
+
+def test_streaming_tolerates_restricted_stdout_encoding(monkeypatch, tmp_path):
+    buf = io.BytesIO()
+    restricted = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", restricted)
+    env = Environment(
+        kind=EnvKind.VENV, python=sys.executable, prefix=str(tmp_path),
+        has_pip=True, writable=True, creator="venv",
+    )
+    cmd = [
+        sys.executable,
+        "-c",
+        "import os, sys; assert os.environ.get('PYTHONIOENCODING') == 'utf-8'; sys.stdout.buffer.write('|■■■| Tokyo 東京 café\\n'.encode('utf-8'))",
+    ]
+    monkeypatch.setattr(setup, "detect", lambda: env)
+    monkeypatch.setattr(setup, "plan_install", lambda _env, _specs: InstallPlan(command=cmd))
+
+    ok, _ = install_extras(_reqs("Appium"), stream=True)
+    restricted.flush()
+    written = buf.getvalue().decode("cp1252")
+    assert ok is True
+    assert "Tokyo" in written
+    assert "café" in written
 
 
 def _pyproject_extras() -> dict:
