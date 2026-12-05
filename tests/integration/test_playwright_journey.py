@@ -3,7 +3,11 @@
 import asyncio
 import contextlib
 import functools
+import csv
+import gzip
 import http.server
+import io
+import itertools
 import json
 import os
 import pathlib
@@ -13,8 +17,10 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
+from urllib.parse import urlsplit
 from html import escape
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
 
 import pytest
@@ -23,6 +29,7 @@ playwright_api = pytest.importorskip("playwright.async_api")
 
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.optics import Optics  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -97,10 +104,10 @@ def full_chromium():
         pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG):
+def _project(tmp_path, steps, config=CONFIG, launch_url=STORE_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Store,Launch App,{STORE_URL}",
+        f"Open Store,Launch App,{launch_url}",
         *(f"Journey,{step}" for step in steps),
         "Close Store,Close And Terminate App",
     ]
@@ -1409,3 +1416,409 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, f
     ], config)
 
     assert run_project(project, use_printer=False) is True
+
+
+COOKIE = "sid=c00kie-9b2e7a"
+TICKET = "s3cret-ticket-4f1d"
+SECRET_KEY = 'escaped-"key'
+SECRET_VALUE = 'pässword-\\quoted'
+SECRET_NUMBER = 763917452
+
+
+class _Shop(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        route = urlsplit(self.path).path
+        if route == "/network.html":
+            self._send(200, "text/html", (FIXTURE / "network.html").read_bytes())
+        elif route == "/api/orders":
+            self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
+        elif route == "/api/fail":
+            self._send_json(500, {"error": "boom"})
+        elif route == "/api/legacy":
+            self._send(200, "application/json; charset=iso-8859-1", '{"name": "café"}'.encode("iso-8859-1"))
+        elif route == "/api/ordered/held":
+            self.server.held.set()
+            self.server.release.wait(10)
+            self._send_json(200, {"kind": "held"})
+        elif route == "/api/ordered/fast":
+            self.server.held.wait(5)
+            self._send_json(200, {"kind": "fast"})
+        elif route == "/api/ordered/fresh":
+            self._send_json(200, {"kind": "fresh"})
+        elif route == "/api/tab":
+            self._send_json(200, {"tab": urlsplit(self.path).query})
+        elif route == "/api/release":
+            self.server.release.set()
+            self._send_json(200, {})
+        elif route == "/api/deep/orders":
+            self._send_json(200, {"query": urlsplit(self.path).query})
+        elif route in (
+            "/api/large", "/api/no-length", "/api/compressed", "/api/stream",
+            "/api/gzip-json", "/api/br-json", "/api/chunked-json", "/api/binary",
+        ):
+            self._send_limited(route)
+        elif route == "/api/null":
+            self._send_json(200, None)
+        elif route == "/api/private":
+            self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER]})
+        elif route == "/api/slow":
+            threading.Event().wait(0.5)
+            self._send_json(200, {"n": 0, "items": []})
+        else:
+            self._send(404, "text/plain", b"")
+
+    def _send_limited(self, route):
+        if route == "/api/large":
+            self._send(200, "text/plain", b"x" * 1_000_001)
+        elif route == "/api/no-length":
+            self._send(200, "text/plain", b"small", length=False)
+        elif route == "/api/compressed":
+            self._send(200, "text/plain", gzip.compress(b"x" * 1_000_001), encoding="gzip")
+        elif route == "/api/gzip-json":
+            self._send(200, "application/json", gzip.compress(b'{"n":1}'), encoding="gzip")
+        elif route == "/api/br-json":
+            # Brotli-encoded {"n":1}, without an optional encoder dependency.
+            self._send(200, "application/json", bytes.fromhex("0b03807b226e223a317d03"), encoding="br")
+        elif route == "/api/chunked-json":
+            # HTTP/1.0 has no chunked encoding, so a browser would keep the chunk framing.
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b'7\r\n{"n":1}\r\n0\r\n\r\n')
+        elif route == "/api/binary":
+            self._send(200, 'application/octet-stream; name="dump.json"', b"null")
+        elif route == "/api/stream":
+            self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
+            self.server.release.wait(10)
+
+    def _send_json(self, status, body):
+        self._send(status, "application/json", json.dumps(body).encode())
+
+    def _send(self, status, content_type, body, *, length=True, encoding=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if length:
+            self.send_header("Content-Length", str(len(body)))
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+        self.send_header("Set-Cookie", COOKIE)
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def shop():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    server.orders = itertools.count(1)
+    server.held = threading.Event()
+    server.release = threading.Event()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.release.set()
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _report(project):
+    suite = ElementTree.parse(pathlib.Path(project, "execution_output", "junit_output.xml")).getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    return suite
+
+
+def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Press Element,Load orders",
+        # The page fetched /api/orders itself on arrival (n=1); only the press's request (n=2) counts.
+        "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2,store_as=order",
+        """Evaluate,${kept},'"n": 2' in '${order}'""",
+        "Assert Equality,${kept},True",
+        # A script can fire a request too: the press's response (n=3) is older than the script's (n=4).
+        "Press Element,Load orders",
+        "Execute Script,fetch('/api/orders')",
+        "Wait For Response,**/api/orders*,path=$.n,condition=$ == 4",
+        "Press Element,Load legacy",
+        "Wait For Response,/api/legacy,path=$.name,condition=$ == 'café'",
+        "Press Element,Load slow",
+        "Assert Presence,Loaded slow",
+        "Wait For Response,/api/slow,timeout=5",
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,status=500,timeout=5",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def _step(keyword, *params):
+    row = io.StringIO()
+    csv.writer(row).writerow([keyword, *params])
+    return row.getvalue().rstrip("\r\n")
+
+
+def _failure(project):
+    failure = _report(project).find("testcase/failure")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    return failure.get("message", "")
+
+
+def test_wait_filters_the_status_and_method_and_reports_the_response_seen(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,POST,status=200,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    failure = _failure(project)
+    assert "No POST 200 response to '/api/fail' came within 1s" in failure
+    assert f"GET 500 {shop}/api/fail" in failure
+
+
+def test_a_secret_in_a_response_never_reaches_the_report(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Press Element,Load my orders",
+        "Press Element,Load orders",
+        "Wait For Response,/api/orders,path=$.n,store_as=mine",
+        "Evaluate,${leaked},'c00kie' in '${mine}'",
+        "Assert Equality,${leaked},False",
+        "Wait For Response,/never,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    report = pathlib.Path(project, "execution_output", "junit_output.xml").read_text(encoding="utf-8")
+    failure = _report(project).find("testcase/failure")
+    assert f"GET 200 {shop}/api/orders" in failure.get("message", "")
+    assert TICKET not in report
+    assert COOKIE not in report
+
+
+def test_consecutive_waits_claim_each_response_in_completion_order(tmp_path, shop):
+    fetch_pair = """
+        window.heldOrder = fetch('/api/ordered/held').then(response => response.text());
+        return fetch('/api/ordered/fast').then(response => response.text()).then(() => fetch('/api/release'));
+    """
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", fetch_pair),
+        "Wait For Response,/api/ordered/,path=$.kind,condition=$ == 'fast'",
+        "Wait For Response,/api/ordered/,path=$.kind,condition=$ == 'held'",
+        "Wait For Response,/api/ordered/,timeout=1",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert "No response to '/api/ordered/' came within 1s" in _failure(project)
+
+
+def test_enter_text_invalidates_a_request_still_in_flight(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "window.heldOrder = fetch('/api/ordered/held').then(response => response.text()); return true;"),
+        "Enter Text,Search,tea",
+        "Assert Presence,Loaded fresh",
+        "Wait For Response,/api/ordered/,path=$.kind,condition=$ == 'fresh'",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_background_responses_cannot_satisfy_an_active_page_wait(tmp_path, shop):
+    open_tab = "window.other = window.open('/network.html?background'); return true;"
+    fetch_in_both_tabs = """
+        await other.fetch('/api/tab?background').then(response => response.text());
+        await fetch('/api/tab?active').then(response => response.text());
+    """
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "document.title = 'Active orders';"),
+        _step("Execute Script", open_tab),
+        "Assert Presence,Orders feed",
+        "Switch Window,Active orders",
+        _step("Execute Script", f"async () => {{ {fetch_in_both_tabs} }}"),
+        "Wait For Response,/api/tab,path=$.tab,condition=$ == 'active'",
+        "Wait For Response,/api/tab,timeout=1",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert "No response to '/api/tab' came within 1s" in _failure(project)
+
+
+def test_url_globs_include_the_query_and_respect_path_boundaries(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "fetch('/api/deep/orders?mode=full').then(response => response.text())"),
+        f"Wait For Response,{shop}/*/orders?mode=full,timeout=1",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert f"GET 200 {shop}/api/deep/orders" in _failure(project)
+
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "fetch('/api/deep/orders?mode=full').then(response => response.text())"),
+        f"Wait For Response,{shop}/**/orders?mode=*,path=$.query,condition=$ == 'mode=full'",
+        _step("Execute Script", "fetch('/api/deep/orders?mode=full').then(response => response.text())"),
+        f"Wait For Response,{shop}/**/orders,timeout=1",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert f"No response to '{shop}/**/orders' came within 1s" in _failure(project)
+
+
+def test_oversized_responses_keep_only_metadata_whether_compressed_or_not(tmp_path, shop):
+    script = """
+        async () => {
+            for (const url of ['/api/large', '/api/compressed']) {
+                await fetch(url).then(response => response.arrayBuffer());
+            }
+        }
+    """
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", script),
+        "Wait For Response,/api/large,status=200,store_as=large",
+        """Evaluate,${large_skipped},'"reason": "too large"' in '${large}'""",
+        "Assert Equality,${large_skipped},True",
+        "Wait For Response,/api/compressed,status=200,store_as=compressed",
+        """Evaluate,${compressed_skipped},'"reason": "too large"' in '${compressed}'""",
+        "Assert Equality,${compressed_skipped},True",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", "async () => { await fetch('/api/stream'); await fetch('/api/orders'); }"),
+        "Wait For Response,/api/orders,path=$.n,condition=$ == 2,timeout=3",
+        "Wait For Response,/api/stream,timeout=1",
+    ])
+    assert run_project(project, use_printer=False) is False
+    failure = _failure(project)
+    assert "No response to '/api/stream' came within 1s" in failure
+    assert "streaming response" in failure
+
+
+def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Enter Text", "Search", "@:" + SECRET_KEY),
+        _step("Enter Text", "Search", "@:" + SECRET_VALUE),
+        _step("Enter Text", "Search", "@:" + str(SECRET_NUMBER)),
+        _step("Execute Script", "fetch('/api/private').then(response => response.text())"),
+        "Wait For Response,/api/private,path=$.data,condition=len($) == 2,store_as=private_response",
+        _step("Execute Script", "fetch('/api/private').then(response => response.text())"),
+        "Wait For Response,/api/private,path=$.data,condition=len($) == 3",
+    ])
+    assert run_project(project, use_printer=False) is False
+    assert "the value is [{\"****\": \"****\"}, ****]" in _failure(project)
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    for secret in (SECRET_KEY, SECRET_VALUE, str(SECRET_NUMBER)):
+        assert secret not in report
+        assert json.dumps(secret, ensure_ascii=False)[1:-1] not in report
+
+
+@pytest.fixture
+def orders_sdk(tmp_path, shop):
+    sdk = Optics()
+    sdk.setup(config=CONFIG, execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app(f"{shop}/network.html")
+        yield sdk
+    finally:
+        sdk.quit()
+
+
+def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
+    orders_sdk.execute_script("fetch('/api/null')")
+    captured = orders_sdk.wait_for_response("/api/null", path="$")
+    assert captured["body"] is None
+    assert "reason" not in captured
+
+    orders_sdk.execute_script("fetch('/api/compressed')")
+    with pytest.raises(OpticsError, match="too large") as caught:
+        orders_sdk.wait_for_response("/api/compressed", path="$")
+    assert caught.value.code == Code.E0401
+
+
+def _assert_private_error(error, code, secret):
+    assert error.code == code
+    assert secret not in str(error)
+    assert secret not in "".join(traceback.format_exception(error))
+    for chained in (error.__cause__, error.__context__):
+        if chained is not None:
+            assert secret not in str(chained)
+
+
+def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
+    secret = "privateOperator"
+    orders_sdk.enter_text("Search", "@:" + secret)
+    orders_sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        orders_sdk.wait_for_response("/api/fail", path=f"`{secret}`")
+    _assert_private_error(caught.value, Code.E0403, secret)
+
+
+def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
+    secret = "boom"
+    orders_sdk.enter_text("Search", "@:" + secret)
+    orders_sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="int($) > 0")
+    _assert_private_error(caught.value, Code.E0403, secret)
+
+    orders_sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as refused:
+        orders_sdk.wait_for_response("/api/fail", path="$.error", condition="$.upper()")
+    _assert_private_error(refused.value, Code.E0406, secret)
+
+
+@pytest.mark.parametrize("url,path,condition,code", [
+    ("", "$", None, Code.E0403),
+    ("  ", "$", None, Code.E0403),
+    ("/api/fail", "$.", None, Code.E0403),
+    ("/api/fail", "$", "$ ==", Code.E0403),
+    ("/api/fail", "$", "unknown > 0", Code.E0403),
+    ("/api/fail", "$", "len()", Code.E0403),
+    ("/api/fail", "$", "$.upper()", Code.E0406),
+])
+def test_invalid_wait_leaves_matching_response_available(orders_sdk, url, path, condition, code):
+    orders_sdk.press_element("Load broken")
+    with pytest.raises(OpticsError) as caught:
+        orders_sdk.wait_for_response(url, path=path, condition=condition)
+    assert caught.value.code == code
+    assert orders_sdk.wait_for_response("/api/fail", path="$.error")["body"] == {"error": "boom"}
+
+
+def test_binary_media_type_ignores_filename_parameter(orders_sdk):
+    orders_sdk.execute_script("fetch('/api/binary')")
+    assert orders_sdk.wait_for_response("/api/binary")["reason"] == "binary"
+
+
+@pytest.mark.parametrize("route,expected", [
+    ("/api/gzip-json", {"n": 1}),
+    ("/api/br-json", {"n": 1}),
+    ("/api/chunked-json", {"n": 1}),
+    ("/api/no-length", "small"),
+    ("/api/compressed", "too large"),
+])
+def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
+    orders_sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
+    response = orders_sdk.wait_for_response(route)
+    assert response["status"] == 200
+    assert response.get("reason", response["body"]) == expected
+
+
+def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
+    sdk = Optics()
+    sdk.setup(config=CONFIG, execution_output_path_param=str(tmp_path))
+    try:
+        with pytest.raises(OpticsError) as caught:
+            sdk.wait_for_response("/api/orders")
+        assert caught.value.code == Code.E0102
+    finally:
+        sdk.quit()
