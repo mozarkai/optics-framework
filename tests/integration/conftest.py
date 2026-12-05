@@ -17,6 +17,8 @@ WEBDRIVER_BROWSERS = {
     "edge": {"browserName": "MicrosoftEdge", "ms:edgeOptions": {"args": ["--headless=new"]}},
     "firefox": {"browserName": "firefox"},
 }
+# The browsers the Selenium network journeys run on, as OPTICS_TEST_PLAYWRIGHT_ENGINES picks Playwright's.
+SELENIUM_BROWSERS = os.environ.get("OPTICS_TEST_SELENIUM_BROWSERS", "chrome").split(",")
 
 
 def _free_port():
@@ -71,9 +73,10 @@ def server_url():
         yield url
 
 
-@pytest.fixture(scope="module", params=list(WEBDRIVER_BROWSERS))
+@pytest.fixture(scope="module", params=SELENIUM_BROWSERS)
 def browser_server(request):
-    """The WebDriver server of Chrome, Edge and Firefox in turn, with the capabilities that open each headless."""
+    """The WebDriver server of each browser in SELENIUM_BROWSERS (chrome, edge, firefox), with the capabilities that
+    open it headless."""
     with _webdriver_server(request.param) as url:
         yield url, {**WEBDRIVER_BROWSERS[request.param], "timeouts": {"pageLoad": 30000}}
 
