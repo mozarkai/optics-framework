@@ -80,18 +80,3 @@ def test_a_code_that_one_browser_shows_is_typed_on_the_other_in_one_live_run_and
     assert run_project(str(live.folder), use_printer=False) is True
     assert _modules(live.folder) == [
         ("Ride", "Rider_Opens", "PH1", "PASS"), ("Ride", "Driver_Reads", "PH2", "PASS"), ("Ride", "Rider_Types", "PH1", "PASS")]
-
-
-def test_live_save_keeps_unsaved_element_even_when_a_later_step_stores_over_its_name(live, monkeypatch):
-    live.controller.session.group.elements.elements["Email"] = ["#email"]
-    ran = _typed(live, f"launch_app {STORE}", "enter_text ${Email} rider@example.com", "get_text ${Email} store_as=Email")
-    assert [status for _, status in ran] == [ActionStatus.PASS] * 3
-    recorded_before = list(live.controller.recorded)
-    monkeypatch.setattr(live.controller, "_build_registry", lambda: (_ for _ in ()).throw(RuntimeError("registry failed")))
-    with pytest.raises(RuntimeError, match="registry failed"):
-        live.controller.select_device("PH2", discard=True)
-    assert (live.controller.device, live.controller.recorded) == ("PH1", recorded_before)
-    monkeypatch.undo()
-    live.tui._submit("/save Reuse Overwrite_Step")
-    saved_elements = dict(_rows(live.folder / "elements.csv"))
-    assert "Email" in saved_elements

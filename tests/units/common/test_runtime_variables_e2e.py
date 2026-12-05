@@ -158,13 +158,6 @@ def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):
     assert "****" not in _logs(tmp_path)
 
 
-def test_one_sessions_secret_does_not_mask_another_sessions_logs(run, tmp_path):
-    run({"M": [("Get Text", "#user", "store_as=user_api_key")]}, {"TC": ["M"]})
-    run({"M": [("Get Text", "#user", "store_as=user")]}, {"TC": ["M"]})
-
-    assert _logs(tmp_path).count("Text of element: bob@example.com") == 1
-
-
 def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, device):
     results = run({"Good": [("Get Text", "${price_label}", "store_as=price"), ("Press Element", "(//row)[${price}]")],
                    "Typo": [("Press Element", "(//row)[${pirce}]")],

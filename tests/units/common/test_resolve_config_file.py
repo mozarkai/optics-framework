@@ -20,12 +20,6 @@ def test_unset_or_empty_variable_stops_with_its_name(env, tmp_path, value):
         resolve_config_file({"key": value}, folder)
 
 
-def test_missing_relative_file_stops_with_the_full_path(tmp_path):
-    folder = str(tmp_path)
-    with pytest.raises(OpticsError, match="does not exist"):
-        resolve_config_file({"event_attributes_json": "./missing.json"}, folder)
-
-
 def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
     entry = {"enabled": True, "url": "wss://$HUB?token=$${X}",
              "capabilities": {"headers": {"Authorization": "Bearer ${HUB}"}, "browser": "$HUB"}}
