@@ -121,7 +121,9 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
     logs.arrive("logcat", *named_by_others, "12-04 10:52:17.100   580   612 I ActivityManager: Displayed in.app/.Main")
     before = optics.get_logs(level="all", since_last_call="true")
     logs.arrive("logcat", "12-04 10:52:18.082   580   612 I ActivityManager: Start proc 4321:in.app/u0a190 for activity in.app/.Main",
-                "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others)
+                "12-04 10:52:18.300  4321  4321 I Home: home shown", *named_by_others,
+                "12-04 10:52:19.000   580   600 I ActivityManager: Process in.app (pid 4321) has died",
+                "12-04 10:52:20.000  4321  4321 W GoogleApp: another app given the app's old process id")
 
     assert before == []
     assert [r["message"].split(": ", 1)[1] for r in optics.get_logs(level="all", since_last_call="true")] == ["home shown"]
