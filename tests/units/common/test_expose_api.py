@@ -178,6 +178,12 @@ def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, acti
     assert server.commands("activate_app") == [("activate_app", activated)]
 
 
+@pytest.mark.parametrize("key", ["api", "apis", "API"])
+def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, key):
+    resp = client.post(f"/v1/sessions/{session.session_id}/api", json={key: {"collections": {"c1": {"name": "C1", "base_url": "http://x"}}}})
+    assert (resp.status_code, set(session.apis.collections)) == (204, {"c1"})
+
+
 @pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("a/b", 400), ("..", 400)])
 def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, name, status):
     raw = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()

@@ -101,6 +101,19 @@ class TestGenerateTestFile:
         generate_test_file(str(csv_project), framework=framework)
         assert step in _generated_output(csv_project, framework)
 
+    @pytest.mark.parametrize("files", [
+        {"test_cases.yaml": YAML_TEST_CASES.replace("Test Cases:", "test_cases:"),
+         "modules.yaml": YAML_MODULES.replace("Modules:", "modules:"),
+         "elements.yaml": YAML_ELEMENTS.replace("Elements:", "elements:")},
+        {"project.yaml": YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
+    ], ids=["lowercase_keys", "one_file_with_every_section"])
+    def test_pipeline_reads_the_yaml_the_runner_reads(self, tmp_path, files):
+        for name, content in {**files, "config.yaml": CONFIG_YAML}.items():
+            _write(tmp_path, name, content)
+        generate_test_file(str(tmp_path), framework="pytest")
+        code = _generated_output(tmp_path, "pytest")
+        assert ("verify_module" in code, "loginBtn" in code) == (True, True)
+
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
     def test_generated_suite_uses_values_defined_during_execution(self, csv_project, monkeypatch, framework, extension):

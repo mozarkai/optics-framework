@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_sections
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
@@ -119,8 +119,6 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     return name, value
 
 _OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
-
-TestCaseKey = "Test Cases"
 
 _CONFIG_SECTIONS = {
     "driver_sources": [],
@@ -867,17 +865,18 @@ class FileWriter:
         logger.info(f"Copied input_templates folder to: {destination}")
 
 
-def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
-    """Detect file type and content type (test_cases, modules, elements, config)."""
+def detect_file_type(file_path: str) -> List[Tuple[str, str]]:
+    """The file's format and each content type it holds (test_cases, modules, elements, config); a YAML may hold several."""
     if not os.path.exists(file_path):
-        return None
+        return []
 
     extension = os.path.splitext(file_path)[1].lower()
     if extension == ".csv":
-        return _detect_csv_type(file_path)
+        found = _detect_csv_type(file_path)
+        return [found] if found else []
     if extension in [".yaml", ".yml"]:
-        return _detect_yaml_type(file_path)
-    return None
+        return _detect_yaml_types(file_path)
+    return []
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
@@ -895,20 +894,16 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
+def _detect_yaml_types(file_path: str) -> List[Tuple[str, str]]:
+    """The sections the runner reads from this YAML, by the same keys (``data_reader.SECTION_KEYS``)."""
     try:
-        data = load_project_yaml(file_path) or {}
         if os.path.basename(file_path).lower() == "config.yaml":
-            return "yaml", "config"
-        if TestCaseKey in data:
-            return "yaml", "test_cases"
-        if "Modules" in data:
-            return "yaml", "modules"
-        if "Elements" in data:
-            return "yaml", "elements"
+            return [("yaml", "config")]
+        sections = yaml_sections(load_project_yaml(file_path))
+        return [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
-    return None
+    return []
 
 
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
@@ -922,11 +917,8 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+            for file_format, content_type in detect_file_type(file_path):
+                yield file_path, file_format, content_type
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
