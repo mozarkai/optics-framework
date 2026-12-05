@@ -1589,10 +1589,26 @@ def split_locators(elements: str) -> list[str]:
     parts, start = [], 0
     while True:
         end = _locator_end(elements, start)
-        parts.append(elements[start:end].strip())
+        parts.append(_unpadded(elements[start:end]))
         if end == len(elements):
             return parts
         start = end + 1
+
+
+def _unpadded(locator: str) -> str:
+    """``locator`` without the spaces that padded it around a ``|``.
+
+    A trailing space an odd run of backslashes escapes belongs to the locator: ``css=#foo\\ ``
+    names the id ``foo ``, so trimming it would leave a dangling escape for the selector engine.
+    """
+    trimmed = locator.lstrip()
+    end = len(trimmed)
+    while end and trimmed[end - 1].isspace():
+        before = trimmed[:end - 1]
+        if (len(before) - len(before.rstrip("\\"))) % 2:
+            break
+        end -= 1
+    return trimmed[:end]
 
 
 def _locator_end(text: str, start: int) -> int:
