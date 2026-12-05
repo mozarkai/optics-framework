@@ -3,10 +3,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common.agent_core import runs_on
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.engines.drivers.selenium import SeleniumDriver
+from tests.units.fake_appium import AppiumServer, started_driver
 from tests.units.fakes import Node, Phone, phone_keywords
 
 _SELENIUM_CONFIG = {
@@ -75,3 +77,28 @@ def test_playwright_force_terminate_app_reports_false_and_raises_e0105():
     with pytest.raises(OpticsError) as raised:
         driver.force_terminate_app("app")
     assert raised.value.code == Code.E0105
+
+
+def _selenium(browser):
+    return lambda monkeypatch: SeleniumDriver({"capabilities": {"browserName": browser}}, event_sdk=MagicMock())
+
+
+def _playwright(browser):
+    def build(monkeypatch):
+        playwright = pytest.importorskip("optics_framework.engines.drivers.playwright")
+        return playwright.Playwright({"capabilities": {"browser": browser}}, event_sdk=MagicMock())
+    return build
+
+
+def _appium(platform, **capabilities):
+    return lambda monkeypatch: started_driver(monkeypatch, AppiumServer(), {"platformName": platform, **capabilities})
+
+
+@pytest.mark.parametrize(("build", "offered"), [
+    (_selenium("chrome"), True), (_selenium("firefox"), False),
+    (_playwright("chromium"), True), (_playwright("firefox"), True), (_playwright("webkit"), True),
+    (_appium("Android"), True), (_appium("iOS"), False), (_appium("Mac", **{"appium:app": "com.apple.TextEdit"}), False),
+], ids=["selenium chrome", "selenium firefox", "playwright chromium", "playwright firefox", "playwright webkit",
+        "appium android", "appium ios", "appium mac"])
+def test_mcp_offers_set_network_only_where_the_driver_can_cut_the_network(monkeypatch, build, offered):
+    assert runs_on(ActionKeyword.set_network, build(monkeypatch).supports) is offered

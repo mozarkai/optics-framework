@@ -207,6 +207,46 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, s
     assert run_project(project, use_printer=False) is True
 
 
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
+
+
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_away(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{fixture_site}/network_state.html",
+        "Press Element,Open in a new tab",
+        "Set Network,offline",
+        "Assert Text,css=#state,You're offline",
+        "Switch Window,Order in a second tab",
+        "Assert Text,css=#state,You're offline",
+        "Set Network,online",
+        "Assert Text,css=#state,Online",
+        "Switch Window,Order",
+        "Assert Text,css=#state,Online",
+        "Press Element,Sync order",
+        "Assert Text,css=#result,Sync 1: synced",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
     from selenium.webdriver.common.by import By
 

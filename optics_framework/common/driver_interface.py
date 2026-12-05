@@ -324,6 +324,10 @@ class DriverInterface(ABC):
         """Put the app in the background for ``seconds``, then bring it back to the front."""
         self._unsupported("background_app")
 
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the session's network (``offline``) or give it back (``online``)."""
+        self._unsupported("set_network")
+
     def get_clipboard_text(self) -> str:
         """Return the plaintext text on the device clipboard."""
         self._unsupported("get_clipboard_text")

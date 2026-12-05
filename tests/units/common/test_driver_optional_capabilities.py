@@ -77,3 +77,13 @@ def test_set_clipboard_text_raises_e0105_by_default():
     assert "'set_clipboard_text' is not supported by the _BareDriver driver." in str(
         excinfo.value
     )
+
+
+def test_set_network_raises_e0105_by_default():
+    driver = _BareDriver()
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.set_network("offline")
+
+    assert excinfo.value.code == Code.E0105
+    assert not driver.supports("set_network")
