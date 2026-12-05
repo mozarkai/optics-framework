@@ -13,6 +13,8 @@ popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 # A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
 devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
+# A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
+driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
 
 
 @contextmanager
