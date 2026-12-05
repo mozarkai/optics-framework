@@ -12,7 +12,7 @@ import sys
 import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, NoReturn, Optional, Any
+from typing import Callable, Dict, List, NoReturn, Optional, Any, Tuple
 import pytest
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
@@ -58,6 +58,7 @@ from optics_framework.common.runner.step_params import (
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
+from optics_framework.common.page_reads import one_page_read
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
@@ -272,6 +273,7 @@ class TestRunner(Runner):
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
+        self._failed_steps: List[Tuple[str, str]] = []  # (test case, step) whose screen the case's capture lists
         self.result_printer = result_printer
         self.config = session.config
         self.event_manager = event_manager
@@ -691,18 +693,26 @@ class TestRunner(Runner):
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
-        """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
+        """Note the failed step: its test case's capture lists the screen's compact element list for
+        failed_steps_elements.json, to fix the step's locators, from the read that saves the screen's page source."""
+        self._failed_steps.append((test_case, step))
+
+    def _list_failed_steps_elements(self) -> None:
+        """The compact element list of the screen each noted failed step ended on."""
+        failed, self._failed_steps = self._failed_steps, []
         get_elements = self.keyword_map.get("get_interactive_elements")
-        if get_elements is None or self._capture_dir() is None:
+        if not failed or get_elements is None or self._capture_dir() is None:
             return
-        try:
-            record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
-            self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
-        except Exception as e:
-            internal_logger.warning("Element list for the failed step skipped: %s", e)
+        for test_case, step in failed:
+            try:
+                record = {"test_case": test_case, "step": step, "elements": get_elements(compact=True)}
+                self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
+            except Exception as e:
+                internal_logger.warning("Element list for the failed step skipped: %s", e)
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
+        self._list_failed_steps_elements()  # a failed step whose test case was not captured
         output_dir = self.config.capture_dir
         if not self._failed_steps_elements or output_dir is None:
             return
@@ -767,7 +777,14 @@ class TestRunner(Runner):
         )
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save the screenshot and page source a failed test case ended on, both named after it."""
+        """Save the screenshot, the element list and the page source a failed test case ended on, from one page read;
+        nothing acts on the screen between the failed step and here."""
+        with one_page_read():
+            self._list_failed_steps_elements()
+            self._save_failure_screen(test_case)
+
+    def _save_failure_screen(self, test_case: str) -> None:
+        """The screenshot and page source of the failed test case, both named after it."""
         output_dir = self._capture_dir()
         if output_dir is None:
             return
