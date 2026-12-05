@@ -313,6 +313,27 @@ def test_a_jsonl_run_reports_the_error_screen_as_a_failed_test_case(run, error_s
         ("test_case", "FAIL", "PAY_FAIL | high | payment failed | Payment was declined")]
 
 
+_HEADER = "error_code,match_string,description,severity\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"error_definitions.csv": _HEADER + "PAY_FAIL,payment failed,Payment was declined,high\n"
+                                                    "PAY_FAIL,card expired,Card expired,high\n"},
+                 id="two rows of one file"),
+    pytest.param({"error_definitions.csv": _HEADER + "PAY_FAIL,payment failed,Payment was declined,high\n",
+                  "more_errors.csv": _HEADER + "PAY_FAIL,card expired,Card expired,high\n"},
+                 id="one row in each of two files"),
+])
+def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(run, error_screen, tmp_path, capsys, files):
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    run({"Ok": [("Press Element", "${title_label}")]}, {"Café": ["Ok"]}, output=OutputMode.JSONL)
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    assert [e["message"] for e in events if e["name"] == "on-screen-error-detection"] == [
+        "PAY_FAIL | high | payment failed | Payment was declined"]
+
+
 @pytest.mark.parametrize("output", ["tree", "plain"])
 def test_the_cli_prints_a_failure_reason_only_in_its_output(tmp_path, output):
     config = CONFIG.replace("file_log: true\nlog_level: DEBUG\n", "")
