@@ -8,6 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
@@ -42,6 +43,7 @@ from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
+from optics_framework.engines.drivers.appium_failure_recording import AndroidFailureRecording
 from optics_framework.engines.drivers import appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
@@ -371,7 +373,13 @@ class Appium(DriverInterface):
 
         self.appium_server_url: str = str(config.get(self.CONFIG_URL, self.DEFAULT_APPIUM_URL))
 
-        self.capabilities: Dict[str, Any] = promote_appium_options(config.get(self.CONFIG_CAPABILITIES, {}))
+        capabilities = dict(config.get(self.CONFIG_CAPABILITIES, {}))
+        self._record_on_failure = capabilities.pop("record_on_failure", False)
+        if not isinstance(self._record_on_failure, bool):
+            raise OpticsError(Code.E0501, message="capabilities.record_on_failure must be true or false.")
+        self._failure_recording: AndroidFailureRecording | None = None
+
+        self.capabilities: Dict[str, Any] = promote_appium_options(capabilities)
         if not self.capabilities:
             internal_logger.debug("No capabilities found in config")
             raise OpticsError(Code.E0104, message="Appium capabilities not found in config")
@@ -465,6 +473,8 @@ class Appium(DriverInterface):
         internal_logger.info(f"Cleaning up old driver with session_id: {old_session_id}")
         try:
             internal_logger.info("Cleaning up existing driver before starting new session")
+            if self._failure_recording is not None:
+                self._failure_recording.stop()
             self.driver.quit()
         except Exception as cleanup_error:
             internal_logger.warning(f"Failed to clean up existing driver: {cleanup_error}")
@@ -539,6 +549,8 @@ class Appium(DriverInterface):
             if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
                 self.driver.switch_to.context(self.NATIVE_CONTEXT)
+            if self._failure_recording is not None and self._active_platform() == ANDROID:
+                self._failure_recording.start(self.driver)
             return new_session_id
         except Exception as e:
             internal_logger.debug(f"Failed to create new Appium session: {e}")
@@ -955,6 +967,8 @@ class Appium(DriverInterface):
             )
             if event_name:
                 self.event_sdk.capture_event(event_name)
+            if self._failure_recording is not None:
+                self._failure_recording.stop()
             self.driver.quit()
             self.driver = None
 
@@ -2431,3 +2445,16 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
+        if not self._record_on_failure or self._active_platform() != ANDROID:
+            return None
+        recording = self._failure_recording = AndroidFailureRecording(output_dir)
+
+        def finish(failed: bool) -> list[Path]:
+            try:
+                return recording.finish(failed)
+            finally:
+                self._failure_recording = None
+
+        return finish

@@ -57,6 +57,28 @@ Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
 
+### Android Appium failure recordings
+
+Set `capabilities.record_on_failure` to `true` on an Android Appium driver to
+save an MP4 when a local `optics execute` run fails. The option is off by default.
+
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities:
+        platformName: Android
+        automationName: UiAutomator2
+        record_on_failure: true
+```
+
+Recording starts when Optics creates a session and captures up to its first
+three minutes. Attached sessions are excluded. A failed run keeps recordings
+in `appium-recordings-*/recording-*.mp4` beneath `execution_output_path`. A
+passing run discards them. Recordings can show sensitive screen content, so
+review them before sharing or publishing them as CI artifacts.
+
 ### ble
 - What it does: Drives a phone through a USB HID dongle that pairs with it over Bluetooth as a keyboard and pointer.
 ```yaml
