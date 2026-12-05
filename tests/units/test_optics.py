@@ -102,7 +102,8 @@ def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):
-    optics.add_api(_load_api_yaml_pointed_at(mock_api_server))
+    # Under "apis", which discovery also accepts, so the facade reads the same spellings as the runner.
+    optics.add_api({"apis": _load_api_yaml_pointed_at(mock_api_server)["api"]})
     optics.invoke_api("mock.token")
     optics.add_element("access_token", optics.get_element_value("access_token")[0])
     optics.add_element("userId", optics.get_element_value("userId")[0])

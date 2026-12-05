@@ -32,12 +32,17 @@ def project(tmp_path):
     return tmp_path
 
 
-def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n")
+@pytest.mark.parametrize(("name", "content", "problem"), [
+    ("elements.csv", "Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n", "Element_ID"),
+    ("api.yaml", "api:\n", "Invalid API data structure"),
+], ids=["elements_without_a_locator_column", "api_key_with_no_definitions"])
+def test_a_project_file_that_is_not_what_it_names_stops_the_run(project, dry_run, name, content, problem):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / name).write_text(content)
     result = dry_run(project)
     assert result.returncode != 0
-    assert "elements.csv" in result.stderr
-    assert "Element_ID" in result.stderr
+    assert name in result.stderr
+    assert problem in result.stderr
     assert not (project / "execution_output" / "junit_output.xml").exists()
 
 
@@ -45,7 +50,8 @@ def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_ru
     (None, None),
     ("products.csv", b"element_name,price\nmilk,2\n"),
     ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["locator_column", "data_file_with_element_name", "binary_csv"])
+    ("periodic.yaml", b"elements: [Hydrogen, Helium]\napis: [users, orders]\n"),
+], ids=["locator_column", "data_file_with_element_name", "binary_csv", "yaml_data_file_with_section_words"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     if name:

@@ -30,6 +30,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.api.keywords import build_keywords
+from optics_framework.common.runner.data_reader import api_data_from
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -427,12 +428,11 @@ class Optics:
                 data = load_project_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
-            api_data_content = data.get("api", data)
         elif isinstance(api_data, dict):
-            api_data_content = api_data.get("api", api_data)
+            data = api_data
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        session.apis = ApiData(**api_data_content)
+        session.apis = api_data_from(data)
 
     @keyword("Add Testcase")
     def add_testcase(self, testcase: Any) -> None:

@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body
 from fastapi import status
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -34,7 +34,7 @@ from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
+from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, redact_url
@@ -97,7 +97,6 @@ KEY_DRIVER_SOURCES = "driver_sources"
 KEY_ELEMENTS_SOURCES = "elements_sources"
 KEY_TEXT_DETECTION = "text_detection"
 KEY_IMAGE_DETECTION = "image_detection"
-KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
 KEY_CAPABILITIES = "capabilities"
@@ -450,11 +449,7 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     """
     if not isinstance(api_data, dict):
         raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
-    try:
-        return ApiData(**content)
-    except ValidationError as e:
-        raise ValueError(str(e)) from e
+    return api_data_from(api_data)
 
 
 def _get_keyword_parameters(sig: inspect.Signature) -> List[KeywordParameter]:
