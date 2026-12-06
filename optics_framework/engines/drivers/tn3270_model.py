@@ -581,29 +581,30 @@ class Screen3270:
         r1, c1, r2, c2 = map(int, parts)
         if not (1 <= r1 <= r2 <= self.rows and 1 <= c1 <= c2 <= self.cols):
             raise OpticsError(Code.E0205, message=f"Region ({r1},{c1},{r2},{c2}) is outside {self.rows}x{self.cols}.")
+        return [self._region(r1, c1, r2, c2)]
+
+    def _region(self, r1: int, c1: int, r2: int, c2: int) -> Field3270:
         slice_text = "\n".join(self.lines[r - 1][c1 - 1 : c2] for r in range(r1, r2 + 1))
-        return [
-            Field3270(
-                id=f"region_{r1}_{c1}_{r2}_{c2}",
-                index=0,
-                row=r1,
-                col=c1,
-                end_row=r2,
-                end_col=c2,
-                start_addr=(r1 - 1) * self.cols + (c1 - 1),
-                length=c2 - c1 + 1,
-                text=slice_text,
-                protected=True,
-                numeric=False,
-                intensified=False,
-                non_display=False,
-                mdt=False,
-                filled=bool(slice_text.strip()),
-                focused=False,
-                color="default",
-                highlight="none",
-            )
-        ]
+        return Field3270(
+            id=f"region_{r1}_{c1}_{r2}_{c2}",
+            index=0,
+            row=r1,
+            col=c1,
+            end_row=r2,
+            end_col=c2,
+            start_addr=(r1 - 1) * self.cols + (c1 - 1),
+            length=c2 - c1 + 1,
+            text=slice_text,
+            protected=True,
+            numeric=False,
+            intensified=False,
+            non_display=False,
+            mdt=False,
+            filled=bool(slice_text.strip()),
+            focused=False,
+            color="default",
+            highlight="none",
+        )
 
     @staticmethod
     def _fuzzy_match(items: list[Any], getter: Any, target: str, *, strict: bool) -> list[Any]:
@@ -664,7 +665,27 @@ class Screen3270:
                 return exact
         if strict:
             return []
-        return self._fuzzy_match(visible, lambda f: f.text, query, strict=False)
+        return self._containing(visible, query) or self._locate_in_lines(query) or self._fuzzy_match(
+            visible, lambda f: f.text, query, strict=False
+        )
+
+    @staticmethod
+    def _containing(fields: list[Field3270], query: str) -> list[Field3270]:
+        """The fields whose text is ``query``, else those that contain it."""
+        q_low = query.casefold()
+        return [f for f in fields if f.text.casefold() == q_low] or [f for f in fields if q_low in f.text.casefold()]
+
+    def _locate_in_lines(self, query: str) -> list[Field3270]:
+        """The phrase as a region of a screen row, for text that runs across fields; blanks match any run of blanks."""
+        words = query.split()
+        if not words:
+            return []
+        phrase = re.compile(r"\s+".join(map(re.escape, words)), re.IGNORECASE)
+        return [
+            self._region(row, hit.start() + 1, row, hit.end())
+            for row, line in enumerate(self.lines, start=1)
+            for hit in phrase.finditer(line)
+        ]
 
     def render_bgr(self, cell_w: int = CELL_W, cell_h: int = CELL_H) -> np.ndarray:
         """Render the masked 3270 screen to a BGR image with non-black CRT background."""
