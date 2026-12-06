@@ -165,11 +165,12 @@ def test_a_device_that_cannot_start_leaves_its_share_to_the_others_when_they_spl
 def _chrome_binary():
     windows = [os.path.join(os.environ[root], "Google", "Chrome", "Application", "chrome.exe")
                for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if root in os.environ]
-    for found in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome"),
-                  shutil.which("google-chrome-stable"), shutil.which("chrome"), *windows):
-        if found and os.path.exists(found):
-            return found
-    pytest.skip("Google Chrome is not on this machine")
+    places = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome"),
+              shutil.which("google-chrome-stable"), shutil.which("chrome"), *windows)
+    found = next((place for place in places if place and os.path.exists(place)), None)
+    if found is None:
+        pytest.skip("Google Chrome is not on this machine")
+    return found
 
 
 def _written(file):
@@ -244,10 +245,9 @@ def _kill_all(run):
 def _processes():
     """Every running process: its parent's pid and its command line, by its pid."""
     if sys.platform == "win32":
+        script = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)" }'
         listing = subprocess.run(  # nosec B603 B607
-            ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object "
-             "{ \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }"],
-            capture_output=True, text=True, check=True).stdout
+            ["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, check=True).stdout
     else:
         # -ww: procps cuts a piped listing at 80 columns, before "spawn_main" in a worker's command line.
         listing = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="],  # nosec B603 B607

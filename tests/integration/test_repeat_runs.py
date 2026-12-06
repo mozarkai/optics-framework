@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -142,10 +142,8 @@ class _QuoteSite(BaseHTTPRequestHandler):
             self.wfile.flush()
             self.server.requested_quote.set()
             if self.path == '/quote?fast=1' or self.server.release_quote.wait(10):
-                try:
+                with suppress(BrokenPipeError, ConnectionResetError):
                     self.wfile.write(b'ok')
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
             return
         page = FIXTURE.with_name('repeat_quote.html') if self.path.split('?')[0] == '/repeat_quote.html' else FIXTURE
         body = page.read_bytes()

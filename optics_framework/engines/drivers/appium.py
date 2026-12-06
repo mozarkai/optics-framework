@@ -262,14 +262,14 @@ class _HttpStatusErrorHandler(MobileErrorHandler):
         # A failed reply carries its HTTP status; a 2xx reply is the parsed body, whose JSON Wire status is under 400.
         if not isinstance(status, int) or status < 400:
             return
-        try:
-            ErrorHandler.check_response(self, response)
-        except WebDriverException as error:
-            if type(error) is WebDriverException and _names_no_session(response):
-                raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
-            raise
-        except (KeyError, AttributeError, TypeError):
-            pass
+        # A body that Selenium's handler cannot read is still a failed reply: it is raised below by its HTTP status.
+        with suppress(KeyError, AttributeError, TypeError):
+            try:
+                ErrorHandler.check_response(self, response)
+            except WebDriverException as error:
+                if type(error) is WebDriverException and _names_no_session(response):
+                    raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
+                raise
         raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
