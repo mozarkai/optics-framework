@@ -17,7 +17,7 @@ from optics_framework.common.config_handler import BASE_KEY, is_devices_block, l
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.common.utils import split_store_as
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import SKIP_SCAN_DIRS, device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -693,11 +693,6 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-# Directories that never hold source project files — skipped when scanning so a
-# recursive walk doesn't pick up generated code, run artefacts or caches.
-_SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
-
-
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """Yield ``(file_path, file_format, content_type)`` for every recognised file.
 
@@ -708,7 +703,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [
-            d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
+            d for d in dirs if d not in SKIP_SCAN_DIRS and not d.startswith(".")
         ]
         for name in files:
             file_path = os.path.join(root, name)
