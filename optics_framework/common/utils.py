@@ -1687,3 +1687,19 @@ def did_you_mean(name: str, names: list[str]) -> str:
     """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
     close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
     return f" Did you mean '{close[0]}'?" if close else ""
+
+
+# Folders that never hold a project's own files: a project's virtualenv carries optics's bundled
+# sample suites, which would be run, linted and merged with the project's.
+SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output", "venv", "env"}
+
+
+def skip_scan_dir(name: str) -> bool:
+    return name in SKIP_SCAN_DIRS or name.startswith(".")
+
+
+def walk_project(folder_path: str):
+    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output."""
+    for root, dirs, files in os.walk(folder_path):
+        dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
+        yield root, dirs, files

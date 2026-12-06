@@ -49,6 +49,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -134,14 +135,12 @@ def discover_templates(project_path: str) -> TemplateData:
     # Common image extensions
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
 
-    # Recursively find all image files
     for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions:
+        if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
+            skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
+        ):
             template_data.add_template(image_file.name, str(image_file))
     return template_data
-
-
-SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
 
 
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
@@ -162,8 +161,7 @@ def _find_files_with_config_path(
     config_obj: Config | None = None
     config_path: str | None = None
 
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if d not in SKIP_SCAN_DIRS]
+    for root, _dirs, files in walk_project(folder_path):
         for fname in files:
             file_path = os.path.join(root, fname)
             lname = fname.lower()
@@ -172,6 +170,7 @@ def _find_files_with_config_path(
             if lname.endswith((".yml", ".yaml")):
                 loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
                 if loaded is not config_obj:
+                    _warn_replaced_config(file_path, config_path)
                     config_obj, config_path = loaded, file_path
             elif lname.endswith(".csv"):
                 _process_csv_file(file_path, file_collections)
@@ -194,7 +193,7 @@ def find_popup_rules(folder_path: str) -> list[str]:
     """Paths of the ``popup_rules.json`` files under ``folder_path`` (by name: JSON has no header to sniff), sorted."""
     return sorted(
         os.path.join(root, POPUP_RULES_FILE)
-        for root, _dirs, files in os.walk(folder_path)
+        for root, _dirs, files in walk_project(folder_path)
         if POPUP_RULES_FILE in files
     )
 
@@ -1392,3 +1391,10 @@ def dryrun_main(
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
     if _has_failed_results(results):
         sys.exit(1)
+
+
+def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
+    if previous_path is not None:
+        internal_logger.warning(
+            f"More than one config file in the project: {file_path} replaces {previous_path}."
+        )
