@@ -362,10 +362,10 @@ def _owned(sid: str) -> _Slot | None:
     return slot if slot is not None and slot.owner == _caller() else None
 
 
-def _reply(lines: list[str], is_error: bool = False, images: Sequence[Any] = ()) -> Any:
-    """A tool result whose text, capped at ``_MAX_TEXT_CHARS``, is the whole reply: a client shows one part only."""
+def _reply(lines: list[str], is_error: bool = False, images: Sequence[Any] = (), cut: bool = True) -> Any:
+    """A tool result whose text, capped at ``_MAX_TEXT_CHARS`` unless ``cut`` is off, is the whole reply: a client shows one part only."""
     text = "\n".join(lines)
-    if len(text) > _MAX_TEXT_CHARS:
+    if cut and len(text) > _MAX_TEXT_CHARS:
         lines = text.split("\n")
         ends = list(itertools.accumulate(len(line) + 1 for line in lines))
         kept = bisect.bisect_right(ends, _MAX_TEXT_CHARS - 80)
@@ -1202,18 +1202,21 @@ async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionRe
     shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
     if not response.devices:
         return shown[0]
-    budget = max(400, (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - 160) // len(shown))
+    budget = (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - len(shown)) // len(shown)
     parts = [_cap_text(reply.content[0].text, budget) for reply in shown]
-    return _reply([*parts, _DEVICES_NOTE], is_error=any(reply.is_error for reply in shown))
+    # Each part is cut to its share already; a second cut of the whole would take the session ids of the last devices.
+    return _reply([*parts, _DEVICES_NOTE], is_error=any(reply.is_error for reply in shown), cut=False)
 
 
 def _cap_text(text: str, limit: int) -> str:
-    """Keep a device's header and as many lines as fit in ``limit`` so later devices' session ids are never cut."""
+    """As many lines of a device's reply as fit in ``limit``; its header, which holds the session id, always stays."""
     if len(text) <= limit:
         return text
     lines = text.split("\n")
     ends = list(itertools.accumulate(len(line) + 1 for line in lines))
-    kept = max(1, bisect.bisect_right(ends, max(limit - 80, len(lines[0]) + 1)))
+    kept = bisect.bisect_right(ends, limit - 80)
+    if not kept:
+        return lines[0]
     return "\n".join([*lines[:kept], f'… {len(lines) - kept} more lines cut; observe(query="…") to find one'])
 
 

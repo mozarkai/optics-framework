@@ -287,6 +287,7 @@ class Session:
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
+        self.request_lock = asyncio.Lock()
 
 
 class SessionLimitReached(Exception):

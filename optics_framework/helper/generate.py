@@ -15,13 +15,13 @@ import json
 from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
-from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
+from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
 from optics_framework.common.utils import split_store_as
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import SKIP_SCAN_DIRS, device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -46,11 +46,20 @@ _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_O
 
 
 @lru_cache(maxsize=None)
+def _runner_keyword(method_name: str) -> Any:
+    """The keyword method the runner calls for a step, or None if unknown."""
+    try:
+        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
+    except ImportError:
+        return None
+    return next((getattr(source, method_name) for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+
+
+@lru_cache(maxsize=None)
 def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """The positional parameter names of the runner keyword and of the Optics SDK method a step calls."""
     try:
-        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
-        from optics_framework.optics import Optics
+        from optics_framework.optics import Optics  # deferred: pulls in the vision stack
     except ImportError:
         return (), ()
 
@@ -61,7 +70,7 @@ def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...
             return ()
         return tuple(p.name for p in parameters if p.name != "self" and p.kind in _POSITIONAL)
 
-    runner = next((getattr(source, method_name) for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+    runner = _runner_keyword(method_name)
     sdk = getattr(Optics, method_name, None)
     return (names(runner) if runner else ()), (names(sdk) if sdk else ())
 
@@ -366,11 +375,21 @@ def _fallback_parameters(method_name: str) -> tuple[tuple[str, ...], frozenset[s
     return positional, frozenset(_extract_fallback_keys(method))
 
 
+def _read_in_file(method: str, arg: _Arg, position: int) -> bool:
+    """True where the runner fills a ``${name}`` of the step, and neither the SDK method nor the keyword itself does."""
+    keyword = _runner_keyword(method)
+    sdk = _positional_names(method)[1]
+    parameter = arg.name or (sdk[position] if position < len(sdk) else None)
+    if keyword is None or parameter is None or parameter in _fallback_parameters(method)[1]:
+        return False
+    return not getattr(keyword, "_substitutes_own_vars", False) and position not in raw_param_indices(keyword)
+
+
 def _resolve_argument(
     arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str] | None,
     by_name: frozenset[str] = frozenset(),
 ) -> _Arg:
-    """``arg`` as the generated call passes it; the SDK fills a ``${name}`` of ``by_name`` itself, so that one stays as written."""
+    """``arg`` as the generated call passes it; a ``${name}`` of ``by_name`` stays as written where the SDK or the keyword fills it."""
     if _is_output(arg, position, method):
         return arg
 
@@ -385,9 +404,9 @@ def _resolve_argument(
         parameter = arg.name or (positional[position] if position < len(positional) else None)
         return _Arg(name, name=arg.name, runtime=True, fallback=parameter in fallback)
     if name in by_name:
-        return arg
+        return _Arg(name, name=arg.name, runtime=True) if _read_in_file(method, arg, position) else arg
     if name is None:
-        return _resolve_inline_argument(arg, method, elements, runtime_names, by_name)
+        return _resolve_inline_argument(arg, position, method, elements, runtime_names, by_name)
     if name not in elements:
         raise ValueError(f"Element '{name}' not found in elements.")
     return _Arg(name, name=arg.name, element=True)
@@ -414,13 +433,14 @@ def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names:
 
 
 def _resolve_inline_argument(
-    arg: _Arg, method: str, elements: Mapping[str, Any], runtime_names: set[str], by_name: frozenset[str],
+    arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str], by_name: frozenset[str],
 ) -> _Arg:
     if method in {"condition", "read_data"}:
         return arg
     refs = tuple(var_refs(arg.value))
     _validate_refs(refs, elements, runtime_names | by_name)
-    if not any(ref.escaped or ref.name.strip() in runtime_names for ref in refs):
+    read = runtime_names | by_name if _read_in_file(method, arg, position) else runtime_names
+    if not any(ref.escaped or ref.name.strip() in read for ref in refs):
         return arg
     return _Arg(arg.value, name=arg.name, inline=_inline_parts(arg.value, refs))
 
@@ -871,11 +891,6 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-# Directories that never hold source project files — skipped when scanning so a
-# recursive walk doesn't pick up generated code, run artefacts or caches.
-_SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
-
-
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """Yield ``(file_path, file_format, content_type)`` for every recognised file.
 
@@ -886,7 +901,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [
-            d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
+            d for d in dirs if d not in SKIP_SCAN_DIRS and not d.startswith(".")
         ]
         for name in files:
             file_path = os.path.join(root, name)
