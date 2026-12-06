@@ -1,9 +1,12 @@
 """Run a suite repeatedly with isolated report directories and summarize mixed outcomes."""
 import json
+import logging
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.helper.execute import _output_for_process, run_project
 
 
@@ -25,7 +28,7 @@ def _read_run(report: Path) -> dict:
     cases = {}
     for case in document.iter("testcase"):
         name = case.get("name", "")
-        if case.get("kind") != "test" or name == "on-screen-error-detection":
+        if case.get("kind") != "test" or case.find("failure[@type='OnScreenError']") is not None:
             continue
         if not name or name in cases:
             raise ValueError(f"Missing or ambiguous test case identity: {name!r}")
@@ -63,6 +66,20 @@ def analyze_reports(reports: list[Path]) -> list[dict]:
     return rows
 
 
+@contextmanager
+def _attempt_file_handlers():
+    """Close only file handlers attached by this sequential attempt."""
+    previous = {logger: set(logger.handlers) for logger in (internal_logger, execution_logger)}
+    try:
+        yield
+    finally:
+        for logger, handlers in previous.items():
+            for handler in set(logger.handlers) - handlers:
+                if isinstance(handler, logging.FileHandler):
+                    logger.removeHandler(handler)
+                    handler.close()
+
+
 def repeat_main(args, count: int) -> None:
     if not 2 <= count <= 100:
         raise ValueError("--repeat must be between 2 and 100.")
@@ -80,10 +97,11 @@ def repeat_main(args, count: int) -> None:
     for index in range(1, count + 1):
         run_dir = directory / f"run-{index:03d}"
         run_dir.mkdir()
-        passed = run_project(
-            str(project), runner=args.runner, include=args.include, exclude=args.exclude,
-            output=output, execution_output_path=str(run_dir),
-        )
+        with _attempt_file_handlers():
+            passed = run_project(
+                str(project), runner=args.runner, include=args.include, exclude=args.exclude,
+                output=output, execution_output_path=str(run_dir),
+            )
         report = run_dir / "junit_output.xml"
         if not report.is_file():
             raise ValueError(f"Run {index} did not produce a JUnit report.")
