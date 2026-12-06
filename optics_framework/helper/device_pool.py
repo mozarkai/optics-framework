@@ -23,7 +23,7 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, own_log_files
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -699,10 +699,12 @@ def pool_dryrun_main(
     if prints_lines(mode):
         console_logs_to_stderr()
     args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
-    project = _Project(args, on)
-    end_dry_run([
-        run_until_stopped(DryRunRunner(args.model_copy(update={
-            "device": device, "leased_from": entry if project.config.devices[entry].lease else None,
-        })).execute())
-        for device, entry in project.entries.items()
-    ], mode)
+    with own_log_files():
+        project = _Project(args, on)
+    results = []
+    for device, entry in project.entries.items():
+        with own_log_files():
+            results.append(run_until_stopped(DryRunRunner(args.model_copy(update={
+                "device": device, "leased_from": entry if project.config.devices[entry].lease else None,
+            })).execute()))
+    end_dry_run(results, mode)

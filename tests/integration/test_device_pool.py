@@ -146,6 +146,14 @@ def test_dry_run_on_checks_the_suite_as_each_device_it_names_would_run_it(tmp_pa
                                 for device, root in reports.items()}) == (code, failed)
 
 
+def test_dry_run_on_keeps_each_devices_log_lines_in_its_own_files(tmp_path, cli):
+    folder = _project(tmp_path, _devices("PH1", "PH2", values=RIDERS) + "file_log: true\nlog_level: DEBUG\n", SHOP)
+    cli("dry_run", str(folder), "--on", "*", "--output", "plain")
+    logs = {device: "".join(path.read_text() for path in (folder / "execution_output" / device).glob("*.log")) for device in RIDERS}
+    assert {device: [email in text for email in RIDERS.values()] for device, text in logs.items()} == {
+        "PH1": [True, False], "PH2": [False, True]}
+
+
 def test_split_runs_each_test_case_once_with_its_own_setup_and_teardown_and_a_suite_setup_on_each_device(tmp_path, cli, chrome):
     tests = [f"Case {n}" for n in range(1, 7)]
     cases = [("Suite Setup", "Open Store"), ("Setup", "Pause"), *((name, "Pause") for name in tests),
