@@ -169,6 +169,8 @@ optics dry_run my_test_project    # check keywords, parameters, elements and mod
 optics execute my_test_project    # run the suite
 ```
 
+Use `optics locator-health execution_output/junit_output.xml` to inspect locator strategy timing and observed successful keyword winners. The JSON summary reports timed keyword counts, total and mean time, observed wins, and timed failed keywords. Old reports still provide timing data; they cannot supply missing winner metadata. These are keyword-level observations, not individual locator-attempt success rates.
+
 Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.

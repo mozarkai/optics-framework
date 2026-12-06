@@ -509,6 +509,14 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
     assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+    assert found.get("lookup_winner") == "Text"
+    assert missing.get("lookup_winner") is None
+    health = cli("locator-health", str(tmp_path / "execution_output" / "junit_output.xml"))
+    assert health.returncode == 0, health.stderr
+    text_health = json.loads(health.stdout)["Text"]
+    assert text_health["timed_steps"] >= 3
+    assert text_health["winning_steps"] >= 1
+    assert text_health["timed_failed_steps"] >= 1
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

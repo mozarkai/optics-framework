@@ -453,7 +453,7 @@ class TestRunner(Runner):
         logs: Optional[List[logging.LogRecord]] = None,
         stored: dict[str, str] | None = None,
         code: Optional[str] = None,
-        healed: dict[str, str] | None = None,
+        step_metadata: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
     ) -> None:
         log_messages = None
@@ -476,7 +476,7 @@ class TestRunner(Runner):
                 "session_id": self.session_id,
                 **({"kind": node.kind.value} if isinstance(node, TestCaseNode) else {}),
                 **({"stored": json.dumps(stored)} if stored else {}),
-                **(healed or {}),
+                **(step_metadata or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **self._hint_extra(status, reason),
             },
@@ -656,7 +656,7 @@ class TestRunner(Runner):
             elapsed=time.time() - start_time,
             logs=capture_handler.records,
             stored=stored,
-            healed=healed,
+            step_metadata=_step_metadata(outcome, healed),
             lookups=outcome.lookup_s,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
@@ -1393,12 +1393,12 @@ class PytestRunner(Runner):
             failure = exc
             lookups = outcome.lookup_s
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed)
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, step_metadata=_step_metadata(outcome, healed))
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, healed=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, step_metadata=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1409,7 +1409,7 @@ class PytestRunner(Runner):
                 extra={
                     "session_id": self.session.session_id,
                     **({"stored": json.dumps(stored)} if stored else {}),
-                    **(healed or {}),
+                    **(step_metadata or {}),
                     **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 },
             ),
@@ -1686,3 +1686,8 @@ def runner():
 class KeywordRunner(Runner):
     def __init__(self, keyword_map):
         self.keyword_map = keyword_map
+
+
+def _step_metadata(outcome: keyword_outcome.Outcome, healed: dict[str, str]) -> dict[str, str]:
+    """Report a winner only for a successful non-healed keyword."""
+    return healed if healed or not outcome.strategy else {"lookup_winner": outcome.strategy}
