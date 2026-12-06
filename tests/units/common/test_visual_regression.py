@@ -1,13 +1,13 @@
-"""Visual comparisons fail closed, preserve baselines and ignore only explicit regions."""
-import argparse
+"""Visual comparisons through the CLI, plus caller-array and tiled-score contracts."""
 import json
+import struct
 
 import cv2
 import numpy as np
 import pytest
+from skimage.metrics import structural_similarity
 
-from optics_framework.common.visual_regression import compare_frames, read_visual_image, write_new_png
-from optics_framework.helper.visual import register
+from optics_framework.common.visual_regression import compare_frames, write_new_png
 
 
 def _screens():
@@ -18,107 +18,103 @@ def _screens():
     return baseline, actual
 
 
-def test_identical_images_pass():
-    baseline, _ = _screens()
-    result, diff = compare_frames(baseline, baseline)
-    assert result.passed
-    assert result.similarity == pytest.approx(1)
-    assert result.changed_fraction == 0
-    assert not diff.any()
-
-
-def test_color_regression_fails_and_marks_exact_pixels():
+def test_ignored_regions_do_not_mutate_caller_arrays():
     baseline, actual = _screens()
-    result, diff = compare_frames(baseline, actual)
-    assert not result.passed
-    assert result.changed_fraction == pytest.approx(0.15)
-    assert tuple(diff[70, 20]) == (0, 0, 255)
-    assert not diff[0, 0].any()
+    before, after = baseline.copy(), actual.copy()
+    compare_frames(baseline, actual, ignore_regions="15:65:90:20")
+    assert np.array_equal(baseline, before)
+    assert np.array_equal(actual, after)
 
 
-def test_ignore_region_does_not_change_input_or_inflate_pixel_denominator():
-    baseline, actual = _screens()
-    original = actual.copy()
-    result, diff = compare_frames(baseline, actual, ignore_regions="15:65:90:20")
-    assert result.passed
-    assert not diff.any()
-    assert np.array_equal(actual, original)
-    actual[0, 0] = (0, 0, 0)
-    result, _ = compare_frames(baseline, actual, ignore_regions="15:65:90:20")
-    assert result.changed_fraction == pytest.approx(1 / 10200)
+def test_tiled_similarity_matches_whole_image_across_tile_edges():
+    rng = np.random.default_rng(42)
+    baseline = rng.integers(0, 256, (513, 515, 3), dtype=np.uint8)
+    actual = baseline.copy()
+    actual[500:, 500:] = 0
+    result, _ = compare_frames(baseline, actual)
+    _, score_map = structural_similarity(cv2.cvtColor(baseline, cv2.COLOR_BGR2GRAY),
+                                         cv2.cvtColor(actual, cv2.COLOR_BGR2GRAY), data_range=255, full=True)
+    assert result.similarity == pytest.approx(score_map.mean(), abs=1e-10)
 
 
-def test_size_change_fails_without_rescaling():
-    baseline, actual = _screens()
-    result, diff = compare_frames(baseline, actual[:-1])
-    assert not result.passed
-    assert result.similarity is None
-    assert diff is None
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"min_similarity": "nan"}, {"max_changed_fraction": "1.1"}, {"pixel_tolerance": "-1"},
-    {"ignore_regions": "0:0:120:100"}, {"ignore_regions": "0:0:121:100"}, {"ignore_regions": "bad"},
-])
-def test_invalid_comparison_settings(kwargs):
-    baseline, actual = _screens()
-    with pytest.raises(ValueError):
-        compare_frames(baseline, actual, **kwargs)
-
-
-def test_approval_and_comparison_commands(tmp_path, capsys):
+@pytest.mark.black_box
+def test_visual_cli_approval_comparison_and_output_protection(tmp_path, cli):
     baseline, actual = _screens()
     source, approved, current, diff = [tmp_path / name for name in ("source.png", "approved.png", "current.png", "diff.png")]
     write_new_png(source, baseline)
     write_new_png(current, actual)
-    parser = argparse.ArgumentParser()
-    register(parser.add_subparsers())
-    args = parser.parse_args(["visual", "approve", str(source), str(approved)])
-    args.func(args)
-    capsys.readouterr()
-    assert np.array_equal(read_visual_image(approved), baseline)
-    with pytest.raises(ValueError):
-        args.func(args)
-    capsys.readouterr()
-    args = parser.parse_args(["visual", "compare", str(approved), str(current), "--diff", str(diff)])
-    with pytest.raises(SystemExit) as caught:
-        args.func(args)
-    assert caught.value.code == 1
-    result = json.loads(capsys.readouterr().out)
+    approval = cli("visual", "approve", str(source), str(approved))
+    assert approval.returncode == 0, approval.stderr
+    original = approved.read_bytes()
+    refusal = cli("visual", "approve", str(current), str(approved))
+    assert refusal.returncode != 0
+    assert approved.read_bytes() == original
+    passed = cli("visual", "compare", str(approved), str(approved))
+    assert passed.returncode == 0, passed.stderr
+    result = json.loads(passed.stdout)
+    assert result["passed"] is True
+    assert result["similarity"] == pytest.approx(1)
+    assert result["changed_fraction"] == 0
+    failed = cli("visual", "compare", str(approved), str(current), "--diff", str(diff))
+    assert failed.returncode == 1, failed.stderr
+    result = json.loads(failed.stdout)
     assert result["passed"] is False
-    assert cv2.imread(str(diff))[70, 20, 2] == 255
-    assert np.array_equal(read_visual_image(approved), baseline)
-
-
-def test_output_refuses_existing_diff_file(tmp_path):
-    baseline, _ = _screens()
-    output = tmp_path / "diff.png"
-    write_new_png(output, baseline)
-    before = output.read_bytes()
-    with pytest.raises(FileExistsError):
-        write_new_png(output, baseline)
-    assert output.read_bytes() == before
-
-
-def test_oversized_header_is_refused_before_decode(tmp_path):
-    import struct
-
-    image = tmp_path / "large.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 4000, 4000))
-    with pytest.raises(ValueError, match="8.4 million"):
-        read_visual_image(image)
+    assert result["changed_fraction"] == pytest.approx(0.15)
+    mask = cv2.imread(str(diff))
+    assert tuple(mask[70, 20]) == (0, 0, 255)
+    assert not mask[0, 0].any()
+    old_diff = diff.read_bytes()
+    repeated = cli("visual", "compare", str(approved), str(approved), "--diff", str(diff))
+    assert repeated.returncode != 0
+    assert diff.read_bytes() == old_diff
+    assert approved.read_bytes() == original
 
 
 @pytest.mark.black_box
-def test_visual_cli_exit_codes(tmp_path, cli):
+def test_visual_cli_mask_and_dimension_contract(tmp_path, cli):
     baseline, actual = _screens()
-    expected = tmp_path / "baseline.png"
-    current = tmp_path / "current.png"
+    expected, current = tmp_path / "baseline.png", tmp_path / "current.png"
     write_new_png(expected, baseline)
     write_new_png(current, actual)
-    passed = cli("visual", "compare", str(expected), str(expected))
-    assert passed.returncode == 0, passed.stderr
-    assert json.loads(passed.stdout)["passed"] is True
-    failed = cli("visual", "compare", str(expected), str(current))
-    assert failed.returncode == 1, failed.stderr
-    assert json.loads(failed.stdout)["passed"] is False
+    masked = cli("visual", "compare", str(expected), str(current), "--ignore-regions", "15:65:90:20")
+    assert masked.returncode == 0, masked.stderr
+    assert json.loads(masked.stdout)["changed_fraction"] == 0
+    actual[0, 0] = 0
+    changed = tmp_path / "changed.png"
+    write_new_png(changed, actual)
+    measured = cli("visual", "compare", str(expected), str(changed), "--ignore-regions", "15:65:90:20")
+    assert json.loads(measured.stdout)["changed_fraction"] == pytest.approx(1 / 10200)
+    smaller = tmp_path / "smaller.png"
+    write_new_png(smaller, actual[:-1])
+    diff = tmp_path / "diff.png"
+    mismatch = cli("visual", "compare", str(expected), str(smaller), "--diff", str(diff))
+    assert mismatch.returncode == 1, mismatch.stderr
+    assert json.loads(mismatch.stdout)["similarity"] is None
+    assert not diff.exists()
+
+
+@pytest.mark.black_box
+@pytest.mark.parametrize("option,value,reason", [
+    ("--min-similarity", "nan", "min_similarity"),
+    ("--max-changed-fraction", "1.1", "max_changed_fraction"),
+    ("--pixel-tolerance", "-1", "pixel_tolerance"),
+    ("--ignore-regions", "0:0:120:100", "entire image"),
+    ("--ignore-regions", "0:0:121:100", "outside the image"),
+    ("--ignore-regions", "bad", "Ignore regions"),
+])
+def test_visual_cli_rejects_invalid_settings(tmp_path, cli, option, value, reason):
+    baseline, _ = _screens()
+    image = tmp_path / "baseline.png"
+    write_new_png(image, baseline)
+    result = cli("visual", "compare", str(image), str(image), option, value)
+    assert result.returncode != 0
+    assert reason in result.stdout + result.stderr
+
+
+@pytest.mark.black_box
+def test_oversized_header_is_refused_before_decode(tmp_path, cli):
+    image = tmp_path / "large.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 4000, 4000))
+    result = cli("visual", "approve", str(image), str(tmp_path / "approved.png"))
+    assert result.returncode != 0
+    assert "8.4 million" in result.stdout + result.stderr

@@ -106,7 +106,7 @@ def discover_templates(project_path: str) -> TemplateData:
     # Recursively find all image files
     for image_file in project_dir.rglob('*'):
         if image_file.is_file() and image_file.suffix.lower() in image_extensions:
-            template_data.add_template(image_file.name, str(image_file))
+            template_data.add_discovered_template(image_file.name, str(image_file))
     return template_data
 
 

@@ -10,6 +10,8 @@ from optics_framework.common.image_decode import MAX_ENCODED_BYTES, decode_image
 
 # Bound the working set of the floating-point SSIM map, not just decoded image size.
 MAX_VISUAL_PIXELS = 8_400_000
+_SSIM_TILE = 512
+_SSIM_RADIUS = 3
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,25 @@ def _included_pixels(width: int, height: int, regions: str) -> np.ndarray:
     return included
 
 
+def _structural_score(expected: np.ndarray, observed: np.ndarray, included: np.ndarray) -> float:
+    """Mean SSIM over included pixels, using a three-pixel halo for the default 7x7 window."""
+    height, width = expected.shape
+    total = 0.0
+    for y in range(0, height, _SSIM_TILE):
+        for x in range(0, width, _SSIM_TILE):
+            end_y, end_x = min(y + _SSIM_TILE, height), min(x + _SSIM_TILE, width)
+            top, left = max(0, y - _SSIM_RADIUS), max(0, x - _SSIM_RADIUS)
+            bottom, right = min(height, end_y + _SSIM_RADIUS), min(width, end_x + _SSIM_RADIUS)
+            top, left = min(top, bottom - 7), min(left, right - 7)
+            _, score_map = structural_similarity(
+                expected[top:bottom, left:right], observed[top:bottom, left:right],
+                data_range=255, win_size=7, full=True,
+            )
+            center = score_map[y - top:end_y - top, x - left:end_x - left]
+            total += float(center[included[y:end_y, x:end_x]].sum(dtype=np.float64))
+    return float(np.clip(total / int(included.sum()), -1, 1))
+
+
 def compare_frames(
     baseline: np.ndarray, actual: np.ndarray, min_similarity: str | float = "0.98",
     max_changed_fraction: str | float = "0.01", pixel_tolerance: str | int = "8",
@@ -101,8 +122,7 @@ def compare_frames(
     observed_gray = cv2.cvtColor(actual, cv2.COLOR_BGR2GRAY)
     # Changes in ignored areas must not bleed into neighbouring SSIM windows.
     observed_gray[~included] = expected_gray[~included]
-    _, score_map = structural_similarity(expected_gray, observed_gray, data_range=255, full=True)
-    similarity = float(np.clip(score_map[included].mean(), -1, 1))
+    similarity = _structural_score(expected_gray, observed_gray, included)
     passed = similarity >= similarity_limit and fraction <= fraction_limit
     reason = ("Visual match." if passed else "Visual regression detected.")
     mask = np.zeros_like(actual)

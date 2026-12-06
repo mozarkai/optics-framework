@@ -459,6 +459,11 @@ class Verifier:
         :param pixel_tolerance: Maximum per-channel difference ignored for changed-pixel counting (0 to 255).
         :param ignore_regions: Pixel rectangles x:y:width:height, separated by semicolons.
         """
+        templates = getattr(self.session, "templates", None)
+        explicit = baseline in (getattr(self.session, "request_template_overrides", None) or {})
+        explicit = explicit or baseline in (getattr(self.session, "inline_templates", None) or {})
+        if templates is not None and baseline in templates.ambiguous_visual_names and not explicit:
+            raise OpticsError(Code.E0403, message="Visual baseline name is ambiguous; use a unique image filename.")
         path = self.session._template_resolver.get_template_path(baseline)
         if not path:
             raise OpticsError(Code.E0403, message="Visual baseline is not a registered template image.")
