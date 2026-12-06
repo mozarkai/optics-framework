@@ -375,6 +375,20 @@ def initialize_handlers(config):
     """
     logging_manager.initialize_handlers(config)
 
+
+@contextmanager
+def own_file_logs():
+    """Close the file handlers the block adds, so a later run in this process does not write to its logs."""
+    loggers = (logging_manager.internal_logger, logging_manager.execution_logger)
+    before = {logger: set(logger.handlers) for logger in loggers}
+    try:
+        yield
+    finally:
+        for logger in loggers:
+            for handler in set(logger.handlers) - before[logger]:
+                logger.removeHandler(handler)
+                handler.close()
+
 def shutdown_logging():
     try:
         disable_logger()

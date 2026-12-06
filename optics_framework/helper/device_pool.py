@@ -23,7 +23,7 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, own_file_logs
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -660,13 +660,16 @@ def run_pool(
     return _Pool(_Project(args, on), split or repeat > 1).run()
 
 
+def _dry_run_device(args: RunnerArgs, project: _Project, device: str) -> bool:
+    entry = project.entries[device]
+    with own_file_logs():
+        return dry_run(args.model_copy(update={"device": device, "leased_from": entry if project.config.devices[entry].lease else None}))
+
+
 def dry_run_pool(args: RunnerArgs, on: list[str]) -> bool:
     """Check the suite as each device that ``on`` names runs it, one device after another; True when all pass."""
     project = _Project(args, on)
-    return all([
-        dry_run(args.model_copy(update={"device": device, "leased_from": entry if project.config.devices[entry].lease else None}))
-        for device, entry in project.entries.items()
-    ])
+    return all([_dry_run_device(args, project, device) for device in project.entries])
 
 
 def dry_run_pool_main(

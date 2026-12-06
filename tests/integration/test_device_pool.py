@@ -680,10 +680,12 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
 
 def test_dry_run_checks_the_suite_as_each_device_that_on_names_runs_it(tmp_path, cli):
     modules = "module_name,module_step,param_1,param_2\nSign In,Enter Text,Email,${email}\n"
-    config = _devices("PH1", "PH2", "PH3", values={"PH1": "rider@example.com", "PH2": "driver@example.com"})
+    config = _devices("PH1", "PH2", "PH3", values={"PH1": "rider@example.com", "PH2": "driver@example.com"}) + "file_log: true\nlog_level: DEBUG\n"
     folder = _project(tmp_path, config, [("Sign In", "Sign In")], modules)
     passed = cli("dry_run", str(folder), "--on", "PH1", "PH2", "--output", "plain")
     failed = cli("dry_run", str(folder), "--on", "ph*", "--output", "plain")
     assert (passed.returncode, failed.returncode) == (0, 1)
     assert re.findall(r'(PASS|FAIL) +keyword "Enter Text" on (PH\d)', failed.stdout) == [
         ("PASS", "PH1"), ("PASS", "PH2"), ("FAIL", "PH3")]
+    logs = {device: (folder / "execution_output" / device / "internal_logs.log").read_text() for device in ("PH1", "PH3")}
+    assert ("PH3" in logs["PH1"], "PH1" in logs["PH3"], "PH3" in logs["PH3"]) == (False, False, True)
