@@ -185,14 +185,13 @@ def _erase_eof_in_worker(client: Any) -> None:
         raise OpticsError(Code.E0405, message="Target 3270 position rejected erase (protected field).")
 
 
-def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+def _require_text_fits(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+    """Refuse ``text`` that the field at the cursor cannot take; the field is not changed."""
     addr0, faddr = _assert_writable_cursor(client)
     if strict_overflow:
         cap = _field_capacity(client, addr0, faddr)
         if len(text) > cap:
             raise OpticsError(Code.E0403, message=f"Text length {len(text)} exceeds field capacity ({cap}).")
-    if not text:
-        return
     try:
         text.encode(client.encoding)
     except UnicodeEncodeError as exc:
@@ -201,7 +200,12 @@ def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = Tru
             message="Input contains characters not encodable in terminal codepage.",
             cause=exc,
         ) from exc
-    client.key_data(text)
+
+
+def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+    _require_text_fits(client, text, strict_overflow=strict_overflow)
+    if text:
+        client.key_data(text)
 
 
 class TnzTransport:
@@ -424,9 +428,11 @@ class TnzTransport:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_text_fits(client, text, strict_overflow=strict_overflow)
             if erase:
                 _erase_eof_in_worker(client)
-            _write_text_in_worker(client, text, strict_overflow=strict_overflow)
+            if text:
+                client.key_data(text)
 
         self._run(_do)
 
