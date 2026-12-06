@@ -326,3 +326,27 @@ def test_the_cli_prints_a_failure_reason_only_in_its_output(tmp_path, output):
     for reason in ("'Press Elemnt' is not a keyword", "'Ghost' is not a keyword or a module"):
         assert reason in done.stdout
         assert reason not in done.stderr
+
+
+@pytest.mark.parametrize("keyword, params", [
+    ("Enter Text", ["//input", "text=first", "text=second"]),
+    ("Validate Element", ["#title", "timeout=1", "timeout=2"]),
+    ("Validate Element", ["#title", "timeout=1", " timeout =2"]),
+])
+def test_duplicate_named_parameters_fail_the_project_step(run, device, tmp_path, keyword, params):
+    results = run({"M": [(keyword, *params)]}, {"TC": ["M"]})
+
+    assert results["TC"].status == "FAIL"
+    assert device.calls == []
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(f".//kw[@name='{keyword}']")
+    assert step.get("status") == "FAIL"
+    assert step.get("code") == Code.E0403.value
+    assert "supplied more than once" in step.get("message")
+
+
+def test_text_locator_with_named_value_reaches_the_keyword(run, device):
+    results = run({"M": [("Enter Text", "text=Name", "text=Ava")]}, {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert device.calls == [("enter_text", "text=Name", "Ava")]

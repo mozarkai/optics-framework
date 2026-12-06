@@ -188,3 +188,12 @@ class TestLongPressElement:
         action = phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, HOLD_LOGIN)).action_keyword
         action.long_press_element("Sign in", duration="2")
         assert (phone.swipes, phone.holds) == (["down"], [(LOGIN, 2.0)])
+
+
+def test_self_heal_duplicate_named_parameters_are_a_controlled_failure(tmp_path):
+    action = phone_keywords(Phone([]), tmp_path).action_keyword
+
+    result = action._heal_execute("enter_text //input text=first text=second")
+
+    assert not result.ok
+    assert "supplied more than once" in result.message
