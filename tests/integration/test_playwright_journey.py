@@ -1884,3 +1884,22 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_radio_group_reports_both_states_after_changing_selection(tmp_path, engine):
+    page = tmp_path / "delivery.html"
+    page.write_text(
+        '<label><input type="radio" name="delivery" id="standard" checked> Standard</label>'
+        '<label><input type="radio" name="delivery" id="express"> Express</label>',
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [
+        "Is Element,css=#standard,checked,2",
+        "Is Element,css=#express,unchecked,2",
+        "Press Element,css=#express",
+        "Is Element,css=#standard,unchecked,2",
+        "Is Element,css=#express,checked,2",
+    ], config=_browser_config(engine), launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is True
