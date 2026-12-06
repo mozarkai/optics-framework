@@ -1210,7 +1210,7 @@ class StrategyManager:
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
-            state.last_exception = e
+            state.last_exception = _refused_locator(state.last_exception) or e
             state.strategies.remove(strategy)
             return None
         finally:
@@ -1453,7 +1453,7 @@ def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | 
             ) -> tuple[Exception | None, Exception | None]:
     """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
     # A missing OCR engine explains nothing when a native lookup also ran.
-    if text_only or not _is_unconfigured_ocr(strategy):
+    if (text_only or not _is_unconfigured_ocr(strategy)) and not _refused_locator(last):
         last = error
     return last, (error if _is_blind(error) else blind)
 
