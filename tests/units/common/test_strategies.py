@@ -39,7 +39,7 @@ class TestLocate:
 
 class TestAssertVisibility:
     def test_a_text_only_element_is_read_by_ocr(self, fake_time):
-        passed, _, _ = phone_screen(Phone([Node("Submit", (50, 50))]), ocr=True).assert_visibility(
+        passed, _, _, _ = phone_screen(Phone([Node("Submit", (50, 50))]), ocr=True).assert_visibility(
             ["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
         assert passed is True
 
@@ -135,7 +135,7 @@ class _TableWebDriver:
 class TestEvidenceNeverDecidesTheVerdict:
     def test_a_found_element_passes_when_its_bounds_cannot_be_read(self):
         manager = phone_screen(None, sources=[AppiumFindElement(_TableWebDriver()), source_of(Phone([]))])
-        passed, _, frame = manager.assert_presence(["//button[@name='% CPU']"], "XPath", timeout=1, rule="any")
+        passed, _, frame, _ = manager.assert_presence(["//button[@name='% CPU']"], "XPath", timeout=1, rule="any")
         assert passed is True
         assert frame is not None
 
@@ -179,3 +179,29 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(("method", "call"), [
+    pytest.param("locate", _locate, id="locate"),
+    pytest.param("check_elements", lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"), id="assert"),
+])
+def test_a_refused_locator_outlasts_a_later_source_that_fails(fake_time, method, call):
+    refusing, failing = source_of(Phone([])), source_of(Phone([]))
+    setattr(refusing, method, _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'.")))
+    setattr(failing, method, _raises(WebDriverException("stale element reference")))
+    screen = phone_screen(None, sources=[refusing, failing])
+    with pytest.raises(OpticsError) as caught:
+        call(screen)
+    assert caught.value.code == Code.E0205
+
+
+def test_a_refused_locator_outlasts_a_camera_that_sees_nothing(fake_time):
+    phone = Phone([])
+    refusing, missing = source_of(phone), source_of(phone)
+    refusing.check_elements = _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'."))
+    for source in (refusing, missing):
+        source.capture = _raises(OpticsError(Code.E0305, message="The camera does not see the screen."))
+    screen = phone_screen(phone, ocr=True, sources=[refusing, missing])
+    with pytest.raises(OpticsError) as caught:
+        screen.assert_presence(["Search"], "Text", timeout=10, rule="any")
+    assert caught.value.code == Code.E0205

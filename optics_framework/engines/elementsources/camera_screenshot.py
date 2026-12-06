@@ -10,6 +10,7 @@ import numpy as np
 import requests
 import urllib3
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
+from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.image_decode import MAX_ENCODED_BYTES, check_encoded_length, decode_image
@@ -499,9 +500,8 @@ class CameraScreenshot(ElementSourceInterface):
             return None
         if not folder:
             return None
-        path = os.path.join(folder, f"{name}_{time.strftime('%Y%m%d-%H%M%S')}.jpg")
         os.makedirs(folder, exist_ok=True)
-        return path if cv2.imwrite(path, frame) else None
+        return utils.save_screenshot(frame, name, folder)
 
     def _capture_frame(self) -> np.ndarray:
         if self.http_url:
