@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from threading import Lock
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
 import inspect
@@ -635,8 +636,28 @@ def compare_text(given_text, target_text, strict: bool = False):
     internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
     return False
 
+class _CaptureClock:
+    """Allocate strictly increasing local filename timestamps within this process."""
+
+    def __init__(self, now: Callable[[], datetime]):
+        self._now = now
+        self._last: datetime | None = None
+        self._lock = Lock()
+
+    def stamp(self) -> str:
+        with self._lock:
+            current = self._now()
+            if self._last is not None and current <= self._last:
+                current = self._last + timedelta(microseconds=1)
+            self._last = current
+            return current.strftime('%Y-%m-%dT%H-%M-%S-%f')
+
+
+_capture_clock = _CaptureClock(datetime.now)
+
+
 def capture_time_stamp() -> str:
-    return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
+    return _capture_clock.stamp()
 
 
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:
