@@ -9,6 +9,7 @@ import time
 from concurrent import futures
 from contextvars import copy_context
 from collections.abc import Callable
+from threading import Lock
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -29,9 +30,9 @@ BOX_TOLERANCE = 12.0
 
 Box = tuple[tuple[int, int], tuple[int, int]]
 
-# One worker for every probe of the process: an OCR engine keeps state per thread (memory, sessions), so a thread per
-# step would pile that up, and speculative reads of several sessions take turns instead of competing for the CPU.
+# Reserve the worker before capture so busy sessions keep polling without retaining frames in the executor queue.
 _worker = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="optics-ocr")
+_worker_slot = Lock()
 
 
 class ScreenHit(NamedTuple):
@@ -91,10 +92,8 @@ class OcrProbe:
         self.close()
 
     def close(self) -> None:
-        """A read not started yet is cancelled; one already running finishes on its own and is dropped."""
-        if self._pending is not None:
-            self._pending.cancel()
-            self._pending = None
+        """Discard the result and leave the reservation with its read until the worker finishes."""
+        self._pending = None
 
     def _take_result(self) -> bool:
         found, self._pending = self._outcome(self._pending), None
@@ -105,12 +104,25 @@ class OcrProbe:
         return False
 
     def _start_read(self) -> None:
-        self._reads += 1
-        self._started_at = time.monotonic()
-        self._next_read_at = self._started_at + READ_GAP_S
-        frame = self._frame()
-        if frame is not None:
-            self._pending = _worker.submit(copy_context().run, _read_apart, self._recognise, frame)
+        if not _worker_slot.acquire(blocking=False):
+            return
+        frame = None
+        try:
+            self._reads += 1
+            self._started_at = time.monotonic()
+            self._next_read_at = self._started_at + READ_GAP_S
+            context = copy_context()
+            frame = self._frame()
+        finally:
+            if frame is None:
+                _worker_slot.release()
+        if frame is None:
+            return
+        try:
+            self._pending = _worker.submit(context.run, _read_apart, self._recognise, frame)
+        except RuntimeError:
+            _worker_slot.release()
+            raise
 
     def _frame(self) -> Any:
         """A new capture, or None when it failed. A failed screenshot must not end the web lookup it rides along, not
@@ -133,5 +145,8 @@ class OcrProbe:
 
 def _read_apart(recognise: Callable[[Any], ScreenHit | None], frame: Any) -> ScreenHit | None:
     """The read on the worker. It can outlive its step, so what it logs belongs to no keyword's outcome."""
-    with keyword_outcome.apart():
-        return recognise(frame)
+    try:
+        with keyword_outcome.apart():
+            return recognise(frame)
+    finally:
+        _worker_slot.release()
