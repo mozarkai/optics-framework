@@ -658,9 +658,9 @@ def save_page_source_file(page_source: str, name: str, output_dir: str, time_sta
         f.write(page_source)
 
 
-def save_screenshot(img, name, output_dir, time_stamp=None):
+def save_screenshot(img, name, output_dir, time_stamp=None) -> Optional[str]:
     """
-    Save the screenshot with a timestamp and keyword in the filename.
+    Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written.
 
     Args:
         img: The image to save
@@ -676,11 +676,12 @@ def save_screenshot(img, name, output_dir, time_stamp=None):
         return
     screenshot_file_path = _capture_file_path(name, output_dir, "jpg", time_stamp)
     try:
-        cv2.imwrite(screenshot_file_path, img)
-        internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
-
+        if cv2.imwrite(screenshot_file_path, img):
+            internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
+            return screenshot_file_path
     except Exception as e:
         internal_logger.debug(f"Error writing screenshot to file : {e}")
+    return None
 
 
 def save_capture_image(img, name: str, output_dir: Optional[str]) -> Optional[str]:
