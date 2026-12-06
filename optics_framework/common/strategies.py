@@ -1109,7 +1109,8 @@ class StrategyManager:
             now = time.monotonic()
             if now >= state.deadline:
                 break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
+            poll_wait.round_missed()
+            time.sleep(max(0.0, min(round_start + _ASSERT_POLL_INTERVAL_S, state.deadline) - time.monotonic()))
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
@@ -1128,7 +1129,7 @@ class StrategyManager:
                 vision.setdefault(type(strategy), strategy)
         return [s for s in usable if not _is_vision(s)] + list(vision.values())
 
-    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
+    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
         """Give each strategy one look at the elements still pending; the result once the rule is met."""
         state.frame = None
         state.vision_due = self._vision_due(state)
@@ -1193,7 +1194,7 @@ class StrategyManager:
 
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
-    ) -> tuple[bool, str, np.ndarray | None] | None:
+    ) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
         started = time.monotonic()
         try:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
@@ -1214,7 +1215,7 @@ class StrategyManager:
         execution_tracer.log_attempt(strategy, str(state.elements), "success")
         if annotated_frame is None:
             annotated_frame = strategy._annotated_screen(hit_elements)
-        return True, timestamp, annotated_frame
+        return True, timestamp, annotated_frame, strategy
 
     def _can_strategy_assert_elements(self, strategy, element_type: str, method_name: str = "assert_elements") -> bool:
         """Check if strategy can assert elements for the given element type."""
