@@ -1,0 +1,14 @@
+{
+  "passed": false,
+  "similarity": 0.8541826670709005,
+  "changed_fraction": 0.1564484126984127,
+  "baseline_size": [
+    180,
+    168
+  ],
+  "actual_size": [
+    180,
+    168
+  ],
+  "reason": "Visual regression detected."
+}
