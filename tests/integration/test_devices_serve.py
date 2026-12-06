@@ -190,6 +190,20 @@ def test_rules_and_modules_sent_to_one_session_of_a_start_call_reach_every_phone
     assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "E0403")
 
 
+def test_a_start_call_gives_one_device_its_own_popup_rules(servers):
+    for server in servers.values():
+        server.page = RATE_US
+        server.answers["tap"] = lambda _positions, server=server: setattr(server, "page", RIDE)
+    with TestClient(expose_api.app) as client:
+        group, ids = _start(client, {**PHONES, "popup_rules": [rule_dict()],
+                                     "devices": {**PHONES["devices"], "PH2": {**PHONES["devices"]["PH2"], "popup_rules": []}}})
+        read = {device: _step(client, session_id, "Get Text", "id:code") for device, session_id in ids.items()}
+        client.delete(f"/v1/sessions/{group}/stop")
+    taps = {name: server.commands("tap") for name, server in servers.items()}
+    assert ({device: reply.status_code for device, reply in read.items()}, taps) == (
+        {"PH1": 200, "PH2": 404}, {"PH1": [("tap", [(300, 350)])], "PH2": []})
+
+
 async def test_one_mcp_start_call_opens_two_browsers_that_share_one_store(monkeypatch, chromium):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

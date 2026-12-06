@@ -417,6 +417,7 @@ class DeviceSources(BaseModel):
     text_detection: Optional[_SourceList] = None
     image_detection: Optional[_SourceList] = None
     permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
+    popup_rules: Optional[List[Dict[str, Any]]] = None  # replaces the call's rules on this device; [] turns them off
     values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server
 
 
