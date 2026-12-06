@@ -3,7 +3,7 @@ import json
 import os
 from typing import Any
 
-from optics_framework.common.llm_interface import LLMInterface, api_key as config_api_key, image_mime_type, missing_extra_error, request_timeout_s
+from optics_framework.common.llm_interface import LLMInterface, api_key as config_api_key, image_mime_type, max_image_pixels, missing_extra_error, request_timeout_s
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import OpticsError, Code, plain
 
@@ -55,6 +55,7 @@ class OpenAILLM(LLMInterface):
             )
 
         timeout = request_timeout_s(caps)
+        self.max_image_pixels = max_image_pixels(caps)
         base_url = config.get("url") or os.getenv("OPENAI_BASE_URL")
         api_key = config_api_key(caps, _DEFAULT_API_KEY_ENV)
         if not api_key and not base_url:

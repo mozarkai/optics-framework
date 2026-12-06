@@ -2,6 +2,8 @@
 import base64
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 
 from optics_framework.common.error import OpticsError
@@ -82,6 +84,14 @@ def test_images_precede_the_prompt(fake_sdk):
         "type": "base64", "media_type": "image/png", "data": base64.b64encode(PNG).decode(),
     }
     assert content[1] == {"type": "text", "text": "look"}
+
+
+def test_max_image_pixels_caps_the_image_sent(fake_sdk):
+    big = cv2.imencode(".png", np.zeros((3200, 1440, 3), np.uint8))[1].tobytes()
+    _llm(max_image_pixels=1_000_000).generate_json("look", SCHEMA, images=[big])
+    sent = base64.b64decode(fake_sdk.requests[-1]["messages"][0]["content"][0]["source"]["data"])
+    height, width = cv2.imdecode(np.frombuffer(sent, np.uint8), cv2.IMREAD_COLOR).shape[:2]
+    assert width * height <= 1_000_000
 
 
 def test_truncated_reply_raises(fake_sdk):
