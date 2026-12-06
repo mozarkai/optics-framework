@@ -30,3 +30,19 @@ def test_cli_does_not_overwrite_report(tmp_path, cli):
     second = cli(*args)
     assert second.returncode != 0
     assert output.read_text(encoding="utf-8") == "keep"
+
+
+def test_conflicting_junit_status_uses_failure_elements(tmp_path, cli):
+    report = tmp_path / "conflicting.xml"
+    report.write_text(
+        '<testsuite><testcase name="A" status="PASS"><failure/><error/></testcase>'
+        '<testcase name="B" status="pass"/><testcase name="C" status="PASS"><skipped/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.html"
+    result = cli("report", str(report), "--output", str(output))
+    assert result.returncode == 0, result.stderr
+    content = output.read_text(encoding="utf-8")
+    assert "A | ERROR |" in content
+    assert "B | PASS |" in content
+    assert "C | SKIPPED |" in content

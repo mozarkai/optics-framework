@@ -18,12 +18,10 @@ query.addEventListener('input', () => {
 
 
 def _status(case) -> str:
-    if case.get("status"):
-        return case.get("status")
-    for tag, status in (("failure", "FAIL"), ("error", "ERROR"), ("skipped", "SKIPPED")):
+    for tag, status in (("error", "ERROR"), ("failure", "FAIL"), ("skipped", "SKIPPED")):
         if case.find(tag) is not None:
             return status
-    return "PASS"
+    return case.get("status", "PASS").upper()
 
 
 def _details(case) -> str:
