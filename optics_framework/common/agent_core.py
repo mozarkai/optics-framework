@@ -366,7 +366,10 @@ def _given_by_name(
 
 
 def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[inspect.Parameter]) -> dict[str, Value]:
-    positional, keywords = split_params_by_signature(fn, tokens)
+    try:
+        positional, keywords = split_params_by_signature(fn, tokens)
+    except OpticsError as exc:
+        raise ValueError(str(exc)) from exc
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
