@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from optics_framework.common.agent_core import ELEMENT_SLOTS, HIDDEN_PARAMS, VALUE_PARAMS
@@ -154,30 +154,23 @@ async def builder_params():
     return {"element": list(ELEMENT_SLOTS), "typed_value": VALUE_PARAMS, "hidden": list(HIDDEN_PARAMS)}
 
 
-@router.get("/builder", include_in_schema=False)
-async def builder_page() -> Response:
-    return _page_file("index.html")
-
-
-@router.get("/builder/{name}", include_in_schema=False, responses={404: {"description": "No file of the page has this name"}})
-async def builder_file(name: str) -> Response:
-    if name not in PAGE_FILES:
-        raise HTTPException(status_code=404, detail="Not Found")
-    return _page_file(name)
-
-
-# The path of each file comes from this table, never from the name in a request.
+PAGE_HEADERS = {"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
 PAGE_FILES = {
-    "index.html": (PAGE / "index.html", "text/html; charset=utf-8"),
-    "builder.css": (PAGE / "builder.css", "text/css; charset=utf-8"),
-    "builder.js": (PAGE / "builder.js", "text/javascript; charset=utf-8"),
+    "index.html": "text/html; charset=utf-8",
+    "builder.css": "text/css; charset=utf-8",
+    "builder.js": "text/javascript; charset=utf-8",
 }
 
 
-def _page_file(name: str) -> Response:
-    path, media_type = PAGE_FILES[name]
-    return Response(
-        path.read_bytes(),
-        media_type=media_type,
-        headers={"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
-    )
+def _sends(name: str, media_type: str):
+    path = PAGE / name
+
+    async def page_file() -> FileResponse:
+        return FileResponse(path, media_type=media_type, headers=PAGE_HEADERS)
+    return page_file
+
+
+# Each file of the page has its own route, so no part of a request names a path.
+router.add_api_route("/builder", _sends("index.html", PAGE_FILES["index.html"]), include_in_schema=False)
+for _name, _media_type in PAGE_FILES.items():
+    router.add_api_route(f"/builder/{_name}", _sends(_name, _media_type), include_in_schema=False)
