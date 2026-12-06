@@ -436,11 +436,14 @@ class Verifier:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
+            # A validate reports a missing element, never a driver session that is gone: the run cannot continue.
+            raise_if_session_dead(e)
             if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
         if not found and fallback.more_to_try():
