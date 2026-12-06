@@ -112,9 +112,8 @@ def _server(cloud):
 
 
 @pytest.fixture
-def pool(tmp_path, monkeypatch):
+def pool(tmp_path):
     """Run four test cases split over ``galaxy``, an entry that leases ``count`` devices from ``cloud``."""
-    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     servers = []
 
     def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1"):
