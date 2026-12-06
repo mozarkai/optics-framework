@@ -1240,6 +1240,7 @@ class Playwright(DriverInterface):
     # LONG PRESS / DRAG
     # =====================================================
 
+    @network_action
     def long_press(self, target: Any, seconds: float, event_name=None):
         self._refuse_touch("long press")
         self.run(
@@ -1264,6 +1265,7 @@ class Playwright(DriverInterface):
             if not page.is_closed():
                 await page.mouse.up()
 
+    @network_action
     def drag(self, source: Any, target: Any, event_name=None):
         self._refuse_touch("drag")
         self.run(self._drag_async(source, target), timeout_s=self._call_budget_s(self.element_timeout_s()))
