@@ -375,10 +375,7 @@ class TextDetectionStrategy(LocatorStrategy):
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
-        try:
-            _, results = self.text_detection.detect_text(screenshot)
-        except ValueError:
-            return []
+        _, results = self.text_detection.detect_text(screenshot)
         results = results or []
         strict = self._strict()
         rows = []

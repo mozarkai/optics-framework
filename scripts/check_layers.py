@@ -15,7 +15,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
-        "common.xpath_index", "common.poll_wait", "helper.version", "helper.abort", "helper.environment",
+        "common.xpath_index", "common.poll_wait", "common.text_match", "helper.version", "helper.abort", "helper.environment",
     )),
     ("utils", ("common.utils",)),
     ("project model", (
@@ -32,7 +32,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.session_logs", "common.network_capture", "common.idle_devices",
     )),
     ("locator pipeline", (
-        "common.strategies", "common.ocr_probe", "common.text_match", "common.elementsource_interface", "common.image_interface",
+        "common.strategies", "common.ocr_probe", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
     )),
     ("agent kernel", (
