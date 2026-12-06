@@ -29,6 +29,7 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError, el
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
+from optics_framework.common.session_liveness import raise_if_session_dead
 from .verifier import Verifier
 
 # Class/tag substrings (case-insensitive) that identify a scrollable dropdown-list
@@ -652,10 +653,12 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0405, Code.E0106):
-                raise  # the action ran, or the device is gone: another result cannot do better
+            raise_if_session_dead(e)
+            if e.code == Code.E0405:
+                raise  # the action ran: another result cannot do better
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
+            raise_if_session_dead(e)
             error = e
         internal_logger.warning(f"Action '{func_name}' failed with {result.strategy.__class__.__name__}: {error}")
         keyword_outcome.act_failed()
@@ -689,6 +692,7 @@ class ActionKeyword:
             except StopIteration:
                 break
             except OpticsError as e:
+                raise_if_session_dead(e)
                 # No strategy found it: leave self-heal a chance and keep this error as the cause.
                 internal_logger.debug(f"Locate generator raised for '{element}' in '{func_name}': {e}")
                 locate_error = e
@@ -1035,6 +1039,7 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
+            raise_if_session_dead(e)
             if fallback.advances(e) and fallback.more_to_try():
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")

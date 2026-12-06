@@ -53,6 +53,7 @@ from optics_framework.common.agent_core import (
     visible_params,
 )
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
+from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.factories import ElementSourceFactory
 from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
@@ -651,7 +652,9 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
         async with slot.lock:
             try:
                 return await work(sid, slot)
-            except (Fail, HTTPException, OpticsError) as exc:
+            except Exception as exc:
+                if not isinstance(exc, (Fail, HTTPException, OpticsError)) and not is_dead_session_error(exc):
+                    raise
                 fail = as_fail(exc)
             finally:
                 slot.last_used = time.monotonic()

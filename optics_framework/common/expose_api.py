@@ -32,6 +32,7 @@ from optics_framework.common.server_ops import ServerState, add_probes, max_sess
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.session_liveness import as_dead_session_error
 from optics_framework.common.config_handler import Config, DependencyConfig, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
@@ -1078,10 +1079,13 @@ async def _setup_request_template_overrides(
 async def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
-    """Put FAIL event and raise HTTPException. Never returns."""
+    """Put FAIL/ERROR event and raise HTTPException. Never returns."""
+    dead = as_dead_session_error(e)
+    if dead is not None:
+        e = dead
     await session.event_queue.put(ExecutionEvent(
         execution_id=execution_id,
-        status=STATUS_FAIL,
+        status=STATUS_ERROR if dead is not None else STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
     ).model_dump())
     if isinstance(e, OpticsError):

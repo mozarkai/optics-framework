@@ -61,7 +61,7 @@ from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
-from optics_framework.common.session_liveness import is_dead_session_error
+from optics_framework.common.session_liveness import as_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     describe_detected_error,
@@ -666,9 +666,12 @@ class TestRunner(Runner):
         self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, lookups=None,
     ):
         keyword_node.state = State.COMPLETED_FAILED
+        dead = as_dead_session_error(exc)
+        if dead is not None:
+            exc = dead
         explanation = explain(exc)
         reason = explanation.summary
-        status = EventStatus.ERROR if is_dead_session_error(exc) else EventStatus.FAIL
+        status = EventStatus.ERROR if dead is not None else EventStatus.FAIL
         code = exc.code if isinstance(exc, OpticsError) else Code.X0401
         self._note_failure(reason, code, status, explanation.hint)
         execution_logger.debug("Failure detail for %s: %s", keyword_node.name, " <- ".join(explanation.detail))
@@ -1342,20 +1345,22 @@ class PytestRunner(Runner):
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None):
-        self._note_failure(message, code, hint=hint)
+    def _queue_event_fail(
+        self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None, status=EventStatus.FAIL
+    ):
+        self._note_failure(message, code, status, hint=hint)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
                 entity_id=keyword_id,
                 name=keyword,
-                status=EventStatus.FAIL,
+                status=status,
                 message=message,
                 code=code,
                 parent_id=module_id,
                 extra={
                     "session_id": self.session.session_id,
-                    **self._hint_extra(EventStatus.FAIL, message),
+                    **self._hint_extra(status, message),
                     **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 },
             ),
@@ -1401,8 +1406,15 @@ class PytestRunner(Runner):
         )
 
     def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, lookups=None):
+        dead = as_dead_session_error(error)
+        if dead is not None:
+            error = dead
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, lookups)
+        status = EventStatus.ERROR if dead is not None else EventStatus.FAIL
+        self._queue_event_fail(
+            keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401,
+            explanation.hint, lookups, status=status,
+        )
         _fail(explanation.summary)
 
     def _process_module(
@@ -1467,7 +1479,7 @@ class PytestRunner(Runner):
                 entity_type=EntityType.MODULE,
                 entity_id=module_id,
                 name=module_name,
-                status=EventStatus.PASS if passed else EventStatus.FAIL,
+                status=EventStatus.PASS if passed else self._last_failure_status,
                 code=None if passed else self._last_failure_code,
                 parent_id=testcase_id,
                 extra={"session_id": self.session.session_id},
@@ -1514,7 +1526,7 @@ class PytestRunner(Runner):
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
-        status = EventStatus.PASS if passed else EventStatus.FAIL
+        status = EventStatus.PASS if passed else self._last_failure_status
         self._queue_test_case_event(
             testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code
         )
