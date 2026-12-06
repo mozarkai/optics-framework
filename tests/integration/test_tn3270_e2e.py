@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -369,6 +370,17 @@ def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
         passed = run_project(str(project_dir), use_printer=False)
 
     assert passed is True
+
+
+def test_a_keyboard_locked_through_the_settle_names_settle_timeout_ms() -> None:
+    locked = SimpleNamespace(
+        plane_fa=b"", plane_dc=b"", curadd=0, seslost=False, pwait=True, system_lock_wait=False, wait=lambda timeout: None
+    )
+    transport = TnzTransport(ConnectionSpec(host="zos.example.com", port=23, settle_quiet_s=0.05, settle_timeout_s=0.2))
+    with pytest.raises(OpticsError) as unlock_err:
+        transport._settle_in_worker(locked)
+    assert unlock_err.value.code == Code.E0405
+    assert "settle_timeout_ms" in (unlock_err.value.hint or "")
 
 
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
