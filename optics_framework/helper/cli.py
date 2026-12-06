@@ -23,7 +23,7 @@ try:
     from optics_framework.helper.initialize import create_project, available_templates
     from optics_framework.helper.version import VERSION
     from optics_framework.helper.execute import execute_main, dryrun_main
-    from optics_framework.helper.device_pool import pool_main
+    from optics_framework.helper.device_pool import dry_run_pool_main, pool_main
     from optics_framework.common.runner.event_stream import OutputMode
     from optics_framework.helper.live import live_main
     from optics_framework.helper.generate import generate_test_file as generate_framework_code
@@ -452,6 +452,7 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
 
 
 class DryRunCommand(Command):
@@ -470,6 +471,16 @@ class DryRunCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument(
+            "--on",
+            nargs="+",
+            action="extend",
+            metavar="DEVICE",
+            help=(
+                "Check the suite as optics execute --on runs it on these devices of the devices block in config.yaml, "
+                "each with its own values. Matching ignores case and accepts * and ? wildcards."
+            ),
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -479,7 +490,18 @@ class DryRunCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
         )
+        if dry_run_args.on:
+            dry_run_pool_main(
+                dry_run_args.folder_path,
+                dry_run_args.on,
+                include=dry_run_args.include,
+                exclude=dry_run_args.exclude,
+                output=dry_run_args.output,
+                runner=dry_run_args.runner,
+            )
+            return
         dryrun_main(
             dry_run_args.folder_path,
             dry_run_args.runner,

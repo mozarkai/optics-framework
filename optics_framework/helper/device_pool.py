@@ -30,7 +30,7 @@ from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
+from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run, finish_dry_run, ignore_stops, stops
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
@@ -658,6 +658,31 @@ def run_pool(
         repeat=repeat,
     )
     return _Pool(_Project(args, on), split or repeat > 1).run()
+
+
+def dry_run_pool(args: RunnerArgs, on: list[str]) -> bool:
+    """Check the suite as each device that ``on`` names runs it, one device after another; True when all pass."""
+    project = _Project(args, on)
+    return all([
+        dry_run(args.model_copy(update={"device": device, "leased_from": entry if project.config.devices[entry].lease else None}))
+        for device, entry in project.entries.items()
+    ])
+
+
+def dry_run_pool_main(
+    folder_path: str,
+    on: list[str],
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+    output: Optional[OutputMode] = None,
+    runner: str = "test_runner",
+) -> None:
+    """Entry point for ``optics dry_run --on``."""
+    mode = output_mode_for(output, True)
+    if prints_lines(mode):
+        console_logs_to_stderr()
+    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+    finish_dry_run(dry_run_pool(args, on), mode)
 
 
 def pool_main(

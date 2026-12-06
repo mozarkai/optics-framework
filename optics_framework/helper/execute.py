@@ -1385,10 +1385,18 @@ def dryrun_main(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude,
     )
-    runner_instance = DryRunRunner(args)
-    results = run_until_stopped(runner_instance.execute())
+    finish_dry_run(dry_run(args), output)
+
+
+def dry_run(args: RunnerArgs) -> bool:
+    """Dry run a project; True when every check passed."""
+    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+
+
+def finish_dry_run(passed: bool, output: OutputMode) -> None:
+    """Say what a dry run does not check, and exit 1 when a check failed."""
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
-    if _has_failed_results(results):
+    if not passed:
         sys.exit(1)
