@@ -66,8 +66,10 @@ class Event(BaseModel):
 
 def redact_event(event: Event) -> Event:
     """``event`` with the current context's secrets masked; the event task and subscribers run without them."""
-    # lookup_times holds only strategy names and numbers. Masking inside its JSON would break it.
-    extra = {key: value if key == "lookup_times" else mask_secret_values(value) for key, value in event.extra.items()}
+    # Lookup metadata holds only strategy names and numbers, not user values.
+    # Keep the winner consistent with the strategy names in the timing data.
+    extra = {key: value if key in {"lookup_times", "lookup_winner"} else mask_secret_values(value)
+             for key, value in event.extra.items()}
     return event.model_copy(update={
         "extra": extra,
         **{field: mask_secret_values(getattr(event, field)) for field in ("message", "args", "logs")},
