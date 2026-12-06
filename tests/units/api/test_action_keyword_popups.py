@@ -200,6 +200,20 @@ class TestAssertions:
         assert fake_time.now < 5
         assert seen(run.drain(), "check", "verdict", "keyword") == [("on_failure", "handled", name)]
 
+    def test_a_popup_over_a_field_that_keeps_its_old_text_is_handled_while_assert_text_waits(self, keywords, run, fake_time):
+        balance = Node("Balance", CARD, value="0.00")
+        phone = Phone([balance], rate_us(hides=False))
+        tap = phone.tap
+
+        def tap_and_update(x, y):
+            tap(x, y)
+            if not phone.layers:
+                balance.value = "12.50"
+        phone.tap = tap_and_update
+        keywords(phone, rule()).verifier.assert_text("Balance", "12.50", "60")
+        assert phone.taps == [MAYBE_LATER]
+        assert fake_time.now < 5
+
     def test_a_popup_that_comes_up_after_the_step_started(self, keywords, run, fake_time):
         phone = Phone([])
         verifier = keywords(phone, rule(check="before_every_step")).verifier
