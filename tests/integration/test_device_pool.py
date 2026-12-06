@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -512,7 +513,7 @@ async function book() {
 
 
 class _Seats(BaseHTTPRequestHandler):
-    """One seat; with ``racy`` it checks, waits as a slow database write does, then books: the classic double booking."""
+    """One seat; with ``racy`` it checks, waits until the other device has checked too, then books: the classic double booking."""
 
     def do_GET(self):
         self._answer(SEAT_PAGE, "text/html")
@@ -523,7 +524,7 @@ class _Seats(BaseHTTPRequestHandler):
         with server.guard:
             free = server.booked is None
             if free:
-                time.sleep(server.write_s)
+                server.write()
                 server.booked = who
         self._answer("Booked" if free else "Taken", "text/plain")
 
@@ -545,11 +546,23 @@ class _NoLock:
         return None
 
 
+def _write_once_both_checked():
+    """A write that starts only when two bookings have found the seat free, however far apart the two devices press."""
+    both = threading.Barrier(2)
+
+    def write():
+        with suppress(threading.BrokenBarrierError):
+            both.wait(20)
+    return write
+
+
 @pytest.fixture(params=["racy", "locked"])
 def seats(request):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Seats)
-    server.booked, server.write_s = None, 1.0
-    server.guard = threading.Lock() if request.param == "locked" else _NoLock()
+    server.booked = None
+    locked = request.param == "locked"
+    server.guard = threading.Lock() if locked else _NoLock()
+    server.write = (lambda: time.sleep(1.0)) if locked else _write_once_both_checked()
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield request.param, f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -559,7 +572,8 @@ def _booking(folder, seats_url, config):
     modules = (
         "module_name,module_step,param_1,param_2\n"
         f"Open Seat,Launch App,{seats_url}?who=${{who}}\n"
-        "Book,Wait For Devices,book seat A1,30\nBook,Press Element,Book A1\nBook,Sleep,2\n"
+        "Book,Wait For Devices,book seat A1,30\nBook,Press Element,Book A1\n"
+        "Book,Assert Presence,//p[@id='status'][not(text()='Free')],30\n"
         "Book,Get Text,#status,store_as=result\n"
         "Book,Check Across Devices,${result},Booked: exactly 1,30\n"
     )
@@ -600,7 +614,7 @@ def _failures(folder):
 @pytest.fixture
 def locked_seats():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Seats)
-    server.booked, server.write_s, server.guard = None, 0.2, threading.Lock()
+    server.booked, server.guard, server.write = None, threading.Lock(), lambda: time.sleep(0.2)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
