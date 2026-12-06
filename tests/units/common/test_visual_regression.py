@@ -88,3 +88,37 @@ def test_approval_and_comparison_commands(tmp_path, capsys):
     assert result["passed"] is False
     assert cv2.imread(str(diff))[70, 20, 2] == 255
     assert np.array_equal(read_visual_image(approved), baseline)
+
+
+def test_output_refuses_existing_diff_file(tmp_path):
+    baseline, _ = _screens()
+    output = tmp_path / "diff.png"
+    write_new_png(output, baseline)
+    before = output.read_bytes()
+    with pytest.raises(FileExistsError):
+        write_new_png(output, baseline)
+    assert output.read_bytes() == before
+
+
+def test_oversized_header_is_refused_before_decode(tmp_path):
+    import struct
+
+    image = tmp_path / "large.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 4000, 4000))
+    with pytest.raises(ValueError, match="8.4 million"):
+        read_visual_image(image)
+
+
+@pytest.mark.black_box
+def test_visual_cli_exit_codes(tmp_path, cli):
+    baseline, actual = _screens()
+    expected = tmp_path / "baseline.png"
+    current = tmp_path / "current.png"
+    write_new_png(expected, baseline)
+    write_new_png(current, actual)
+    passed = cli("visual", "compare", str(expected), str(expected))
+    assert passed.returncode == 0, passed.stderr
+    assert json.loads(passed.stdout)["passed"] is True
+    failed = cli("visual", "compare", str(expected), str(current))
+    assert failed.returncode == 1, failed.stderr
+    assert json.loads(failed.stdout)["passed"] is False

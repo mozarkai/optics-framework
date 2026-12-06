@@ -4,11 +4,11 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from optics_framework.common.error import OpticsError
-from optics_framework.common.visual_regression import compare_frames, read_visual_image, write_new_png
-
 
 def _approve(args: argparse.Namespace) -> None:
+    from optics_framework.common.error import OpticsError
+    from optics_framework.common.visual_regression import read_visual_image, write_new_png
+
     try:
         frame = read_visual_image(args.current)
         write_new_png(args.baseline, frame)
@@ -18,6 +18,9 @@ def _approve(args: argparse.Namespace) -> None:
 
 
 def _compare(args: argparse.Namespace) -> None:
+    from optics_framework.common.error import OpticsError
+    from optics_framework.common.visual_regression import compare_frames, read_visual_image, write_new_png
+
     try:
         result, diff = compare_frames(
             read_visual_image(args.baseline), read_visual_image(args.current),

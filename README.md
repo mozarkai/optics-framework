@@ -262,7 +262,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | Kind | Keywords |
 |---|---|
 | **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Get Text · Sleep · Execute Script |
-| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
+| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Assert Visual Match · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
@@ -283,29 +283,11 @@ optics live         Run keywords one at a time on a device
 optics generate     Write pytest or Robot Framework code from a project
 optics serve        Start the HTTP API
 optics mcp          Start the MCP server (install registers it with Claude Code)
+optics visual       Approve and compare visual baselines
 optics completion   Install shell completion
 ```
 
 See the [CLI reference](https://optics-framework.org/docs/reference/cli?ref=readme) for every option.
-
-## Contribute
-
-Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://github.com/mozarkai/optics-framework/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) label. To report a bug or ask for a keyword, [open an issue](https://github.com/mozarkai/optics-framework/issues/new/choose).
-
-```bash
-git clone git@github.com:mozarkai/optics-framework.git
-cd optics-framework
-pipx install poetry
-poetry install --with dev,test
-poetry run pytest
-poetry run pre-commit run --all-files
-```
-
-The [contribution guide](https://github.com/mozarkai/optics-framework/blob/main/CONTRIBUTING.md) has the development setup, how to add a keyword or an engine, and the commit format. Report security issues as [SECURITY.md](https://github.com/mozarkai/optics-framework/blob/main/SECURITY.md) tells you, not in a public issue.
-
-## License
-
-Apache 2.0. See [LICENSE](https://github.com/mozarkai/optics-framework/blob/main/LICENSE).
 
 ## Visual regression testing
 
@@ -327,3 +309,21 @@ Checkout,Assert Visual Match,checkout-baseline.png,min_similarity=0.98,max_chang
 
 The Python SDK and Robot Framework also expose this keyword. A mismatch raises E0401 and flows through the existing JUnit failure reporting; when capture output is enabled, a unique red-on-black changed-pixel PNG is saved. Existing baselines are never updated by an assertion. Remote callers can reference registered session assets only, not arbitrary paths. Keep approved images and screenshots free of sensitive information; masking a comparison region is not screenshot redaction. Capture at a consistent device size, scale and rendering environment. This detects visual differences, not functional correctness.
 
+## Contribute
+
+Bug reports and code are welcome. Larger tasks have the [`help wanted`](https://github.com/mozarkai/optics-framework/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) label. To report a bug or ask for a keyword, [open an issue](https://github.com/mozarkai/optics-framework/issues/new/choose).
+
+```bash
+git clone git@github.com:mozarkai/optics-framework.git
+cd optics-framework
+pipx install poetry
+poetry install --with dev,test
+poetry run pytest
+poetry run pre-commit run --all-files
+```
+
+The [contribution guide](https://github.com/mozarkai/optics-framework/blob/main/CONTRIBUTING.md) has the development setup, how to add a keyword or an engine, and the commit format. Report security issues as [SECURITY.md](https://github.com/mozarkai/optics-framework/blob/main/SECURITY.md) tells you, not in a public issue.
+
+## License
+
+Apache 2.0. See [LICENSE](https://github.com/mozarkai/optics-framework/blob/main/LICENSE).
