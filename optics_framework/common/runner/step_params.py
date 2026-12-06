@@ -308,6 +308,16 @@ def _referenced_names(*values: Any) -> set[str]:
     }
 
 
+def _names_other_steps_may_define(method: Callable[..., Any] | None, params: list[str], project_names: Counter[str]) -> Counter[str]:
+    return project_names - Counter(names_a_step_may_define(method, params))
+
+
+def names_only_the_run_defines(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str]:
+    """The names a step reads that hold no value yet but another step of the project may define, so only the run gives them one."""
+    others = _names_other_steps_may_define(method, params, project_names)
+    return [name for name in _referenced_names(*params) if name in others and elements.get_element(name) is None]
+
+
 def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
     """The value of the param a keyword checks in a dry run, read before the step defines its own names.
 
@@ -325,7 +335,7 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
         return None
     expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
     candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
-    others = project_names - Counter(names_a_step_may_define(method, params))
+    others = _names_other_steps_may_define(method, params, project_names)
     if _referenced_names(raw, candidate) & others.keys():
         return None
     value = _bound_param(signature, param, *step_arguments(method, expanded, elements))

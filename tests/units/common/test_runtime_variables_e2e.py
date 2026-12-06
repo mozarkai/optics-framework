@@ -197,6 +197,17 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
+def test_a_dry_run_counts_names_a_module_that_execute_module_runs_defines(run, device):
+    results = run({"Read": [("Get Text", "${price_label}", "store_as=price"), ("Evaluate", "${total}", "1 + 1")],
+                   "Use": [("Execute Module", "Read"), ("Evaluate", "${old}", "${price}"), ("Press Element", "(//row)[${total}]")],
+                   "Typo": [("Execute Module", "Read"), ("Press Element", "${pirce}")]},
+                  {"TC1": ["Use"], "TC2": ["Typo"]}, dry=True)
+
+    assert results["TC1"].status == "PASS"
+    assert "${pirce} is not defined" in _reasons(results, "TC2")[0]
+    assert device.calls == []
+
+
 def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path):
     (tmp_path / "people.csv").write_text("name,city\nalice,Pune\n")
     results = run({"M": [("Evaluate", "${total}", "1 + 1"), ("Read Data", "${city}", (tmp_path / "people.csv").as_posix(), "select=city"),

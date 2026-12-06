@@ -54,8 +54,8 @@ from optics_framework.common.events import (
     redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    bind_params, defined_variables, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define,
+    names_only_the_run_defines, split_params_by_signature, step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
@@ -1042,10 +1042,13 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        project_names = self._names_the_project_may_define()
+        for name in names_only_the_run_defines(method, keyword_node.params, self.elements, project_names):
+            self.elements.store(name, dry_run_placeholder(name))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        value = dry_run_value(method, keyword_node.params, self.elements, project_names)
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
