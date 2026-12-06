@@ -205,6 +205,37 @@ def test_a_dry_run_counts_names_that_evaluate_and_read_data_define(run, tmp_path
     assert results["TC"].status == "PASS"
 
 
+READ = [("Get Text", "${price_label}", "store_as=price")]
+
+
+@pytest.mark.parametrize("modules, status, reason", [
+    ({"Read": READ, "M": [("Execute Module", "Read"), ("Evaluate", "${old}", "${price}")]}, "PASS", None),
+    ({"Read": READ, "M": [("Run Loop", "Read", "2"), ("Press Element", "${price}")]}, "PASS", None),
+    ({"Read": READ, "M": [("Execute Module", "module_name=Read"), ("Press Element", "${price}")]}, "PASS", None),
+    ({"Read": [("Sleep", "0")], "M": [("Evaluate", "${target}", "'Read'"), ("Execute Module", "${target}")]}, "PASS", None),
+    ({"Read": READ, "Outer": [("Read",)], "M": [("Execute Module", "Outer"), ("Press Element", "${price}")]}, "PASS", None),
+    ({"Self": [("Run Loop", "Self", "1")], "M": [("Execute Module", "Self")]}, "FAIL", "'Self' runs itself"),
+    ({"Read": [("Get Txt", "#price")], "M": [("Execute Module", "Read")]}, "FAIL", "Get Txt"),
+    ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
+], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module"])
+def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
+    results = run(modules, {"TC": ["M"]}, dry=True)
+
+    assert results["TC"].status == status
+    assert reason is None or reason in _reasons(results, "TC")[0]
+    assert device.calls == []
+
+
+@pytest.mark.parametrize("target, modules", [
+    ("Missing", {"Choose": [("Evaluate", "${target}", "'Read'")], "M": [("Condition", "True", "Choose"), ("Execute Module", "${target}")]}),
+    ("Read", {"M": [("Execute Module", "${target}", "store_as=target"), ("Press Element", "${price}")]}),
+], ids=["a step dry run skips may change it", "the step stores over it"])
+def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_value_holds(run, device, target, modules):
+    results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=ELEMENTS | {"target": target}, dry=True)
+
+    assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 @pytest.mark.parametrize("prefix", ["", "element="])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):

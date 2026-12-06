@@ -1,16 +1,17 @@
 import time
 from decimal import Decimal
 from collections.abc import Sequence
+from contextlib import nullcontext
 from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, checked_rule
+from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -51,6 +52,11 @@ def timeout_seconds(value: Any, name: str = "timeout") -> int:
             Code.E0403, message=f"'{name}' must be a whole number of seconds from 0 to {MAX_TIMEOUT_SECONDS}, got '{shown}'"
         )
     return seconds
+
+
+def _says_why(error: Optional[OpticsError]) -> bool:
+    """A failed lookup to raise as it is: a miss that names the element, or a locator the source refused."""
+    return isinstance(error, ElementNotFound) or getattr(error, "code", None) == Code.E0205
 
 
 class Verifier:
@@ -136,13 +142,15 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
 
     def _present(
-        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False
+        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False, absent: bool = False
     ) -> bool:
+        def look() -> bool:
+            with utils.absence_check() if absent else nullcontext():
+                return self._assert_common(element, seconds, "any", None, False, method_name="assert_presence")
         try:
-            return self._popup_step("is_element", element, lambda: self._assert_common(
-                element, seconds, "any", None, False, method_name="assert_presence"), begin=begin)
+            return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
@@ -168,7 +176,7 @@ class Verifier:
     def _any_present(self, locators: Sequence[str]) -> Optional[str]:
         """The first locator still on the screen, or None when none is."""
         for locator in locators:
-            if self._present(locator, 0, begin=False):
+            if self._present(locator, 0, begin=False, absent=True):
                 return locator
         return None
 
@@ -188,7 +196,7 @@ class Verifier:
         else:
             missed = None
         if result is None or result.value is None:
-            raise missed if isinstance(missed, ElementNotFound) else ElementNotFound(element, cause=missed)
+            raise missed if _says_why(missed) else ElementNotFound(element, cause=missed)
         located = result.value
         check, positive, opposite = self._ELEMENT_STATES[state]
         if isinstance(located, tuple):
@@ -239,6 +247,8 @@ class Verifier:
                 return
             if time.monotonic() >= deadline:
                 raise self._text_failure(element, written, sensitive, actual, result, miss)
+            # A shown field with the old text never misses an assertion round, so this round counts as one.
+            poll_wait.round_missed()
             time.sleep(self._TEXT_POLL_INTERVAL_S)
 
     def _text_failure(
@@ -403,24 +413,14 @@ class Verifier:
         return result_parts, timestamps
 
     def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
-        status, timestamp, annotated_frame = getattr(self.strategy_manager, method_name)(
+        status, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule)
         if timestamp:
             timestamps.append(timestamp)
-        if annotated_frame is not None:
-            self._save_annotated_screenshot(annotated_frame, timestamp)
+        if annotated_frame is not None and self.capture_output_dir is not None:
+            lookup = "image" if _is_vision(found_by) else "element"
+            utils.save_screenshot(annotated_frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
         return status
-
-    def _save_annotated_screenshot(self, annotated_frame, timestamp):
-        """Save annotated screenshot with timestamp."""
-        if self.capture_output_dir is None:
-            return
-        utils.save_screenshot(
-            annotated_frame,
-            "assert_elements_image_detection_result",
-            time_stamp=timestamp,
-            output_dir=self.capture_output_dir
-        )
 
     def _evaluate_rule(self, result_parts: list, rule: str) -> bool:
         """Evaluate the rule against the result parts."""
@@ -460,7 +460,7 @@ class Verifier:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
