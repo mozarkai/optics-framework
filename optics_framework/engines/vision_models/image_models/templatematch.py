@@ -470,7 +470,8 @@ class TemplateMatchingHelper(ImageInterface):
         ``None`` selects the strongest. Returns
         ``(True, center, (top_left, bottom_right))``, or ``None`` when distinct
         matches exist but ``index`` selects none of them -- not-found, never a
-        SIFT false positive. ``confidence_level`` is a correlation threshold
+        SIFT false positive. SIFT finds one match, so it answers only an
+        ``index`` of ``None`` or 0. ``confidence_level`` is a correlation threshold
         here (higher = stricter) but a Lowe ratio factor in ``_sift_match``
         (higher = more lenient).
         """
@@ -492,6 +493,14 @@ class TemplateMatchingHelper(ImageInterface):
             return None
         if fast is not None:
             return fast
+        if index:
+            # SIFT returns its single best match, which is any of the
+            # instances on screen; it cannot tell which one is the index-th.
+            internal_logger.debug(
+                "No correlation match, and SIFT cannot pick match %s; reporting not found.",
+                index,
+            )
+            return None
 
         center_x, center_y, top_left, bottom_right = self._sift_match(
             input_data, template, confidence_level, min_inliers, prepared=prepared
