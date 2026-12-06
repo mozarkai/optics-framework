@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from optics_framework.common import utils
+from optics_framework.common import trajectory, utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
@@ -188,6 +188,9 @@ class Step:
     key: tuple[str, str, str] | None = None
     typed: str = ""
     secret: bool = False
+    at: float = field(default_factory=time.time)
+    heals: tuple[dict[str, Any], ...] = ()
+    calls_run: int | None = None
 
     @property
     def unchanged(self) -> bool:
@@ -935,7 +938,10 @@ class AgentSession:
         return params
 
     async def _run_calls(self, p: Prepared) -> tuple[Any, str | None, Fail | None, list[Call]]:
-        """Run each call with VALUE_PARAMS ``${name}`` resolved; return those resolved calls for verify/record."""
+        """Run each call with VALUE_PARAMS ``${name}`` resolved; return the calls that ran, the failing one included.
+
+        A lost session is returned like any other error, so ``act`` can record its step before it raises.
+        """
         result, strategy, error = None, None, None
         resolved: list[Call] = []
         for call in p.calls:
@@ -944,7 +950,10 @@ class AgentSession:
             except Fail as unresolved:
                 return None, None, unresolved, resolved
             resolved.append(Call(call.keyword, params))
-            result, won, error = await self._run(call.keyword, params, p.tried)
+            try:
+                result, won, error = await self._run(call.keyword, params, p.tried)
+            except Fail as lost:
+                return result, strategy, lost, resolved
             if error is not None:
                 break
             strategy = won or strategy
@@ -964,7 +973,10 @@ class AgentSession:
         return snap, checks
 
     async def act(self, action: Action) -> Step:
-        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise."""
+        """Prepare, guard, run, settle, judge and record one action; a failed keyword is a step, not a raise.
+
+        A lost session still raises, after its step is recorded, so a trajectory keeps the action that lost it.
+        """
         before = self.refs.latest or await self._read()
         # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
         known = None if self.elements is None else self._known_element_names()
@@ -975,19 +987,32 @@ class AgentSession:
             named = (p.row, before, ("",) if p.row else p.tried)
         into = self._focus.into(named, lambda: before)
         secret = self._mask_if_secret(p, into)
-        result, strategy, error, resolved = await self._run_calls(p)
+        with trajectory.collecting_heals() as heals:
+            result, strategy, error, resolved = await self._run_calls(p)
         typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
         ok = error is None
 
         def judge(snap: Snapshot | None) -> Verdict:
             return verify(ok, before, snap, action.present, action.absent, typed=typed, strategy=strategy, exact=p.exact)
 
-        after, verdict, error = await self._judged(action, p, typed, error, before, judge)
-        step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret)
+        def recorded(after: Snapshot | None, verdict: Verdict, error: Fail | None) -> Step:
+            step = Step(action, ok, verdict, before, after, p, result, strategy, error, key, typed, secret,
+                        heals=tuple(heals), calls_run=len(resolved))
+            self.steps.append(step)
+            return step
+
+        if error is not None and error.kind in _FATAL_KINDS:
+            recorded(None, judge(None), error)
+            raise error
+        try:
+            after, verdict, error = await self._judged(action, p, typed, error, before, judge)
+        except Fail as lost:
+            recorded(None, judge(None), lost)
+            raise
+        step = recorded(after, verdict, error)
         if ok:
             self._focus.moved(p.calls[-1].keyword if p.calls else "", named)
-            self.recorder.add(len(self.steps) + 1, p, secret, secret_hint(into))
-        self.steps.append(step)
+            self.recorder.add(len(self.steps), p, secret, secret_hint(into))
         return step
 
     async def _judged(

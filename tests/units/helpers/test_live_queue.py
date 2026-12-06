@@ -54,6 +54,12 @@ class Controller:
         self._call("screenshot")
         return "capture.png"
 
+    def export(self, folder):
+        self._call(f"export: {folder}")
+        if self.outcome == "raise":
+            raise OSError("disk full")
+        return "traces/session/trajectory.json"
+
     def supports_device_switching(self):
         return True
 
@@ -164,22 +170,26 @@ def test_commands_keep_order_across_keywords_screenshots_modes_and_devices(monke
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("outcome", [ActionStatus.FAIL, "raise"])
-def test_failure_discards_dependent_commands_and_accepts_new_work(monkeypatch, outcome):
+@pytest.mark.parametrize("command,call,outcome", [
+    ("launch_app", "launch_app", ActionStatus.FAIL),
+    ("launch_app", "launch_app", "raise"),
+    ("/export", "export: ", "raise"),
+])
+def test_failure_discards_dependent_commands_and_accepts_new_work(monkeypatch, command, call, outcome):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
         ctrl.outcome = outcome
-        submit(tui, "launch_app")
+        submit(tui, command)
         await asyncio.wait_for(ctrl.started.wait(), 5)
         submit(tui, "press_element Login")
         ctrl.release.set()
         await app.finish()
-        assert ctrl.calls == [("launch_app", "first")]
+        assert ctrl.calls == [(call, "first")]
         assert "Cleared 1 queued command" in messages(tui)
         ctrl.outcome = ActionStatus.PASS
         submit(tui, "launch_app")
         await app.finish()
-        assert ctrl.calls == [("launch_app", "first"), ("launch_app", "first")]
+        assert ctrl.calls == [(call, "first"), ("launch_app", "first")]
     asyncio.run(journey())
 
 
@@ -409,13 +419,13 @@ def test_full_queue_reports_rejection_without_losing_accepted_commands(monkeypat
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("operation", ["keyword", "ai", "screenshot", "device"])
+@pytest.mark.parametrize("operation", ["keyword", "ai", "screenshot", "export", "device"])
 def test_background_cancellation_clears_queue_without_starting_another_operation(monkeypatch, operation):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
         if operation == "ai":
             press(tui, Keys.ControlN)
-        command = {"screenshot": "/screenshot", "device": "/device second"}.get(operation, "first action")
+        command = {"screenshot": "/screenshot", "export": "/export", "device": "/device second"}.get(operation, "first action")
         submit(tui, command)
         await asyncio.wait_for(ctrl.started.wait(), 5)
         try:

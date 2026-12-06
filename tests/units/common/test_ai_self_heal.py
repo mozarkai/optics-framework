@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import pytest
 
 from optics_framework.common import ai_self_heal as ash
-from optics_framework.common import test_context
+from optics_framework.common import test_context, trajectory
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.ai_self_heal import (
     AISelfHealHandler,
@@ -104,6 +104,35 @@ class TestHandlerActions:
         assert llm.calls == 1
 
 
+class TestTurnScreens:
+    @pytest.mark.parametrize("kept", [True, False])
+    def test_each_turn_shows_the_screen_its_keyword_left_and_reads_one_more_only_when_kept(self, kept):
+        def screen(*labels):
+            return [{"label": label, "cls": "Button", "act": ["tap"], "bounds": [0, 30 * i, 100, 30 * i + 20]}
+                    for i, label in enumerate(labels)]
+        screens = [screen("Welcome", "More"), screen("Welcome", "Login"), screen("Signed in")]
+        reads = []
+
+        def read():
+            reads.append(len(reads))
+            return screens[min(len(reads) - 1, 2)]
+        llm = FakeLLM([
+            {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": False, "reason": "reveal it"},
+            {"action": "keyword", "keyword": "press_element", "target": "e3", "completed": True, "reason": "there"},
+        ])
+        if kept:
+            with trajectory.collecting_heals():
+                res = AISelfHealHandler(llm, FakeExecutor(), _catalog).heal(_ctx(), _shots, _no_ps, read)
+        else:
+            res = AISelfHealHandler(llm, FakeExecutor(), _catalog).heal(_ctx(), _shots, _no_ps, read)
+        intent, scroll, press, _end = trajectory.heal_document("press_element Login", res.ok, res.message, res.turns, 0.0)["steps"]
+
+        assert (res.ok, len(reads)) == (True, 3 if kept else 2)
+        assert '"More"' in intent["message"]
+        assert '"Login"' in scroll["observation"]["results"][0]["content"]
+        assert ('"Signed in"' in press["observation"]["results"][0]["content"]) is kept
+
+
 class TestSuggestedSteps:
     def test_budget_exhausted_reports_passed_steps_uncurated(self):
         llm = FakeLLM([
@@ -157,6 +186,36 @@ class TestPressElement:
         keywords = phone_keywords(below_the_fold(), tmp_path, llm=model)
         keywords.action_keyword.press_element("Sign in")
         assert [step["keyword"] for step in pop_heal(keywords.keyword_map)["suggested_steps"]] == ["scroll", "press_element"]
+
+    def test_a_heal_hands_each_turn_to_the_surface_collecting_trajectories(self, tmp_path):
+        keywords = phone_keywords(below_the_fold(), tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN))
+        named = test_context.element_names.set({"Sign in": "login_button"})
+        try:
+            with trajectory.collecting_heals() as heals:
+                keywords.action_keyword.press_element("Sign in")
+        finally:
+            test_context.element_names.reset(named)
+        heal, = heals
+        turns = [step for step in heal["steps"] if step.get("tool_calls")]
+
+        assert heal["extra"] == {"intent": "press_element Sign in (login_button)", "healed": True}
+        assert [t["tool_calls"][0]["function_name"] for t in turns] == ["scroll", "press_element"]
+        assert [t["reasoning_content"] for t in turns] == ["reveal", "press it"]
+
+    def test_a_heal_that_gives_up_is_kept_for_the_trajectory_too(self, tmp_path):
+        stale = {"action": "keyword", "keyword": "press_element", "target": "e999", "params": [], "reason": "try e999"}
+        model = ScriptedModel(stale, {"action": "give_up", "reason": "no login on this screen"})
+        keywords = phone_keywords(Phone([Node("Welcome", (50, 10))]), tmp_path, llm=model)
+        with trajectory.collecting_heals() as heals, pytest.raises(OpticsError):
+            keywords.action_keyword.press_element("Sign in")
+        heal, = heals
+        unbound, gave_up = heal["steps"][1:3]
+
+        assert heal["extra"]["healed"] is False
+        assert "tool_calls" not in unbound
+        assert "e999" in unbound["message"]
+        assert unbound["observation"]["results"][0]["content"].startswith("FAIL")
+        assert gave_up["reasoning_content"] == "no login on this screen"
 
     def test_an_llm_that_cannot_be_built_leaves_the_step_to_fail_unhealed(self, tmp_path):
         keywords = phone_keywords(below_the_fold(), tmp_path, llm=ImportError("the gemini extra is not installed"))
