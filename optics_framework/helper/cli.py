@@ -511,6 +511,7 @@ class DryRunCommand(Command):
 
 class ExecuteArgs(BaseModel):
     """Arguments for the execute command."""
+    repeat: int | None = None
     folder_path: str
     runner: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -539,16 +540,17 @@ class ExecuteCommand(Command):
 
     def execute(self, args):
         execute_args = ExecuteArgs(
+            repeat=getattr(args, "repeat", None),
             folder_path=args.folder_path,
             runner=args.runner,
             output=args.output,
             include=args.include,
             exclude=args.exclude,
         )
-        if args.repeat is not None:
+        if execute_args.repeat is not None:
             from optics_framework.helper.repeat_runs import repeat_main
 
-            repeat_main(execute_args, args.repeat)
+            repeat_main(execute_args, execute_args.repeat)
             return
         from optics_framework.helper.execute import execute_main
 

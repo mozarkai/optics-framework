@@ -16,17 +16,35 @@ def _write_report(path, status, step):
     )
 
 
-def test_mixed_outcomes_identify_first_differing_step(tmp_path):
-    passed = tmp_path / "pass.xml"
-    failed = tmp_path / "fail.xml"
-    skipped = tmp_path / "skip.xml"
-    _write_report(passed, "PASS", "PASS")
-    _write_report(failed, "FAIL", "FAIL")
-    _write_report(skipped, "NOT_RUN", "NOT_RUN")
-    row, = analyze_reports([passed, failed, skipped])
+def test_cli_mixed_outcomes_identify_first_differing_step(tmp_path, monkeypatch):
+    from pathlib import Path
+    from optics_framework.helper.cli import main
+
+    project = tmp_path / "shop"
+    project.mkdir()
+    statuses = iter(["PASS", "FAIL", "NOT_RUN"])
+
+    def attempt(*args, execution_output_path, **kwargs):
+        status = next(statuses)
+        _write_report(Path(execution_output_path) / "junit_output.xml", status, status)
+        return status == "PASS"
+
+    monkeypatch.setattr(repeat_runs, "run_project", attempt)
+    monkeypatch.setattr("sys.argv", ["optics", "execute", str(project), "--repeat", "3", "--output", "none"])
+    with pytest.raises(SystemExit) as caught:
+        main()
+    assert caught.value.code == 1
+    directory, = tmp_path.glob("shop.optics-repeat-*")
+    summary = json.loads((directory / "flaky.json").read_text(encoding="utf-8"))
+    assert [run["passed"] for run in summary["runs"]] == [True, False, False]
+    for run, status in zip(summary["runs"], ["PASS", "FAIL", "NOT_RUN"]):
+        assert f'status="{status}"' in (directory / run["report"]).read_text(encoding="utf-8")
+    row, = summary["cases"]
     assert row["flaky"] is True
     assert (row["passed"], row["failed"], row["incomplete"]) == (1, 1, 1)
     assert row["first_divergence"]["keyword"] == "Click"
+    assert row["first_divergence"]["passing_run_statuses"] == ["PASS"]
+    assert row["first_divergence"]["failing_run_statuses"] == ["FAIL"]
 
 
 @pytest.mark.black_box
