@@ -27,7 +27,7 @@ from playwright.async_api import (
 )
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
-from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
@@ -76,6 +76,12 @@ def _unused_path(target: pathlib.Path) -> pathlib.Path:
         n += 1
         path = target.with_name(f"{target.stem} ({n}){target.suffix}")
     return path
+
+
+def _not_pressed(error: PlaywrightTimeoutError) -> NotActed:
+    """The error for a press whose checks timed out before the page got anything, with what took the pointer if the log names it."""
+    blocker = next((line.strip(" -") for line in reversed(str(error).splitlines()) if "intercepts pointer events" in line), None)
+    return NotActed(f"The page did not take the press because {blocker or 'the element did not become ready for it'}", cause=error)
 
 
 @dataclass(frozen=True, repr=False)
@@ -924,14 +930,27 @@ class Playwright(DriverInterface):
         locator = self._as_locator(element)
         timeout_ms = timeout_s * 1000
         zoomed = self._touch and await self._zoom() != 1
-        for _ in range(int(repeat)):
-            if zoomed:
-                await self._tap_on_screen(locator, timeout_ms)
-            else:
-                await (locator.tap if self._touch else locator.click)(timeout=timeout_ms)
+        for count in range(int(repeat)):
+            await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
 
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
+
+    async def _press_once(self, locator, timeout_ms, zoomed, first):
+        """One press. The first one raises NotActed when its checks time out, since the page got nothing."""
+        try:
+            if zoomed:
+                # A zoomed tap times out only in its own checks, before it sends the tap.
+                return await self._tap_on_screen(locator, timeout_ms)
+            press = locator.tap if self._touch else locator.click
+            if first:
+                # A press that times out may have reached the page; a trial press runs the same checks and sends nothing.
+                await press(trial=True, timeout=timeout_ms)
+        except PlaywrightTimeoutError as error:
+            if first:
+                raise _not_pressed(error) from error
+            raise
+        await press(timeout=timeout_ms)
 
     def _zoom(self):
         return self.page.evaluate("visualViewport.scale")
