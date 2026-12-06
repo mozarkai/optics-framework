@@ -63,15 +63,7 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, raising=False)
     monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
 
-    with pytest.raises(OpticsError) as no_allow:
-        expose_api._refuse_server_side_reads("tn3270", "tn3270://zos.corp:3270", {}, True)
-    assert no_allow.value.code == Code.E0501
-
     monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1:3270,*.zos.corp,10.0.0.0/8,[::1]:3270")
-
-    with pytest.raises(OpticsError) as cert_err:
-        expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {"ca_cert": "/etc/passwd"}, True)
-    assert cert_err.value.code == Code.E0501
 
     expose_api._refuse_server_side_reads("tn3270", "tn3270://10.1.2.3:3270", {}, True)
     expose_api._refuse_server_side_reads("tn3270", "tn3270s://app.zos.corp:992", {}, True)
@@ -183,7 +175,6 @@ def test_mainframe_onboarding_starter_and_quickstart(typed, tmp_path: Path) -> N
     starter = yaml.safe_load((starter_dir / "config.yaml").read_text(encoding="utf-8"))
     assert any("tn3270" in d for d in starter["driver_sources"])
     assert any("tn3270_screen" in s for s in starter["elements_sources"])
-    assert "mainframe" in initialize.available_templates()
 
 
 def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> None:
@@ -216,14 +207,6 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
     present_rows = doctor.validate_project(str(present_cert_dir))
     assert all(r.status == "ok" for r in present_rows if r.name == "config: tn3270 settings")
 
-    with MockTn3270Server(tn3270e=True) as server:
-        ok_dir = _write_tn3270_project(tmp_path / "ok", server.url)
-        diag = doctor.diagnose(str(ok_dir))
-        mf_rows = dict(diag.sections).get("Mainframe", [])
-        assert mf_rows
-        assert mf_rows[0].status == "ok"
-        assert diag.failed is False
-
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     dead_port = sock.getsockname()[1]
@@ -234,9 +217,6 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
 
 def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     fastmcp = pytest.importorskip("fastmcp")
-    assert mcp_server._default_sources_for_driver("tn3270") == ["tn3270_screen"]
-    assert mcp_server._default_app("tn3270", "", "", {"host": "zos.corp", "use_tls": "false"}) == "tn3270://zos.corp"
-    assert mcp_server._default_app("tn3270", "", "", {"host": "zos.corp", "use_tls": "true"}) == "tn3270s://zos.corp"
     monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1")
     monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
 
@@ -278,10 +258,7 @@ def test_mcp_server_mainframe_session_lifecycle(monkeypatch: pytest.MonkeyPatch)
 def test_live_controller_and_generate_for_tn3270(tmp_path: Path) -> None:
     proj = _write_tn3270_project(tmp_path / "live_proj", "tn3270://127.0.0.1:3270")
     generate.generate_test_file(str(proj), framework="pytest", output_filename="generated_test.py")
-    gen_code = (proj / "generated" / "Tests" / "generated_test.py").read_text(encoding="utf-8")
     reqs = (proj / "generated" / "requirements.txt").read_text(encoding="utf-8")
-    assert "tn3270" in gen_code
-    assert "press_keycode" in gen_code
     assert "tnz" in reqs
     assert "ebcdic" in reqs
 

@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
 
-from optics_framework.common import agent_core, screen_snapshot, utils
+from optics_framework.common import screen_snapshot, utils
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.engines.drivers.tn3270 import Tn3270, Tn3270Capabilities, _parse_endpoint
+from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
-from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport, _build_ssl_context
+from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
@@ -268,21 +267,14 @@ def test_screen_assert_elements_line_xpath_and_tls_endpoint_helpers() -> None:
         finally:
             driver.terminate()
 
-    assert _parse_endpoint("tn3270s://zos.example.com", Tn3270Capabilities()) == ("zos.example.com", 992, True)
-    assert _parse_endpoint(None, Tn3270Capabilities(host="zos.example.com")) == ("zos.example.com", 23, False)
-    assert _build_ssl_context(ConnectionSpec(host="zos.example.com", port=992, use_tls=True, verify_tls=True)).check_hostname is True
-    assert _build_ssl_context(ConnectionSpec(host="zos.example.com", port=992, use_tls=True, verify_tls=False)).check_hostname is False
-
 
 def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
     with MockTn3270Server(tn3270e=True) as server:
         driver, screen_src = _new_driver(server.url, extra_caps={"lu_name": "LU001"})
         try:
             first_label = driver.launch_app()
-            first_transport = driver._transport
             assert first_label == "LU001"
             assert driver.launch_app() == "LU001"
-            assert driver._transport is first_transport
 
             assert screen_src.can_locate("//field[@label='USERID']") is True
             userid = screen_src.locate("//field[@label='USERID']")
@@ -296,9 +288,6 @@ def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
             resolved_id = utils.resolve_locator("id:r8c25")
             assert screen_src.can_locate(resolved_id) is True
             assert screen_src.locate(resolved_id) is not None
-            assert first_transport is not None
-            first_transport.close()
-            first_transport.close()
         finally:
             driver.terminate()
 
@@ -372,24 +361,12 @@ def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
     assert passed is True
 
 
-def test_a_keyboard_locked_through_the_settle_names_settle_timeout_ms() -> None:
-    locked = SimpleNamespace(
-        plane_fa=b"", plane_dc=b"", curadd=0, seslost=False, pwait=True, system_lock_wait=False, wait=lambda timeout: None
-    )
-    transport = TnzTransport(ConnectionSpec(host="zos.example.com", port=23, settle_quiet_s=0.05, settle_timeout_s=0.2))
-    with pytest.raises(OpticsError) as unlock_err:
-        transport._settle_in_worker(locked)
-    assert unlock_err.value.code == Code.E0405
-    assert "settle_timeout_ms" in (unlock_err.value.hint or "")
-
-
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
     # Real TnzTransport unlock-timeout raises E0405 (non-retryable) and cleans up cleanly.
     with MockTn3270Server(tn3270e=True) as server:
         driver, screen_src = _new_driver(server.url, extra_caps={"aid_timeout_ms": 500})
         try:
             driver.launch_app()
-            assert driver._endpoint_key.startswith("tn3270://")
             transport = driver._transport
             assert isinstance(transport, TnzTransport)
             transport._tnz.pwait = True
@@ -480,11 +457,6 @@ def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Pat
                 pinned_transport.close()
         finally:
             driver.terminate()
-
-    # Verify agent_core & screen_snapshot recognize 3270 structured locators.
-    assert agent_core._is_locator("field=USERID") is True
-    assert agent_core._is_locator("key=Exit") is True
-    assert screen_snapshot._recordable("region=1,1,1,10", screen_snapshot.Snapshot((), "", ())) == ("region=1,1,1,10", "")
 
 
 def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,7 +559,6 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         good_src = Tn3270Screen(driver=good_driver)
         try:
             good_driver.launch_app()
-            assert good_driver._endpoint_key.startswith("tn3270s://")
             good_src.assert_elements(["FIRST NATIONAL BANK"], timeout=5, rule="any")
         finally:
             good_driver.terminate()

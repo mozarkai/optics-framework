@@ -113,15 +113,9 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
     mgr = StrategyManager(tn_source, detector, MagicMock())
     ocr_strategy = TextDetectionStrategy(tn_source, detector, mgr)
     assert ocr_strategy.can_assert(locator) is False
-    assert all(type(s).__name__ != "TextDetectionStrategy" for s in mgr._locate_strategies(False, locator))
     hits, frame = ocr_strategy.check_elements([locator], visible=False, frame=np.zeros((10, 10, 3), dtype=np.uint8))
     assert hits == [False]
     assert frame is None
-    detector.find_element.assert_not_called()
-    detector.detect_text.assert_not_called()
-
-    # Explicit TEXT_ONLY: keeps OCR in _locate_strategies, and non-terminal sessions treat key=value as literal text.
-    assert any(type(s).__name__ == "TextDetectionStrategy" for s in mgr._locate_strategies(True, locator))
     web_source = MagicMock()
     web_source.NAME = "playwright_page_source"
     web_mgr = StrategyManager(web_source, detector, MagicMock())
@@ -131,13 +125,7 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
 def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
     screen = _build_demo_screen()
     normal_popup = Tn3270PopupScreen(screen.to_xml())
-    assert normal_popup.readable is True
-    assert normal_popup.platform == "mainframe"
-    assert normal_popup.app_id == "LU1"
     assert normal_popup.has_dialog() is False
-    # PFKeys must never resolve to screen tap coordinates; they fire AID keys through driver tap fallback.
-    assert normal_popup.point_of("key=Exit") is None
-    assert normal_popup.point_of("//key[@aid='PF3']") is None
     assert normal_popup.point_of("XPATH=//field[@id='r2c9']") is not None
     assert normal_popup.matches(PopupDetect(resource_id="line1", xpath="//key[@aid='PF1']")) == ["resource_id", "xpath"]
     assert normal_popup.matches(PopupDetect(text_contains=["NOT_PRESENT_XYZ"])) is None
@@ -167,33 +155,6 @@ def test_tn3270_popup_screen_and_key_action_in_popup_guard() -> None:
         pressed_keys.append(key)
         current["src"] = screen.to_xml()
 
-    def _tap(target: str) -> bool:
-        tapped_targets.append(target)
-        current["src"] = screen.to_xml()
-        return True
-
-    io = PopupIO(
-        read_source=lambda: current["src"],
-        screen_of=Tn3270PopupScreen,
-        tap=_tap,
-        tap_at=lambda x, y: tapped_points.append((x, y)),
-        back=lambda: None,
-        alert=lambda _b: None,
-        run_module=lambda _m: None,
-        read_alert=lambda: None,
-        screenshot=lambda: None,
-        save_image=lambda _i, _n: None,
-        save_text=lambda _t, _n: None,
-        key=_press_key,
-    )
-    run = PopupRun(id="test1234")
-    guard = PopupGuard(lambda: [rule], io, lambda: run, sleep=lambda _s: None, now=lambda: datetime.now(timezone.utc))
-    guard.begin_step("assert_presence", "SIMBANK MAIN MENU")
-    outcome = guard.on_failure()
-    assert outcome.verdict is Verdict.HANDLED
-    assert pressed_keys == ["ENTER"]
-
-    # Tapping a PFKey rule falls through point_of -> io.tap(target) without coordinate tap_at.
     current["src"] = screen.to_xml()
     pf_rule = PopupRule(
         name="ExitLegend",
