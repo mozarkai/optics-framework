@@ -501,6 +501,13 @@ class ElementNotFound(OpticsError):
         return ElementNotFound.describe(tuple(locator for e in errors for locator in e.locators))
 
 
+class NotActed(OpticsError):
+    """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
+
+    def __init__(self, message: str, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0201, message=message, cause=cause)
+
+
 def undefined_element(name: str) -> OpticsError:
     """A ``${name}`` reference with no value in the project's elements."""
     return OpticsError(

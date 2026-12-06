@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from optics_framework.common.error import NotActed  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
@@ -140,11 +141,11 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
             return False
 
     locator = Locator()
-    with pytest.raises(pw_driver.PlaywrightTimeoutError, match="Waiting for the target button to reappear") as error:
+    with pytest.raises(NotActed) as error:
         driver.press_element(locator)
-    summary, call_log = str(error.value).splitlines()
-    assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
-    assert call_log == "Locator call log"
+    assert error.value.summary.endswith(
+        "Waiting for the target button to reappear (Last observed state: The element is disabled.)")
+    assert str(error.value.__cause__).splitlines()[1] == "Locator call log"
 
 
 @pytest.mark.parametrize(("gesture", "pressed"), [
