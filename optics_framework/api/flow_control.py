@@ -552,8 +552,9 @@ class FlowControl:
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
-            (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
-            evaluation. Default ``""``.
+            (pandas-style). A column compared with a number literal (``qty > 3``, ``id in [1, 2]``) is read
+            as numbers, and a quoted literal compares text (``pin == '0042'``). Any ``${varname}`` in the
+            query is resolved from `session.elements` before evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
         """
