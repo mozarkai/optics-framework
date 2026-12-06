@@ -33,6 +33,10 @@ _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
+# How much smaller or larger, per side, a SIFT match may be than its template.
+_SIFT_SCALE_LIMITS = (0.1, 10.0)
+# The least sine of a SIFT match's corner angle: every corner between 30 and 150 degrees.
+_SIFT_CORNER_SINE = 0.5
 _TEMPLATE_CACHE_SIZE = 64
 _TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 
@@ -187,6 +191,28 @@ def _refine_scale(
     trials = ((s, _refine(frame, _resize(template, s), center, margin)) for s in (scale / half_step, scale, scale * half_step))
     scored = [(hit.score, s) for s, hit in trials if hit is not None]
     return max(scored)[1] if scored else scale
+
+
+def _plausible_outline(corners: np.ndarray, width: int, height: int) -> bool:
+    """Whether a template's projected corners (TL, TR, BR, BL) can outline it on screen.
+
+    Each corner must turn the same way as the template's, by an angle within
+    ``_SIFT_CORNER_SINE`` of a right angle (a mirrored, twisted, sheared or
+    collapsed outline is a homography that RANSAC fitted to stray matches), and
+    each side must stay within ``_SIFT_SCALE_LIMITS`` of the length of the
+    template side it maps.
+    """
+    edges = np.roll(corners, -1, axis=0) - corners
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    if not np.all(lengths > 0):
+        return False
+    following = np.roll(edges, -1, axis=0)
+    sines = (edges[:, 0] * following[:, 1] - edges[:, 1] * following[:, 0]) / (lengths * np.roll(lengths, -1))
+    if not np.all(sines >= _SIFT_CORNER_SINE):
+        return False
+    ratios = lengths / np.array([width, height, width, height], float)
+    low, high = _SIFT_SCALE_LIMITS
+    return bool(np.all((ratios >= low) & (ratios <= high)))
 
 
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
@@ -450,6 +476,8 @@ class TemplateMatchingHelper(ImageInterface):
             bbox_transformed = cv2.perspectiveTransform(bbox_pts, m)
         except cv2.error as e:
             raise RuntimeError(f"Perspective transformation failed: {e}") from e
+        if not _plausible_outline(bbox_transformed.reshape(4, 2), w, h):
+            raise RuntimeError("SIFT homography maps the template to an impossible shape.")
         top_left = (
             int(bbox_transformed[0][0][0]),
             int(bbox_transformed[0][0][1]),
@@ -512,10 +540,13 @@ class TemplateMatchingHelper(ImageInterface):
                 continue
 
             # copy so annotations from earlier templates don't compound
-            result = self.find_element(
-                input_data.copy(),
-                image=template_path,
-            )
+            try:
+                result = self.find_element(
+                    input_data.copy(),
+                    image=template_path,
+                )
+            except RuntimeError:  # SIFT reports this template's miss; the others still count
+                result = None
             if result is not None:
                 success, _, bbox = result
                 if success:

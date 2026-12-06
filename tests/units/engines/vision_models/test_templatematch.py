@@ -48,6 +48,14 @@ def blocky_frame(rng: np.random.Generator) -> np.ndarray:
     return cv2.cvtColor(cv2.resize(cells, (400, 300), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
 
 
+def scaled_scene(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """A template, and a frame holding one copy at twice its size at (80, 60), which only SIFT finds."""
+    small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
+    template = cv2.cvtColor(cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+    scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
+    return template, frame_with(noise(rng, 220, 280, 3), scaled, [(60, 80)])
+
+
 @pytest.fixture
 def rng() -> np.random.Generator:
     return np.random.default_rng(1234)
@@ -101,22 +109,70 @@ class TestFindElement:
         assert helper.find_element(frame, "btn.png", index=5) is None
 
     def test_scaled_template_falls_back_to_sift(self, rng, templated):
-        small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
-        template = cv2.cvtColor(
-            cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST),
-            cv2.COLOR_GRAY2BGR,
-        )
-        frame = noise(rng, 220, 280, 3)
-        scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
-        y, x = 60, 80
-        frame_with(frame, scaled, [(y, x)])
+        template, frame = scaled_scene(rng)
         helper = templated("btn.png", template)
 
         found, center, _ = helper.find_element(frame, "btn.png")
 
         assert found is True
-        assert abs(center[0] - (x + 60)) <= 6
-        assert abs(center[1] - (y + 42)) <= 6
+        assert abs(center[0] - (80 + 60)) <= 6
+        assert abs(center[1] - (60 + 42)) <= 6
+
+    @pytest.mark.parametrize(
+        "homography",
+        [
+            pytest.param([[-2, 0, 200], [0, 2, 60], [0, 0, 1]], id="mirrored"),
+            pytest.param([[0.01, 0, 140], [0, 0.01, 102], [0, 0, 1]], id="collapsed"),
+            pytest.param([[1, 0, 80], [0, 1, 60], [-0.02, 0, 1]], id="twisted"),
+            pytest.param([[1, 0, 80], [0, 0.0625, 60], [0, 0, 1]], id="squashed"),
+            pytest.param([[1, 1, 80], [0, 0.001, 60], [0, 0, 1]], id="sheared flat"),
+        ],
+    )
+    def test_sift_rejects_an_impossible_outline(self, rng, templated, monkeypatch, homography):
+        template, frame = scaled_scene(rng)
+        helper = templated("btn.png", template)
+        monkeypatch.setattr(
+            cv2, "findHomography", lambda src, dst, *_: (np.array(homography, float), np.ones((len(src), 1), np.uint8))
+        )
+
+        with pytest.raises(RuntimeError, match="impossible shape"):
+            helper.find_element(frame, "btn.png")
+
+    @pytest.mark.parametrize(
+        ("homography", "center"),
+        [
+            pytest.param([[0, -2, 200], [2, 0, 50], [0, 0, 1]], (200 - 42, 50 + 60), id="a quarter turn at twice the size"),
+            pytest.param([[2, 0.1, 80], [0.05, 2, 60], [0.0005, 0.0002, 1]], (139, 101), id="a camera's slight tilt"),
+        ],
+    )
+    def test_sift_accepts_a_plausible_outline(self, rng, templated, monkeypatch, homography, center):
+        template, frame = scaled_scene(rng)
+        helper = templated("btn.png", template)
+        monkeypatch.setattr(
+            cv2, "findHomography", lambda src, dst, *_: (np.array(homography, float), np.ones((len(src), 1), np.uint8))
+        )
+
+        found, located, _ = helper.find_element(frame, "btn.png")
+
+        assert found is True
+        assert located == center
+
+
+class TestAssertElements:
+    def test_a_template_sift_misses_does_not_stop_the_others(self, rng, tmp_path):
+        frame = noise(rng, 150, 200, 3)
+        present = noise(rng, 16, 24, 3)
+        frame_with(frame, present, [(40, 60)])
+        helper = make_helper()
+        for name, image in (("absent.png", noise(rng, 30, 40, 3)), ("present.png", present)):
+            cv2.imwrite(str(tmp_path / name), image)
+            helper.templates.add_template(name, str(tmp_path / name))
+
+        found, _ = helper.assert_elements(frame, ["absent.png", "present.png"], rule="any")
+
+        assert found is True
+        with pytest.raises(RuntimeError, match="assert_elements failed"):
+            helper.assert_elements(frame, ["absent.png", "present.png"], rule="all")
 
 
 class TestTemplateCache:
