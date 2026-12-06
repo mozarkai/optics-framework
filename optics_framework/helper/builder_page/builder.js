@@ -281,7 +281,7 @@ function rowSignature(width, height) {
 }
 
 function makeBox(row, index, width, height, picked) {
-  if (!row.bounds) return null;
+  if (!row.bounds || !width || !height) return null;  // with no screenshot drawn yet, a box has nothing to sit on
   const {x1, y1, x2, y2} = row.bounds;
   const box = document.createElement("div");
   Object.assign(box.style, {
@@ -295,8 +295,8 @@ function makeBox(row, index, width, height, picked) {
 
 function drawRows() {
   const shot = $("shot");
-  const width = shot.naturalWidth || 1;
-  const height = shot.naturalHeight || 1;
+  const width = shot.naturalWidth;
+  const height = shot.naturalHeight;
   const picked = state.picked && rowKey(state.picked.row);
   const sig = rowSignature(width, height);
   if (sig === state.renderedSig) {
