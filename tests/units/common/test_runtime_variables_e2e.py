@@ -381,4 +381,3 @@ def test_duplicate_named_parameters_in_an_unused_gap_row_do_not_abort_loading(ru
 
     assert results["Valid"].status == "PASS"
     assert device.calls == ([] if dry else [("press_element", "#title")])
-
