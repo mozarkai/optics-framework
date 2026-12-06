@@ -971,29 +971,41 @@ class FlowControl:
             "%d-%m-%Y",  # 25-04-2025
             "%Y/%m/%d",  # 2025/04/25
         ]
+        readings: dict[datetime, str] = {}
         for fmt in common_formats:
             try:
-                datetime.strptime(date_str, fmt)
-                return fmt
+                readings.setdefault(datetime.strptime(date_str, fmt), fmt)
             except ValueError:
                 continue
+        if len(readings) > 1:
+            fits = " and ".join(f"{fmt} ({day:%d %B %Y})" for day, fmt in readings.items())
+            raise OpticsError(
+                Code.E0403,
+                message=f"'{date_str}' fits {fits}. Give its format as input_format (param_5), or write it as YYYY-MM-DD.",
+            )
+        if readings:
+            return next(iter(readings.values()))
         raise OpticsError(Code.E0403, message=f"Unable to detect date format for input: {date_str}")
 
     @defines_variables(_first_param_variable)
     @raw_params(0)
     def date_evaluate(
-        self, param1: str, param2: str, param3: str, param4: Optional[str] = "%d %B"
+        self, param1: str, param2: str, param3: str, param4: Optional[str] = "%d %B",
+        input_format: Optional[str] = None,
     ) -> str:
         """
         Evaluates a date expression based on an input date and stores the result in session.elements.
 
         :param param1: The variable name (placeholder) where the evaluated date result will be stored.
-        :param param2: The input date string (e.g., ``"04/25/2025"`` or ``"2025-04-25"``). Format is auto-detected.
+        :param param2: The input date string (e.g., ``"04/25/2025"`` or ``"2025-04-25"``). Format is auto-detected
+            unless ``input_format`` is given; a date both month-first and day-first can read, such as
+            ``"05/04/2025"``, needs ``input_format``.
         :param param3: The date expression to evaluate, such as ``"+1 day"``, ``"-2 days"``, or ``"today"``.
         :param param4: The output format for the evaluated date (default is ``"%d %B"``, e.g., ``"26 April"``).
+        :param input_format: The format ``param2`` is written in, such as ``"%d/%m/%Y"``.
         :returns: The resulting evaluated and formatted date string.
-        :raises OpticsError: If the session is not present, the input date format cannot be detected,
-            or the expression format is invalid.
+        :raises OpticsError: If the session is not present, the input date format cannot be detected
+            or is ambiguous, or the expression format is invalid.
 
         Example:
 
@@ -1010,10 +1022,13 @@ class FlowControl:
         output_format = param4 or "%d %B"
 
         # Detect input format
-        input_format = self._detect_date_format(input_date)
+        input_format = input_format or self._detect_date_format(input_date)
 
         # Parse current date
-        base_date = datetime.strptime(input_date, input_format)
+        try:
+            base_date = datetime.strptime(input_date, input_format)
+        except ValueError as e:
+            raise OpticsError(Code.E0403, message=f"'{input_date}' does not match input_format {input_format}.") from e
 
         # Parse and apply expression
         expr = expression.lower()

@@ -1565,12 +1565,12 @@ class Optics:
 
     @keyword("Date Evaluate")
     def date_evaluate(
-        self, param1: str, param2: str, param3: str, param4: str = "%d %B"
+        self, param1: str, param2: str, param3: str, param4: str = "%d %B", input_format: Optional[str] = None
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.date_evaluate(param1, param2, param3, param4)
+        return self.flow_control.date_evaluate(param1, param2, param3, param4, input_format)
 
     @keyword("Quit")
     def quit(self) -> None:
