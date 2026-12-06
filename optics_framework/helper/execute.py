@@ -139,6 +139,9 @@ def discover_templates(project_path: str) -> TemplateData:
     return template_data
 
 
+SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
+
+
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
     """
     Recursively search for CSV and YAML files under `folder_path` and categorize them by content.
@@ -157,8 +160,8 @@ def _find_files_with_config_path(
     config_obj: Config | None = None
     config_path: str | None = None
 
-    # Walk the directory tree so files in subfolders are discovered
-    for root, _dirs, files in os.walk(folder_path):
+    for root, dirs, files in os.walk(folder_path):
+        dirs[:] = [d for d in dirs if d not in SKIP_SCAN_DIRS]
         for fname in files:
             file_path = os.path.join(root, fname)
             lname = fname.lower()
