@@ -1221,6 +1221,7 @@ class LiveController:
             pagesource_provider=self.page_source,
             max_steps=settings.max_steps,
             curate_on_done=True,
+            assert_on_done=settings.assert_on_done,
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
         )

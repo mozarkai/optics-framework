@@ -626,15 +626,17 @@ def _holds_secret(row: Row) -> bool:
     return row.secret and "input" in row.act
 
 
-def _saved_rungs(row: Row, rungs: list[str]) -> list[str]:
+def _saved_rungs(row: Row, rungs: list[str], *, terminal: bool = False) -> list[str]:
     """``rungs`` with a stable one first, then the row's name as a text rung unless it is a secret input's own label."""
     rungs = list(rungs)
     stable = next((r for r in rungs[1:] if loc_stable(r)), None) if rungs and not loc_stable(rungs[0]) else None
     if stable:
         rungs.remove(stable)
         rungs.insert(0, stable)
-    if row.name and not (row.name == row.label and _holds_secret(row)) and _text_rung(row.name) not in rungs:
-        rungs.append(_text_rung(row.name))
+    if row.name and not (row.name == row.label and _holds_secret(row)):
+        text = _text_rung(row.name, terminal=terminal)
+        if text not in rungs:
+            rungs.append(text)
     return rungs
 
 
@@ -695,37 +697,42 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
     return (row is not None and row.secret) or "SecureTextField" in raw or _names_secret(raw)
 
 
-def _text_rung(label: str) -> str:
+def _text_rung(label: str, *, terminal: bool = False) -> str:
+    if terminal and label.lower().startswith(("text=", utils.TEXT_ONLY_PREFIX)):
+        # Keep reserved text prefixes in the label from becoming replay directives.
+        return f"text={label}"
     return label if utils.determine_element_type(label) == "Text" else f"text={label}"
 
 
-def recordable_present(present: Sequence[str], snap: Snapshot) -> tuple[list[str], list[str]]:
+def recordable_present(
+    present: Sequence[str], snap: Snapshot, *, terminal: bool = False,
+) -> tuple[list[str], list[str]]:
     """``present`` items as ``assert_presence`` elements, and notes for the items left out."""
     items: list[str] = []
     notes: list[str] = []
     for item in (raw.strip() for raw in present):
         if item:
-            element, note = _recordable(item, snap)
+            element, note = _recordable(item, snap, terminal=terminal)
             items += [element] if element else []
             notes += [note] if note else []
     return items, notes
 
 
-def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
+def _recordable(item: str, snap: Snapshot, *, terminal: bool = False) -> tuple[str, str]:
     """One ``present`` item as an element, or the note on why it is left out."""
     if REF_RE.match(item):
         row = snap.row(item)
-        rungs = _saved_rungs(row, _locator_rungs(row, snap)) if row is not None else []
+        rungs = _saved_rungs(row, _locator_rungs(row, snap), terminal=terminal) if row is not None else []
         if rungs:
             return rungs[0], ""
         why = "is not on the screen" if row is None else "has no locator or text"
         return "", f"{item} {why}, so it was not recorded"
-    if utils.determine_element_type(item) != "Text":
+    if utils.determine_element_type(item) not in (("Text", "Class") if terminal else ("Text",)):
         return item, ""
     text = fold(item.removeprefix("text="))
     row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)
     if row is not None:
-        return _text_rung(row.label), ""
+        return _text_rung(row.label, terminal=terminal), ""
     return "", f'"{item}" is not the whole text of a row, so it was not recorded'
 
 

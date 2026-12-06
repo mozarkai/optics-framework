@@ -220,6 +220,7 @@ class NLAgentConfig(BaseModel):
     vision: Literal["auto", "always", "never"] = "auto"
     max_steps: int = Field(default=15, ge=1)
     escalation_model: str = ""
+    assert_on_done: bool = False
 
 
 class Config(BaseModel):

@@ -731,15 +731,43 @@ class Recorder:
                     values[name] = self._literal(value)
             self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
 
-    def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
-        """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""
-        items, notes = recordable_present(present, snap)
+    def add_check(
+        self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot, *, terminal: bool = False,
+    ) -> list[str]:
+        """Record a passed check as ``assert_presence``; return notes for checks that cannot be recorded.
+
+        A terminal check must round-trip through the existing locator-list grammar. Do not turn
+        literal pipes into extra targets or change the grammar for manually authored suites.
+        """
+        items, notes = recordable_present(present, snap, terminal=terminal)
         if absent:
             notes.append("absent checks are not recordable as keywords")
+        if terminal:
+            items = self._terminal_check_items(items, notes)
         self._notes += [(n, note) for note in notes]
         if items:
             values = {"elements": self._literal("|".join(items)), "rule": "all"}
-            self._rows.append((n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values)))
+            tokens = runner_params(self.keywords.get("assert_presence"), values)
+            if terminal and utils.STORE_AS_PATTERN.match(tokens[0]):
+                tokens[0] = f"elements={tokens[0]}"
+            row = ("assert_presence", tokens)
+            if not terminal or not self._rows or self._rows[-1][1:] != row:
+                self._rows.append((n, *row))
+        return notes
+
+    @staticmethod
+    def _terminal_check_items(items: list[str], notes: list[str]) -> list[str]:
+        """Keep only locators that replay literally through the existing list grammar."""
+        safe = [item for item in items if utils.split_locators(item) == [item]]
+        if len(safe) != len(items):
+            notes.append("a goal locator contains an unsupported list separator")
+        items = [item for item in safe if "${" not in item]
+        if len(items) != len(safe):
+            notes.append("a goal locator contains variable syntax that cannot be safely replayed literally")
+        if items and utils.split_locators("|".join(items)) != items:
+            notes.append("the goal locators cannot be combined into a safe list")
+            items = []
+        return items
 
     def keep(self, numbers: Collection[int]) -> None:
         """Keep only the rows of steps ``numbers`` and the elements they still use."""
