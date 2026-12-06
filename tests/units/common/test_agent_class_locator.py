@@ -88,3 +88,16 @@ def test_plain_screen_text_in_present_is_still_matched_as_text():
 
     assert [keyword for keyword, _ in ran if keyword == "assert_presence"] == []
     assert step.ok
+
+
+@pytest.mark.parametrize("empty", ["text=", "text= "], ids=["bare prefix", "prefix and a space"])
+def test_an_absent_that_is_only_the_text_prefix_is_refused(empty):
+    """Stripping text= leaves "", which verify drops, so the check would pass having checked nothing."""
+    ran: list[tuple[str, dict]] = []
+    session = _session(ran)
+
+    checking = session.check(present=[], absent=[empty], timeout_s=0.1)
+
+    with pytest.raises(Fail) as refused:
+        asyncio.run(checking)
+    assert refused.value.kind == "invalid_params"

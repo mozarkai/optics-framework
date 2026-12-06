@@ -1092,6 +1092,8 @@ class AgentSession:
             raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
         texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
         gone = [a.removeprefix("text=") for a in absent]
+        if not all(gone):
+            raise _invalid('absent "text=" names no text; put the text to look for after the prefix')
         deadline = time.monotonic() + timeout_s
         last = self.refs.latest
         snap, checks = await self._poll(lambda s: verify(True, last, s, texts, gone).checks, deadline)
