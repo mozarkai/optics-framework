@@ -588,10 +588,7 @@ class Config(BaseModel):
             device: {name for source in entry.driver_sources for name, details in source.items() if details.enabled}
             for device, entry in self.devices.items()
         }
-        of_others = set().union(*drivers.values()) - drivers[identifier]
-        # An element source is named after its driver: appium_find_element is for the appium driver.
-        return [kept for source in self.elements_sources
-                if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
+        return sources_of_device(self.elements_sources, drivers, identifier)
 
     @property
     def capture_dir(self) -> Optional[str]:
@@ -603,6 +600,14 @@ class Config(BaseModel):
         Get a config attribute by key, returning default if not present.
         """
         return getattr(self, key, default)
+
+
+def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: str) -> list:
+    """``sources`` without the element sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
+    of_others = set().union(*drivers.values()) - drivers[identifier]
+    # An element source is named after its driver: appium_find_element is for the appium driver.
+    return [kept for source in sources
+            if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
 
 
 def config_from(data: Mapping[str, Any]) -> Config:

@@ -16,14 +16,20 @@ from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
-from optics_framework.common.config_handler import BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults
+from optics_framework.common.config_handler import (
+    BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
+)
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
-from optics_framework.common.models import parse_popup_rules
+from optics_framework.common.error import OpticsError
+from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
+# The texts that the config's bool reads as false.
+_OFF = frozenset({"0", "off", "f", "false", "n", "no"})
 
 
 @lru_cache(maxsize=None)
@@ -225,6 +231,7 @@ class TestFrameworkGenerator(ABC):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         pass
 
@@ -510,10 +517,11 @@ class PytestGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
         runtime_names = _runtime_names(modules)
-        self._by_name = _read_by_name(modules, config)
+        self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
@@ -630,9 +638,10 @@ class RobotGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers()
-        self._by_name = _read_by_name(modules, config)
+        self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
         runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
@@ -988,8 +997,8 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
     return merged_data
 
 
-def _device_problems(test_cases: TestCases, config: Config) -> List[str]:
-    """Why code cannot be generated for the devices of the project, when it cannot."""
+def _block_problems(config: Config) -> List[str]:
+    """Why code cannot be generated for the devices block of the project, when it cannot."""
     devices = _devices(config)
     if BASE_KEY in devices:
         # The generated file holds each device's values, and $from gives the devices only when a run starts.
@@ -997,7 +1006,51 @@ def _device_problems(test_cases: TestCases, config: Config) -> List[str]:
     invalid = [name for name, entry in devices.items() if not isinstance(entry, dict) or not entry.get("driver_sources")]
     if invalid:
         return [f"devices.{name} in config.yaml must be a mapping with driver_sources." for name in invalid]
-    return device_problems(test_cases, devices)
+    return []
+
+
+def _is_on(details: Any) -> bool:
+    """Whether a driver entry of config.yaml is enabled, as the config reads it: a quoted ``"false"`` is off."""
+    enabled = details.get("enabled") if isinstance(details, dict) else None
+    return bool(enabled) and str(enabled).strip().lower() not in _OFF
+
+
+def _put_on_device(test_cases: TestCases, config: Config, on: List[str]) -> tuple[TestCases, Config]:
+    """The project as ``optics execute --on`` runs it on one device: each step on it, and the SDK opens no other entry."""
+    devices = _devices(config)
+    if not devices:
+        raise ValueError("Cannot generate: --on names a device of the devices block in config.yaml, and it has no such block.")
+    if any(getattr(step, "device", None) for steps in test_cases.values() for step in steps):
+        raise ValueError("Cannot generate: the steps name their devices, so --on has no step to give a device.")
+    try:
+        selected = select_devices(list(devices), on)
+    except OpticsError as error:
+        raise ValueError(f"Cannot generate: {error.message}") from error
+    if len(selected) > 1:
+        raise ValueError(f"Cannot generate: the generated code runs on one device, and --on names {', '.join(selected)}. "
+                         "Generate once for each device, each with its own --output.")
+    device = selected[0]
+    if devices[device].get("lease"):
+        raise ValueError(f"Cannot generate: devices.{device} leases its devices, and only optics execute --on leases one.")
+    steps_on_device = {case: [DeviceStep(step, device) for step in steps] for case, steps in test_cases.items()}
+    on_device = {**config, "devices": {device: devices[device]}}
+    if config.get("elements_sources"):
+        # With one entry left, the SDK cannot tell which shared source is for a driver of the entries taken out.
+        drivers = {name: {driver for source in entry["driver_sources"] for driver, details in source.items() if _is_on(details)}
+                   for name, entry in devices.items()}
+        on_device["elements_sources"] = sources_of_device(config["elements_sources"], drivers, device)
+    return steps_on_device, on_device
+
+
+def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) -> tuple[TestCases, Config]:
+    """The steps and the config that the code is generated for; a ValueError says why it cannot be."""
+    problems = _block_problems(config)
+    if on and not problems:
+        test_cases, config = _put_on_device(test_cases, config, on)
+    problems = problems or device_problems(test_cases, _devices(config))
+    if problems:
+        raise ValueError("Cannot generate: " + " ".join(problems))
+    return test_cases, config
 
 
 # Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
@@ -1129,6 +1182,7 @@ def generate_test_file(
     framework: str = "pytest",
     output_filename: str | None = None,
     keep_secrets: bool = False,
+    on: List[str] | None = None,
 ) -> None:
     """
     Generate a test file from mixed CSV and YAML files in the specified folder.
@@ -1138,6 +1192,7 @@ def generate_test_file(
         framework (str): Target framework ('pytest' or 'robot').
         output_filename (str): Name of the output file (optional).
         keep_secrets (bool): Retain literal secret values instead of redacting them to ``****``.
+        on: The one device of the devices block that a suite whose steps name no device runs on.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -1174,16 +1229,16 @@ def generate_test_file(
 
     # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
-    problems = _device_problems(test_cases, config)
-    if problems:
-        raise ValueError("Cannot generate: " + " ".join(problems))
+    # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
+    of_other_devices = _device_values(config) - frozenset(elements)
+    test_cases, config = _for_devices(test_cases, config, on)
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
-    code = generator.generate(test_cases, modules, elements, config)
+    code = generator.generate(test_cases, modules, elements, config, of_other_devices)
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)

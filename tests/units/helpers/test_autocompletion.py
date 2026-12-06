@@ -43,7 +43,7 @@ def bash():
     (["execute", "--runner", "=", "pytest", "demo"], ["demo-project"]),
     (["generate", "--framework", "=", "robot", "demo"], ["demo-project"]),
     (["generate", "--framework=robot", "demo"], ["demo-project"]),
-    (["generate", "demo-project", ""], ["--framework", "--output", "-h", "--help"]),
+    (["generate", "demo-project", ""], ["--framework", "--output", "--on", "-h", "--help"]),
     (["execute", "demo-project", "--include", "Case A", "Case B", ""],
      ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude", "--on", "-h", "--help"]),
 ])
