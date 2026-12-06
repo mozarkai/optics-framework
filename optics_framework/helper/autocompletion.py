@@ -117,6 +117,7 @@ _optics_completions() {
             '1:project_folder:_files -/' \
             '--output=[Output file name]::output_file:_files' \
             '--framework=[Framework]:framework:(${frameworks[@]})' \
+            '--on=[Device of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -267,7 +268,7 @@ _optics_completions() {
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
       elif [[ $cur == -* ]] || _optics_has_project; then
-        _optics_words "--framework --output -h --help"
+        _optics_words "--framework --output --on -h --help"
       else
         _optics_paths -d
       fi
