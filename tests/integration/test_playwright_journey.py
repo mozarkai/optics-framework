@@ -1888,3 +1888,25 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("label, shown", [
+    ("Fixed banner", True),
+    ("Escaped menu", True),
+    ("Clipped menu", False),
+    ("Clipped by transform", False),
+    ("Clipped by content visibility", False),
+    ("Clipped by will change contain", False),
+])
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
+    project = _project(tmp_path, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = _report(project)
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
