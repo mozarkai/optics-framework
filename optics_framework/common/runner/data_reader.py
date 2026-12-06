@@ -428,20 +428,29 @@ def _params_of_cells(step: str, cells: List[str]) -> List[str]:
     store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
     positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
     names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
+    params = _place_cells(positional, names, named)
+    if params is None:
+        return filled
+    return params + [f"{key}={value}" for key, value in named.items()] + store_as
+
+
+def _place_cells(positional: List[str], names: List[str], named: Dict[str, str]) -> Optional[List[str]]:
+    """The positional cells, each written by name once an empty cell came before it; ``None`` when a cell has no param."""
     params: List[str] = []
     place, after_empty = 0, False
     for cell in positional:
         if not cell:
             after_empty = True
-        else:
-            # A param the row also writes by name is that cell's, so this one takes the next.
-            while after_empty and names[place:] and names[place] in named:
-                place += 1
-            if place >= len(names):
-                return filled
-            params.append(f"{names[place]}={cell}" if after_empty else cell)
+            place += 1
+            continue
+        # A param the row also writes by name is that cell's, so this one takes the next.
+        while after_empty and names[place:] and names[place] in named:
+            place += 1
+        if place >= len(names):
+            return None
+        params.append(f"{names[place]}={cell}" if after_empty else cell)
         place += 1
-    return params + [f"{key}={value}" for key, value in named.items()] + store_as
+    return params
 
 
 def elements_from_rows(rows: list) -> dict:
