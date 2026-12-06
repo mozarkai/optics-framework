@@ -5,7 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, utils
+from optics_framework.common import fallback, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -216,6 +216,8 @@ class Verifier:
                 return
             if time.monotonic() >= deadline:
                 raise self._text_failure(element, written, sensitive, actual, result, miss)
+            # A shown field with the old text never misses an assertion round, so this round counts as one.
+            poll_wait.round_missed()
             time.sleep(self._TEXT_POLL_INTERVAL_S)
 
     def _text_failure(
