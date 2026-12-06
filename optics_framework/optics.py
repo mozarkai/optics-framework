@@ -1501,6 +1501,19 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.verifier.get_interactive_elements(filter_config, compact=compact)
 
+    @keyword("Assert Visual Match")
+    def assert_visual_match(
+        self, baseline: str, min_similarity: str = "0.98", max_changed_fraction: str = "0.01",
+        pixel_tolerance: str = "8", ignore_regions: str = "",
+    ) -> bool:
+        """Assert that the current screenshot matches a registered visual baseline."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.assert_visual_match(
+            baseline=baseline, min_similarity=min_similarity, max_changed_fraction=max_changed_fraction,
+            pixel_tolerance=pixel_tolerance, ignore_regions=ignore_regions,
+        )
+
     @keyword("Capture Screenshot")
     def capture_screenshot(self, event_name: Optional[str] = None):
         """Capture a screenshot of the current screen."""

@@ -306,3 +306,24 @@ The [contribution guide](https://github.com/mozarkai/optics-framework/blob/main/
 ## License
 
 Apache 2.0. See [LICENSE](https://github.com/mozarkai/optics-framework/blob/main/LICENSE).
+
+## Visual regression testing
+
+Compare screenshots against explicitly approved reference images. The comparison is local and does not require an AI model.
+
+```bash
+optics visual approve current.png checkout-baseline.png
+optics visual compare checkout-baseline.png next-release.png --diff checkout-diff.png
+```
+
+The approve command creates a new PNG and refuses to overwrite any existing file. Review and replace a baseline deliberately through your normal version-control workflow. Compare prints JSON and exits 1 for a mismatch, 0 for a match. Invalid input exits nonzero. Optional arguments: `--min-similarity 0.98`, `--max-changed-fraction 0.01`, `--pixel-tolerance 8`, `--ignore-regions "0:0:100:25;200:0:50:25"`. Both the grayscale SSIM and changed-pixel fraction must pass. A pixel changes when any BGR channel differs by more than the tolerance. Ignore regions use absolute screenshot pixels; dimensions must match exactly. A size mismatch fails without a diff mask. PNG and JPEG input is bounded to 8.4 million pixels and at least 7x7 pixels.
+
+For a live test, place the approved PNG among the project's registered template images, then use the keyword in CSV:
+
+```csv
+module_name,module_step,param_1,param_2,param_3
+Checkout,Assert Visual Match,checkout-baseline.png,min_similarity=0.98,max_changed_fraction=0.01
+```
+
+The Python SDK and Robot Framework also expose this keyword. A mismatch raises E0401 and flows through the existing JUnit failure reporting; when capture output is enabled, a unique red-on-black changed-pixel PNG is saved. Existing baselines are never updated by an assertion. Remote callers can reference registered session assets only, not arbitrary paths. Keep approved images and screenshots free of sensitive information; masking a comparison region is not screenshot redaction. Capture at a consistent device size, scale and rendering environment. This detects visual differences, not functional correctness.
+

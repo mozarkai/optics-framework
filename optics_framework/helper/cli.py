@@ -664,6 +664,9 @@ def main():
     for cmd in commands:
         cmd.register(subparsers)
 
+    from optics_framework.helper.visual import register as register_visual
+    register_visual(subparsers)
+
     args = parser.parse_args()
     notify = bool(sys.stderr and sys.stderr.isatty()) and args.command not in _OWN_NOTICE
     if notify:
