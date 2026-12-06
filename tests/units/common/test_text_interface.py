@@ -39,6 +39,20 @@ def test_find_element(lines, index, found):
     assert Replay(*lines).find_element(frame(), "Home", index=index) == found
 
 
+@pytest.mark.parametrize(("index", "center"), [pytest.param(0, (40, 110), id="first"), pytest.param(1, (40, 10), id="second")])
+def test_find_element_counts_the_matches_the_caller_ranks_last_after_the_others(index, center):
+    found = Replay(*HOME_TWICE).find_element(frame(), "Home", index=index, rank_last=lambda point: point[1] < 20)
+
+    assert found[1] == center
+
+
+def test_find_element_does_not_ask_about_a_lone_match():
+    def refuse(point):
+        raise AssertionError(f"asked about {point}")
+
+    assert Replay(HOME_TWICE[0]).find_element(frame(), "Home", rank_last=refuse) == (True, (40, 10), ((0, 0), (80, 20)))
+
+
 def test_find_element_strict_refuses_a_part_of_a_word():
     assert Replay(("Payment", (0, 0, 140, 20))).find_element(frame(), "Pay", strict=True) is None
 

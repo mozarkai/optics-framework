@@ -422,6 +422,26 @@ class Appium(DriverInterface):
             return platform  # browser and autoWebview sessions are parked in NATIVE_APP on creation
         return platform if platform in MOBILE and not _starts_in_web(self._session_capabilities()) else None
 
+    def status_bar(self) -> Optional[dict]:
+        """Android reports its status bar through UiAutomator2's system bars (pixels), iOS its size through XCUITest's
+        screen info (points); a desktop or TV has none. A failed query reports none, so it never fails a lookup."""
+        platform = self._active_platform()
+        try:
+            if platform == ANDROID:
+                bar = (self._require_driver().execute_script("mobile: getSystemBars") or {}).get("statusBar") or {}
+                if not bar.get("visible", True):
+                    return None
+            elif platform == IOS:
+                info = self._require_driver().execute_script("mobile: deviceScreenInfo") or {}
+                bar = {"x": 0, "y": 0, **(info.get("statusBarSize") or {})}
+            else:
+                return None
+            box = {key: int(bar[key]) for key in ("x", "y", "width", "height")}
+        except (WebDriverException, KeyError, TypeError, ValueError, AttributeError) as e:
+            internal_logger.debug(f"The status bar is unknown: {e}")
+            return None
+        return box if box["width"] > 0 and box["height"] > 0 else None
+
     def is_web_ui(self) -> bool:
         """Whether the app is a web page in the session's own context (a TV), so its DOM is the element tree."""
         profile = get_profile(self._active_platform())

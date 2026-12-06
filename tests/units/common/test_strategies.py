@@ -6,13 +6,59 @@ from optics_framework.common import keyword_outcome
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
-from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
+from tests.units.fakes import Node, Phone, PhoneCamera, PhoneDriver, PhoneSource, phone_screen
 
 import optics_framework.engines.drivers.appium  # noqa: F401
 
 
 def source_of(phone):
     return PhoneSource(phone, PhoneDriver(phone))
+
+
+class StatusBarPhone(PhoneDriver):
+    """A phone whose status bar spans the top 10 points of its 100-point screen, or that has none when ``bar`` is None."""
+
+    def __init__(self, phone, bar=(0, 0, 100, 10)):
+        super().__init__(phone)
+        self.bar, self.asked = bar, 0
+
+    def status_bar(self):
+        self.asked += 1
+        return dict(zip(("x", "y", "width", "height"), self.bar)) if self.bar else None
+
+
+def ocr_points(phone, driver, index=0):
+    """Where OCR alone finds "1" on ``phone``, as a camera sees it through ``driver``."""
+    screen = phone_screen(phone, ocr=True, sources=[PhoneCamera(phone, driver)])
+    return [result.value for result in screen.locate("1", index=index)]
+
+
+CLOCK_AND_KEY = [Node("1", (20, 5), ocr=True), Node("1", (20, 80), ocr=True)]  # the clock reads 1:55, then the 1 key
+
+
+class TestStatusBar:
+    @pytest.mark.parametrize(("index", "point"), [pytest.param(0, (20, 80), id="the key first"),
+                                                  pytest.param(1, (20, 5), id="the clock second")])
+    def test_ocr_counts_a_match_in_the_status_bar_after_the_others(self, index, point):
+        phone = Phone(CLOCK_AND_KEY)
+        assert ocr_points(phone, StatusBarPhone(phone), index) == [point]
+
+    def test_a_lone_match_in_the_status_bar_is_still_found_and_the_driver_is_not_asked(self):
+        phone = Phone(CLOCK_AND_KEY[:1])
+        driver = StatusBarPhone(phone)
+        assert ocr_points(phone, driver) == [(20, 5)]
+        assert driver.asked == 0
+
+    def test_an_ocr_screen_row_carries_the_index_a_tap_counts(self):
+        phone = Phone(CLOCK_AND_KEY)
+        screen = phone_screen(phone, ocr=True, sources=[PhoneCamera(phone, StatusBarPhone(phone))])
+        rows = {row["bounds"]["y1"]: row["ocr_index"] for row in screen.get_interactive_elements()}
+        assert rows == {75: 0, 0: 1}  # the key, then the clock
+        assert [ocr_points(phone, StatusBarPhone(phone), rows[y]) for y in (75, 0)] == [[(20, 80)], [(20, 5)]]
+
+    def test_matches_keep_their_order_when_the_screen_has_no_status_bar(self):
+        phone = Phone(CLOCK_AND_KEY)
+        assert ocr_points(phone, StatusBarPhone(phone, bar=None)) == [(20, 5)]
 
 
 class TestLocate:

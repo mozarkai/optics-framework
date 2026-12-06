@@ -340,6 +340,11 @@ class DriverInterface(ABC):
         """The device family the driver drives, such as ``android`` or ``ios``; None when it does not know."""
         return None
 
+    def status_bar(self) -> Optional[dict]:
+        """The device's status bar as ``x``, ``y``, ``width`` and ``height`` in window coordinates; None when the
+        screen shows none or the driver cannot tell. A text lookup ranks a match there after every other match."""
+        return None
+
     def point_at(self, point: Optional[tuple[float, float]]) -> None:
         """Show the pointer at ``point``, as fractions of the screen's width and height, without pressing; ``None`` moves it off the screen."""
         self._unsupported("point_at")

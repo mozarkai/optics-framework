@@ -8,6 +8,7 @@ from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, 
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import keyword_outcome, poll_wait, utils
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
@@ -16,6 +17,7 @@ from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.text_interface import ranked
 from optics_framework.common.text_match import TextMatch, find_text
 
 # Constants
@@ -288,14 +290,19 @@ class TextDetectionStrategy(LocatorStrategy):
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        hit = self.read(screen_of(self.element_source), element, index)
+        screenshot = screen_of(self.element_source)
+        hit = self.read(screenshot, element, index, rank_last=_in_status_bar(self.element_source, screenshot))
         return self.located(hit) if hit is not None else None
 
-    def read(self, screenshot: Any, element: str, index: int = 0) -> ScreenHit | None:
+    def read(
+        self, screenshot: Any, element: str, index: int = 0, rank_last: Optional[Callable[[Tuple[int, int]], bool]] = None
+    ) -> ScreenHit | None:
         """Where OCR finds ``element`` in ``screenshot``. Only the engine runs (on its own fallback copy), so a worker
-        thread may call it without changing the caller's ``current_instance``."""
+        thread may call it without changing the caller's ``current_instance``; a ``rank_last`` that asks the driver
+        is passed only on the caller's thread."""
         engines = self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
-        found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
+        ranking = {} if rank_last is None else {"rank_last": rank_last}
+        found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict(), **ranking)
         if found is None:
             return None
         _, coor, bbox = found
@@ -374,13 +381,14 @@ class TextDetectionStrategy(LocatorStrategy):
             return []
         results = results or []
         strict = self._strict()
+        in_status_bar = _in_status_bar(self.element_source, screenshot)  # so a row's index is the one a tap counts
         rows = []
         for box, text, confidence in results:
             # Google Vision reports no confidence.
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
             xs, ys = [p[0] for p in box], [p[1] for p in box]
-            index = _match_index(find_text(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
+            index = _match_index(ranked(find_text(results, text, strict), in_status_bar), (min(xs), min(ys), max(xs), max(ys)))
             if index is None:
                 continue
             x1, y1 = utils.screenshot_point_to_window(self.element_source, screenshot, (min(xs), min(ys)))
@@ -420,6 +428,26 @@ class TextDetectionStrategy(LocatorStrategy):
 def _ocr_text(element: str) -> str:
     """The text OCR looks for; ``text=`` marks a label that reads like a file name or a path."""
     return utils.without_prefix(element, "text=")
+
+
+def _in_status_bar(element_source: Any, screenshot: Any) -> Optional[Callable[[Tuple[int, int]], bool]]:
+    """Whether a point of ``screenshot`` lies in the device's status bar, whose clock and icons a test does not mean;
+    None when the driver cannot report one. The driver is asked on first use, so a lookup with one match never asks."""
+    source = getattr(element_source, "active_instance", None) or element_source
+    driver = getattr(source, "driver", None)
+    if getattr(type(driver), "status_bar", DriverInterface.status_bar) is DriverInterface.status_bar:
+        return None
+    bar: list = []
+
+    def inside(point: Tuple[int, int]) -> bool:
+        if not bar:
+            found = driver.status_bar()
+            box = found and ((found["x"], found["y"]), (found["x"] + found["width"], found["y"] + found["height"]))
+            bar.append(utils.scale_bboxes_for_screenshot([box], element_source, screenshot)[0] if box else None)
+        box = bar[0]
+        return box is not None and box[0][0] <= point[0] < box[1][0] and box[0][1] <= point[1] < box[1][1]
+
+    return inside
 
 
 def _match_index(matches: list[TextMatch], box: tuple) -> Optional[int]:
