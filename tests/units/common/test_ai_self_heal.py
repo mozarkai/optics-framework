@@ -199,16 +199,14 @@ def test_self_heal_duplicate_named_parameters_are_a_controlled_failure(tmp_path)
     assert "supplied more than once" in result.message
 
 
-def test_self_heal_accepts_named_text_after_an_explicit_locator(tmp_path, monkeypatch):
-    action = phone_keywords(Phone([]), tmp_path).action_keyword
-    calls = []
+def test_self_heal_accepts_named_text_after_an_explicit_locator(tmp_path):
+    field = (50, 30)
+    phone = Phone([Node("Name", field, kind="android.widget.EditText"), Node("Login", LOGIN)])
+    enter = {"action": "keyword", "keyword": "enter_text", "params": ["Name", "text=first"],
+             "completed": False, "reason": "fill the field before signing in"}
+    action = phone_keywords(phone, tmp_path, llm=ScriptedModel(enter, PRESS_LOGIN)).action_keyword
 
-    def enter_text(element, text):
-        calls.append((element, text))
+    action.press_element("Sign in")
 
-    monkeypatch.setitem(action._heal_dispatch, "enter_text", enter_text)
-
-    result = action._heal_execute("enter_text //input text=first")
-
-    assert result.ok
-    assert calls == [("//input", "first")]
+    assert phone.typed == [(field, "first")]
+    assert phone.taps == [LOGIN]

@@ -382,9 +382,3 @@ def test_duplicate_named_parameters_in_an_unused_gap_row_do_not_abort_loading(ru
     assert results["Valid"].status == "PASS"
     assert device.calls == ([] if dry else [("press_element", "#title")])
 
-
-def test_gap_row_with_text_locator_and_one_named_value_still_passes(run, device):
-    results = run({"M": [("Enter Text", "text=Name", "", "text=Ava")]}, {"TC": ["M"]})
-
-    assert results["TC"].status == "PASS"
-    assert device.calls == [("enter_text", "text=Name", "Ava")]

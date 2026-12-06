@@ -511,11 +511,12 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
 
 
-def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
+@pytest.mark.parametrize("gap", ["", ","], ids=["no-gap", "gap"])
+def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path, gap):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
         "Enter Text,Mobile Number,9876543210",
-        "Enter Text,text=First Name,text=John",
+        f"Enter Text,text=First Name,{gap}text=John",
         "Enter Text,Last Name,Doe",
         "Assert Presence,text=9876543210/John/Doe,2",
     ])
