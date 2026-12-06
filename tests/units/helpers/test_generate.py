@@ -151,6 +151,56 @@ class TestGenerateTestFile:
         assert copied.exists()
         assert copied.read_bytes() == b"fake-png"
 
+    @pytest.mark.parametrize(("framework", "runner"), [("pytest", "pytest"), ("robot", "robotframework")])
+    def test_generated_requirements_include_the_configured_engines(self, csv_project, framework, runner):
+        _write(csv_project, "config.yaml", """\
+driver_sources:
+  - playwright:
+      enabled: true
+  - appium:
+      enabled: false
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+text_detection:
+  - googlevision:
+      enabled: true
+llm_models:
+  - anthropic:
+      enabled: true
+""")
+        generate_test_file(str(csv_project), framework=framework)
+
+        requirements = (csv_project / "generated" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        assert requirements == ["optics-framework[anthropic,google-vision,playwright]", runner]
+
+    def test_generated_requirements_resolve_enabled_flags(self, csv_project, monkeypatch):
+        monkeypatch.delenv("OPTICS_ENABLE_OCR", raising=False)
+        monkeypatch.delenv("OPTICS_TEST_LLM_TOKEN", raising=False)
+        monkeypatch.delenv("OPTICS_TEST_LLM_SETTINGS", raising=False)
+        monkeypatch.setenv("OPTICS_BROWSER_SETTINGS", '{"enabled": true}')
+        _write(csv_project, "config.yaml", """\
+driver_sources:
+  - playwright:
+      $from: ${OPTICS_BROWSER_SETTINGS}
+  - selenium:
+      $from: ${OPTICS_BROWSER_SETTINGS}
+      enabled: false
+elements_sources: []
+text_detection:
+  - easyocr:
+      enabled: ${OPTICS_ENABLE_OCR:-true}
+llm_models:
+  - anthropic:
+      enabled: true
+      $from: ${OPTICS_TEST_LLM_SETTINGS}
+      api_key: ${OPTICS_TEST_LLM_TOKEN}
+""")
+        generate_test_file(str(csv_project))
+
+        requirements = (csv_project / "generated" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        assert requirements == ["optics-framework[anthropic,easyocr,playwright]", "pytest"]
+
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
     def test_generated_suite_uses_values_defined_during_execution(self, csv_project, monkeypatch, framework, extension):
