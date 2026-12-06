@@ -473,7 +473,12 @@ class TnzTransport:
                 raise Tn3270SessionLost("TN3270 host disconnected while waiting for keyboard restore.")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise OpticsError(Code.E0405, message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.")
+                raise OpticsError(
+                    Code.E0405,
+                    message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.",
+                    hint="A busy host, for example during many logons at once, can hold the keyboard longer: "
+                    "raise aid_timeout_ms in the tn3270 capabilities.",
+                )
             client.wait(timeout=min(0.25, remaining))
 
     def _settle_in_worker(self, client: Any) -> None:
