@@ -463,13 +463,22 @@ def _invalid_xpath(element: str, effective: str, text_only: bool) -> Optional[Op
     )
 
 
+def _refused_locator(error: Optional[Exception]) -> Optional[OpticsError]:
+    """A source's E0205: the locator itself is wrong, which "not on the screen" would hide."""
+    return error if isinstance(error, OpticsError) and error.code == Code.E0205 else None
+
+
 def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Exception], hint: Optional[str]) -> OpticsError:
-    return ElementNotFound(element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint)
+    return _refused_locator(cause) or ElementNotFound(
+        element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint
+    )
 
 
 def _assert_miss(
     elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
 ) -> OpticsError:
+    if refused := _refused_locator(state.last_exception):
+        return refused
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)

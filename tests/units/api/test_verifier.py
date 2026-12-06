@@ -432,3 +432,24 @@ class TestAssertText:
     def test_text_the_driver_cannot_read(self, verifier):
         expect_failure(lambda: verifier(Node("State", SUBMIT, readable=False)).assert_text("State", "DELHI", timeout="0"),
               Code.E0201, "'State' is not on the screen.")
+
+
+class RegionPhone(Phone):
+    """A phone whose element source refuses a region= locator it cannot read, as a terminal source does."""
+
+    def find(self, text, index=0):
+        if text.startswith("region="):
+            raise OpticsError(Code.E0205, message=f"Invalid region '{text[7:]}'; expected region=r1,c1,r2,c2.")
+        return super().find(text, index)
+
+
+class TestALocatorTheSourceRefuses:
+    @pytest.mark.parametrize("check", [
+        pytest.param(lambda k: k.action_keyword.get_text("region=1,2,3"), id="get text"),
+        pytest.param(lambda k: k.verifier.assert_presence("region=1,2,3", "0"), id="assert presence"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "enabled", "0"), id="is element enabled"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "invisible", "0"), id="is element invisible"),
+    ])
+    def test_fails_as_an_invalid_locator(self, tmp_path, check):
+        keywords = phone_keywords(RegionPhone([Node("Submit", SUBMIT)]), tmp_path)
+        expect_failure(lambda: check(keywords), Code.E0205, "Invalid region '1,2,3'; expected region=r1,c1,r2,c2.")

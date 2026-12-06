@@ -28,6 +28,11 @@ def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
 
+def _says_why(error: Optional[OpticsError]) -> bool:
+    """A failed lookup to raise as it is: a miss that names the element, or a locator the source refused."""
+    return isinstance(error, ElementNotFound) or getattr(error, "code", None) == Code.E0205
+
+
 class Verifier:
     """
     Provides methods to verify elements, screens, and data integrity.
@@ -118,7 +123,7 @@ class Verifier:
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
@@ -165,7 +170,7 @@ class Verifier:
         else:
             missed = None
         if result is None or result.value is None:
-            raise missed if isinstance(missed, ElementNotFound) else ElementNotFound(element, cause=missed)
+            raise missed if _says_why(missed) else ElementNotFound(element, cause=missed)
         located = result.value
         check, positive, opposite = self._ELEMENT_STATES[state]
         if isinstance(located, tuple):
