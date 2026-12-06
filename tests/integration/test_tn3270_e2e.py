@@ -384,6 +384,7 @@ def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Pat
             with pytest.raises(OpticsError) as unlock_err:
                 driver.press_keycode("ENTER")
             assert unlock_err.value.code == Code.E0405
+            assert "aid_timeout_ms" in (unlock_err.value.hint or "")
             transport._tnz.pwait = False
 
             # Direct cursor on protected heading refuses enter_text with E0405.
