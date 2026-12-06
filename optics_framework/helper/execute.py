@@ -9,6 +9,7 @@ import subprocess  # nosec B404
 import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial
 from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
@@ -739,7 +740,7 @@ class StartProblem(BaseModel):
         return f"{self.code}: {self.lines[0]}"
 
 
-def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartProblem | None:
+def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
     """
     Beginner-facing environment gate for ``optics execute``, run before any
     test executes so failures surface as guidance instead of a fake
@@ -773,7 +774,7 @@ def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartPro
         for name, details in source.items()
         if details.enabled
     )
-    checks = {"appium": _preflight_appium, "selenium": _preflight_selenium}
+    checks = {"appium": partial(_preflight_appium, leased=leased), "selenium": _preflight_selenium}
     first_problem = None
     for name, details in enabled:
         check = checks.get(name)
@@ -794,7 +795,7 @@ def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem
     if not (config and config.devices):
         return _preflight(config, folder_path)
     for identifier in runner.named_devices():
-        problem = _preflight(config.for_device(identifier), folder_path)
+        problem = _preflight(config.for_device(identifier), folder_path, leased=identifier == runner.leased_device)
         if problem is not None:
             return StartProblem(lines=[f"Device {identifier}: {problem.lines[0]}", *problem.lines[1:]], code=problem.code)
     return None
@@ -836,8 +837,8 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     return None
 
 
-def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
-    """Probe the Appium server and, for Android, adb + an attached device."""
+def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool = False) -> StartProblem | None:
+    """Probe the Appium server and, for an Android device of this machine, adb + an attached device. A leased device is its provider's."""
     url = details.url or _APPIUM_DEFAULT_URL
     if not _probe_tcp(url, default_port=4723):
         return StartProblem(lines=[
@@ -847,8 +848,9 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             f"Then re-run:  optics execute {folder_path}",
         ], code=Code.E0102.value)
     platform = str(details.capabilities.get("platformName", "")).lower()
-    if platform != "android" or not _is_local_server(url):
+    if platform != "android" or leased or not _is_local_server(url):
         return None
+    tunnel = f"If {url} is a tunnel to a server on another machine, skip this check:  {_PREFLIGHT_SKIP_ENV}=1"
     device_count = _adb_device_count()
     if device_count is None:
         return StartProblem(lines=[
@@ -857,6 +859,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             "Install Android platform-tools (any option that puts adb on PATH),",
             "then check:  adb devices",
             f"Then re-run:  optics execute {folder_path}",
+            tunnel,
         ], code=Code.E0102.value)
     if device_count == 0:
         return StartProblem(lines=[
@@ -865,6 +868,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             "Connect a device (USB debugging on) or start an emulator,",
             "then check:  adb devices",
             f"Then re-run:  optics execute {folder_path}",
+            tunnel,
         ], code=Code.E0102.value)
     return None
 
@@ -958,8 +962,9 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
-        if args.leased_from is not None and args.device is not None:
-            self.config.lease_device(args.device, args.leased_from, args.leased_capabilities)
+        self.leased_device = args.device if args.leased_from is not None else None
+        if self.leased_device is not None:
+            self.config.lease_device(self.leased_device, args.leased_from, args.leased_capabilities)
         self.on_device = args.device
         if args.device is not None:
             self._run_on(args.device)
