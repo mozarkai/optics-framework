@@ -625,8 +625,9 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
 SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
 
 
-@pytest.mark.parametrize("step", ["${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1"],
-                         ids=["positional", "named"])
+@pytest.mark.parametrize("step", [
+    "${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1", "timeout=60,${ticket},${ticket}: exactly 1",
+], ids=["positional", "named", "named first"])
 @pytest.mark.parametrize(("tickets", "code", "status", "failures"), [
     ({"PH1": "T1", "PH2": "T2"}, 0, "PASS", []),
     ({"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET]),
