@@ -224,7 +224,7 @@ def _types_secret(row: dict[str, Any]) -> bool:
     extra_map = extra if isinstance(extra, dict) else {}
     if utils.to_bool(extra_map.get("password")) or "securetextfield" in _row_cls(row, extra_map):
         return True
-    if str(extra_map.get("type", "")).lower() == "password":
+    if utils.is_password_field(extra_map):
         return True
     values = [extra_map.get(k) for k in ("id", "name", "resource-id", "placeholder", "aria-label")]
     values.extend(row.get(k) for k in ("rid", "loc", "xpath"))

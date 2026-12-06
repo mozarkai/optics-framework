@@ -799,11 +799,7 @@ class WebDomInspector:
             return text
         attrs = node.attrib or {}
         for key in ("aria-label", "title", "alt", "placeholder", "value"):
-            if key == "value" and (
-                self._is_web_toggle(node)
-                or (attrs.get("type") or "").lower() == "password"
-                or "password" in (attrs.get("autocomplete") or "").lower()
-            ):
+            if key == "value" and (self._is_web_toggle(node) or utils.is_password_field(attrs)):
                 continue  # a checkbox/radio value is a form payload and a password value a secret, not a label
             val = (attrs.get(key) or "").strip()
             if val:
@@ -877,7 +873,7 @@ class WebDomInspector:
         rid = node.attrib.get("id")
         if rid:
             extra["resource-id"] = rid
-        if extra["class"] == "input" and (node.attrib.get("type") or "").lower() == "password":
+        if extra["class"] == "input" and utils.is_password_field(node.attrib):
             extra["password"] = True
         entry = {"text": label, "bounds": bounds, "act": actions, "extra": extra}
         if locator:
