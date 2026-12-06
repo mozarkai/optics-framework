@@ -85,6 +85,7 @@ from optics_framework.helper.execute import (
 # Canonical optics logger names, referenced in several handler-management helpers.
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _EXECUTION_LOGGER_NAME = "optics.execution"
+_NO_DRIVER_LABEL = "no-driver"
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -276,10 +277,10 @@ def _enabled_drivers(config: Config) -> List[str]:
     ]
 
 
-def _check_stack(config: Config, owner: str) -> None:
-    """Refuse a stack that live cannot drive: it needs exactly one enabled driver and an enabled elements source."""
+def _check_stack(config: Config, owner: str, *, allow_driverless: bool = False) -> None:
+    """Refuse a stack that live cannot drive: one enabled driver with an elements source, or none when allowed."""
     drivers = _enabled_drivers(config)
-    if not drivers:
+    if not drivers and not allow_driverless:
         raise OpticsError(
             Code.E0501, message=f"{owner}No enabled driver in config.yaml's driver_sources."
         )
@@ -291,7 +292,7 @@ def _check_stack(config: Config, owner: str) -> None:
                 "Enable just one driver_source."
             ),
         )
-    if not _has_enabled(config.elements_sources):
+    if drivers and not _has_enabled(config.elements_sources):
         raise OpticsError(
             Code.E0501, message=f"{owner}No enabled source in config.yaml's elements_sources."
         )
@@ -300,25 +301,25 @@ def _check_stack(config: Config, owner: str) -> None:
 def _compose_config(folder_path: Optional[str]) -> Config:
     """Load and validate the project's ``config.yaml`` for a live session.
 
-    ``optics live`` is driver-agnostic but config-driven: the project, or each device of
-    its ``devices`` block, must declare exactly one enabled driver (appium/selenium/playwright/…)
-    plus at least one enabled element source. There are no appium auto-defaults — the driver
-    comes entirely from the config, so the same flow works for android/web/iOS/TV.
+    ``optics live`` is driver-agnostic but config-driven: the project (or each device of
+    its ``devices`` block) may declare one enabled driver (appium/selenium/playwright/…)
+    with at least one enabled element source, or no enabled driver for API/flow-only projects.
+    There are no auto-defaults — any driver comes entirely from the config.
     """
     config = _load_partial_config(folder_path) if folder_path else None
     if config is None:
         raise OpticsError(
             Code.E0501,
             message=(
-                "optics live needs a config.yaml with an enabled driver and elements source "
-                "in the project folder. See optics_framework/samples/ "
-                "(android=appium, browser=playwright)."
+                "optics live needs a config.yaml in the project folder "
+                "(with one enabled driver and elements source, or no driver for API/flow-only projects). "
+                "See optics_framework/samples/ (android=appium, browser=playwright)."
             ),
         )
     for device in config.devices:
         _check_stack(config.for_device(device), f"Device {device}: ")
     if not config.devices:
-        _check_stack(config, "")
+        _check_stack(config, "", allow_driverless=True)
     config.popup_rules = merge_project_popup_rules(config.popup_rules, folder_path)
     return config
 
@@ -486,7 +487,7 @@ class LiveController:
 
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
-        keywords = build_keywords(self.session)
+        keywords = build_keywords(self.session, device=self.session.driver is not None)
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
@@ -598,6 +599,14 @@ class LiveController:
 
         func_name, params = self._match_keyword(tokens)
         if func_name is None:
+            device_kw = self._match_device_keyword(tokens) if self._action_keyword is None else None
+            if device_kw is not None:
+                return ActionResult(
+                    raw=raw,
+                    keyword=device_kw,
+                    status=ActionStatus.FAIL,
+                    message=f"Keyword '{device_kw}' needs an enabled driver in config.yaml's driver_sources.",
+                )
             guessed = " ".join(tokens[:2])
             return ActionResult(
                 raw=raw,
@@ -670,6 +679,17 @@ class LiveController:
             if candidate in self.keyword_map:
                 return candidate, tokens[count:]
         return None, []
+
+    def _match_device_keyword(self, tokens: List[str]) -> Optional[str]:
+        """Resolve leading tokens against device-requiring keywords when no driver is enabled."""
+        from optics_framework.api.keywords import device_keyword_names
+
+        device_keywords = device_keyword_names()
+        for count in range(len(tokens), 0, -1):
+            candidate = "_".join(tokens[:count]).lower()
+            if candidate in device_keywords:
+                return candidate
+        return None
 
     def _unknown_keyword_message(self, guessed: str) -> str:
         """Actionable unknown-keyword text, plus the closest real keyword when one exists.
@@ -1108,13 +1128,9 @@ class LiveController:
         return None
 
     def _enabled_driver_name(self) -> str:
-        """Name of the enabled driver source (e.g. ``appium``/``selenium``/``playwright``).
-
-        ``_compose_config`` guarantees exactly one is enabled; ``unknown`` is a defensive
-        fallback that should not occur in practice.
-        """
+        """Name of the enabled driver source (e.g. ``appium``/``selenium``/``playwright``), or ``""`` when none."""
         drivers = _enabled_drivers(self._stack())
-        return drivers[0] if drivers else "unknown"
+        return drivers[0] if drivers else ""
 
     def _get_target_id_from_config(self) -> Optional[str]:
         """A driver-appropriate target identifier from the enabled driver's capabilities.
@@ -1141,6 +1157,11 @@ class LiveController:
             )
         return None
 
+    @property
+    def has_driver(self) -> bool:
+        """True when the session has an enabled device driver."""
+        return bool(self.driver_type)
+
     def active_target(self) -> str:
         """Human-readable label of the live target for the status bar.
 
@@ -1148,7 +1169,7 @@ class LiveController:
         with a devices block the selected device comes first, ``PH1 · appium:emulator-5554``.
         """
         label = self.active_target_label
-        target = f"{self.driver_type}:{label}" if label else self.driver_type or "unknown"
+        target = f"{self.driver_type}:{label}" if label else self.driver_type or _NO_DRIVER_LABEL
         return f"{self.device} · {target}" if self.device else target
 
     def supports_device_switching(self) -> bool:
@@ -1244,7 +1265,7 @@ class LiveController:
                 Code.E0501,
                 message=(
                     f"Device switching is available for Appium sessions only; "
-                    f"this session uses {self.driver_type}."
+                    f"this session uses {self.driver_type or _NO_DRIVER_LABEL}."
                 ),
             )
         caps = self._enabled_driver_caps()
@@ -1277,8 +1298,11 @@ class LiveController:
         tempdir used for framework auto-artifacts) because ``/screenshot`` is an
         explicit user action — they expect the file to survive ``/quit``.
         """
-        if self._action_keyword is None:  # pragma: no cover - defensive
-            raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
+        if self._action_keyword is None:
+            raise OpticsError(
+                Code.E0501,
+                message="Screenshot capture needs an enabled driver in config.yaml's driver_sources.",
+            )
         image = self.session.on_device(self._action_keyword.strategy_manager.capture_screenshot)
         output_dir = os.path.join(self.folder_path, "screenshots")
         os.makedirs(output_dir, exist_ok=True)
@@ -1295,8 +1319,11 @@ class LiveController:
         fast path (when a backend supports it) and the numpy fallback are chosen
         driver-agnostically.
         """
-        if self._action_keyword is None:  # pragma: no cover - defensive
-            raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
+        if self._action_keyword is None:
+            raise OpticsError(
+                Code.E0501,
+                message="Screenshot capture needs an enabled driver in config.yaml's driver_sources.",
+            )
         return self.session.on_device(self._action_keyword.strategy_manager.capture_screenshot_bytes)
 
     # -- Natural-language mode ----------------------------------------------------
@@ -1308,7 +1335,10 @@ class LiveController:
         here — they surface with an actionable message in :meth:`run_natural_language`.
         """
         if self._nl_available is None:
-            self._nl_available = _has_enabled(self.session.config.llm_models)
+            self._nl_available = (
+                self._action_keyword is not None
+                and _has_enabled(self.session.config.llm_models)
+            )
         return self._nl_available
 
     def page_source(self) -> Optional[str]:
@@ -1427,6 +1457,14 @@ class LiveController:
         instruction = instruction.strip()
         if not instruction:
             return NLSummary(instruction, NLRunStatus.FAIL, 0, 0.0, "Empty instruction")
+        if self._action_keyword is None:
+            return NLSummary(
+                instruction,
+                NLRunStatus.FAIL,
+                0,
+                0.0,
+                "Natural-language mode needs an enabled driver in config.yaml's driver_sources.",
+            )
 
         try:
             agent = self._get_nl_agent()
@@ -1654,11 +1692,10 @@ def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
 def live_main(folder_path: Optional[str] = None) -> None:
     """Entry point for the ``optics live`` command: open the interactive session.
 
-    The folder defaults to the current directory, but a ``config.yaml`` is required:
-    it must declare exactly one enabled driver (appium/selenium/playwright/…) and at
-    least one enabled element source. The driver comes entirely from the config, so the
-    same live flow works for android, web, iOS, TV, etc. A missing or invalid config
-    fails with a clear message (no auto-defaults).
+    The folder defaults to the current directory, and a ``config.yaml`` is required:
+    it may declare one enabled driver (appium/selenium/playwright/…) with at least
+    one enabled element source, or no enabled driver for API/flow-only projects.
+    A missing or invalid config fails with a clear message (no auto-defaults).
     """
     from optics_framework.helper import updates
     from optics_framework.helper.live_tui import LiveTUI  # local import: heavy UI deps
