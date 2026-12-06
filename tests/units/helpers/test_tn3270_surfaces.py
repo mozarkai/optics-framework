@@ -126,6 +126,37 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     assert app_id_err.value.code == Code.E0501
 
 
+def _serve_tn3270(client, url: str | None, caps: dict | None = None) -> dict:
+    driver = {"enabled": True, "capabilities": caps or {}, **({"url": url} if url else {})}
+    body = {"driver_sources": [{"tn3270": driver}], "elements_sources": [{"tn3270_screen": {"enabled": True}}]}
+    resp = client.post("/v1/sessions/start", json=body)
+    assert resp.status_code == 400
+    return resp.json()["detail"]
+
+
+def test_serve_refusals_of_a_remote_tn3270_target_say_what_the_caller_can_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    monkeypatch.delenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, raising=False)
+    monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
+    with TestClient(expose_api.app) as client:
+        refusals = [("OPTICS_TN3270_ALLOWED_HOSTS", _serve_tn3270(client, "tn3270://127.0.0.1:2023"))]
+        monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, "127.0.0.1:2023")
+        refusals += [
+            ("OPTICS_TN3270_ALLOWED_HOSTS", _serve_tn3270(client, "tn3270://127.0.0.1:3270")),
+            ("ca_cert", _serve_tn3270(client, "tn3270://127.0.0.1:2023", {"ca_cert": "/etc/passwd"})),
+            ("tn3270://", _serve_tn3270(client, "http://127.0.0.1:2023")),
+        ]
+        monkeypatch.setenv(caller_policy.ENV_TN3270_REQUIRE_TLS, "1")
+        refusals.append(("tn3270s://", _serve_tn3270(client, "tn3270://127.0.0.1:2023")))
+
+    for knob, detail in refusals:
+        assert detail["code"] == "E0501"
+        assert "config.yaml, or add the missing file" not in detail["hint"], detail
+        assert knob in detail["hint"], detail
+
+
 def test_mainframe_onboarding_starter_and_quickstart(typed, tmp_path: Path) -> None:
     typed("tn3270://mainframe.local:3270", "IBM-3278-2-E", "cp037", "LU01", "n", "INFO")
     answers = project_config.prompt_project_config(domain="mainframe")
