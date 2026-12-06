@@ -185,14 +185,13 @@ def _erase_eof_in_worker(client: Any) -> None:
         raise OpticsError(Code.E0405, message="Target 3270 position rejected erase (protected field).")
 
 
-def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+def _require_text_fits(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+    """Refuse ``text`` that the field at the cursor cannot take; the field is not changed."""
     addr0, faddr = _assert_writable_cursor(client)
     if strict_overflow:
         cap = _field_capacity(client, addr0, faddr)
         if len(text) > cap:
             raise OpticsError(Code.E0403, message=f"Text length {len(text)} exceeds field capacity ({cap}).")
-    if not text:
-        return
     try:
         text.encode(client.encoding)
     except UnicodeEncodeError as exc:
@@ -201,7 +200,12 @@ def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = Tru
             message="Input contains characters not encodable in terminal codepage.",
             cause=exc,
         ) from exc
-    client.key_data(text)
+
+
+def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
+    _require_text_fits(client, text, strict_overflow=strict_overflow)
+    if text:
+        client.key_data(text)
 
 
 class TnzTransport:
@@ -424,9 +428,11 @@ class TnzTransport:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_text_fits(client, text, strict_overflow=strict_overflow)
             if erase:
                 _erase_eof_in_worker(client)
-            _write_text_in_worker(client, text, strict_overflow=strict_overflow)
+            if text:
+                client.key_data(text)
 
         self._run(_do)
 
@@ -465,7 +471,7 @@ class TnzTransport:
 
         self._run(_do)
 
-    def _wait_unlocked_in_worker(self, client: Any, timeout_s: float) -> None:
+    def _wait_unlocked_in_worker(self, client: Any, timeout_s: float, setting: str = "aid_timeout_ms") -> None:
         deadline = time.monotonic() + timeout_s
         while client.pwait or client.system_lock_wait:
             if client.seslost:
@@ -473,7 +479,12 @@ class TnzTransport:
                 raise Tn3270SessionLost("TN3270 host disconnected while waiting for keyboard restore.")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise OpticsError(Code.E0405, message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.")
+                raise OpticsError(
+                    Code.E0405,
+                    message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.",
+                    hint="A busy host, for example during many logons at once, can hold the keyboard longer: "
+                    f"raise {setting} in the tn3270 capabilities.",
+                )
             client.wait(timeout=min(0.25, remaining))
 
     def _settle_in_worker(self, client: Any) -> None:
@@ -490,7 +501,7 @@ class TnzTransport:
                 self._connected = False
                 raise Tn3270SessionLost("TN3270 host disconnected during screen settle.")
             if client.pwait or client.system_lock_wait:
-                self._wait_unlocked_in_worker(client, max(0.1, deadline - time.monotonic()))
+                self._wait_unlocked_in_worker(client, max(0.1, deadline - time.monotonic()), "settle_timeout_ms")
             cur_sig = (bytes(client.plane_fa), bytes(client.plane_dc), client.curadd)
             if cur_sig != sig:
                 sig = cur_sig
