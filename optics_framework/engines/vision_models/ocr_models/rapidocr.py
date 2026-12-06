@@ -38,7 +38,14 @@ def _engine_for(language: str) -> RapidOCR:
         raise OpticsError(Code.E0503, message=f"rapidocr has no '{language}' language. Choose one of: {choices}.") from None
     for version, size in _MODELS:
         try:
-            return RapidOCR(params={**_QUIET, "Rec.lang_type": lang, "Rec.ocr_version": version, "Rec.model_type": size})
+            engine = RapidOCR(params={**_QUIET, "Rec.lang_type": lang, "Rec.ocr_version": version, "Rec.model_type": size})
+            # RapidOCR loads the recognition model on the first read that finds text; load (and fetch) it now, so a
+            # model the hub lacks moves on to the next one instead of failing that read. A release that loads it in
+            # the constructor has no such method.
+            load = getattr(engine, "_load_rec_model", None)
+            if load is not None:
+                load()
         except ValueError:  # RapidOCR has no such model for this language
             continue
+        return engine
     raise OpticsError(Code.E0503, message=f"rapidocr has no recognition model for '{language}'.")
