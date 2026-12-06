@@ -447,8 +447,9 @@ def _inline_parts(text: str, refs: Iterable[VarRef]) -> tuple[tuple[str, bool], 
 
 
 def _session_data(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
-    """Seed variables for runtime expressions and modules that popup rules may call."""
-    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or [])
+    """Seed variables for runtime expressions and modules that popup rules, of the project or of one device, may call."""
+    of_devices = [rule for entry in _devices(config).values() if isinstance(entry, dict) for rule in entry.get("popup_rules") or []]
+    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in [*(config.get("popup_rules") or []), *of_devices])
     if not popup_modules and not elements:
         return {}
     return {

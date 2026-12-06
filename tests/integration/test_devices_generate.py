@@ -44,23 +44,34 @@ CASES = {
 }
 
 
-def _project(folder, elements=ELEMENTS, cases="csv"):
-    for name, text in [("config.yaml", CONFIG), ("elements.csv", elements), ("modules.csv", MODULES), CASES[cases]]:
+# The same rule on PH2 alone: a device's own rules need the modules too.
+DEVICE_RULE_CONFIG = (
+    "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+    "devices:\n  PH1:\n" + BROWSER + "    values: {user: rider@example.com}\n  PH2:\n" + BROWSER
+    + "    popup_rules:\n      - {name: Rate Us, detect: {text_contains: [rate us]}, action: {type: module, target: Guest Is In}}\n")
+SESSION_LINE = {"pytest": "SESSION_DATA = ", "robot": "${OPTICS_SESSION_JSON}="}
+
+
+def _project(folder, elements=ELEMENTS, cases="csv", config=CONFIG):
+    for name, text in [("config.yaml", config), ("elements.csv", elements), ("modules.csv", MODULES), CASES[cases]]:
         (folder / name).write_text(text)
 
 
+@pytest.mark.parametrize("config", [CONFIG, DEVICE_RULE_CONFIG], ids=["project rule", "device rule"])
 @pytest.mark.parametrize(("framework", "cases"), [("pytest", "csv"), ("robot", "yaml")])
-def test_the_generated_file_runs_each_module_on_the_device_of_its_step(tmp_path, cli, framework, cases, chromium):
+def test_the_generated_file_runs_each_module_on_the_device_of_its_step(tmp_path, cli, framework, cases, chromium, config):
     if importlib.util.find_spec(framework) is None:
         pytest.skip(f"{framework} is not installed")
     folder = tmp_path / "ride"
     folder.mkdir()
-    _project(folder, cases=cases)
+    _project(folder, cases=cases, config=config)
     made = cli("generate", str(folder), "--framework", framework)
     written = next((folder / "generated" / "Tests").glob("test_*.*"))
     ran = subprocess.run([sys.executable, "-m", *RUN[framework], written.name], cwd=written.parent, capture_output=True, text=True,
                          env={**os.environ, "OPTICS_NO_UPDATE_CHECK": "1"}, timeout=300)
     assert (run_project(str(folder), use_printer=False), made.returncode, ran.returncode) == (True, 0, 0), ran.stdout[-3000:] + ran.stderr[-3000:]
+    session = next(line for line in written.read_text().splitlines() if line.startswith(SESSION_LINE[framework]))
+    assert "Guest Is In" in session  # the module a popup rule runs reaches the SDK
 
 
 def test_the_two_browser_sample_is_a_project_that_a_dry_run_and_generate_accept(tmp_path, cli):
