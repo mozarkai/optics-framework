@@ -28,7 +28,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream", "helper.pool_report",
     )),
     ("drivers", (
-        "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen",
+        "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen", "common.page_masking",
         "common.session_logs", "common.network_capture", "common.idle_devices",
     )),
     ("locator pipeline", (

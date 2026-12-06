@@ -9,7 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
-from optics_framework.engines.elementsources.playwright_page_source import masked_appium_source
+from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 

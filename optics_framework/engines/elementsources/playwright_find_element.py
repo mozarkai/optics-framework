@@ -6,9 +6,8 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
-from optics_framework.engines.elementsources.playwright_page_source import (
-    PAGE_HTML_JS, html_with_frames, mask_passwords, masked_page, read_frames,
-)
+from optics_framework.common.page_masking import mask_passwords, masked_page
+from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
