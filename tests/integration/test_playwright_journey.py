@@ -1884,3 +1884,15 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_enter_number_preserves_leading_zeroes_in_a_phone_field(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Number,Mobile Number,9876543210",
+        "Assert Text,css=#typed,9876543210//,2",
+        "Enter Number,Mobile Number,0012345678",
+        "Assert Text,css=#typed,0012345678//,2",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "fields.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
