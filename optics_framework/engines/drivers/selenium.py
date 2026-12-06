@@ -565,7 +565,10 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            self._field_for(element).clear()
+            if element.tag_name == "input" and element.get_property("type") == "file":
+                element.clear()
+            else:
+                self._field_for(element).clear()
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")

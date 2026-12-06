@@ -103,6 +103,16 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_caption_matches_the_exact_field_label_with_hidden_text_present(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,css=#contact-caption,new-contact",
+        "Assert Text,css=#current-contact,new-contact,2",
+        "Assert Text,css=#old-contact,keep,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
@@ -198,6 +208,19 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+def test_clearing_a_file_input_preserves_the_nearby_text_field(tmp_path, server_url):
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Upload File,css=#attachment,notes.txt",
+        "Assert Presence,css=#attachment:valid,2",
+        "Clear Element Text,css=#attachment",
+        "Assert Presence,css=#attachment:invalid,2",
+        "Assert Text,css=#draft-name,keep,2",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):

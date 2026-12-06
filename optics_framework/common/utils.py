@@ -1741,9 +1741,10 @@ FIELD_FOR_JS = """(el, selector) => {
         const names = (field) => {
             const labelledBy = (field.getAttribute('aria-labelledby') || '').split(/\\s+/)
                 .map((id) => id && document.getElementById(id)).filter(Boolean);
-            const texts = labelledBy.length ? labelledBy.map((node) => node.innerText)
+            // Include hidden label descendants, as Playwright's get_by_label does.
+            const texts = labelledBy.length ? labelledBy.map((node) => node.textContent)
                 : squash(field.getAttribute('aria-label')) ? [field.getAttribute('aria-label')]
-                : [...(field.labels || [])].map((node) => node.innerText);
+                : [...(field.labels || [])].map((node) => node.textContent);
             return texts.map(squash).filter(Boolean);
         };
         const fields = [...document.querySelectorAll(selector)];
