@@ -515,7 +515,7 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
         "Enter Text,Mobile Number,9876543210",
-        "Enter Text,text=First Name,John",
+        "Enter Text,text=First Name,text=John",
         "Enter Text,Last Name,Doe",
         "Assert Presence,text=9876543210/John/Doe,2",
     ])
