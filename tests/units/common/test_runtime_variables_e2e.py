@@ -129,6 +129,37 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     assert device.calls[-1] == ("press_element", "second")
 
 
+@pytest.mark.parametrize(
+    "loop_args, expected_text",
+    [
+        (("${user}", "a|b", "user", "c|d"), "Duplicate loop variable name"),
+        (("${user}", "a|b", "${ user }", "c|d"), "Duplicate loop variable name"),
+        (("${}", "a|b"), "Invalid empty variable name"),
+        (("${ }", "a|b"), "Invalid empty variable name"),
+    ],
+)
+def test_run_loop_rejects_duplicate_and_empty_variables_before_executing_body(run, device, loop_args, expected_text):
+    results = run(
+        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body", *loop_args)]},
+        {"TC": ["Loop"]},
+    )
+
+    assert results["TC"].status == "FAIL"
+    assert device.calls == []
+    assert expected_text in _reasons(results, "TC")[0]
+
+
+def test_run_loop_binds_distinct_variables_in_order(run, device):
+    results = run(
+        {"Body": [("Enter Text", "${user}", "${role}")],
+         "Loop": [("Run Loop", "Body", "user", "a|b", "role", "c|d")]},
+        {"TC": ["Loop"]},
+    )
+
+    assert results["TC"].status == "PASS"
+    assert device.calls == [("enter_text", "a", "c"), ("enter_text", "b", "d")]
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),

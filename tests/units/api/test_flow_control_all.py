@@ -307,6 +307,44 @@ class TestRunLoop:
         with pytest.raises(OpticsError):
             flow_control.run_loop(*args)
 
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("mod", "${user}", "a|b", "user", "c|d"),
+            ("mod", "${user}", "a|b", "${user}", "c|d"),
+            ("mod", "${user}", "a|b", "${ user }", "c|d"),
+            ("mod", "${}", "a|b"),
+            ("mod", "${ }", "a|b"),
+            ("mod", "", "a|b"),
+            ("mod", "   ", "a|b"),
+        ],
+    )
+    def test_empty_and_duplicate_loop_variables_are_rejected(self, flow_control, args):
+        run = _module_runner({"mod": ["ok"]})
+        _register(flow_control, run, "mod")
+        flow_control.session.elements.add_element("user", "existing")
+
+        with pytest.raises(OpticsError) as excinfo:
+            flow_control.run_loop(*args)
+
+        assert excinfo.value.code == Code.E0403
+        assert run.calls == []
+        assert flow_control.session.elements.get_element("user") == ["existing"]
+
+    def test_distinct_loop_variables_bind_in_order(self, flow_control):
+        bindings = []
+
+        def run(name):
+            bindings.append((
+                flow_control.session.elements.get_first("user"),
+                flow_control.session.elements.get_first("role"),
+            ))
+            return [name]
+
+        _register(flow_control, run, "mod")
+        assert flow_control.run_loop("mod", "user", "a|b", "role", "c|d") == [["mod"], ["mod"]]
+        assert bindings == [("a", "c"), ("b", "d")]
+
 
 def test_condition_requires_at_least_one_pair(flow_control):
     with pytest.raises(OpticsError):

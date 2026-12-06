@@ -335,7 +335,8 @@ class FlowControl:
 
     def _parse_variable_names(self, variables: Tuple[str, ...]) -> List[str]:
         """Extracts and cleans variable names from the input tuple."""
-        var_names = []
+        var_names: List[str] = []
+        seen: set[str] = set()
         for variable in variables:
             if not isinstance(variable, str) or not variable.strip():
                 raise OpticsError(Code.E0403, message=f"Invalid variable name: {variable}")
@@ -346,6 +347,14 @@ class FlowControl:
                 internal_logger.warning(
                     f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
                 )
+            if not var_name:
+                raise OpticsError(Code.E0403, message=f"Invalid empty variable name: '{variable}'.")
+            if var_name in seen:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Duplicate loop variable name '{var_name}' (from '{variable}').",
+                )
+            seen.add(var_name)
             var_names.append(var_name)
         return var_names
 
