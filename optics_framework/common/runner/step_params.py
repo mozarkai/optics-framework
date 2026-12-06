@@ -67,6 +67,8 @@ def _split_params_with_slots(
             key = key.strip()
             element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
             if (valid is None or key in valid) and not element_slot:
+                if key in keywords:
+                    raise OpticsError(Code.E0403, message=f"Named parameter '{key}' is supplied more than once.")
                 keywords[key] = value.strip(" ")
                 named_slots[key] = i
                 continue
