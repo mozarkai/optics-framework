@@ -5,6 +5,7 @@ from selenium.common.exceptions import InvalidSessionIdException, StaleElementRe
 from optics_framework.common import keyword_outcome
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import _same_screen
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
 
@@ -179,3 +180,32 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+class TestSameScreen:
+    def test_returns_false_when_there_is_no_previous_frame(self):
+        import numpy as np
+
+        frame = np.zeros((10, 10), dtype=np.uint8)
+        assert _same_screen(frame, None) is False
+
+    def test_returns_true_for_identical_frames(self):
+        import numpy as np
+
+        frame = np.zeros((10, 10), dtype=np.uint8)
+        assert _same_screen(frame, frame.copy()) is True
+
+    def test_returns_false_when_frames_have_different_shapes(self):
+        import numpy as np
+
+        frame = np.zeros((10, 10), dtype=np.uint8)
+        previous = np.zeros((20, 10), dtype=np.uint8)
+
+        assert _same_screen(frame, previous) is False
+
+    def test_returns_false_when_frames_are_visibly_different(self):
+        import numpy as np
+
+        frame = np.zeros((10, 10), dtype=np.uint8)
+        previous = np.full((10, 10), 255, dtype=np.uint8)
+
+        assert _same_screen(frame, previous) is False
