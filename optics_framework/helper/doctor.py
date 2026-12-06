@@ -478,7 +478,9 @@ def _appium_platforms() -> Any:
 
 
 def _cap(caps: dict, key: str) -> Any:
-    return caps.get(key) or caps.get(f"appium:{key}")
+    """A capability under its own name, its ``appium:`` name, or in a ``<vendor>:options`` block, where a cloud hub reads it."""
+    blocks = (block for name, block in caps.items() if name.endswith(":options") and isinstance(block, dict))
+    return caps.get(key) or caps.get(f"appium:{key}") or next((block[key] for block in blocks if block.get(key)), None)
 
 
 def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
