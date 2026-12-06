@@ -59,6 +59,27 @@ class TestAssertPresence:
         escaped = "css=#foo\\ "
         assert verifier(Node(escaped, SUBMIT)).assert_presence(f"{escaped}|Missing", "0") is True
 
+    @pytest.mark.parametrize("spelling", [
+        pytest.param("Missing | Submit", id="a space each side"),
+        pytest.param("Missing |Submit", id="a space before"),
+        pytest.param("Missing| Submit", id="a space after"),
+    ])
+    def test_spaces_around_a_pipe_are_padding_not_part_of_a_locator(self, verifier, spelling):
+        assert verifier(Node("Submit", SUBMIT)).assert_presence(spelling, "0") is True
+
+    def test_a_css_identifier_character_that_python_calls_a_space_is_kept(self, verifier):
+        """CSS whitespace is space, tab, newline, return and form feed; U+1680 names part of the id."""
+        ogham = "css=#foo\u1680"
+        assert verifier(Node(ogham, SUBMIT)).assert_presence(f"{ogham} | Missing", "0") is True
+
+    @pytest.mark.parametrize("spelling", [
+        pytest.param("text=Path C:\\ | Missing", id="spaced"),
+        pytest.param("text=Path C:\\|Missing", id="unspaced"),
+    ])
+    def test_a_backslash_escapes_no_space_in_a_text_locator(self, verifier, spelling):
+        """A backslash escapes only in CSS, so both spellings have to name the same text."""
+        assert verifier(Node("text=Path C:\\", SUBMIT)).assert_presence(spelling, "0") is True
+
     @pytest.mark.parametrize("first", [
         pytest.param("Missing", id="after text"),
         pytest.param("Don't stop", id="after text with an apostrophe"),
