@@ -48,6 +48,14 @@ def blocky_frame(rng: np.random.Generator) -> np.ndarray:
     return cv2.cvtColor(cv2.resize(cells, (400, 300), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
 
 
+def scaled_scene(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """A template, and a frame holding one copy at twice its size at (80, 60), which only SIFT finds."""
+    small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
+    template = cv2.cvtColor(cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+    scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
+    return template, frame_with(noise(rng, 220, 280, 3), scaled, [(60, 80)])
+
+
 @pytest.fixture
 def rng() -> np.random.Generator:
     return np.random.default_rng(1234)
@@ -100,23 +108,22 @@ class TestFindElement:
 
         assert helper.find_element(frame, "btn.png", index=5) is None
 
-    def test_scaled_template_falls_back_to_sift(self, rng, templated):
-        small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
-        template = cv2.cvtColor(
-            cv2.resize(small, (60, 42), interpolation=cv2.INTER_NEAREST),
-            cv2.COLOR_GRAY2BGR,
-        )
-        frame = noise(rng, 220, 280, 3)
-        scaled = cv2.resize(template, (120, 84), interpolation=cv2.INTER_LINEAR)
-        y, x = 60, 80
-        frame_with(frame, scaled, [(y, x)])
+    @pytest.mark.parametrize("index", [None, 0])
+    def test_scaled_template_falls_back_to_sift(self, rng, templated, index):
+        template, frame = scaled_scene(rng)
         helper = templated("btn.png", template)
 
-        found, center, _ = helper.find_element(frame, "btn.png")
+        found, center, _ = helper.find_element(frame, "btn.png", index=index)
 
         assert found is True
-        assert abs(center[0] - (x + 60)) <= 6
-        assert abs(center[1] - (y + 42)) <= 6
+        assert abs(center[0] - (80 + 60)) <= 6
+        assert abs(center[1] - (60 + 42)) <= 6
+
+    def test_sift_does_not_answer_a_later_index(self, rng, templated):
+        template, frame = scaled_scene(rng)
+        helper = templated("btn.png", template)
+
+        assert helper.find_element(frame, "btn.png", index=1) is None
 
 
 class TestTemplateCache:
