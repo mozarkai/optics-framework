@@ -10,7 +10,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
-from optics_framework.engines.elementsources.playwright_page_source import masked_appium_source
+from optics_framework.common.page_masking import masked_appium_source
 
 
 class AppiumFindElement(ElementSourceInterface):
