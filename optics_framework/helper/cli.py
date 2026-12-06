@@ -463,6 +463,13 @@ def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
+    parser.add_argument(
+        "--on", nargs="+", action="extend", metavar="DEVICE",
+        help=f"{purpose} Matching ignores case and accepts * and ? wildcards.",
+    )
+
+
 class DryRunArgs(BaseModel):
     """Arguments for the dry_run command."""
     folder_path: str
@@ -470,6 +477,7 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
 
 
 class DryRunCommand(Command):
@@ -488,6 +496,7 @@ class DryRunCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_on_argument(parser, "Check the suite for these devices of the devices block in config.yaml; none is opened or leased.")
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -497,7 +506,20 @@ class DryRunCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
         )
+        if dry_run_args.on:
+            from optics_framework.helper.device_pool import dry_run_pool_main
+
+            dry_run_pool_main(
+                dry_run_args.folder_path,
+                dry_run_args.on,
+                include=dry_run_args.include,
+                exclude=dry_run_args.exclude,
+                output=dry_run_args.output,
+                runner=dry_run_args.runner,
+            )
+            return
         from optics_framework.helper.execute import dryrun_main
 
         dryrun_main(
@@ -537,16 +559,9 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
-        parser.add_argument(
-            "--on",
-            nargs="+",
-            action="extend",
-            metavar="DEVICE",
-            help=(
-                "Run the suite on these devices of the devices block in config.yaml, at once. Matching ignores case "
-                "and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/."
-            ),
-        )
+        _add_on_argument(
+            parser, "Run the suite on these devices of the devices block in config.yaml, at once. "
+            "Each device's own run goes to execution_output/<device>/.")
         parser.add_argument(
             "--split",
             action="store_true",
