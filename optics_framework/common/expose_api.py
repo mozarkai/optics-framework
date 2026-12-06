@@ -1274,13 +1274,13 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         if not method:
             raise keyword_not_found(request.keyword, keywords.keyword_map)
         params, store_as = _split_request_store_as(request.params)
-        params = _with_held_values(session, method, params)
-        _reject_server_env_read(keyword_slug, params)
-
-        with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
-            result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
-            if store_as is not None:
-                utils.store_result(session.elements, store_as, result)
+        async with session.request_lock:  # a request reads the values that the request before it stored
+            params = _with_held_values(session, method, params)
+            _reject_server_env_read(keyword_slug, params)
+            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+                result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
+                if store_as is not None:
+                    utils.store_result(session.elements, store_as, result)
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
