@@ -97,6 +97,7 @@ _optics_completions() {
             '--no-use-printer[Same as --output none]' \
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
+            '*--on=[Devices of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -174,7 +175,7 @@ _optics_has_project() {
         [[ ${COMP_WORDS[i]} == = ]] && ((i++))
         selection=0
         ;;
-      --include|--exclude|--include=*|--exclude=*) selection=1 ;;
+      --include|--exclude|--on|--include=*|--exclude=*|--on=*) selection=1 ;;
       -*) selection=0 ;;
       *) [[ $selection == 0 ]] && return 0 ;;
     esac
@@ -243,8 +244,8 @@ _optics_completions() {
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
       elif [[ $cur == -* ]] || _optics_has_project; then
-        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude -h --help"
-      elif [[ $prev != "--include" && $prev != "--exclude" ]]; then
+        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude --on -h --help"
+      elif [[ $prev != "--include" && $prev != "--exclude" && $prev != "--on" ]]; then
         _optics_paths -d
       fi
       ;;

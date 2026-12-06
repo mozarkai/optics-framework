@@ -45,7 +45,7 @@ def bash():
     (["generate", "--framework=robot", "demo"], ["demo-project"]),
     (["generate", "demo-project", ""], ["--framework", "--output", "-h", "--help"]),
     (["execute", "demo-project", "--include", "Case A", "Case B", ""],
-     ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude", "-h", "--help"]),
+     ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude", "--on", "-h", "--help"]),
 ])
 def test_bash_completes_project_paths_and_option_values(home, bash, words, expected):
     (home / "demo-project").mkdir()

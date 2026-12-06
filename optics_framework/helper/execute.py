@@ -535,6 +535,10 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
     """One line for each step that names no device of the ``devices`` block of config.yaml, and one for those past the first few; none without a block."""
     if not devices:
         return []
+    named = [getattr(step, "device", None) for steps in test_cases.values() for step in steps]
+    if named and not any(named):
+        return [f"No step names a device, and config.yaml has {', '.join(devices)}.",
+                "Name the devices to run the suite on with --on, or give each step its device in the device column."]
     problems = []
     for case, steps in test_cases.items():
         for step in steps:
@@ -956,6 +960,7 @@ class BaseRunner:
             self.config.exclude = args.exclude
         if args.leased_from is not None and args.device is not None:
             self.config.lease_device(args.device, args.leased_from, args.leased_capabilities)
+        self.on_device = args.device
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()
@@ -1064,7 +1069,8 @@ class BaseRunner:
 
     def _exit_wrong_devices(self) -> None:
         problems = device_problems(self.filtered_test_cases, self.config.devices)
-        leases = [name for name in self.named_devices() if name in self.config.devices and self.config.devices[name].lease]
+        # The entry that --on put this run on is the pool's to lease; a step cannot name a leased entry itself.
+        leases = [name for name in self.named_devices() if name != self.on_device and self.config.devices[name].lease]
         if leases:
             problems.append(f"Leased entries ({', '.join(leases)}) must be selected with optics execute --on.")
         if problems:
@@ -1384,13 +1390,21 @@ def dryrun_main(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude,
     )
-    runner_instance = DryRunRunner(args)
-    results = run_until_stopped(runner_instance.execute())
+    passed = dry_run_project(args)
+    dry_run_note(output)
+    if not passed:
+        sys.exit(1)
+
+
+def dry_run_project(args: RunnerArgs) -> bool:
+    """Dry-run the project as ``args`` select it; True when every check passed."""
+    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+
+
+def dry_run_note(output: OutputMode) -> None:
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
-    if _has_failed_results(results):
-        sys.exit(1)
 
 
 def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:

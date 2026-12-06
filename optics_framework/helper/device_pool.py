@@ -31,7 +31,7 @@ from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, ignore_stops, stops
+from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
@@ -680,4 +680,25 @@ def pool_main(
         ignore_stops()
         raise
     if not passed:
+        sys.exit(1)
+
+
+def dry_run_pool_main(
+    folder_path: str,
+    on: list[str],
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+    output: Optional[OutputMode] = None,
+    runner: str = "test_runner",
+) -> None:
+    """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened."""
+    mode = output_mode_for(output, True)
+    if prints_lines(mode):
+        console_logs_to_stderr()
+    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+    # The devices that one entry leases share its settings, so the entry is checked once.
+    entries = dict.fromkeys(_Project(args, on).entries.values())
+    failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    dry_run_note(mode)
+    if failed:
         sys.exit(1)
