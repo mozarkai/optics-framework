@@ -23,7 +23,7 @@ try:
     from optics_framework.helper.initialize import create_project, available_templates
     from optics_framework.helper.version import VERSION
     from optics_framework.helper.execute import execute_main, dryrun_main
-    from optics_framework.helper.device_pool import pool_main
+    from optics_framework.helper.device_pool import pool_dryrun_main, pool_main
     from optics_framework.common.runner.event_stream import OutputMode
     from optics_framework.helper.live import live_main
     from optics_framework.helper.generate import generate_test_file as generate_framework_code
@@ -415,6 +415,16 @@ def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
+    parser.add_argument(
+        "--on",
+        nargs="+",
+        action="extend",
+        metavar="DEVICE",
+        help=f"{purpose} Matching ignores case and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/.",
+    )
+
+
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
     output_group = parser.add_mutually_exclusive_group()
     output_group.add_argument(
@@ -452,6 +462,7 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
 
 
 class DryRunCommand(Command):
@@ -470,6 +481,7 @@ class DryRunCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_on_argument(parser, "Check the suite as each of these devices of the devices block in config.yaml would run it.")
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -479,7 +491,18 @@ class DryRunCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
         )
+        if dry_run_args.on:
+            pool_dryrun_main(
+                dry_run_args.folder_path,
+                dry_run_args.on,
+                include=dry_run_args.include,
+                exclude=dry_run_args.exclude,
+                output=dry_run_args.output,
+                runner=dry_run_args.runner,
+            )
+            return
         dryrun_main(
             dry_run_args.folder_path,
             dry_run_args.runner,
@@ -517,16 +540,7 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
-        parser.add_argument(
-            "--on",
-            nargs="+",
-            action="extend",
-            metavar="DEVICE",
-            help=(
-                "Run the suite on these devices of the devices block in config.yaml, at once. Matching ignores case "
-                "and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/."
-            ),
-        )
+        _add_on_argument(parser, "Run the suite on these devices of the devices block in config.yaml, at once.")
         parser.add_argument(
             "--split",
             action="store_true",

@@ -128,6 +128,24 @@ def _own_report(folder, device):
     return [case.get("name") for case in root.iter("testcase")]
 
 
+LEASED = ("devices:\n  galaxy:\n    lease: {provider: browserstack, count: 2, wait_s: 5, api: 'http://127.0.0.1:9/api'}\n"
+          "    driver_sources:\n      - appium: {enabled: true, url: 'http://127.0.0.1:9', capabilities: {platformName: Android,"
+          " 'bstack:options': {userName: user, accessKey: key, deviceName: Galaxy S23}}}\n")
+
+
+@pytest.mark.parametrize(("config", "code", "failed"), [
+    (_devices("PH1", "PH2", values=RIDERS), 0, {"PH1": [], "PH2": []}),
+    (_devices("PH1", "PH2", values={"PH1": "rider@example.com"}), 1, {"PH1": [], "PH2": ["Sign In"]}),
+    (LEASED, 1, {"galaxy-1": ["Sign In"], "galaxy-2": ["Sign In"]}),
+], ids=["every device has its values", "a device lacks a value", "leased devices"])
+def test_dry_run_on_checks_the_suite_as_each_device_it_names_would_run_it(tmp_path, cli, config, code, failed):
+    folder = _project(tmp_path, config, SHOP)
+    result = cli("dry_run", str(folder), "--on", "*", "--output", "plain")
+    reports = {device: ET.parse(folder / "execution_output" / device / "junit_output.xml").getroot() for device in failed}  # nosec B314
+    assert (result.returncode, {device: [case.get("name") for case in root.iter("testcase") if case.get("status") != "PASS"]
+                                for device, root in reports.items()}) == (code, failed)
+
+
 def test_split_runs_each_test_case_once_with_its_own_setup_and_teardown_and_a_suite_setup_on_each_device(tmp_path, cli, chrome):
     tests = [f"Case {n}" for n in range(1, 7)]
     cases = [("Suite Setup", "Open Store"), ("Setup", "Pause"), *((name, "Pause") for name in tests),
