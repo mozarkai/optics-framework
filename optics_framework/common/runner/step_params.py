@@ -62,16 +62,15 @@ def _split_params_with_slots(
     named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
     locator_first = names[:1] == ["element"] and "element" not in named
     for i, param in enumerate(param_strings):
-        if is_keyword_param(param):
-            key, value = param.split("=", 1)
-            key = key.strip()
-            element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
-            if (valid is None or key in valid) and not element_slot:
-                if key in keywords:
-                    raise OpticsError(Code.E0403, message=f"Named parameter '{key}' is supplied more than once.")
-                keywords[key] = value.strip(" ")
-                named_slots[key] = i
-                continue
+        key, _, value = param.partition("=")
+        key = key.strip()
+        element_slot = i == 0 and locator_first and key in _LOCATOR_PREFIXES
+        if is_keyword_param(param) and (valid is None or key in valid) and not element_slot:
+            if key in keywords:
+                raise OpticsError(Code.E0403, message=f"Named parameter '{key}' is supplied more than once.")
+            keywords[key] = value.strip(" ")
+            named_slots[key] = i
+            continue
         # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
         positional.append(param.strip(" "))
         pos_slots.append(i)

@@ -16,10 +16,10 @@ def _enter_text(element, text, timeout="10"):
     ["//input", "hello", "timeout=1", " timeout =2"],
 ])
 def test_duplicate_named_parameters_are_refused(params):
-    with pytest.raises(OpticsError) as error:
-        step_arguments(_enter_text, params, ElementData())
+    elements = ElementData()
+    with pytest.raises(OpticsError, match="supplied more than once") as error:
+        step_arguments(_enter_text, params, elements)
     assert error.value.code == Code.E0403
-    assert "supplied more than once" in str(error.value)
 
 
 def test_text_locator_does_not_count_as_a_named_text_parameter():
