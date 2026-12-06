@@ -1114,6 +1114,8 @@ def _default_app(driver: str, app: str, url: str, capabilities: dict[str, Any] |
     host = str(caps.get("host") or "").strip()
     if not host:
         return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     scheme = "tn3270s" if utils.to_bool(caps.get("use_tls"), False) else "tn3270"
     port = caps.get("port")
     return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
