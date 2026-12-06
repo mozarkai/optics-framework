@@ -820,3 +820,100 @@ def test_a_core_action_that_loses_the_driver_ends_the_session(desktop, monkeypat
     assert "[E0101]" in _shown(reply)
     assert S1 not in mcp_server._STATES
     assert terminated == [S1]
+
+
+class _Dispatch:
+    """execute_keyword for full-toolset compatibility checks: records each call's session, keyword and params; a
+    session named in ``hold`` waits for ``release`` before it answers."""
+
+    def __init__(self, monkeypatch, outcome="done"):
+        self.calls, self.outcome, self.hold, self.release, self.finished = [], outcome, set(), asyncio.Event(), []
+        monkeypatch.setattr(expose_api, "execute_keyword", self.execute)
+
+    async def execute(self, session_id, request):
+        self.calls.append((session_id, request.keyword, dict(request.params)))
+        if session_id in self.hold:
+            await self.release.wait()
+        self.finished.append(session_id)
+        return expose_api.ExecutionResponse(execution_id="x", status="SUCCESS", data={expose_api.KEY_RESULT: self.outcome})
+
+
+def _bounded(go):
+    """Run a full-toolset scenario under a 10 s deadline, so a call that never answers fails the test, not hangs it."""
+    return _run(asyncio.wait_for(go(), 10))
+
+
+def test_full_toolset_drag_element_expands_both_its_element_and_its_target_ref(desktop, monkeypatch):
+    dispatch = _Dispatch(monkeypatch)
+    slot = mcp_server._STATES[S1]
+
+    async def go():
+        snap = await slot.session.observe("", 50, None, False)
+        ref = {row.label: row.ref for row in snap.rows}
+        async with Client(mcp_server.build_server("full")) as client:
+            return await client.call_tool(
+                "drag_element", {"session_id": S1, "element": ref["Add Event"], "target": ref["Calendar"]},
+            )
+
+    _bounded(go)
+
+    (sid, keyword, params), = dispatch.calls
+    assert (sid, keyword) == (S1, "drag_element")
+    assert '//button[@name="Add Event"]' in params["element"]
+    assert '//window[@name="Calendar"]' in params["target"]
+    assert slot.session.refs.latest is None  # a drag may move the screen, so its refs are dropped
+
+
+def test_full_toolset_get_logs_returns_the_records_and_keeps_the_refs(desktop, monkeypatch):
+    records = [{"level": "error", "source": "console", "message": "boom", "timestamp": "2026-12-06T10:00:00Z"}]
+    dispatch = _Dispatch(monkeypatch, outcome=records)
+    slot = mcp_server._STATES[S1]
+    issued = object()
+    slot.session.refs.latest = issued
+
+    async def go():
+        async with Client(mcp_server.build_server("full")) as client:
+            return await client.call_tool("get_logs", {"session_id": S1, "level": "error"})
+
+    reply = _bounded(go)
+
+    (_, keyword, params), = dispatch.calls
+    assert (keyword, params["level"]) == ("get_logs", "error")
+    assert json.loads(_shown(reply)) == records  # the same JSON text the full toolset sends for a list result
+    assert slot.session.refs.latest is issued  # a read-only keyword leaves the refs
+
+
+def test_full_toolset_server_still_lists_the_session_logs_resource():
+    server = mcp_server.build_server("full")
+    templates = {t.uri_template for t in _run(server._list_resource_templates())}
+
+    assert "optics://session/{session_id}/logs" in templates
+
+
+def test_a_full_toolset_call_on_one_session_runs_while_another_session_is_still_running(desktop, monkeypatch):
+    dispatch = _Dispatch(monkeypatch)
+    dispatch.hold.add(S1)
+    agent = SimpleNamespace(expand_refs=lambda keyword, params: params, refs=SimpleNamespace(latest=None))
+    monkeypatch.setitem(mcp_server._STATES, "s2", mcp_server._Slot(agent, _no_screenshot, owner="client"))
+    monkeypatch.setitem(expose_api.session_manager.sessions, "s2", object())
+    monkeypatch.setenv(mcp_server.ENV_CALL_TIMEOUT_S, "60")
+
+    async def go():
+        async with Client(mcp_server.build_server("full")) as client:
+            first = asyncio.ensure_future(client.call_tool("press_element", {"session_id": S1, "element": "Add Event"}))
+            while not dispatch.calls:
+                await asyncio.sleep(0)
+            other = await asyncio.wait_for(client.call_tool("go_back", {"session_id": "s2"}), 5)
+            still_running = not first.done()
+            dispatch.release.set()
+            return other, still_running, await first
+
+    other, still_running, first = _bounded(go)
+
+    assert still_running
+    assert [(s, k) for s, k, _ in dispatch.calls] == [(S1, "press_element"), ("s2", "go_back")]
+    assert dispatch.finished == ["s2", S1]
+    assert _shown(other) == _shown(first) == "done"
+    for sid in (S1, "s2"):
+        slot = mcp_server._STATES[sid]
+        assert (slot.busy, slot.running, slot.lock.locked()) == (False, 0, False)
