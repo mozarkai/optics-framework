@@ -1,6 +1,8 @@
 """A step the runner accepts must also work through the Optics SDK, which ``optics generate`` emits calls to."""
+import ast
 import importlib.util
 import inspect
+import pathlib
 import re
 
 import pytest
@@ -150,3 +152,63 @@ def test_a_generated_step_passes_each_cell_to_the_param_the_runner_binds_it_to(t
     (_run_pytest_step if framework == "pytest" else _run_robot_step)(path, optics)
     received = recorder.calls["_".join(keyword.split()).lower()]
     assert {key: received.get(key) for key in expected} == expected, path.read_text()
+
+
+_STUB_PATH = pathlib.Path(__file__).resolve().parents[2] / "optics_framework" / "optics.pyi"
+_DUNDER = frozenset({"__init__", "__enter__", "__exit__"})
+
+
+def _stub_methods() -> dict[str, tuple[list[tuple[str, str, bool, object]], ...]]:
+    tree = ast.parse(_STUB_PATH.read_text(encoding="utf-8"), str(_STUB_PATH))
+    optics_cls = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Optics"
+    )
+    methods: dict[str, list[tuple[str, str, bool, object]]] = {}
+    for node in optics_cls.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        pos = [a for a in node.args.posonlyargs + node.args.args if a.arg != "self"]
+        pos_defaults = [None] * (len(pos) - len(node.args.defaults)) + list(node.args.defaults)
+        params: list[tuple[str, str, bool, object]] = [
+            (arg.arg, "POS", d is not None, ast.literal_eval(d) if d is not None else None)
+            for arg, d in zip(pos, pos_defaults)
+        ]
+        if node.args.vararg is not None:
+            params.append((node.args.vararg.arg, "VAR_POS", False, None))
+        for arg, d in zip(node.args.kwonlyargs, node.args.kw_defaults):
+            params.append((arg.arg, "KW_ONLY", d is not None, ast.literal_eval(d) if d is not None else None))
+        methods[node.name] = params
+    return methods
+
+
+def _runtime_params(func) -> list[tuple[str, str, bool, object]]:
+    out: list[tuple[str, str, bool, object]] = []
+    for p in inspect.signature(func).parameters.values():
+        if p.name == "self":
+            continue
+        kind = {
+            p.POSITIONAL_ONLY: "POS",
+            p.POSITIONAL_OR_KEYWORD: "POS",
+            p.VAR_POSITIONAL: "VAR_POS",
+            p.KEYWORD_ONLY: "KW_ONLY",
+        }[p.kind]
+        has_default = p.default is not p.empty
+        out.append((p.name, kind, has_default, p.default if has_default else None))
+    return out
+
+
+def test_optics_stub_matches_runtime_signatures():
+    stub = _stub_methods()
+    runtime = {
+        name: _runtime_params(getattr(Optics, name))
+        for name in ("__init__", *sorted(n for n in dir(Optics) if not n.startswith("_")), "__enter__", "__exit__")
+        if callable(inspect.getattr_static(Optics, name, None))
+        and (not name.startswith("_") or name in _DUNDER)
+    }
+    assert set(stub) == set(runtime), "Run: python scripts/generate_optics_stub.py"
+    mismatches = {
+        name: (stub[name], runtime[name])
+        for name in runtime
+        if stub[name] != runtime[name]
+    }
+    assert not mismatches, f"optics.pyi out of date (run scripts/generate_optics_stub.py): {mismatches}"
