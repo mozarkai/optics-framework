@@ -1,5 +1,6 @@
 """Exact matching of a text locator against OCR detections, the same for every OCR engine."""
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import accumulate
 from operator import itemgetter
@@ -234,6 +235,7 @@ class _Block(NamedTuple):
     joined: str
     starts: dict[int, int]
     ends: dict[int, int]
+    offsets: list[int]
 
     def matches(self, wanted: str, strict: bool) -> Iterator[tuple[bool, _Token, TextMatch]]:
         """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
@@ -242,7 +244,10 @@ class _Block(NamedTuple):
         while at != -1:
             end = at + len(wanted)
             whole = at in self.starts and end in self.ends
-            words = [self.tokens[i] for o, i in self.starts.items() if o < end and o + len(self.tokens[i].text) > at]
+            # Tokens tile the joined string, so the ones touching [at, end) are one contiguous range.
+            first = bisect_right(self.offsets, at) - 1
+            last = bisect_right(self.offsets, end - 1) - 1
+            words = self.tokens[first:last + 1]
             if (whole or not strict) and (id(words[0]), id(words[-1])) not in seen:
                 seen.add((id(words[0]), id(words[-1])))
                 yield whole, words[0], _match(words)
@@ -267,7 +272,7 @@ def _block(tokens: list[_Token]) -> _Block:
         starts[offset] = i
         offset += len(token.text)
     ends = {o + len(tokens[i].text): i for o, i in starts.items()}
-    return _Block(tokens, joined, starts, ends)
+    return _Block(tokens, joined, starts, ends, list(starts))
 
 
 class TextIndex:
