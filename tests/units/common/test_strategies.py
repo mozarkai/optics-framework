@@ -59,6 +59,11 @@ class TestGetInteractiveElements:
             {"text": "Submit", "bounds": {"x1": 45, "y1": 45, "x2": 55, "y2": 55}, "act": ["tap"],
              "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}]
 
+    def test_a_repeated_label_keeps_the_index_of_its_place_in_reading_order(self):
+        phone = Phone([Node("OK", (20, 80)), Node("OK", (20, 20)), Node("Cancel", (60, 50))])
+        rows = phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements()
+        assert [(row["text"], row["ocr_index"]) for row in rows] == [("OK", 1), ("OK", 0), ("Cancel", 0)]
+
 
 class _StaleAfterFind:
     """A handle the driver gives out but can no longer resolve, as xa11y does inside an AppKit table."""
