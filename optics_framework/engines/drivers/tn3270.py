@@ -289,7 +289,7 @@ class Tn3270(DriverInterface):
         transport = self._transport_factory(spec)
         try:
             transport.connect()
-        except Exception:
+        except BaseException:  # a stop (Ctrl-C, SIGTERM) arrives here too, and no cleanup knows this transport yet
             transport.close()
             raise
         self._transport = transport
