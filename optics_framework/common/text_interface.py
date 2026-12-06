@@ -3,7 +3,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from functools import wraps
-from typing import Any, Optional, Tuple, List
+from typing import Any, Callable, Optional, Tuple, List
 
 import numpy as np
 
@@ -54,6 +54,14 @@ def _once_per_frame(detect_text):
     return read
 
 
+def ranked(matches: List[Any], rank_last: Optional[Callable[[Tuple[int, int]], bool]]) -> List[Any]:
+    """``find_text``'s ``matches`` with those whose center ``rank_last`` marks, as text in the status bar, after the
+    others, each group in its order; ``rank_last`` is asked only when there is more than one match."""
+    if rank_last is None or len(matches) < 2:
+        return matches
+    return sorted(matches, key=lambda match: bool(rank_last(match[0])))
+
+
 class TextInterface(ABC):
     """
     Abstract base class for text processing engines.
@@ -78,11 +86,13 @@ class TextInterface(ABC):
             cls.detect_text = _once_per_frame(cls.__dict__["detect_text"])
 
     def find_element(
-        self, input_data, text, index=None, strict=False
+        self, input_data, text, index=None, strict=False, rank_last: Optional[Callable[[Tuple[int, int]], bool]] = None
     ) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return ``(True, center, (top_left, bottom_right))`` for the ``index``-th match of ``text``, else None."""
+        """Return ``(True, center, (top_left, bottom_right))`` for the ``index``-th match of ``text``, else None.
+
+        ``rank_last`` counts some matches after the others, as ``ranked`` does."""
         detected = self.detect_text(input_data)
-        matches = find_text(detected[1] if detected else [], text, strict)
+        matches = ranked(find_text(detected[1] if detected else [], text, strict), rank_last)
         position = int(index or 0)
         if not 0 <= position < len(matches):
             return None
