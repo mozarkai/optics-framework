@@ -54,7 +54,7 @@ from optics_framework.common.events import (
     redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
+    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1038,7 +1038,7 @@ class TestRunner(Runner):
         )
         return test_case_result
 
-    def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any) -> None:
+    def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
@@ -1060,6 +1060,22 @@ class TestRunner(Runner):
         self._check_params(keyword_node.name, method, written)
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
+        module = dry_run_module(method, written, self.elements)
+        if module is not None:
+            self._dry_run_steps(module, path)
+
+    def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
+        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
+        if module_name in path:
+            raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
+        steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
+        if not steps:
+            raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
+        for keyword, params in steps:
+            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
+                self._dry_run_steps(keyword, (*path, module_name))
+            else:
+                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
 
     def _names_the_project_may_define(self) -> Counter[str]:
         """How many steps may define each name, counted once per dry run over every module.

@@ -252,6 +252,14 @@ def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Call
     return decorator
 
 
+def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """The step always runs the module ``param`` names, so a dry run checks that module's steps in its place."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._runs_module = param  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
 def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
@@ -330,6 +338,16 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
         return None
     value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+
+
+def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData) -> str | None:
+    """The module a ``runs_module`` step runs; ``None`` when it runs none or only the run knows which."""
+    param = getattr(method, "_runs_module", None)
+    signature = readable_signature(method) if param is not None else None
+    if signature is None:
+        return None
+    module = _bound_param(signature, param, *step_arguments(method, params, elements))
+    return module if isinstance(module, str) and not holds_dry_run_placeholder(module, elements) else None
 
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
