@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import BASE_KEY, env_names, load_pro
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.helper.execute import categorize_test_cases, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
@@ -109,8 +109,9 @@ _CONFIG_SECTIONS = {
     "permissions": {},
 }
 _PYTEST_RESERVED = frozenset(
-    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
-     "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
+    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "request",
+     "case_lifecycle", "CONFIG", "ELEMENTS", "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH",
+     "EXECUTION_OUTPUT_PATH", "finish_wrappers", "name", "steps", "values", "value"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
@@ -396,11 +397,11 @@ from optics_framework.common.config_handler import resolve_config_file
 from optics_framework.common.utils import load_config
 """
 _PYTEST_SETUP = """@pytest.fixture(scope='module')
-def optics():
+def optics(request):
     optics = Optics()
+    request.addfinalizer(optics.quit)
     optics.setup(config=CONFIG)
-{session}    yield optics
-    optics.quit()
+{session}{lifecycle}    return optics
 """
 _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items():
         optics.add_module(name, steps)
@@ -421,6 +422,8 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
+        suite_setup, suite_teardown, case_setup, case_teardown, regular_cases = categorize_test_cases(test_cases)
+        module_funcs = {name: names.module(name) for name in modules}
         runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
         code_parts = [
@@ -428,22 +431,48 @@ class PytestGenerator(TestFrameworkGenerator):
             self._generate_config(config),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
-            _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
-            "# Module functions\n",
+            _PYTEST_SETUP.format(
+                session=_PYTEST_SESSION_SETUP if session else "",
+                lifecycle=self._lifecycle(names, suite_setup, suite_teardown),
+            ),
         ]
-        module_funcs = {name: names.module(name) for name in modules}
+        case_lifecycle = self._lifecycle(names, case_setup, case_teardown)
+        if case_lifecycle and regular_cases:
+            code_parts.append(
+                "@pytest.fixture(autouse=True)\n"
+                "def case_lifecycle(optics, request):\n"
+                + case_lifecycle
+            )
+        code_parts.append("# Module functions\n")
         for module_name, steps in modules.items():
             code_parts.append(
                 self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
             )
         code_parts.append("# Test functions\n")
-        for test_case_name, module_names in test_cases.items():
+        for test_case_name, module_names in regular_cases.items():
             code_parts.append(
                 self._generate_test_function(
                     names.test(test_case_name), [names.module(m) for m in module_names]
                 )
             )
+        if not regular_cases and (suite_setup or suite_teardown):
+            code_parts.append(f"def {names.test('Suite lifecycle')}(optics):\n    pass\n")
         return "\n".join(code_parts)
+
+    @staticmethod
+    def _lifecycle(
+        names: _Identifiers,
+        setup: tuple[str, list[str]] | None,
+        teardown: tuple[str, list[str]] | None,
+    ) -> str:
+        lines = []
+        if teardown and teardown[1]:
+            lines.append("    def finish_wrappers():\n")
+            lines.extend(f"        {names.module(module)}(optics)\n" for module in teardown[1])
+            lines.append("    request.addfinalizer(finish_wrappers)\n")
+        if setup:
+            lines.extend(f"    {names.module(module)}(optics)\n" for module in setup[1])
+        return "".join(lines)
 
     def _generate_config(self, config: Config) -> str:
         sanitized = self._sanitize_config(config)
@@ -511,6 +540,8 @@ class PytestGenerator(TestFrameworkGenerator):
             method_name = self._method_name(keyword)
             param_str = ", ".join(self._resolve_params(params, elements, method_name, runtime_names))
             lines.append(f"    optics.{method_name}({param_str})")
+        if func_name.startswith("test"):
+            lines.append(f"{func_name}.__test__ = False")
         return "\n".join(lines) + "\n"
 
     def _generate_test_function(self, func_name: str, module_funcs: list[str]) -> str:
