@@ -9,9 +9,10 @@ import signal
 import sys
 import threading
 import time
+from contextlib import AbstractContextManager, contextmanager
 from enum import StrEnum
 from multiprocessing.connection import Connection
-from typing import AsyncIterator, Callable, NamedTuple, Optional
+from typing import AsyncIterator, Callable, Iterator, NamedTuple, Optional
 
 from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
@@ -85,6 +86,9 @@ class _DeviceRun(ExecuteRunner):
         # A device that cannot start is a problem of this device, which the pool reports; the run goes on.
         self._open_session()
 
+    def connecting(self, asked: list[int]) -> AbstractContextManager[None]:
+        return self.stops.connecting(asked) if self.stops is not None else super().connecting(asked)
+
     def cleanup(self) -> None:
         # Stop taking pool stops before tearing down the session, so a late stop or EOF cannot cut cleanup short.
         if self.stops is not None:
@@ -101,32 +105,55 @@ class _Stops:
     the main thread, so a stop there is SIGINT whatever stopped the pool; the pool's exit code keeps the real signal.
 
     A pipe that closes while the device runs means the pool ended without a stop, so the device stops as SIGTERM stops
-    it. A stop waits until the device runs (its first event), as the pool's does: one still connecting gets it then."""
+    it. A stop waits until the device runs (its first event), as the pool's does: one still connecting gets it then.
+    The pool sends a connecting device only its second stop, and that one ends the connect at once."""
 
     def __init__(self, link: Connection):
         self.link = link
         self.main = threading.get_ident()
-        self.running = threading.Event()
-        self._lock = threading.Lock()
-        self._ended = False
+        self._state = threading.Condition()
+        self._running = self._ended = False
+        self._asked: Optional[list[int]] = None
 
     def start(self) -> None:
         threading.Thread(target=self._wait, name="pool stops", daemon=True).start()
 
+    @contextmanager
+    def connecting(self, asked: list[int]) -> Iterator[None]:
+        with self._state:
+            self._asked = asked
+            self._state.notify_all()
+        try:
+            yield
+        finally:
+            with self._state:
+                self._asked = None
+
+    def began(self) -> None:
+        with self._state:
+            self._running = True
+            self._state.notify_all()
+
     def finish(self) -> None:
-        with self._lock:
+        with self._state:
             self._ended = True
             ignore_stops()
+            self._state.notify_all()
 
     def _wait(self) -> None:
         try:
             (signum,) = self.link.recv()
+            gone = False
         except (EOFError, OSError):
-            signum = signal.SIGTERM
-        self.running.wait()
-        with self._lock:
+            signum, gone = signal.SIGTERM, True
+        with self._state:
+            # The pool being gone is no second stop, so it never cuts a connect short.
+            self._state.wait_for(lambda: self._ended or self._running or (self._asked is not None and not gone))
             if self._ended:
                 return
+            if self._asked is not None and not self._running:
+                # The connect counts this stop as its second: the pool held the first.
+                self._asked.append(signum)
             if sys.platform == "win32":
                 signal.raise_signal(signal.SIGINT)
             else:
@@ -139,7 +166,7 @@ class _Forward(EventSubscriber):
         self.pool_gone = False
 
     async def on_event(self, event: Event) -> None:
-        self.stops.running.set()
+        self.stops.began()
         if self.pool_gone:
             return
         try:

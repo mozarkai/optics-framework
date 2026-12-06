@@ -123,7 +123,17 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
+    names = list(inspect.signature(method).parameters) if raw else []
+    # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
+    slots, position = [], 0
+    for param in params:
+        key = param.split("=", 1)[0].strip() if isinstance(param, str) else None
+        if key in names:
+            slots.append(names.index(key))
+        else:
+            slots.append(position)
+            position += 1
+    return {i for i, p in enumerate(params) if isinstance(p, str) and "${" in p and slots[i] not in raw}
 
 
 def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:

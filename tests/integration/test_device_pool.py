@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -466,6 +467,23 @@ def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_con
     assert (run.wait(5), held, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows console stops its whole group, never the pool alone")
+def test_a_second_stop_sent_to_the_pool_alone_ends_devices_that_still_connect(tmp_path, silent_devices):
+    """A supervisor that signals only the pool's pid: each connecting device holds the first stop, the second ends it."""
+    config, server = silent_devices
+    folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
+    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    try:
+        assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+        devices = _pool_and_devices(run)[1]
+        for _ in range(2):
+            os.kill(run.pid, signal.SIGINT)
+            time.sleep(0.5)
+        assert (run.wait(10), _still_running(devices, within=5)) == (130, [])
+    finally:
+        if run.poll() is None:
+            _stop_group(run, signal.SIGKILL)
+
 def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome):
     modules = SHOP_MODULES + "Wait,Sleep,3\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)
@@ -495,7 +513,7 @@ async function book() {
 
 
 class _Seats(BaseHTTPRequestHandler):
-    """One seat; with ``racy`` it checks, waits as a slow database write does, then books: the classic double booking."""
+    """One seat; with ``racy`` it checks, waits until the other device has checked too, then books: the classic double booking."""
 
     def do_GET(self):
         self._answer(SEAT_PAGE, "text/html")
@@ -506,7 +524,7 @@ class _Seats(BaseHTTPRequestHandler):
         with server.guard:
             free = server.booked is None
             if free:
-                time.sleep(server.write_s)
+                server.write()
                 server.booked = who
         self._answer("Booked" if free else "Taken", "text/plain")
 
@@ -528,11 +546,27 @@ class _NoLock:
         return None
 
 
+def _write_at_once():
+    return None
+
+
+def _write_once_both_checked():
+    """A write that starts only when two bookings have found the seat free, however far apart the two devices press."""
+    both = threading.Barrier(2)
+
+    def write():
+        with suppress(threading.BrokenBarrierError):
+            both.wait(20)
+    return write
+
+
 @pytest.fixture(params=["racy", "locked"])
 def seats(request):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Seats)
-    server.booked, server.write_s = None, 1.0
-    server.guard = threading.Lock() if request.param == "locked" else _NoLock()
+    server.booked = None
+    locked = request.param == "locked"
+    server.guard = threading.Lock() if locked else _NoLock()
+    server.write = _write_at_once if locked else _write_once_both_checked()
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield request.param, f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -542,7 +576,8 @@ def _booking(folder, seats_url, config):
     modules = (
         "module_name,module_step,param_1,param_2\n"
         f"Open Seat,Launch App,{seats_url}?who=${{who}}\n"
-        "Book,Wait For Devices,book seat A1,30\nBook,Press Element,Book A1\nBook,Sleep,2\n"
+        "Book,Wait For Devices,book seat A1,30\nBook,Press Element,Book A1\n"
+        "Book,Assert Presence,//p[@id='status'][not(text()='Free')],30\n"
         "Book,Get Text,#status,store_as=result\n"
         "Book,Check Across Devices,${result},Booked: exactly 1,30\n"
     )
@@ -583,7 +618,7 @@ def _failures(folder):
 @pytest.fixture
 def locked_seats():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Seats)
-    server.booked, server.write_s, server.guard = None, 0.2, threading.Lock()
+    server.booked, server.guard, server.write = None, threading.Lock(), _write_at_once
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -603,6 +638,27 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
                               wait="book seat A1,3")
     cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "plain")
     assert _failures(folder) == {"PH1": ["The other devices did not reach 'book seat A1' within 3 s."], "PH2": []}
+
+
+SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
+
+
+@pytest.mark.parametrize("step", [
+    "${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1", "timeout=60,${ticket},${ticket}: exactly 1",
+], ids=["positional", "named", "named first"])
+@pytest.mark.parametrize(("tickets", "code", "status", "failures"), [
+    ({"PH1": "T1", "PH2": "T2"}, 0, "PASS", []),
+    ({"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET]),
+], ids=["distinct", "shared"])
+def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, code, status, failures):
+    config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{ticket: {ticket}}}\n" for device, ticket in tickets.items())
+    modules = f"module_name,module_step,param_1,param_2,param_3\nTake,Check Across Devices,{step}\n"
+    folder = _project(tmp_path, config, [("Own Ticket", "Take")], modules)
+    started = time.monotonic()
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "plain")
+    took = time.monotonic() - started
+    assert (result.returncode, _suites(folder), _failures(folder), took < 45) == (
+        code, {device: [("Own Ticket", status, None)] for device in tickets}, {device: failures for device in tickets}, True)
 
 
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
@@ -648,8 +704,14 @@ def test_each_device_keeps_its_own_event_log_and_log_file_where_config_yaml_name
     )
 
 
-def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chrome, locked_seats):
+@pytest.mark.parametrize("named", [False, True], ids=["module step", "module named by a param"])
+def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chrome, locked_seats, named):
     folder = _meeting_project(tmp_path, locked_seats, [], {"PH1": {}, "PH2": {}})
+    if named:
+        with open(folder / "modules.csv", "a", encoding="utf-8") as modules:
+            modules.write("Go,Execute Module,module_name=Book\n")
+        _project(folder, (folder / "config.yaml").read_text(), [("Book Seat", "Open Seat"), ("Book Seat", "Go")],
+                 (folder / "modules.csv").read_text())
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
     assert result.returncode == 1
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
