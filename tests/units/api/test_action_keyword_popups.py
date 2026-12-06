@@ -214,6 +214,15 @@ class TestAssertions:
         assert phone.taps == [MAYBE_LATER]
         assert fake_time.now < 5
 
+    def test_a_rule_module_that_waits_does_not_run_the_waiting_check_again(self, keywords, run, fake_time):
+        """The module's own waits are not the assertion's: the guard must not read the screen again on each of their rounds."""
+        phone = Phone(app(), rate_us())
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        steps = [("detect and press", ["Never shown", "10"]), ("press element", ["Maybe Later"])]
+        keywords(phone, close, modules={"Close Rate Us": steps}).verifier.assert_presence("Balance card", "60")
+        assert phone.taps == [MAYBE_LATER]
+        assert phone.source_reads == 2  # one finds the popup, one sees it gone
+
     def test_a_popup_that_comes_up_after_the_step_started(self, keywords, run, fake_time):
         phone = Phone([])
         verifier = keywords(phone, rule(check="before_every_step")).verifier
