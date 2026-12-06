@@ -14,7 +14,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
+from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs, run_project
 
 CONFIG = """\
 driver_sources:
@@ -81,8 +81,8 @@ def device(monkeypatch):
 
 
 @pytest.fixture
-def run(tmp_path, device):
-    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
+def write_project(tmp_path):
+    def write_project(modules, tests, elements=ELEMENTS):
         (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
         (tmp_path / "elements.csv").write_text(
             "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
@@ -97,8 +97,16 @@ def run(tmp_path, device):
         (tmp_path / "test_cases.csv").write_text(
             "test_case,test_step\n" + "".join(f"{tc},{m}\n" for tc, mods in tests.items() for m in mods),
             encoding="utf-8")
+        return str(tmp_path)
+    return write_project
+
+
+@pytest.fixture
+def run(write_project, device):
+    def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
+        folder = write_project(modules, tests, elements)
         runner_cls = DryRunRunner if dry else ExecuteRunner
-        args = RunnerArgs(folder_path=str(tmp_path), runner=runner, use_printer=False, output=output)
+        args = RunnerArgs(folder_path=folder, runner=runner, use_printer=False, output=output)
         return asyncio.run(runner_cls(args).execute())
     return run
 
@@ -357,3 +365,50 @@ def test_the_cli_prints_a_failure_reason_only_in_its_output(tmp_path, output):
     for reason in ("'Press Elemnt' is not a keyword", "'Ghost' is not a keyword or a module"):
         assert reason in done.stdout
         assert reason not in done.stderr
+
+
+@pytest.mark.parametrize("keyword, params", [
+    ("Enter Text", ["//input", "text=first", "text=second"]),
+    ("Validate Element", ["#title", "timeout=1", "timeout=2"]),
+    ("Validate Element", ["#title", "timeout=1", " timeout =2"]),
+])
+def test_duplicate_named_parameters_fail_the_project_step(write_project, device, tmp_path, monkeypatch, keyword, params):
+    # The device fixture replaces Appium; do not probe a real server.
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    folder = write_project({"M": [(keyword, *params)]}, {"TC": ["M"]})
+
+    assert run_project(folder, use_printer=False) is False
+    assert device.calls == []
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(f".//kw[@name='{keyword}']")
+    assert step is not None
+    assert step.get("status") == "FAIL"
+    assert step.get("code") == Code.E0403.value
+    name = params[-1].split("=", 1)[0].strip()
+    assert f"Named parameter '{name}' is supplied more than once." in step.get("message")
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["execute", "dry-run"])
+def test_duplicate_named_parameters_after_a_gap_fail_only_the_selected_step(run, device, dry):
+    results = run(
+        {"Broken": [("Enter Text", "//input", "", "text=first", "text=second")],
+         "Good": [("Press Element", "#title")]},
+        {"Invalid": ["Broken"], "Valid": ["Good"]}, dry=dry,
+    )
+
+    assert results["Invalid"].status == "FAIL"
+    assert "supplied more than once" in _reasons(results, "Invalid")[0]
+    assert results["Valid"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "#title")])
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["execute", "dry-run"])
+def test_duplicate_named_parameters_in_an_unused_gap_row_do_not_abort_loading(run, device, dry):
+    results = run(
+        {"Unused": [("Enter Text", "//input", "", "text=first", "text=second")],
+         "Good": [("Press Element", "#title")]},
+        {"Valid": ["Good"]}, dry=dry,
+    )
+
+    assert results["Valid"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "#title")])

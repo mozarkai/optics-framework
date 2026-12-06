@@ -156,3 +156,16 @@ def test_short_popup_renders_without_a_scroll_indicator(monkeypatch):
     tui.open_popup("Elements", " No named elements found in this project. ")
 
     assert _popup_text(tui) == " No named elements found in this project. "
+
+
+def test_live_duplicate_named_parameters_fail_without_calling_keyword():
+    called = []
+
+    def enter_text(element, text):
+        called.append((element, text))
+
+    ctrl = _controller({"enter_text": enter_text})
+    result = ctrl.run_keyword("enter_text //input text=first text=second")
+    assert result.status is ActionStatus.FAIL
+    assert "supplied more than once" in result.message
+    assert not called

@@ -365,8 +365,13 @@ def _given_by_name(
     return {k: v if isinstance(v, list) else str(v) for k, v in params.items()}
 
 
-def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[inspect.Parameter]) -> dict[str, Value]:
-    positional, keywords = split_params_by_signature(fn, tokens)
+def _given_by_position(
+    fn: Callable[..., Any], tokens: list[str], free: list[inspect.Parameter], *, element_bound: bool = False,
+) -> dict[str, Value]:
+    try:
+        positional, keywords = split_params_by_signature(fn, tokens, element_bound=element_bound)
+    except OpticsError as exc:
+        raise ValueError(str(exc)) from exc
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
@@ -389,7 +394,7 @@ def bind(
         tokens = [str(t) for t in params]
         if slot and tokens and tokens[0] in drop_first:
             tokens = tokens[1:]
-        given = _given_by_position(fn, tokens, free)
+        given = _given_by_position(fn, tokens, free, element_bound=slot is not None)
     if slot:
         given[slot] = element
     missing = [p.name for p in spec if p.default is inspect.Parameter.empty and p.name not in given]
