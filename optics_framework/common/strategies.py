@@ -655,6 +655,10 @@ class _AssertState:
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
 
+    def failed(self, error: Exception) -> None:
+        """Record ``error`` as the miss to report, unless a source already refused the locator."""
+        self.last_exception = _refused_locator(self.last_exception) or error
+
 
 def _supplements_screen_elements(element_source: Any) -> bool:
     # ``is True``: a mocked or duck-typed source answers any attribute with something truthy.
@@ -1183,7 +1187,8 @@ class StrategyManager:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
-                state.last_exception, frame = e, None
+                state.failed(e)
+                frame = None
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1210,7 +1215,7 @@ class StrategyManager:
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
-            state.last_exception = _refused_locator(state.last_exception) or e
+            state.failed(e)
             state.strategies.remove(strategy)
             return None
         finally:

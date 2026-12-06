@@ -193,3 +193,15 @@ def test_a_refused_locator_outlasts_a_later_source_that_fails(fake_time, method,
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == Code.E0205
+
+
+def test_a_refused_locator_outlasts_a_camera_that_sees_nothing(fake_time):
+    phone = Phone([])
+    refusing, missing = source_of(phone), source_of(phone)
+    refusing.check_elements = _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'."))
+    for source in (refusing, missing):
+        source.capture = _raises(OpticsError(Code.E0305, message="The camera does not see the screen."))
+    screen = phone_screen(phone, ocr=True, sources=[refusing, missing])
+    with pytest.raises(OpticsError) as caught:
+        screen.assert_presence(["Search"], "Text", timeout=10, rule="any")
+    assert caught.value.code == Code.E0205
