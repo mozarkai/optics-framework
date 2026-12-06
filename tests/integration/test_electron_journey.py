@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-pytest.importorskip("playwright.async_api")
+playwright_api = pytest.importorskip("playwright.async_api")
 pytest.importorskip("websockets")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
@@ -187,4 +187,27 @@ def test_an_app_with_no_display_says_to_run_under_a_virtual_one(tmp_path, monkey
     else:
         assert "has no display" not in setup.text
         assert "xvfb-run" not in setup.text
+    assert _running_fixture() == []
+
+
+# Once the app reports its DevTools endpoint it has a window to show, so a later failure is not about the display.
+@pytest.mark.parametrize(("owner", "method"), [
+    pytest.param(playwright_api.BrowserType, "connect_over_cdp", id="optics-fails-to-connect"),
+    pytest.param(playwright_api.BrowserContext, "wait_for_event", id="the-first-window-never-comes"),
+])
+def test_a_failure_after_the_app_starts_gets_no_display_advice(tmp_path, monkeypatch, owner, method):
+    async def fails(self, *args, **options):
+        raise playwright_api.Error(f"{method}: Target closed. Browser logs: Missing X server or $DISPLAY")
+
+    monkeypatch.setattr(owner, method, fails)
+    if method == "wait_for_event":
+        # The app has opened its window by the time Optics looks: take it away, so Optics waits for the first one.
+        monkeypatch.setattr(playwright_api.BrowserContext, "pages", property(lambda self: []))
+
+    assert run_project(_project(tmp_path, ["Assert Presence,No notes"]), use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    assert "has no display" not in setup.text
+    assert f"{method}: Target closed" in setup.text
     assert _running_fixture() == []
