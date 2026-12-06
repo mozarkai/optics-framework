@@ -1884,3 +1884,16 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_get_text_stores_an_edited_field_value_for_a_later_step(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Text,First Name,Ava",
+        "Get Text,css=input[aria-label^='First Name'],store_as=given_name",
+        "Enter Text,First Name,Marie",
+        "Enter Text,Last Name,${given_name}",
+        "Assert Text,css=#typed,/Marie/Ava,2",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "fields.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
