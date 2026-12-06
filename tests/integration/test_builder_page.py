@@ -324,3 +324,25 @@ def test_a_session_that_ends_mid_build_fails_the_step_and_keeps_the_steps(chrome
     page.click("#attach")
     sync_api.expect(page.locator("#status")).to_contain_text(expose_api.SESSION_NOT_FOUND)
     assert page.locator("#steps li").count() == 2
+
+
+def test_an_element_is_picked_on_the_screenshot_after_a_frame_that_came_without_one(chrome, served, monkeypatch):
+    from optics_framework.engines.elementsources.playwright_screenshot import PlaywrightScreenshot
+
+    real, missed = PlaywrightScreenshot.capture_screenshot_bytes, []
+
+    def first_two_time_out(self):
+        # As Page.screenshot does on a slow machine while the page loads: the frame then holds the elements alone.
+        if len(missed) < 2:
+            missed.append(True)
+            raise RuntimeError("Page.screenshot: Timeout 10000ms exceeded.")
+        return real(self)
+
+    monkeypatch.setattr(PlaywrightScreenshot, "capture_screenshot_bytes", first_two_time_out)
+    site, url = served
+    page = builder(chrome, url, project(site))
+    page.click("#start")
+    sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+    add_step(page, "execute_module", run=True, module_name="Open Shop")
+    pick(page, "Password")
+    assert missed == [True, True]
