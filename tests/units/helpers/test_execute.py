@@ -206,3 +206,68 @@ def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp
     (good / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
     (good / "modules.csv").write_text("module_name,module_step,param_1\nM,Sleep,0\n")
     assert execute_module.run_project(str(good), use_printer=False) is True
+
+
+class TestWhichFilesAreRead:
+    @pytest.mark.parametrize("skipped", [".venv", "venv", "env", "execution_output"])
+    def test_skipped_folders_inside_project_are_ignored_across_walkers(self, tmp_path, skipped):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+        from optics_framework.helper import project_edit
+        from optics_framework.optics import Optics
+
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: true\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: true\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Launch App\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "config.yaml").write_text(cfg.format(url="http://own:4723"))
+        (tmp_path / "popup_rules.json").write_text("[]")
+        (tmp_path / "icon.png").write_bytes(b"")
+
+        hidden = tmp_path / skipped / "lib" / "site-packages" / "optics_framework" / "samples" / "gmail"
+        hidden.mkdir(parents=True)
+        (hidden / "test_cases.csv").write_text("test_case,test_step\nGmail,Open\n")
+        (hidden / "modules.csv").write_text("module_name,module_step\nOpen,Launch App\n")
+        (hidden / "elements.csv").write_text("element_name,element_id\nbtn,sample\n")
+        (hidden / "config.yaml").write_text(cfg.format(url="http://sample:4723"))
+        (hidden / "popup_rules.json").write_text("[]")
+        (hidden / "logo.png").write_bytes(b"")
+
+        tests, modules, elements, _api, _errors, config = execute_module.find_files(str(tmp_path))
+        assert [p.split("/")[-1].split("\\")[-1] for p in tests + modules + elements] == [
+            "test_cases.csv", "modules.csv", "elements.csv"
+        ]
+        assert config.driver_sources[0]["appium"].url == "http://own:4723"
+        assert list(execute_module.discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert list(Optics().discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert execute_module.find_popup_rules(str(tmp_path)) == [str(tmp_path / "popup_rules.json")]
+        gen_files = generate_module.find_all_files(str(tmp_path))
+        assert all(skipped not in str(v) for v in gen_files.values() if v)
+        live_cfg = live_module._load_partial_config(str(tmp_path))
+        assert live_cfg.driver_sources[0]["appium"].url == "http://own:4723"
+        edited = project_edit.read_project({
+            "test_cases.csv": "test_case,test_step\nTC,Mod\n",
+            "modules.csv": "module_name,module_step\nMod,Launch App\n",
+            f"{skipped}/modules.csv": "module_name,module_step\nOld,Launch App\n",
+        })
+        assert "Old" not in edited.modules
+
+    def test_a_second_config_warns_with_both_paths(self, tmp_path, internal_log):
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: true\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: true\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Launch App\n")
+        (tmp_path / "a_config.yaml").write_text(cfg.format(url="http://first:4723"))
+        (tmp_path / "b_config.yaml").write_text(cfg.format(url="http://second:4723"))
+
+        execute_module.find_files(str(tmp_path))
+
+        warnings = [text for level, text in internal_log if level == "WARNING" and "More than one config file" in text]
+        assert len(warnings) == 1
+        assert "a_config.yaml" in warnings[0]
+        assert "b_config.yaml" in warnings[0]
