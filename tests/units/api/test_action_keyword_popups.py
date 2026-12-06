@@ -157,6 +157,14 @@ ASSERTIONS = [
     pytest.param("is_element", lambda v: v.is_element("Balance card", "visible", 0), id="is_element visible"),
     pytest.param("validate_screen", lambda v: v.validate_screen("Balance card", "0"), id="validate_screen"),
 ]
+WAITS = [
+    pytest.param("assert_presence", lambda v: v.assert_presence("Balance card", "60"), id="assert_presence"),
+    pytest.param("assert_visibility", lambda v: v.assert_visibility("Balance card", "60"), id="assert_visibility"),
+    pytest.param("assert_text", lambda v: v.assert_text("Balance card", "Balance card", "60"), id="assert_text"),
+    pytest.param("is_element", lambda v: v.is_element("Balance card", "visible", 60), id="is_element visible"),
+    pytest.param("validate_element", lambda v: v.validate_element("Balance card", "60"), id="validate_element"),
+    pytest.param("validate_screen", lambda v: v.validate_screen("Balance card", "60"), id="validate_screen"),
+]
 SOFT_CHECKS = [
     pytest.param(lambda v: v.assert_presence("Balance card", "0"), id="assert_presence"),
     pytest.param(lambda v: v.assert_presence("Balance card", "0", fail="false"), id="assert_presence fail off"),
@@ -182,6 +190,71 @@ class TestAssertions:
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "check", "verdict", "keyword", "element") == [
             ("on_failure", "handled", name, "Balance card")]
+
+    @pytest.mark.parametrize(("name", "check"), WAITS)
+    def test_a_popup_is_handled_while_the_assertion_waits(self, keywords, run, fake_time, name, check):
+        """A TSO logon shows '***' pages before the menu: the rule acts within seconds, not after the 60 s timeout."""
+        phone = Phone(app(), rate_us())
+        assert check(keywords(phone, rule()).verifier) in (None, True)
+        assert phone.taps == [MAYBE_LATER]
+        assert fake_time.now < 5
+        assert seen(run.drain(), "check", "verdict", "keyword") == [("on_failure", "handled", name)]
+
+    def test_a_popup_over_a_field_that_keeps_its_old_text_is_handled_while_assert_text_waits(self, keywords, run, fake_time):
+        balance = Node("Balance", CARD, value="0.00")
+        phone = Phone([balance], rate_us(hides=False))
+        tap = phone.tap
+
+        def tap_and_update(x, y):
+            tap(x, y)
+            if not phone.layers:
+                balance.value = "12.50"
+        phone.tap = tap_and_update
+        keywords(phone, rule()).verifier.assert_text("Balance", "12.50", "60")
+        assert phone.taps == [MAYBE_LATER]
+        assert fake_time.now < 5
+
+    def test_a_rule_module_that_waits_does_not_run_the_waiting_check_again(self, keywords, run, fake_time):
+        """The module's own waits are not the assertion's: the guard must not read the screen again on each of their rounds."""
+        phone = Phone(app(), rate_us())
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        steps = [("detect and press", ["Never shown", "10"]), ("press element", ["Maybe Later"])]
+        keywords(phone, close, modules={"Close Rate Us": steps}).verifier.assert_presence("Balance card", "60")
+        assert phone.taps == [MAYBE_LATER]
+        assert phone.source_reads == 2  # one finds the popup, one sees it gone
+
+    def test_a_popup_that_comes_up_after_the_step_started(self, keywords, run, fake_time):
+        phone = Phone([])
+        verifier = keywords(phone, rule(check="before_every_step")).verifier
+        sleep = fake_time.sleep
+
+        def popup_arrives(seconds):
+            sleep(seconds)
+            if not phone.taps and not phone.layers:
+                phone.app, phone.layers = app(), [rate_us()]
+        fake_time.sleep = popup_arrives
+        verifier.assert_presence("Balance card", "60")
+        assert phone.taps == [MAYBE_LATER]
+        assert fake_time.now < 5
+        assert [e for e in seen(run.drain(), "check", "verdict") if e[1] != "none"] == [("on_failure", "handled")]
+
+    def test_a_wait_with_no_popup_keeps_its_timeout_and_result(self, keywords, run, fake_time):
+        verifier = keywords(Phone([]), rule()).verifier
+        with pytest.raises(OpticsError) as caught:
+            verifier.assert_presence("Balance card", "60")
+        assert caught.value.code == Code.E0201
+        assert fake_time.now >= 60
+        assert seen(run.drain(), "verdict") == [("none",)]
+
+    def test_a_dialog_no_rule_covers_is_reported_after_the_wait(self, keywords, run, fake_time):
+        """The dialog may be what the step waits for, so only the check after the wait calls it unknown."""
+        phone = Phone(app(), rate_us())
+        verifier = keywords(phone, NOT_COVERED).verifier
+        with pytest.raises(OpticsError) as caught:
+            verifier.assert_presence("Balance card", "10")
+        assert caught.value.code == Code.E0206
+        assert fake_time.now >= 10
+        assert phone.taps == []
 
     def test_a_rule_that_checks_before_each_step(self, keywords, run):
         phone = Phone(app(), rate_us())

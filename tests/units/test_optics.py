@@ -122,6 +122,41 @@ def test_setup_with_a_popup_rule_that_cannot_work():
         Code.E0501, "popup_rules['Rate Us'].action.type: Input should be 'tap', 'back', 'alert', 'module' or 'none' (got 'swipe')")
 
 
+ACCOUNT_NOT_FOUND = ('<hierarchy rotation="0"><android.widget.TextView class="android.widget.TextView" '
+                     'text="Account Not Found" content-desc="" resource-id="" bounds="[0,0][400,50]"/></hierarchy>')
+
+
+@pytest.fixture
+def account_screen(monkeypatch):
+    """An Optics session whose Android page source says only "Account Not Found"."""
+    server = AppiumServer(page=ACCOUNT_NOT_FOUND)
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    optics = Optics()
+    optics.setup(config={"driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723",
+                                                        "capabilities": ANDROID_PHONE}}],
+                         "elements_sources": [{"appium_page_source": {"enabled": True}}]})
+    optics.launch_app()
+    yield optics
+    optics.quit()
+
+
+@pytest.mark.parametrize("text", ["Account Found", "Account Not Fund"])
+def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen, text):
+    assert account_screen.is_element(text, "invisible", "0") is None
+
+
+@pytest.mark.parametrize("text", ["Account Not Found", "account not found", "Not Found"])
+def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, text):
+    with pytest.raises(OpticsError) as caught:
+        account_screen.is_element(text, "invisible", "0")
+    assert (caught.value.code, caught.value.message) == (Code.E0401, f"Element '{text}' is visible but expected invisible.")
+
+
+def test_a_presence_check_still_finds_a_close_text(account_screen):
+    account_screen.is_element("Account Not Fund", "visible", "0")
+    assert account_screen.assert_presence("Account Found", "0") is True
+
+
 class TestAddPopupRules:
     def test_add_popup_rules(self, optics):
         optics.add_popup_rules([rule_dict("A")])

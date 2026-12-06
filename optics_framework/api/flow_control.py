@@ -21,7 +21,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -230,6 +230,7 @@ class FlowControl:
             return self._execute_nested_module(module_name, keyword)
         raise OpticsError(Code.E0402, message=f"'{keyword}' is not a keyword or a module")
 
+    @runs_module("module_name")
     def execute_module(self, module_name: str) -> List[Any]:
         """Executes a module's keywords using the session's keyword_map.
 
@@ -251,6 +252,7 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    @runs_module("target")
     @defines_variables(_loop_variables)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:

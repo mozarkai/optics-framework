@@ -318,7 +318,7 @@ def _resolve_argument(
         return _resolve_inline_argument(arg, method, elements, runtime_names)
     if name not in elements:
         raise ValueError(f"Element '{name}' not found in elements.")
-    return arg if arg.name else _Arg(name, element=True)
+    return _Arg(name, name=arg.name, element=True)
 
 
 def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names: set[str]) -> None:

@@ -167,11 +167,12 @@ class PopupGuard:
         rules = [r for r in self._rules() if r.check == "before_every_step"]
         return self._inspect(rules, "before_every_step") if rules else NO_POPUP
 
-    def on_failure(self) -> Outcome:
-        """Try every rule after the lookup failed. The page source is read again, because a popup may have come up
-        during the lookup."""
+    def on_failure(self, waiting: bool = False) -> Outcome:
+        """Try every rule after the lookup failed, or while it still ``waiting``. The page source is read again, because
+        a popup may have come up during the lookup. While it waits, a screen no rule matches is left to the check after
+        the wait, with no event: a dialog with no rule may be what the look waits for."""
         self._screen = None
-        return self._inspect(list(self._rules()), "on_failure", may_be_unknown=True)
+        return self._inspect(list(self._rules()), "on_failure", may_be_unknown=not waiting, quiet=waiting)
 
     def _read(self) -> PopupScreen:
         if self._screen is None:
@@ -190,7 +191,7 @@ class PopupGuard:
             self._screen = screen
         return self._screen
 
-    def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False) -> Outcome:
+    def _inspect(self, rules: List[PopupRule], check: str, may_be_unknown: bool = False, quiet: bool = False) -> Outcome:
         screen = self._read()
         being_dismissed = False
         for rule in rules:
@@ -203,7 +204,8 @@ class PopupGuard:
                 return self._handle(rule, screen, check, matched)
         if may_be_unknown and not being_dismissed and screen.has_dialog():
             return self._unknown(screen, check)
-        self._event(check, Verdict.NONE.value, screen=screen)
+        if not quiet:
+            self._event(check, Verdict.NONE.value, screen=screen)
         return NO_POPUP
 
     def _handle(self, rule: PopupRule, screen: PopupScreen, check: str, matched: List[str]) -> Outcome:
