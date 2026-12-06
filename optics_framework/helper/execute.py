@@ -18,6 +18,7 @@ from optics_framework.common.config_handler import Config, DependencyConfig, con
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
+    ModuleNameIndex,
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
@@ -73,10 +74,16 @@ def load_modules(module_files: List[str]) -> ModuleData:
     module_names: Set[str] = set()
     for file_path in module_files:
         module_names |= _read_module_names(readers[file_path.lower().endswith(".csv")], file_path)
+    yaml_names = (
+        ModuleNameIndex(module_names)
+        if any(not path.lower().endswith(".csv") for path in module_files)
+        else None
+    )
     for file_path in module_files:
-        reader = readers[file_path.lower().endswith(".csv")]
+        is_csv = file_path.lower().endswith(".csv")
+        reader = readers[is_csv]
         modules = (
-            reader.read_modules(file_path, module_names)
+            reader.read_modules(file_path, module_names if is_csv else yaml_names)
             if _reader_accepts_module_names(reader)
             else reader.read_modules(file_path)
         )
