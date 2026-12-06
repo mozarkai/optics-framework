@@ -815,7 +815,9 @@ class ActionKeyword:
             nonlocal due
             if time.monotonic() < due or not self._popup.active:
                 return
-            outcome = self._popup.on_failure(waiting=True)
+            # A rule's module may wait in unguarded assertions of its own; their rounds are not this look's.
+            with poll_wait.checking_rounds(lambda: None):
+                outcome = self._popup.on_failure(waiting=True)
             due = time.monotonic() + POPUP_WAIT_CHECK_S
             if outcome.verdict is Verdict.HANDLED:
                 raise OpticsError(Code.E0409)
