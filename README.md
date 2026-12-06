@@ -283,6 +283,7 @@ optics live         Run keywords one at a time on a device
 optics generate     Write pytest or Robot Framework code from a project
 optics serve        Start the HTTP API
 optics mcp          Start the MCP server (install registers it with Claude Code)
+optics report   Generate a standalone HTML report
 optics completion   Install shell completion
 ```
 
