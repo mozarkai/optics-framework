@@ -1,4 +1,5 @@
 from datetime import datetime
+import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
@@ -12,6 +13,8 @@ import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -570,6 +573,20 @@ def warn_if_ambiguous(element: str, count: int, index: int) -> None:
         )
 
 
+_absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
+
+
+@contextmanager
+def absence_check() -> Iterator[None]:
+    """Inside, compare_text takes no near spelling: a check that a text is gone must not see it in another text,
+    such as ``Account Found`` in ``Account Not Found``."""
+    token = _absence_check.set(True)
+    try:
+        yield
+    finally:
+        _absence_check.reset(token)
+
+
 def compare_text(given_text, target_text, strict: bool = False):
     """
     Compare two text values using exact, partial, and fuzzy matching.
@@ -602,6 +619,9 @@ def compare_text(given_text, target_text, strict: bool = False):
         internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
         internal_logger.debug(f'Partial match found for text: {target_text}')
         return True
+
+    if _absence_check.get():
+        return False
 
     # 3. Fuzzy Match (only if exact and partial checks fail)
     fuzzy_match_score = fuzz.ratio(given_text, target_text)
@@ -638,9 +658,9 @@ def save_page_source_file(page_source: str, name: str, output_dir: str, time_sta
         f.write(page_source)
 
 
-def save_screenshot(img, name, output_dir, time_stamp=None):
+def save_screenshot(img, name, output_dir, time_stamp=None) -> Optional[str]:
     """
-    Save the screenshot with a timestamp and keyword in the filename.
+    Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written.
 
     Args:
         img: The image to save
@@ -656,11 +676,12 @@ def save_screenshot(img, name, output_dir, time_stamp=None):
         return
     screenshot_file_path = _capture_file_path(name, output_dir, "jpg", time_stamp)
     try:
-        cv2.imwrite(screenshot_file_path, img)
-        internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
-
+        if cv2.imwrite(screenshot_file_path, img):
+            internal_logger.debug(f"Screenshot saved to :{screenshot_file_path}")
+            return screenshot_file_path
     except Exception as e:
         internal_logger.debug(f"Error writing screenshot to file : {e}")
+    return None
 
 
 def save_capture_image(img, name: str, output_dir: Optional[str]) -> Optional[str]:
@@ -1560,3 +1581,9 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
 def appium_page_source(driver: Any) -> str:
     """The UI tree from the Optics Appium wrapper (a TV's DOM made XML) or from a bare WebDriver."""
     return driver.page_source() if hasattr(driver, "driver") else driver.page_source
+
+
+def did_you_mean(name: str, names: list[str]) -> str:
+    """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
+    close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
+    return f" Did you mean '{close[0]}'?" if close else ""

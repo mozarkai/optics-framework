@@ -4,8 +4,8 @@ import yaml
 import re
 import inspect
 from abc import ABC, abstractmethod
-from functools import lru_cache
-from typing import Iterable, Optional, Dict, Set, List, Tuple, cast
+from functools import lru_cache, partial
+from typing import Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -16,8 +16,8 @@ from optics_framework.common.models import (
     PopupRule,
     parse_popup_rules,
 )
-from optics_framework.common.runner.step_params import readable_signature
-from optics_framework.common.utils import unescape_csv_value
+from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
+from optics_framework.common.utils import STORE_AS_PATTERN, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -349,6 +349,33 @@ def named_entries(section: object) -> list[tuple[str, object]]:
     return [entry for item in items if isinstance(item, dict) for entry in item.items()]
 
 
+# The project sections a YAML file can hold, by the key's words in lower case.
+_YAML_SECTIONS = {"test cases": "test_cases", "testcases": "test_cases", "modules": "modules", "elements": "elements"}
+
+
+def yaml_section_name(key: object) -> Optional[str]:
+    """The section a YAML key names (``test_cases``, ``modules`` or ``elements``), or None.
+
+    Case is ignored and ``_`` or ``-`` reads as a space, so ``Test Cases``, ``test_cases``
+    and ``TEST-CASES`` all name the test cases. ``find_files`` sorts files with this and the
+    reader reads with it, so a file is never sorted by one key and read by another.
+    """
+    words = str(key).replace("_", " ").replace("-", " ").split()
+    return _YAML_SECTIONS.get(" ".join(words).casefold())
+
+
+def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
+    """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
+    if not isinstance(data, dict):
+        return []
+    return [
+        entry
+        for key, value in data.items()
+        if yaml_section_name(key) == section
+        for entry in named_entries(value)
+    ]
+
+
 def yaml_steps(written: object) -> list[str]:
     """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
     items = [written] if isinstance(written, str) else written
@@ -367,14 +394,63 @@ def modules_from_rows(rows: list) -> dict:
         if "module_step" not in row or not row["module_step"]:
             internal_logger.warning(f"Warning: Row missing 'module_step': {row}")
             continue
-        params = [
-            unescape_csv_value(str(row[key]).strip())
-            for key in row
-            if key is not None
-            if key.startswith("param_") and row[key] and str(row[key]).strip()
-        ]
-        modules.setdefault(row["module_name"].strip(), []).append((row["module_step"].strip(), params))
+        cells = [unescape_csv_value(str(row[key] or "").strip()) for key in row if key is not None and key.startswith("param_")]
+        step = row["module_step"].strip()
+        modules.setdefault(row["module_name"].strip(), []).append((step, _params_of_cells(step, cells)))
     return modules
+
+
+def _keyword_method(step: str) -> Optional[Callable]:
+    """The keyword a step names, as a session holds it, for reading its params; nothing for a module."""
+    from optics_framework.api.keywords import KEYWORD_SOURCES
+
+    slug = _keyword_slug(step)
+    method = next((getattr(cls, slug) for cls in KEYWORD_SOURCES if callable(getattr(cls, slug, None))), None)
+    return partial(method, None) if method else None
+
+
+def _params_of_cells(step: str, cells: List[str]) -> List[str]:
+    """A step's params from its ``param_n`` cells.
+
+    An empty cell gives its param no value, so the keyword's default applies, as it does to a cell
+    left off the end. The cells after it are written by name (``index=2``): dropping the empty cell
+    alone would move each of them one param to the left. Where a cell has no param of its own to
+    name, the empty cells are only dropped, as they always were: before the first value, in a step
+    that is not a keyword, and in a row with a cell past the keyword's last named param (``*args``).
+    """
+    filled = [cell for cell in cells if cell]
+    cells = cells[cells.index(filled[0]):] if filled else []
+    if cells[: len(filled)] == filled:
+        return filled
+    method = _keyword_method(step)
+    if method is None:
+        return filled
+    store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
+    positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
+    names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
+    params = _place_cells(positional, names, named)
+    if params is None:
+        return filled
+    return params + [f"{key}={value}" for key, value in named.items()] + store_as
+
+
+def _place_cells(positional: List[str], names: List[str], named: Dict[str, str]) -> Optional[List[str]]:
+    """The positional cells, each written by name once an empty cell came before it; ``None`` when a cell has no param."""
+    params: List[str] = []
+    place, after_empty = 0, False
+    for cell in positional:
+        if not cell:
+            after_empty = True
+            place += 1
+            continue
+        # A param the row also writes by name is that cell's, so this one takes the next.
+        while after_empty and names[place:] and names[place] in named:
+            place += 1
+        if place >= len(names):
+            return None
+        params.append(f"{names[place]}={cell}" if after_empty else cell)
+        place += 1
+    return params
 
 
 def elements_from_rows(rows: list) -> dict:
@@ -503,7 +579,7 @@ class YAMLDataReader(DataReader):
         :rtype: dict
         """
         test_cases = {}
-        for name, written in named_entries(self.read_file(file_path).get("Test Cases")):
+        for name, written in yaml_section(self.read_file(file_path), "test_cases"):
             name, steps = str(name).strip(), yaml_steps(written)
             if name and steps:
                 test_cases[name] = steps
@@ -541,7 +617,7 @@ class YAMLDataReader(DataReader):
         :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
         :rtype: dict
         """
-        entries = named_entries(self.read_file(file_path).get("Modules"))
+        entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
@@ -557,7 +633,7 @@ class YAMLDataReader(DataReader):
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        entries = named_entries(self.read_file(file_path).get("Modules"))
+        entries = yaml_section(self.read_file(file_path), "modules")
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
@@ -572,11 +648,9 @@ class YAMLDataReader(DataReader):
         """
         if not file_path:
             return {}
-        data = self.read_file(file_path)
         elements = {}
-        elements_data = data.get("Elements", {})
-        for name, value in elements_data.items():
-            name = name.strip()
+        for name, value in yaml_section(self.read_file(file_path), "elements"):
+            name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
                 values = [str(v).strip() for v in value if str(v).strip()]

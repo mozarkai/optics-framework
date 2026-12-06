@@ -34,6 +34,9 @@ NO_SCREEN_MSG = (
 )
 
 _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", default=None)
+# Held under this key, never a source's id: a token each drop replaces, so ``read_again`` sees a move with no frame held.
+_MOVED = -1
+_view_held: ContextVar[bool] = ContextVar("view_held", default=False)
 
 
 @contextmanager
@@ -50,8 +53,36 @@ def one_capture_per_source() -> Iterator[None]:
 def drop_held_frames() -> None:
     """The screen has moved on: the next capture of each source is new."""
     held = _held_frames.get()
-    if held:
+    if held is not None:
         held.clear()
+        held[_MOVED] = object()
+
+
+@contextmanager
+def holding_view() -> Iterator[None]:
+    """Inside, a source that scrolls an element into view to find it leaves the screen where it is, and misses an
+    element outside it, so what it finds is on the screen together with what was found before."""
+    token = _view_held.set(True)
+    try:
+        yield
+    finally:
+        _view_held.reset(token)
+
+
+def view_held() -> bool:
+    """Whether a lookup must leave the screen where it is (``holding_view``)."""
+    return _view_held.get()
+
+
+def held_frames() -> dict[int, Any]:
+    """The frames held now, by source, to tell later with ``read_again`` whether a lookup took new ones."""
+    return dict(_held_frames.get() or {})
+
+
+def read_again(before: dict[int, Any]) -> bool:
+    """Whether a source's frame has been taken, replaced or dropped since ``before`` was held."""
+    now = _held_frames.get() or {}
+    return now.keys() != before.keys() or any(now[source] is not frame for source, frame in before.items())
 
 
 @contextmanager
@@ -432,13 +463,22 @@ def _invalid_xpath(element: str, effective: str, text_only: bool) -> Optional[Op
     )
 
 
+def _refused_locator(error: Optional[Exception]) -> Optional[OpticsError]:
+    """A source's E0205: the locator itself is wrong, which "not on the screen" would hide."""
+    return error if isinstance(error, OpticsError) and error.code == Code.E0205 else None
+
+
 def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Exception], hint: Optional[str]) -> OpticsError:
-    return ElementNotFound(element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint)
+    return _refused_locator(cause) or ElementNotFound(
+        element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint
+    )
 
 
 def _assert_miss(
     elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
 ) -> OpticsError:
+    if refused := _refused_locator(state.last_exception):
+        return refused
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
@@ -614,6 +654,10 @@ class _AssertState:
     frame: np.ndarray | None = None
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
+
+    def failed(self, error: Exception) -> None:
+        """Record ``error`` as the miss to report, unless a source already refused the locator."""
+        self.last_exception = _refused_locator(self.last_exception) or error
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -1078,7 +1122,8 @@ class StrategyManager:
             now = time.monotonic()
             if now >= state.deadline:
                 break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
+            poll_wait.round_missed()
+            time.sleep(max(0.0, min(round_start + _ASSERT_POLL_INTERVAL_S, state.deadline) - time.monotonic()))
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
@@ -1097,7 +1142,7 @@ class StrategyManager:
                 vision.setdefault(type(strategy), strategy)
         return [s for s in usable if not _is_vision(s)] + list(vision.values())
 
-    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
+    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
         """Give each strategy one look at the elements still pending; the result once the rule is met."""
         state.frame = None
         state.vision_due = self._vision_due(state)
@@ -1142,7 +1187,8 @@ class StrategyManager:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
-                state.last_exception, frame = e, None
+                state.failed(e)
+                frame = None
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1162,14 +1208,14 @@ class StrategyManager:
 
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
-    ) -> tuple[bool, str, np.ndarray | None] | None:
+    ) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
         started = time.monotonic()
         try:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
-            state.last_exception = e
+            state.failed(e)
             state.strategies.remove(strategy)
             return None
         finally:
@@ -1183,7 +1229,7 @@ class StrategyManager:
         execution_tracer.log_attempt(strategy, str(state.elements), "success")
         if annotated_frame is None:
             annotated_frame = strategy._annotated_screen(hit_elements)
-        return True, timestamp, annotated_frame
+        return True, timestamp, annotated_frame, strategy
 
     def _can_strategy_assert_elements(self, strategy, element_type: str, method_name: str = "assert_elements") -> bool:
         """Check if strategy can assert elements for the given element type."""
@@ -1412,7 +1458,7 @@ def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | 
             ) -> tuple[Exception | None, Exception | None]:
     """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
     # A missing OCR engine explains nothing when a native lookup also ran.
-    if text_only or not _is_unconfigured_ocr(strategy):
+    if (text_only or not _is_unconfigured_ocr(strategy)) and not _refused_locator(last):
         last = error
     return last, (error if _is_blind(error) else blind)
 

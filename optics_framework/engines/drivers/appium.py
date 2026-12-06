@@ -5,7 +5,7 @@ import shlex
 import subprocess  # nosec
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Dict, List, Optional
@@ -33,6 +33,7 @@ from selenium.webdriver.common.actions.pointer_input import PointerInput  # type
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
+from selenium.webdriver.remote.command import Command
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
@@ -67,6 +68,8 @@ from optics_framework.engines.drivers.appium_platforms import (
 )
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_logs import LogRecord, SessionLog
+from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -75,6 +78,11 @@ _CDP_EXECUTE = "opticsExecuteCdp"
 # A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
 _SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
 _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# Android and iOS lift a list row or a draggable view only after a long press (400 to 500 ms by default), so a touch drag
+# holds before it moves; a mouse drag moves at once. The pause at the end lets the target take the hover before the drop.
+_TOUCH_DRAG_HOLD_S = 1.0
+_DRAG_MOVE_MS = 1000
+_DROP_PAUSE_S = 0.5
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -376,6 +384,8 @@ class Appium(DriverInterface):
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
+        self._logs = SessionLog()
+        self._app_logcat: dict[str, AppLogcat] = {}
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -559,6 +569,9 @@ class Appium(DriverInterface):
             str: The session ID of the running Appium session.
         """
         self._cleanup_existing_driver()
+        # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
+        self._logs = SessionLog()
+        self._app_logcat = {}
         all_caps = self.capabilities.copy() if self.capabilities else {}
         self._apply_app_identifier_caps(all_caps, app_package, app_activity)
 
@@ -944,7 +957,6 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             self.driver.quit()
             self.driver = None
-            self.event_sdk.send_all_events()
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
@@ -1861,6 +1873,47 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event(event_name)
         driver.back()
 
+    @supported_on(*MOBILE)
+    def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        driver.orientation = orientation
+
+    @supported_on(*MOBILE)
+    def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        driver.background_app(seconds)
+
+    @supported_on(*MOBILE)
+    def get_clipboard_text(self) -> str:
+        """Read plaintext from the Android or iOS clipboard (emulator, simulator or device)."""
+        driver = self._require_driver()
+        try:
+            text = driver.get_clipboard_text()
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise OpticsError(
+                Code.E0401, message=f"Could not read the clipboard: {plain(e)}", cause=e
+            ) from e
+        return "" if text is None else str(text)
+
+    @supported_on(*MOBILE)
+    def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
+        """Write plaintext to the Android or iOS clipboard (emulator, simulator or device)."""
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        try:
+            driver.set_clipboard_text(text)
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise OpticsError(
+                Code.E0401, message=f"Could not set the clipboard: {plain(e)}", cause=e
+            ) from e
+
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
@@ -1968,6 +2021,50 @@ class Appium(DriverInterface):
             internal_logger.debug(
                 f"Bounding box not found for element with xpath: {xpath}"
             )
+
+    @supported_on(*POINTER)
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        x, y = self._gesture_point(target)
+        actions = self._pointer_actions()
+        actions.pointer_action.move_to_location(x, y).pointer_down().pause(seconds).pointer_up()
+        internal_logger.debug(f"Long pressing at ({x}, {y}) for {seconds}s")
+        self._perform_gesture(actions, "long press", event_name)
+
+    @supported_on(*POINTER)
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        (x, y), (to_x, to_y) = self._gesture_point(source), self._gesture_point(target)
+        actions = self._pointer_actions()
+        pointer = actions.pointer_action
+        pointer.move_to_location(x, y).pointer_down().pause(0 if self._is_desktop() else _TOUCH_DRAG_HOLD_S)
+        pointer.source.create_pointer_move(duration=_DRAG_MOVE_MS, x=to_x, y=to_y, origin="viewport")
+        pointer.pause(_DROP_PAUSE_S).pointer_up()
+        internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
+        self._perform_gesture(actions, "drag", event_name)
+
+    def _gesture_point(self, located: Any) -> tuple[int, int]:
+        """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""
+        if isinstance(located, tuple):
+            return int(located[0]), int(located[1])
+        part = self._visible_part(located)
+        return part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+
+    def _pointer_actions(self) -> ActionBuilder:
+        """W3C actions of one pointer: a finger on a phone, the mouse on a desktop, where a touch would select text."""
+        kind, name = (interaction.POINTER_MOUSE, "mouse") if self._is_desktop() else (interaction.POINTER_TOUCH, "finger")
+        return ActionBuilder(self._require_driver(), mouse=PointerInput(kind, name), duration=0)
+
+    def _perform_gesture(self, actions: ActionBuilder, gesture: str, event_name: Optional[str]) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            actions.perform()
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            # The actions may have stopped after the press: let go of what the server still holds down.
+            with suppress(WebDriverException):
+                actions.clear_actions()
+            raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
     def appium_find_element(self, element: str) -> Optional[Any]:
         element_type: str = utils.determine_element_type(element)
@@ -2295,3 +2392,42 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    @supported_on(*MOBILE)
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        """logcat on Android, Android TV included, and the system and crash logs on iOS, as the Appium server captured
+        them; each read hands out only the lines that came after the last one, so they are kept here."""
+        driver = self._require_driver()
+        platform = self._active_platform()
+        if platform not in LOG_TYPES:
+            raise OpticsError(Code.E0105, message="Get Logs needs a session whose platformName is Android or iOS.")
+        self._logs.drain(lambda: self._device_logs(driver, platform))
+        return self._logs.read(since_last_call)
+
+    def _device_logs(self, driver: WebDriver, platform: str) -> list[LogRecord]:
+        """Every log type the platform has that the server can read; E0105 when it can read none of them."""
+        records: list[LogRecord] = []
+        refused: list[str] = []
+        for kind in LOG_TYPES[platform]:
+            try:
+                entries = driver.execute(Command.GET_LOG, {"type": kind})[self.RESPONSE_VALUE]
+            except WebDriverException as e:
+                raise_if_session_dead(e)
+                refused.append(f"{kind}: {e.msg}")
+                continue
+            records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()]))
+        if len(refused) == len(LOG_TYPES[platform]):
+            raise OpticsError(Code.E0105, message=(
+                f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
+                f"Remove {SKIP_CAPTURE[platform]} from the capabilities if it is set."
+            ))
+        for reason in refused:
+            internal_logger.debug(f"[Get Logs] Skipped a log type the server could not read: {reason}")
+        return records
+
+    def _app_lines(self, kind: str, records: list[LogRecord]) -> list[LogRecord]:
+        """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
+        app = self._own_app() if kind == "logcat" else None
+        if not app:
+            return records
+        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)

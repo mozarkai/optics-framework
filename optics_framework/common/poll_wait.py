@@ -1,5 +1,6 @@
-"""The pause between a web lookup's polls. A step can install a waiter that spends the pause on something useful
-(reading the screen) and ends the lookup early once that found the element."""
+"""The pause between a web lookup's polls, and between an assertion's rounds. A step can install a waiter that spends
+the pause on something useful (reading the screen) and ends the lookup early once that found the element, and a check
+that an assertion runs after each round that found nothing."""
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from contextvars import ContextVar
 Waiter = Callable[[float, float], bool]
 
 _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
+_round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
 
 
 @contextmanager
@@ -20,6 +22,22 @@ def during(waiter: Waiter) -> Iterator[None]:
         yield
     finally:
         _waiter.reset(token)
+
+
+@contextmanager
+def checking_rounds(check: Callable[[], None]) -> Iterator[None]:
+    """Inside, each assertion round that finds nothing and has time left calls ``check``, which may raise to end the wait."""
+    token = _round_check.set(check)
+    try:
+        yield
+    finally:
+        _round_check.reset(token)
+
+
+def round_missed() -> None:
+    check = _round_check.get()
+    if check is not None:
+        check()
 
 
 def _give_up(interval: float, deadline: float) -> bool:

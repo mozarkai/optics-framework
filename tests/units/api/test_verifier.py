@@ -78,6 +78,56 @@ class TestAssertPresence:
         assert verifier(Node("Submit", SUBMIT)).assert_presence(f"{first}|Submit", "0") is True
 
 
+class TestClassLocators:
+    """A native class name (`android.` or `xcui`) is a locator of its own type: the source looks it up by class,
+    and OCR never reads it as text. Asserting one used to drop it before any lookup, so the step passed unchecked,
+    and under ``all`` a suite was told every element was there while the class was never looked for."""
+
+    BUTTON = "android.widget.Button"
+
+    @pytest.mark.parametrize("locator", [
+        pytest.param(BUTTON, id="an Android class"),
+        pytest.param("XCUIElementTypeButton", id="an iOS class"),
+    ])
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
+    def test_a_class_that_is_not_on_the_screen_fails(self, verifier, check, locator):
+        expect_failure(lambda: getattr(verifier(), check)(locator, "0"),
+                       Code.E0201, f"'{locator}' is not on the screen.")
+
+    def test_a_class_that_is_not_on_the_screen_fails_a_validation(self, verifier):
+        expect_failure(lambda: verifier().validate_element(self.BUTTON, "0"),
+                       Code.E0201, f"'{self.BUTTON}' is not on the screen.")
+
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
+    def test_a_class_on_the_screen_passes(self, verifier, check):
+        assert getattr(verifier(Node("Pay", SUBMIT, kind=self.BUTTON)), check)(self.BUTTON, "0") is True
+
+    def test_a_class_on_the_screen_validates(self, verifier):
+        assert verifier(Node("Pay", SUBMIT, kind=self.BUTTON)).validate_element(self.BUTTON, "0") is None
+
+    def test_the_rule_waits_for_a_class_as_it_waits_for_text(self, verifier):
+        expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence(f"Submit|{self.BUTTON}", "0", rule="all"),
+                       Code.E0201, f"'{self.BUTTON}' is not on the screen.")
+
+    def test_the_source_looks_a_class_up(self, tmp_path):
+        phone = Phone([Node("Pay", SUBMIT, kind=self.BUTTON)])
+        assert phone_keywords(phone, tmp_path).verifier.assert_presence(self.BUTTON, "0") is True
+        assert phone.lookups == [self.BUTTON]
+
+    def test_ocr_does_not_read_a_class_locator_as_text(self, tmp_path):
+        # The screen reads as the class name, but only OCR can see it. A class locator is a class lookup, so it
+        # finds nothing; reading the screen for "android.widget.Button" would report a button that is not there.
+        phone = Phone([Node(self.BUTTON, SUBMIT, ocr=True)])
+        expect_failure(lambda: phone_keywords(phone, tmp_path, ocr=True).verifier.assert_presence(self.BUTTON, "0"),
+                       Code.E0201, f"'{self.BUTTON}' is not on the screen.")
+
+    def test_a_source_that_cannot_look_a_class_up_says_so(self, tmp_path):
+        # A camera has no class lookup, so the step must say it cannot look, not pass as if it had.
+        phone = Phone([Node("Pay", SUBMIT, kind=self.BUTTON)])
+        expect_failure(lambda: phone_keywords(phone, tmp_path, camera=True).verifier.assert_presence(self.BUTTON, "0"),
+                       Code.E0201, f"No configured element source can look for '{self.BUTTON}'")
+
+
 class TestIsElement:
     @pytest.mark.parametrize("node", [
         pytest.param(Node("Submit", SUBMIT), id="an element"),
@@ -382,3 +432,35 @@ class TestAssertText:
     def test_text_the_driver_cannot_read(self, verifier):
         expect_failure(lambda: verifier(Node("State", SUBMIT, readable=False)).assert_text("State", "DELHI", timeout="0"),
               Code.E0201, "'State' is not on the screen.")
+
+
+class RegionPhone(Phone):
+    """A phone whose element source refuses a region= locator it cannot read, as a terminal source does."""
+
+    def find(self, text, index=0):
+        if text.startswith("region="):
+            raise OpticsError(Code.E0205, message=f"Invalid region '{text[7:]}'; expected region=r1,c1,r2,c2.")
+        return super().find(text, index)
+
+
+class TestALocatorTheSourceRefuses:
+    @pytest.mark.parametrize("check", [
+        pytest.param(lambda k: k.action_keyword.get_text("region=1,2,3"), id="get text"),
+        pytest.param(lambda k: k.verifier.assert_presence("region=1,2,3", "0"), id="assert presence"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "enabled", "0"), id="is element enabled"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "invisible", "0"), id="is element invisible"),
+    ])
+    def test_fails_as_an_invalid_locator(self, tmp_path, check):
+        keywords = phone_keywords(RegionPhone([Node("Submit", SUBMIT)]), tmp_path)
+        expect_failure(lambda: check(keywords), Code.E0205, "Invalid region '1,2,3'; expected region=r1,c1,r2,c2.")
+
+    @pytest.mark.parametrize(("step", "done"), [
+        pytest.param(("Validate Screen", ["${login}", "0"]), lambda result, phone: result == [True], id="validate screen"),
+        pytest.param(("Detect And Press", ["${login}", "0"]), lambda result, phone: phone.taps == [SUBMIT], id="detect and press"),
+    ])
+    def test_the_next_value_of_the_element_is_tried(self, tmp_path, step, done):
+        phone = RegionPhone([Node("Login", SUBMIT)])
+        keywords = phone_keywords(phone, tmp_path, modules={"check": [step]})
+        for locator in ("region=1,2,3", "Login"):
+            keywords.flow_control.session.elements.add_element("login", locator)
+        assert done(keywords.flow_control.execute_module("check"), phone)
