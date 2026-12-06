@@ -350,3 +350,36 @@ def test_text_locator_with_named_value_reaches_the_keyword(run, device):
 
     assert results["TC"].status == "PASS"
     assert device.calls == [("enter_text", "text=Name", "Ava")]
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["execute", "dry-run"])
+def test_duplicate_named_parameters_after_a_gap_fail_only_the_selected_step(run, device, dry):
+    results = run(
+        {"Broken": [("Enter Text", "//input", "", "text=first", "text=second")],
+         "Good": [("Press Element", "#title")]},
+        {"Invalid": ["Broken"], "Valid": ["Good"]}, dry=dry,
+    )
+
+    assert results["Invalid"].status == "FAIL"
+    assert "supplied more than once" in _reasons(results, "Invalid")[0]
+    assert results["Valid"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "#title")])
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["execute", "dry-run"])
+def test_duplicate_named_parameters_in_an_unused_gap_row_do_not_abort_loading(run, device, dry):
+    results = run(
+        {"Unused": [("Enter Text", "//input", "", "text=first", "text=second")],
+         "Good": [("Press Element", "#title")]},
+        {"Valid": ["Good"]}, dry=dry,
+    )
+
+    assert results["Valid"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "#title")])
+
+
+def test_gap_row_with_text_locator_and_one_named_value_still_passes(run, device):
+    results = run({"M": [("Enter Text", "text=Name", "", "text=Ava")]}, {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert device.calls == [("enter_text", "text=Name", "Ava")]
