@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -323,6 +324,28 @@ def test_pfkey_legend_and_region_wire_e2e() -> None:
             driver.terminate()
 
 
+def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            driver.enter_text_element(screen_src.locate("label=USERID"), "IBMUSER")
+            driver.enter_text_element(screen_src.locate("label=PASSWORD"), "SYS1")
+            driver.press_keycode("ENTER")
+            driver.press_keycode("PF1")
+            driver.enter_text_element(screen_src.locate("field=ACCOUNT NUMBER"), "1001")
+            driver.press_keycode("ENTER")
+
+            screen_src.assert_elements(["BALANCE:       1250.00"], timeout=5, rule="all")
+            phrase = screen_src.locate("balance: 1250.00")
+            assert phrase is not None
+            assert phrase.text == "BALANCE:        1250.00"
+            assert (phrase.row, phrase.col) == (9, 11)
+            assert screen_src.locate("BALANCE: 9999.99") is None
+        finally:
+            driver.terminate()
+
+
 def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
     project_dir = tmp_path / "popup_project"
     with MockTn3270Server(tn3270e=True, broadcast_on_logon=True) as server:
@@ -349,6 +372,17 @@ def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
     assert passed is True
 
 
+def test_a_keyboard_locked_through_the_settle_names_settle_timeout_ms() -> None:
+    locked = SimpleNamespace(
+        plane_fa=b"", plane_dc=b"", curadd=0, seslost=False, pwait=True, system_lock_wait=False, wait=lambda timeout: None
+    )
+    transport = TnzTransport(ConnectionSpec(host="zos.example.com", port=23, settle_quiet_s=0.05, settle_timeout_s=0.2))
+    with pytest.raises(OpticsError) as unlock_err:
+        transport._settle_in_worker(locked)
+    assert unlock_err.value.code == Code.E0405
+    assert "settle_timeout_ms" in (unlock_err.value.hint or "")
+
+
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:
     # Real TnzTransport unlock-timeout raises E0405 (non-retryable) and cleans up cleanly.
     with MockTn3270Server(tn3270e=True) as server:
@@ -362,6 +396,7 @@ def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Pat
             with pytest.raises(OpticsError) as unlock_err:
                 driver.press_keycode("ENTER")
             assert unlock_err.value.code == Code.E0405
+            assert "aid_timeout_ms" in (unlock_err.value.hint or "")
             transport._tnz.pwait = False
 
             # Direct cursor on protected heading refuses enter_text with E0405.

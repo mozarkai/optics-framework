@@ -17,6 +17,7 @@ from optics_framework.engines.drivers.tn3270_model import Element3270, Field3270
 class Tn3270Screen(EncodedScreenshotSource):
     """Unified element source for the ``tn3270`` driver (locators, XML, PNG, interactive rows)."""
 
+    NAME = "tn3270_screen"
     REQUIRED_DRIVER_TYPE = "tn3270"
 
     def __init__(self, driver: Optional[Any] = None) -> None:

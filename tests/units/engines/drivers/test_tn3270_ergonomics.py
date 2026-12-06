@@ -30,6 +30,7 @@ from optics_framework.common.strategies import StrategyManager, TextDetectionStr
 from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, PFKey, Screen3270
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import resolve_model_geometry
+from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 
 
 def _build_demo_screen() -> Screen3270:
@@ -108,8 +109,7 @@ def test_structured_locators_bypass_ocr_and_stay_positional(locator: str) -> Non
     assert kw_args == {}
 
     detector = MagicMock()
-    tn_source = MagicMock()
-    tn_source.NAME = "tn3270_screen"
+    tn_source = Tn3270Screen()
     mgr = StrategyManager(tn_source, detector, MagicMock())
     ocr_strategy = TextDetectionStrategy(tn_source, detector, mgr)
     assert ocr_strategy.can_assert(locator) is False

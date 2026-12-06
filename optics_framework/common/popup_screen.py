@@ -42,7 +42,6 @@ class PopupScreen(Protocol):
 
     def chained_page_id(self) -> Optional[str]:
         """Full screen signature for paged/full-screen terminals where chained prompts overwrite the screen; None otherwise."""
-        ...
 
 
 class BlankScreen:
