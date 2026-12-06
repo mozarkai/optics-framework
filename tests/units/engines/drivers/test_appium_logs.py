@@ -11,7 +11,11 @@ from tests.units.fake_appium import AppiumServer, appium_driver
 
 ANDROID = {"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "in.app"}
 IOS = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundleId": "in.app"}
-MAC = {"platformName": "Mac", "appium:automationName": "Mac2", "appium:bundleId": "in.app"}
+TIZEN = {"platformName": "TizenTV", "appium:appPackage": "in.tv.app"}
+WEBOS = {"platformName": "LGTV", "appium:appId": "in.tv.app"}
+MAC = {"platformName": "Mac", "appium:automationName": "Xa11y", "appium:app": "com.apple.TextEdit"}
+WINDOWS = {"platformName": "Windows", "appium:automationName": "Xa11y", "appium:app": "notepad.exe"}
+LINUX = {"platformName": "Linux", "appium:automationName": "Xa11y", "appium:app": "gedit"}
 EPOCH_MS = 1_796_000_000_000
 
 
@@ -22,10 +26,10 @@ class DeviceLogs:
         self.pending: dict[str, list] = {}
         self.refusals = refusals
 
-    def arrive(self, kind, *messages):
+    def arrive(self, kind, *messages, level="ALL"):
         start = len(self.pending.get(kind, ()))
         self.pending.setdefault(kind, []).extend(
-            {"timestamp": EPOCH_MS + start + index, "level": "ALL", "message": message}
+            {"timestamp": EPOCH_MS + start + index, "level": level, "message": message}
             for index, message in enumerate(messages)
         )
 
@@ -35,13 +39,14 @@ class DeviceLogs:
         return {"value": self.pending.pop(params["type"], [])}
 
 
-def session(monkeypatch, tmp_path, capabilities, logs):
+def session(monkeypatch, tmp_path, capabilities, logs, **extra_config):
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"getLog": logs}).remote)
     optics = Optics()
     optics.setup(config={
         "driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": capabilities}}],
         "elements_sources": [{"appium_find_element": {"enabled": True}}],
         "execution_output_path": str(tmp_path),
+        **extra_config,
     })
     optics.launch_app()
     return optics
@@ -166,7 +171,62 @@ def test_a_server_with_no_readable_log_refuses(monkeypatch, tmp_path, capabiliti
     assert says in str(caught.value)
 
 
-@pytest.mark.parametrize(("capabilities", "supported"), [(ANDROID, True), (IOS, True), (MAC, False)],
-                         ids=["android", "ios", "mac"])
-def test_only_phones_and_android_tv_offer_get_logs(monkeypatch, capabilities, supported):
-    assert appium_driver(monkeypatch, AppiumServer(), capabilities).supports("read_logs") is supported
+@pytest.mark.parametrize("capabilities", [TIZEN, WEBOS], ids=["tizentv", "lgtv"])
+def test_smart_tv_browser_console_logs_and_cursor(monkeypatch, tmp_path, capabilities):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, capabilities, logs)
+    logs.arrive("browser", "console-api 12:10 [player] buffering started", level="INFO")
+    logs.arrive("browser", "console-api 12:11 [drm] license renewal retry", level="WARNING")
+    logs.arrive("browser", "Uncaught TypeError: Cannot read properties of null", level="SEVERE")
+    logs.arrive("browser", "console-api 12:12 [focus] moved to tile 2", level="DEBUG")
+    first = optics.get_logs(level="all", since_last_call="true")
+    logs.arrive("browser", "Uncaught ReferenceError: playerSdk is not defined", level="SEVERE")
+    later = optics.get_logs(level="error", since_last_call="true")
+    assert [(r["source"], r["level"]) for r in first] == [
+        ("browser", "info"), ("browser", "warning"), ("browser", "error"), ("browser", "debug"),
+    ]
+    assert [r["message"] for r in later] == ["Uncaught ReferenceError: playerSdk is not defined"]
+@pytest.mark.parametrize("capabilities", [MAC, WINDOWS, LINUX], ids=["mac", "windows", "linux"])
+def test_desktop_logs_for_local_caller_and_refused_for_remote(monkeypatch, tmp_path, capabilities):
+    logs = DeviceLogs()
+    optics = session(monkeypatch, tmp_path, capabilities, logs)
+    logs.arrive("syslog",
+                "Dec  3 12:34:56 host App[401] <Notice>: window opened",
+                "Dec  3 12:34:57 host App[401] <Error>: failed to save document")
+    records = optics.get_logs(level="all", since_last_call="true")
+    assert [(r["source"], r["level"]) for r in records] == [("syslog", "info"), ("syslog", "error")]
+    assert optics.get_logs(level="all", since_last_call="true") == []
+    remote_optics = session(monkeypatch, tmp_path / "remote", capabilities, DeviceLogs(), remote_caller=True)
+    with pytest.raises(OpticsError) as caught:
+        remote_optics.get_logs()
+    assert caught.value.code == Code.E0501
+@pytest.mark.parametrize(("capabilities", "refusals", "code", "says"), [
+    pytest.param(TIZEN, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
+                 "keeps no device log", id="tizen browser log unsupported"),
+    pytest.param(WEBOS, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
+                 "keeps no device log", id="webos browser log unsupported"),
+    pytest.param(MAC, {"syslog": WebDriverException("Unsupported log type 'syslog'")}, Code.E0105,
+                 "keeps no device log", id="desktop log unsupported"),
+])
+def test_tv_and_desktop_refuse_with_e0105_when_server_has_no_logs(monkeypatch, tmp_path, capabilities, refusals, code, says):
+    optics = session(monkeypatch, tmp_path, capabilities, DeviceLogs(**refusals))
+    with pytest.raises(OpticsError) as caught:
+        optics.get_logs()
+    assert caught.value.code == code
+    assert says in str(caught.value)
+@pytest.mark.parametrize(("capabilities", "remote_caller", "supported"), [
+    pytest.param(ANDROID, False, True, id="android"),
+    pytest.param(IOS, False, True, id="ios"),
+    pytest.param(TIZEN, False, True, id="tizentv"),
+    pytest.param(WEBOS, False, True, id="lgtv"),
+    pytest.param(MAC, False, True, id="mac-local"),
+    pytest.param(WINDOWS, False, True, id="windows-local"),
+    pytest.param(LINUX, False, True, id="linux-local"),
+    pytest.param(MAC, True, False, id="mac-remote"),
+    pytest.param(WINDOWS, True, False, id="windows-remote"),
+    pytest.param(LINUX, True, False, id="linux-remote"),
+    pytest.param({"platformName": "UnknownOS"}, False, False, id="unknown"),
+])
+def test_platform_profiles_advertise_get_logs_support(monkeypatch, capabilities, remote_caller, supported):
+    driver = appium_driver(monkeypatch, AppiumServer(), capabilities, remote_caller=remote_caller)
+    assert driver.supports("read_logs") is supported

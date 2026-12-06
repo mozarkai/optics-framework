@@ -72,10 +72,11 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
+from optics_framework.common.caller_policy import refuse_local_logs
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog
-from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
+from optics_framework.engines.drivers.appium_logs import AppLogcat, appium_record
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
@@ -486,7 +487,18 @@ class Appium(DriverInterface):
         """Whether the session's own context returns an HTML page source (TV web app or iOS web/browser session)."""
         return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
 
+    def _caller_config(self) -> Any:
+        handler = getattr(self.event_sdk, "config_handler", None)
+        return getattr(handler, "config", None)
+    def _can_read_logs(self, profile: PlatformProfile | None) -> bool:
+        if profile is None or not profile.log_types:
+            return False
+        if profile.local_logs and getattr(self._caller_config(), "remote_caller", False) is True:
+            return False
+        return True
     def supports(self, capability: str) -> bool:
+        if capability == "read_logs":
+            return self._can_read_logs(get_profile(self._active_platform()))
         method = getattr(type(self), capability)
         platform, allowed = self._active_platform(), getattr(method, "_supported_platforms", None)
         if allowed and platform and platform not in allowed:
@@ -2573,22 +2585,26 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
 
-    @supported_on(*MOBILE)
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        """logcat on Android, Android TV included, and the system and crash logs on iOS, as the Appium server captured
-        them; each read hands out only the lines that came after the last one, so they are kept here."""
+        """Device, TV browser, or host-local desktop logs captured by the Appium server; each read hands out only
+        the lines that came after the last one, so they are kept here."""
         driver = self._require_driver()
         platform = self._active_platform()
-        if platform not in LOG_TYPES:
-            raise OpticsError(Code.E0105, message="Get Logs needs a session whose platformName is Android or iOS.")
-        self._logs.drain(lambda: self._device_logs(driver, platform))
+        profile = get_profile(platform)
+        if profile is None or not profile.log_types:
+            raise OpticsError(
+                Code.E0105,
+                message=f"'read_logs' is not supported on {profile.label if profile else platform or 'unknown platform'}.",
+            )
+        if profile.local_logs:
+            refuse_local_logs(self._caller_config(), f"{profile.label} device logs")
+        self._logs.drain(lambda: self._device_logs(driver, profile))
         return self._logs.read(since_last_call)
-
-    def _device_logs(self, driver: WebDriver, platform: str) -> list[LogRecord]:
-        """Every log type the platform has that the server can read; E0105 when it can read none of them."""
+    def _device_logs(self, driver: WebDriver, profile: PlatformProfile) -> list[LogRecord]:
+        """Every log type the platform profile defines that the server can read; E0105 when it can read none of them."""
         records: list[LogRecord] = []
         refused: list[str] = []
-        for kind in LOG_TYPES[platform]:
+        for kind in profile.log_types:
             try:
                 entries = driver.execute(Command.GET_LOG, {"type": kind})[self.RESPONSE_VALUE]
             except WebDriverException as e:
@@ -2596,15 +2612,14 @@ class Appium(DriverInterface):
                 refused.append(f"{kind}: {e.msg}")
                 continue
             records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()]))
-        if len(refused) == len(LOG_TYPES[platform]):
+        if len(refused) == len(profile.log_types):
+            hint = f" Remove {profile.skip_log_cap} from the capabilities if it is set." if profile.skip_log_cap else ""
             raise OpticsError(Code.E0105, message=(
-                f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
-                f"Remove {SKIP_CAPTURE[platform]} from the capabilities if it is set."
+                f"The Appium server keeps no device log for this session ({'; '.join(refused)}).{hint}"
             ))
         for reason in refused:
             internal_logger.debug(f"[Get Logs] Skipped a log type the server could not read: {reason}")
         return records
-
     def _app_lines(self, kind: str, records: list[LogRecord]) -> list[LogRecord]:
         """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
         app = self._own_app() if kind == "logcat" else None
