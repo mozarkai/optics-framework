@@ -1267,6 +1267,7 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        self._passed_cases: set[str] = set()
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1482,6 +1483,7 @@ class PytestRunner(Runner):
             return self._execute_case(test_case, dry_run)
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
+        self._passed_cases.discard(test_case)
         start_time = time.time()
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
@@ -1522,6 +1524,8 @@ class PytestRunner(Runner):
             self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
         result.status = status.value
         result.elapsed = f"{time.time() - start_time:.2f}s"
+        if passed:
+            self._passed_cases.add(test_case)
 
     def _run_modules(self, node: Optional[TestCaseNode], test_case: str, testcase_id: str, dry_run: bool) -> bool:
         if node is None:
@@ -1585,6 +1589,7 @@ class PytestRunner(Runner):
         self._guard = SetupGuard()
         self._stop = None
         self.popup_run = PopupRun()
+        self._passed_cases.clear()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
@@ -1638,7 +1643,9 @@ def runner():
         if self._stop is not None:
             raise self._stop
 
-        if result == 0:
+        # Pytest can exit successfully after collection only, deselection or skipped cases.
+        missing = set(test_cases) - self._passed_cases
+        if result == 0 and not missing:
             internal_logger.info("Pytest execution completed successfully")
             queue_event_sync(
                 Event(
@@ -1653,14 +1660,17 @@ def runner():
             )
             return True
         else:
-            internal_logger.error("Pytest execution failed")
+            message = "Pytest execution failed"
+            if result == 0:
+                message = f"Pytest execution incomplete: {len(missing)} of {len(test_cases)} planned test cases did not pass."
+            internal_logger.error(message)
             queue_event_sync(
                 Event(
                     entity_type=EntityType.EXECUTION,
                     entity_id="pytest",
                     name="Pytest",
                     status=EventStatus.FAIL,
-                    message="Pytest execution failed",
+                    message=message,
                     extra={"session_id": self.session.session_id},
                 ),
                 self.event_manager
