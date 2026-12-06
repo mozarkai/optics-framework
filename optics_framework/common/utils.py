@@ -118,7 +118,13 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
+    names = list(inspect.signature(method).parameters) if raw else []
+
+    def is_raw(i: int, param: str) -> bool:
+        key = param.split("=", 1)[0].strip()  # a name=value param is the keyword's ``name`` wherever it is written
+        return names.index(key) in raw if key in names else i in raw
+
+    return {i for i, p in enumerate(params) if isinstance(p, str) and "${" in p and not is_raw(i, p)}
 
 
 def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:
