@@ -62,6 +62,15 @@ def test_a_device_entry_resolves_as_the_top_level_does(env, tmp_path):
     }
 
 
+def test_a_device_popup_rule_is_read_as_written_and_a_bad_one_names_its_device(env, tmp_path):
+    rule = {"name": "Deal", "detect": {"text_contains": ["$UNSET off"]}, "action": {"type": "back"}}
+    entry = {"driver_sources": [{"playwright": {"enabled": True}}], "popup_rules": [rule]}
+    resolved = resolve_config_file({"devices": {"PH1": entry}}, str(tmp_path))
+    assert resolved["devices"]["PH1"]["popup_rules"] == [rule]
+    with pytest.raises(OpticsError, match=r"devices\.PH1\.popup_rules: rule names must be unique"):
+        config_from({"devices": {"PH1": {**entry, "popup_rules": [rule, rule]}}})
+
+
 def test_from_device_entry_is_replaced_by_file_entry_ignoring_case(monkeypatch, tmp_path):
     base = '{"ph1": {"driver_sources": [{"playwright": {"enabled": true}}], "values": {"role": "old"}}}'
     monkeypatch.setenv("RUN_DEVICES", base)

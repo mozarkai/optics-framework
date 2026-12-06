@@ -355,9 +355,18 @@ class DeviceEntry(BaseModel):
     image_detection: Optional[Sources] = None
     llm_models: Optional[Sources] = None
     permissions: Optional[Permissions] = None
+    popup_rules: Optional[List[PopupRule]] = None
     values: Dict[str, Annotated[str, BeforeValidator(_quoted_text)]] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("popup_rules")
+    @classmethod
+    def _unique_popup_rule_names(cls, rules: Optional[List[PopupRule]]) -> Optional[List[PopupRule]]:
+        # A ValueError, not require_unique_names' OpticsError, so the E0501 names the device.
+        if rules is not None and len({rule.name for rule in rules}) != len(rules):
+            raise ValueError("rule names must be unique")
+        return rules
 
     @model_validator(mode="after")
     def _has_an_enabled_driver(self) -> "DeviceEntry":

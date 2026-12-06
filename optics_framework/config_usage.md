@@ -313,7 +313,8 @@ devices:
 
 - Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
 - driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
-- elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
+- elements_sources, text_detection, image_detection, llm_models, permissions, popup_rules: Optional. A device that does not set one of these uses the top-level setting.
+- popup_rules: A device's own list replaces the top-level rules and those of `popup_rules.json` on that device, as any other device setting does; `popup_rules: []` turns popup handling off there. Use it when one system's rule would match another's screen, such as a TSO `***` paging rule and a CICS `*** WELCOME TO CICS ***` banner.
 - lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
 - Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.

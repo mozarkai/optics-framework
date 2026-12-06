@@ -99,3 +99,32 @@ def test_the_end_of_a_run_leaves_what_each_device_shows_and_names_the_device_of_
     assert (_saved(folder, "end_of_run"), step["device"], shown.get("device"), shown.get("message")) == (
         [f"end_of_run_{device}.{kind}" for device in ("PH1", "PH2") for kind in ("html", "jpg")],
         "PH2", "PH1", "PH1 | E900 | low | rider@example.com | Signed in")
+
+
+PHONE = ("    driver_sources:\n      - appium: {{enabled: true, url: 'http://appium.test:4723', capabilities:"
+         " {{platformName: Android, udid: {}, appPackage: com.example.ride, appActivity: .Main}}}}\n")
+MORE_RULE = {"name": "More", "check": "before_every_step", "detect": {"text_contains": ["***"]},
+             "action": {"type": "tap", "target": "Next page"}}
+NOTICE_RULE = ("    popup_rules:\n      - {name: Notice, detect: {text_contains: [NOTICE]},"
+               " action: {type: tap, target: OK}}\n")
+SCREEN = ('<hierarchy><android.widget.FrameLayout package="com.example.ride" bounds="[0,0][1000,2000]">'
+          '<android.widget.TextView resource-id="com.example.ride:id/code" text="4711" bounds="[100,100][900,200]"/>'
+          '{}</android.widget.FrameLayout></hierarchy>')
+PAGED = SCREEN.format('<android.widget.TextView text="***" bounds="[100,300][500,400]"/>'
+                      '<android.widget.Button text="Next page" bounds="[600,300][900,400]"/>')
+BANNER = SCREEN.format('<android.widget.TextView text="*** WELCOME TO CICS ***" bounds="[100,300][900,400]"/>')
+
+
+def test_a_device_with_popup_rules_of_its_own_is_left_alone_by_the_top_level_rules(tmp_path, servers, monkeypatch):
+    """A TSO paging rule must not fire on a CICS banner: PH2's own rules replace the top-level ones."""
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    (tmp_path / "config.yaml").write_text(
+        "elements_sources:\n  - appium_find_element: {enabled: true}\n  - appium_page_source: {enabled: true}\n"
+        f"devices:\n  PH1:\n{PHONE.format('PH1')}  PH2:\n{PHONE.format('PH2')}{NOTICE_RULE}")
+    (tmp_path / "popup_rules.json").write_text(json.dumps([MORE_RULE]))
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nRead Code,Get Text,id:code\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nRead,Read Code,PH1\nRead,Read Code,PH2\n")
+    servers["PH1"].page, servers["PH2"].page = PAGED, BANNER
+    servers["PH1"].answers["tap"] = lambda _positions: setattr(servers["PH1"], "page", SCREEN.format(""))
+    passed = run_project(str(tmp_path), use_printer=False)
+    assert (passed, servers["PH1"].commands("tap"), servers["PH2"].commands("tap")) == (True, [("tap", [(750, 350)])], [])
