@@ -382,6 +382,10 @@ class FlowControl:
                 internal_logger.warning(
                     f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
                 )
+            if not var_name:
+                raise OpticsError(Code.E0403, message="Loop variable name must not be empty.")
+            if var_name in var_names:
+                raise OpticsError(Code.E0403, message=f"Loop variable '{var_name}' is supplied more than once.")
             var_names.append(var_name)
         return var_names
 
