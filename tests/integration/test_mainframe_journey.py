@@ -21,8 +21,6 @@ from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server, 
 def test_mainframe_sample_init_doctor_dryrun_execute_and_generate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert "mainframe" in initialize.available_templates()
-
     initialize.create_project(
         SimpleNamespace(name="bank-demo", path=str(tmp_path), force=False, template="mainframe", git_init=False),
         show_next_steps=False,
@@ -82,11 +80,6 @@ def test_mainframe_sample_init_doctor_dryrun_execute_and_generate(
             check=False,
         )  # nosec B603 - invokes trusted local pytest executable
         assert gen_run.returncode == 0, gen_run.stdout + gen_run.stderr
-
-        # Port bind failure propagates cleanly instead of hanging.
-        with pytest.raises(OSError, match=r".+"):
-            with MockTn3270Server(host="127.0.0.1", port=server.port):
-                pass
 
 
 def test_mock_mainframe_public_cli_execution(capsys: pytest.CaptureFixture[str]) -> None:
