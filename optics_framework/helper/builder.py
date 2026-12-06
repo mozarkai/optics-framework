@@ -78,12 +78,8 @@ class ProjectEdits(BaseModel):
 async def _read_bounded_body(request: Request, limit: int) -> bytes:
     """Read the raw request body up to ``limit`` bytes, refusing oversized payloads before JSON parsing."""
     header = request.headers.get("content-length")
-    if header is not None:
-        try:
-            if int(header) > limit:
-                raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
-        except ValueError:
-            pass
+    if header is not None and header.isdecimal() and int(header) > limit:
+        raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
     buf = bytearray()
     async for chunk in request.stream():
         buf.extend(chunk)
@@ -170,16 +166,18 @@ async def builder_file(name: str) -> Response:
     return _page_file(name)
 
 
+# The path of each file comes from this table, never from the name in a request.
 PAGE_FILES = {
-    "index.html": "text/html; charset=utf-8",
-    "builder.css": "text/css; charset=utf-8",
-    "builder.js": "text/javascript; charset=utf-8",
+    "index.html": (PAGE / "index.html", "text/html; charset=utf-8"),
+    "builder.css": (PAGE / "builder.css", "text/css; charset=utf-8"),
+    "builder.js": (PAGE / "builder.js", "text/javascript; charset=utf-8"),
 }
 
 
 def _page_file(name: str) -> Response:
+    path, media_type = PAGE_FILES[name]
     return Response(
-        (PAGE / name).read_bytes(),
-        media_type=PAGE_FILES[name],
+        path.read_bytes(),
+        media_type=media_type,
         headers={"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
     )
