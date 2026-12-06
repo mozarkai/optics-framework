@@ -21,7 +21,7 @@ import yaml
 
 from optics_framework.api.keywords import keyword_shapes
 from optics_framework.common.agent_core import keyword_params, runner_params
-from optics_framework.common.config_handler import compose_yaml, parse_yaml
+from optics_framework.common.config_handler import BASE_KEY, compose_yaml, is_devices_block, parse_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
@@ -30,7 +30,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import escape_csv_value
-from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
+from optics_framework.helper.execute import SKIP_SCAN_DIRS, identify_file_content, load_elements, load_modules, load_test_cases
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
 MODULES, ELEMENTS, TEST_CASES = "modules", "elements", "test_cases"
@@ -109,6 +109,11 @@ def _invalid_relpath(name: str, path: PurePosixPath) -> bool:
     return any(ch in name for ch in ("\\", ":", "\0"))
 
 
+def _read_by_runner(name: str) -> bool:
+    """False for a file in a folder that optics execute does not read (``SKIP_SCAN_DIRS``)."""
+    return not SKIP_SCAN_DIRS.intersection(PurePosixPath(name).parts[:-1])
+
+
 def checked_name(name: str) -> str:
     """A project file's name relative to the project folder, refused when it could leave the folder."""
     path = PurePosixPath(name)
@@ -171,9 +176,10 @@ def read_project(files: Mapping[str, str], *, required: set[str] | None = None) 
     """The project the files hold, read by the runner's readers and merged as ``optics execute`` merges it."""
     for name in files:
         checked_name(name)
+    read = {name: text for name, text in files.items() if _read_by_runner(name)}
     must_parse = required or set()
-    with _on_disk(files) as paths:
-        kinds = {name: _kinds(name, files[name], path, strict=name in must_parse) for name, path in paths.items()}
+    with _on_disk(read) as paths:
+        kinds = {name: _kinds(name, read[name], path, strict=name in must_parse) for name, path in paths.items()}
         listed = {kind: [paths[name] for name in sorted(paths) if kind in kinds[name]] for kind in YAML_SECTIONS}
         return Project(
             test_cases=load_test_cases(listed[TEST_CASES]),
@@ -253,13 +259,32 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
     texts = dict(files)
     expected = _Expected(old)
     newline = _project_newline(files)
+    devices = config_devices(files)
     for change in changes:
         _refuse_secret_marks(change)
+        _refuse_unknown_device(change, devices, current.test_cases)
         _apply_change(change, current, texts, expected, newline, changes)
     changed_names = {name for name, text in texts.items() if files.get(name) != text}
     new = read_project(texts, required=targets | changed_names)
     expected.check(new)
     return {name: texts[name] for name in changed_names}, new
+
+
+def _refuse_unknown_device(change: Change, devices: list[str] | None, test_cases: Mapping[str, list]) -> None:
+    """In a project with a devices block, a test case step names a device the block has when the suite's steps do,
+    and none when they name none: such a suite runs with ``optics execute --on``, which refuses a step that names one."""
+    if not isinstance(change, AddTestStep) or devices is None:
+        return
+    steps = [step for case in test_cases.values() for step in case]
+    named = any(getattr(step, "device", "") for step in steps)
+    if change.device and change.device not in devices:
+        raise refuse(f"config.yaml's devices block has {', '.join(devices)}, and no device {change.device}",
+                     hint="Choose the device the steps were recorded on.")
+    if steps and bool(change.device) != named:
+        raise refuse(
+            "The test case steps name their devices, so this step needs one too" if named else
+            "The test case steps name no device, so the suite runs with optics execute --on and this step names none",
+            hint="Leave the device empty for a suite run with --on; name it when each step runs on its own device.")
 
 
 def _refuse_secret_marks(change: Change) -> None:
@@ -314,6 +339,9 @@ def _target(change: Change, project: Project, texts: Mapping[str, str]) -> tuple
             hint=f"Keep {name!r} in one file, then add the steps.",
         )
     wanted = checked_name(change.file) if change.file else None
+    if wanted and not _read_by_runner(wanted):
+        raise refuse(f"optics execute does not read {wanted}: it skips the folders {', '.join(sorted(SKIP_SCAN_DIRS))}",
+                     hint="Save into a file outside those folders.")
     if owners:
         if wanted and wanted != owners[0]:
             raise refuse(f"The {label} {name!r} is defined in {owners[0]}, not in {wanted}")
@@ -399,8 +427,9 @@ class _CsvEdit:
         rows = self.records[1:]
         self.quote_all = bool(rows) and all(self._raw(start, end) == self._row(cells, csv.QUOTE_ALL) for start, end, cells in rows)
         self.padded = bool(rows) and all(len(cells) == len(self.header) for _, _, cells in rows)
+        self.new = bool(new_kind)
         if new_kind:
-            self._start(new_kind)
+            self._start(CSV_HEADERS[new_kind])
 
     def _records(self) -> Iterator[tuple[int, int, list[str]]]:
         """Each non-empty record with where it starts and ends, read as ``csv.reader`` reads it."""
@@ -441,9 +470,8 @@ class _CsvEdit:
             lines.append(self._row(cells, csv.QUOTE_ALL if self.quote_all else csv.QUOTE_MINIMAL))
         return _insert(self.text, len(self.text) if at is None else at, lines, self.newline)
 
-    def _start(self, kind: str) -> None:
+    def _start(self, header: Sequence[str]) -> None:
         """A new file's header row."""
-        header = CSV_HEADERS[kind]
         self.text = self._row(header, csv.QUOTE_MINIMAL) + self.newline
         self.records = list(self._records())
         self.header = [cell.lower() for cell in header]
@@ -476,7 +504,9 @@ class _CsvEdit:
 
     def add_test_step(self, test_case: str, module: str, device: str) -> str:
         if device and "device" not in self.header:
-            raise refuse("The test cases file has no device column to name the step's device in")
+            if not self.new:
+                raise refuse("The test cases file has no device column to name the step's device in")
+            self._start([*CSV_HEADERS[TEST_CASES], "device"])
         row = {"test_case": test_case, "test_step": module, **({"device": device} if device else {})}
         return self._write([row], [[]], self._after("test_case", test_case))
 
@@ -704,21 +734,34 @@ def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, l
 SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_detection")
 
 
-def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
-    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
-    it is, so ``optics serve`` refuses it as it refuses any caller's."""
-    for name in sorted(files):
+def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
+    """Each project YAML file that parses to a map, in name order."""
+    for name in sorted(filter(_read_by_runner, files)):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
                 data = parse_yaml(files[name], name)
             except yaml.YAMLError:
                 continue
-            if isinstance(data, dict) and "driver_sources" in data:
-                sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
-                if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
-                    sources["elements_sources"] = data["element_sources"]
-                return sources
-    return {}
+            if isinstance(data, dict):
+                yield data
+
+
+def config_devices(files: Mapping[str, str]) -> list[str] | None:
+    """The devices config.yaml's devices block names, or None when it has none or takes them from ``$from`` at run time."""
+    devices = next((data["devices"] for data in _yaml_maps(files) if is_devices_block(data.get("devices"))), None)
+    return None if devices is None or BASE_KEY in devices else [str(identifier) for identifier in devices]
+
+
+def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
+    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
+    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+    data = next((data for data in _yaml_maps(files) if "driver_sources" in data), None)
+    if data is None:
+        return {}
+    sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
+    if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
+        sources["elements_sources"] = data["element_sources"]
+    return sources
 
 
 def session_csv(project: Project) -> tuple[str, str]:

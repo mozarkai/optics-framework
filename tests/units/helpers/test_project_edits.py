@@ -240,6 +240,8 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
     (MODULE_FILES["csv"], {"add": "steps", "module": "Type", "steps": [{"keyword": "Press Element", "params": {"elemnt": "${x}"}}]}, ["Press Element has no param elemnt"]),
     (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "../outside.csv", "steps": [{"keyword": "Launch App"}]}, ["../outside.csv"]),
     (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "/etc/modules.csv", "steps": [{"keyword": "Launch App"}]}, ["/etc/modules.csv"]),
+    (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "generated/modules.csv", "steps": [{"keyword": "Launch App"}]},
+     ["optics execute does not read generated/modules.csv"]),
     ({"m.yaml": "Modules:\n  Type: [Launch App]\n"}, {"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}, ["m.yaml", "Type"]),
     ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nuser,css=#u\n"},
      {"add": "element", "name": "user", "locators": ["css=#user"]}, ["user", "elements.csv"]),
@@ -250,6 +252,15 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
 def test_a_change_that_cannot_be_saved_as_asked_changes_nothing(files, change, names):
     """Secrets, unknown keywords/params, path traversal, un-editable flow YAML, and collisions are refused."""
     assert_refused(edits(files, [change]), *names)
+
+
+def test_a_file_in_a_folder_the_runner_skips_is_not_part_of_the_project():
+    files = {**MODULE_FILES["csv"], "execution_output/modules.csv": "module_name,module_step\nOld,Launch App\n",
+             "execution_output/config.yaml": "driver_sources:\n  - playwright: {enabled: true}\nelements_sources: []\n"}
+    reply = edits(files, [])
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert (list(body["project"]["modules"]), list(body["project"]["files"]), body["sources"]) == (["Type"], ["modules.csv"], {})
 
 
 def test_a_project_with_no_file_of_a_kind_gets_a_new_one_where_asked(tmp_path):
@@ -289,13 +300,25 @@ def test_a_secret_is_saved_as_a_read_of_its_environment_variable(tmp_path):
 
 
 def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
-    csv_files = {
-        **MODULE_FILES["csv"],
-        "cases.csv": "test_case,test_step,device\nSmoke,Type,PH1\n",
-    }
+    devices = "devices:\n" + "".join(f"  {d}:\n    driver_sources:\n      - playwright: {{enabled: true}}\n" for d in ("PH1", "PH2"))
+    csv_files = {**MODULE_FILES["csv"], "cases.csv": "test_case,test_step,device\nSmoke,Type,PH1\n", "config.yaml": devices}
     csv_reply = edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
     assert csv_reply.status_code == 200, csv_reply.text
-    assert csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n")
+    assert (csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n"), csv_reply.json()["devices"]) == (True, ["PH1", "PH2"])
+    # A step the runner would refuse is never written: no device beside steps that name theirs, or a device the block lacks.
+    for device, why in (("", "name their devices"), ("PH3", "no device PH3")):
+        assert_refused(edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": device}]), why)
+    # A suite whose steps name no device runs with --on, which refuses a step that names one.
+    pool = {**MODULE_FILES["csv"], "cases.csv": "test_case,test_step\nSmoke,Type\n", "config.yaml": devices}
+    pool_reply = edits(pool, [{"add": "test_step", "test_case": "Smoke", "module": "Type"}])
+    assert pool_reply.status_code == 200, pool_reply.text
+    assert pool_reply.json()["files"]["cases.csv"].endswith("Smoke,Type\n")
+    assert_refused(edits(pool, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH1"}]), "--on")
+    # With no steps yet, the first step of a request sets the suite's kind for the steps after it.
+    empty = {**MODULE_FILES["csv"], "cases.csv": "test_case,test_step,device\n", "config.yaml": devices}
+    mixed = [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH1"},
+             {"add": "test_step", "test_case": "Smoke", "module": "Type"}]
+    assert_refused(edits(empty, mixed), "name their devices")
     test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
     assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
 
