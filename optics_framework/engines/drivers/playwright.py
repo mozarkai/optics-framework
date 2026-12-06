@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
@@ -17,6 +18,7 @@ from playwright.async_api import (
     ConsoleMessage,
     Dialog,
     Download,
+    Frame,
     Page,
     Request,
     WebError,
@@ -24,7 +26,7 @@ from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -128,6 +130,27 @@ class Playwright(DriverInterface):
         const body = document.body;
         return [location.href, body.getElementsByTagName('*').length, body.textContent.length].join('|');
     }"""
+    _REPEAT_SOURCE = """() => {
+        if (!document.documentElement) return null;
+        const snapshot = document.documentElement.cloneNode(true);
+        const live = document.querySelectorAll('input, textarea, option');
+        snapshot.querySelectorAll('input, textarea, option').forEach((copy, index) => {
+            const control = live[index];
+            if (!control) return;
+            if (control.tagName === 'OPTION') {
+                copy.toggleAttribute('selected', control.selected);
+            } else if (control.tagName === 'TEXTAREA') {
+                copy.textContent = control.value;
+            } else if (control.type === 'checkbox' || control.type === 'radio') {
+                copy.toggleAttribute('checked', control.checked);
+            } else if (control.type === 'password' || control.type === 'file') {
+                copy.removeAttribute('value');
+            } else {
+                copy.setAttribute('value', control.value);
+            }
+        });
+        return snapshot.outerHTML;
+    }"""
 
     _SPECIAL_KEYS = {
         SpecialKey.ENTER: "Enter",
@@ -201,6 +224,7 @@ class Playwright(DriverInterface):
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
         self._downloads: list[Download] = []
+        self._repeat_requests: dict[Request, Frame] | None = None
         self._trace_output: pathlib.Path | None = None
         self._trace_dir: pathlib.Path | None = None
         self._tracing = False
@@ -283,6 +307,9 @@ class Playwright(DriverInterface):
     # =====================================================
     # APP / SESSION
     # =====================================================
+
+    def connect(self) -> None:
+        self.launch_app()
 
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
@@ -372,6 +399,10 @@ class Playwright(DriverInterface):
         self._context.on("weberror", self._on_web_error)
         for page in self._context.pages:
             self._watch(page)
+        if self._repeat_requests is not None:
+            self._context.on("request", self._repeat_request_started)
+            self._context.on("requestfinished", self._repeat_request_ended)
+            self._context.on("requestfailed", self._repeat_request_ended)
 
     def _on_page_opened(self, page: Page):
         self._watch(page)
@@ -381,6 +412,7 @@ class Playwright(DriverInterface):
         page.on("close", self._on_page_closed)
         page.on("dialog", self._on_dialog)
         page.on("download", self._on_download)
+        self._watch_repeat_page(page)
         self._network.open_scope(page)
         page.on("request", lambda request: self._on_request(page, request))
         page.on("requestfinished", self._on_request_finished)
@@ -436,7 +468,44 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] The dialog closed before it was answered: %s", e)
 
+    def enable_repeat_observation(self) -> None:
+        self._repeat_requests = {}
+
+    def _watch_repeat_page(self, page: Page) -> None:
+        if self._repeat_requests is not None:
+            page.on("framenavigated", self._clear_frame_requests)
+            page.on("framedetached", self._clear_frame_requests)
+
+    def _repeat_request_started(self, request: Request) -> None:
+        try:
+            frame = request.frame
+        except PlaywrightError:
+            # Service workers and some requests that create a frame have no attributable page.
+            return
+        self._repeat_requests[request] = frame
+
+    def _repeat_request_ended(self, request: Request) -> None:
+        self._repeat_requests.pop(request, None)
+
+    def _clear_frame_requests(self, frame: Frame) -> None:
+        for request, owner in tuple(self._repeat_requests.items()):
+            if owner is frame and not request.is_navigation_request():
+                self._repeat_request_ended(request)
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.page is None or self.page.is_closed():
+            return None
+        return self.run(self._observe_repeat_page(self.page), timeout_s=self.element_timeout_s())
+
+    async def _observe_repeat_page(self, page: Page) -> StepObservation:
+        pending = Counter(request.resource_type for request, frame in (self._repeat_requests or {}).items() if frame.page is page)
+        return StepObservation("playwright_html", await page.evaluate(self._REPEAT_SOURCE), dict(pending))
+
     async def _on_page_closed(self, page: Page):
+        if self._repeat_requests is not None:
+            for request, frame in tuple(self._repeat_requests.items()):
+                if frame.page is page:
+                    self._repeat_request_ended(request)
         self._network.close_scope(page)
         for request, start in list(self._started.items()):
             if start.scope is page:
@@ -1324,6 +1393,125 @@ class Playwright(DriverInterface):
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
 
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        changes = {
+            ScreenChange.SCROLL: self._scroll_one_screen,
+            ScreenChange.VIEWPORT: lambda: self._resize_viewport(size),
+            ScreenChange.COLOR_SCHEME: self._flip_color_scheme,
+            ScreenChange.RELOAD: self._reload,
+        }
+        try:
+            undo = changes[change]()
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0105, message=f"Could not apply the {change.value} screen change.", cause=e) from e
+        try:
+            self.wait_for_page_settled()
+        except Exception as e:
+            try:
+                undo()
+            except Exception as undo_err:
+                internal_logger.debug("[Playwright] Failed to undo %s after settle error: %s", change.value, undo_err)
+            if isinstance(e, PlaywrightError):
+                raise_if_session_dead(e)
+            raise
+        return undo
+
+    def _scroll_one_screen(self) -> Callable[[], None]:
+        snap = self.run(self.page.evaluate_handle(
+            """() => {
+                const saved = [];
+                const visit = (root) => {
+                    if (!root) return;
+                    for (const el of root.querySelectorAll('*')) {
+                        if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+                            saved.push([el, el.scrollLeft, el.scrollTop]);
+                        }
+                        if (el.shadowRoot) visit(el.shadowRoot);
+                        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+                            try {
+                                const doc = el.contentDocument;
+                                if (doc) {
+                                    const win = doc.defaultView;
+                                    if (win) saved.push([win, win.scrollX, win.scrollY]);
+                                    visit(doc);
+                                }
+                            } catch {}
+                        }
+                    }
+                };
+                visit(document);
+                return {
+                    x: scrollX,
+                    y: scrollY,
+                    height: innerHeight,
+                    maxY: Math.max(0, document.documentElement.scrollHeight - innerHeight),
+                    saved,
+                };
+            }"""
+        ))
+        x, y, height, max_y = self.run(snap.evaluate("s => [s.x, s.y, s.height, s.maxY]"))
+        delta = -height if y > 0 and y >= max_y else height
+        self.run(self._scroll_by(delta))
+
+        def undo() -> None:
+            try:
+                self.run(snap.evaluate(
+                    """(s) => {
+                        scrollTo({left: s.x, top: s.y, behavior: 'instant'});
+                        for (const [target, targetLeft, targetTop] of s.saved) {
+                            try {
+                                if (typeof target.scrollTo === 'function') {
+                                    target.scrollTo({left: targetLeft, top: targetTop, behavior: 'instant'});
+                                } else {
+                                    target.scrollLeft = targetLeft;
+                                    target.scrollTop = targetTop;
+                                }
+                            } catch {}
+                        }
+                    }"""
+                ))
+            except PlaywrightError:
+                self.run(self.page.evaluate(
+                    "([left, top]) => scrollTo({left, top, behavior: 'instant'})",
+                    [x, y],
+                ))
+            finally:
+                try:
+                    self.run(snap.dispose())
+                except Exception as dispose_err:
+                    internal_logger.debug("[Playwright] Failed to dispose scroll snapshot: %s", dispose_err)
+
+        return undo
+
+    def _resize_viewport(self, size: Optional[tuple[int, int]]) -> Callable[[], None]:
+        if size is None:
+            raise OpticsError(Code.E0403, message="A viewport change needs a width and a height.")
+        before = self.page.viewport_size
+        if before is None:
+            # A page with no viewport of its own (no_viewport, an attached browser) has no size to restore.
+            raise OpticsError(Code.E0105, message="This page has no viewport size to restore after a resize.")
+        self.run(self.page.set_viewport_size({"width": size[0], "height": size[1]}))
+        return lambda: self.run(self.page.set_viewport_size(before))
+
+    def _flip_color_scheme(self) -> Callable[[], None]:
+        dark = self.run(self.page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"))
+        self.run(self.page.emulate_media(color_scheme="light" if dark else "dark"))
+        return lambda: self.run(self.page.emulate_media(color_scheme="dark" if dark else "light"))
+
+    def _reload(self) -> Callable[[], None]:
+        self.run(
+            self.page.reload(
+                timeout=self._navigation_timeout_ms(),
+                wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
+            ),
+            timeout_s=self._call_budget_s(self._navigation_timeout_ms() / 1000),
+        )
+        # What the page held before the reload is gone; nothing puts it back.
+        return lambda: None
+
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
         # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
@@ -1557,6 +1745,8 @@ class Playwright(DriverInterface):
                     await pw.stop()
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
+            if self._repeat_requests is not None:
+                self._repeat_requests.clear()
 
     async def _end_session(self) -> bool:
         """Empty the clipboard a keyword used, then close the browser; say whether the clipboard is empty."""

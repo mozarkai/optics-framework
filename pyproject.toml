@@ -56,6 +56,8 @@ selenium = { version = ">=4.10,<5.0", optional = true }
 playwright = { version = ">=1.40,<2.0", optional = true }
 websockets = { version = ">=13.0,<17.0", optional = true }
 airhand = { version = ">=0.1.7,<0.2", optional = true }
+tnz = { version = ">=0.6.8,<0.7", optional = true }
+ebcdic = { version = ">=2.0.1,<3.0", optional = true }
 easyocr = { version = ">=1.7,<2.0", optional = true }
 pytesseract = { version = ">=0.3.10,<0.4.0", optional = true }
 rapidocr = { version = ">=3.4,<4.0", optional = true }
@@ -79,6 +81,8 @@ appium = ["appium-python-client"]
 selenium = ["selenium"]
 playwright = ["playwright", "websockets"]
 ble = ["airhand"]
+tn3270 = ["tnz", "ebcdic"]
+mainframe = ["tnz", "ebcdic"]
 easyocr = ["easyocr"]
 pytesseract = ["pytesseract", "pillow"]
 rapidocr = ["rapidocr", "onnxruntime"]
@@ -98,7 +102,7 @@ vision = [
 ]
 llm = ["google-genai", "openai", "anthropic"]
 all = [
-	"appium-python-client", "selenium", "playwright", "websockets", "airhand",
+	"appium-python-client", "selenium", "playwright", "websockets", "airhand", "tnz", "ebcdic",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth", "google-genai", "openai", "anthropic",
 ]

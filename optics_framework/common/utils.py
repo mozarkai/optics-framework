@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
+import ipaddress
 import inspect
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
@@ -30,6 +31,7 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
+TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
@@ -101,6 +103,7 @@ def whole_var_name(param: Any) -> str | None:
     return ref.name.strip() if ref and ref.start == 0 and ref.end == len(text) else None
 
 
+STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
@@ -121,7 +124,17 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    return {i for i, p in enumerate(params) if i not in raw and isinstance(p, str) and "${" in p}
+    names = list(inspect.signature(method).parameters) if raw else []
+    # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
+    slots, position = [], 0
+    for param in params:
+        key = param.split("=", 1)[0].strip() if isinstance(param, str) else None
+        if key in names:
+            slots.append(names.index(key))
+        else:
+            slots.append(position)
+            position += 1
+    return {i for i, p in enumerate(params) if isinstance(p, str) and "${" in p and slots[i] not in raw}
 
 
 def substitute_inline(method: Any, params: list, elements: ElementStore) -> list:
@@ -141,6 +154,32 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
     return [substitute(p) if i in targets and whole_var_name(p) is None else p for i, p in enumerate(params)]
 
 
+def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
+    """``values`` with each ``${name}`` that ``elements`` holds replaced as the runner does; any other ``${...}`` stays as written."""
+    found: list[str] = []
+    for value in values:
+        name = whole_var_name(value)
+        held = elements.get_element(name) if name else None
+        found.extend(held or [_with_known_inline(elements, value)])
+    return found
+
+
+def _with_known_inline(elements: ElementStore, text: str) -> str:
+    parts, pos = [], 0
+    for ref in var_refs(text):
+        if ref.escaped:
+            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
+            pos = ref.end
+            continue
+        held = elements.get_element(ref.name.strip())
+        if not held:
+            continue
+        parts += (text[pos:ref.start], str(held[0]))
+        pos = ref.end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def unescape_vars(method: Any, params: list) -> list:
     targets = _inline_targets(method, params)
     return [p.replace("$${", "${") if i in targets else p for i, p in enumerate(params)]
@@ -155,6 +194,13 @@ def split_store_as(params: list) -> tuple[list, str | None]:
         else:
             rest.append(param)
     return rest, name
+
+
+def store_name(written: str) -> str:
+    """The name ``store_as`` keeps a value under, written bare or as ``${name}``."""
+    name = whole_var_name(written) or written.strip()
+    require_store_name(name)
+    return name
 
 
 def require_store_name(name: str) -> None:
@@ -452,6 +498,11 @@ def parse_text_only_prefix(element: str) -> Tuple[str, bool]:
     return (element, False)
 
 
+def is_terminal_locator(element: str) -> bool:
+    """True when ``element`` uses a structured 3270 locator prefix."""
+    return element.strip().lower().startswith(TERMINAL_LOCATOR_PREFIXES)
+
+
 def to_bool(value: Any, default: bool = False) -> bool:
     """Coerce a flag that may cross the keyword boundary as a string to a bool.
 
@@ -639,8 +690,12 @@ def capture_time_stamp() -> str:
     return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
+def capture_file_label(name: str) -> str:
+    return re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+
+
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:
-    name = re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+    name = capture_file_label(name)
     if time_stamp is None:
         time_stamp = capture_time_stamp()
     file_stamp = str(time_stamp).replace(":", "-")
@@ -1471,6 +1526,7 @@ def scale_interactive_element_bounds(
         if not isinstance(bounds, dict):
             continue
         try:
+            el.setdefault("window_bounds", dict(bounds))
             el["bounds"] = {
                 "x1": int(bounds["x1"] * scale_x + offset_x),
                 "y1": int(bounds["y1"] * scale_y + offset_y),
@@ -1576,6 +1632,50 @@ def _nesting(char: str, depth: int, quote: str) -> tuple[int, str]:
     if char in "])":
         return max(depth - 1, 0), quote
     return depth, quote
+
+
+def env_number(name: str, default: float) -> float:
+    """The number the environment variable ``name`` holds, never below 0; ``default`` when it is unset or not a number."""
+    try:
+        return max(float(os.environ.get(name, "") or default), 0.0)
+    except ValueError:
+        return default
+
+
+def promote_appium_options(caps: dict[str, Any]) -> dict[str, Any]:
+    """The capabilities as the Appium server reads them: each key in appium:options moves up with the appium: prefix."""
+    options = caps.get("appium:options")
+    if not isinstance(options, dict):
+        return caps
+    rest = {k: v for k, v in caps.items() if k != "appium:options"}
+    return rest | {k if k.startswith("appium:") else f"appium:{k}": v for k, v in options.items()}
+
+
+DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
+SESSION_ID_CAPS = ("existingSessionId", "sessionId", "appium:existingSessionId", "appium:sessionId")
+
+
+def session_to_attach(caps: dict[str, Any]) -> str | None:
+    """The session id the capabilities name: the driver attaches to it before it checks for an app."""
+    return next((str(caps[k]) for k in SESSION_ID_CAPS if caps.get(k) and isinstance(caps[k], (str, int, float))), None)
+
+
+def server_address(server_url: str) -> str:
+    """The server's address in one form: this machine under one name, the port always given, no credentials."""
+    parts = urlsplit(server_url)
+    host = parts.hostname or ""
+    try:
+        address = ipaddress.ip_address(host)
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        local = host == "localhost"
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme, "")
+    return urlunsplit(parts._replace(netloc=f"{'localhost' if local else host}:{port}", path=parts.path.rstrip("/")))
+
+
+def is_password_field(attrs: Any) -> bool:
+    """A web input's attributes name a password: its type, or the autocomplete a "show password" toggle keeps."""
+    return str(attrs.get("type") or "").lower() == "password" or "password" in str(attrs.get("autocomplete") or "").lower()
 
 
 def appium_page_source(driver: Any) -> str:

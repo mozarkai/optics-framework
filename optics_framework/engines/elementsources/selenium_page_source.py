@@ -10,6 +10,7 @@ from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
     SUGGEST_LOCATORS_JS,
     WebDomInspector,
+    masked_page,
 )
 
 _INNER_TEXT_JS = (
@@ -65,7 +66,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source
-        self.tree = etree.HTML(page_source)
+        self.tree, page_source = masked_page(page_source)
         self.root = self.tree
         internal_logger.debug('Page source fetched at: %s', time_stamp)
         return str(page_source), str(time_stamp)
@@ -104,6 +105,10 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         self._require_webdriver()
         return selenium_locator.find(self.driver, element, index or 0)
+
+    def count(self, element: str) -> Optional[int]:
+        self._require_webdriver()
+        return selenium_locator.count(self.driver, element)
 
     def get_element_bboxes(
         self, elements: list

@@ -516,6 +516,9 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
+    split: bool = False
+    repeat: int = 1
 
 
 class ExecuteCommand(Command):
@@ -534,7 +537,27 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument(
+            "--on",
+            nargs="+",
+            action="extend",
+            metavar="DEVICE",
+            help=(
+                "Run the suite on these devices of the devices block in config.yaml, at once. Matching ignores case "
+                "and accepts * and ? wildcards. Each device's own run goes to execution_output/<device>/."
+            ),
+        )
+        parser.add_argument(
+            "--split",
+            action="store_true",
+            help="With --on, share the test cases out across the devices instead of running each on every device.",
+        )
+        parser.add_argument(
+            "--repeat", type=int, default=1, metavar="N",
+            help="Run each selected test case N times, sharing the N attempts across any devices selected by --on.",
+        )
         parser.set_defaults(func=self.execute)
+        self.parser = parser
 
     def execute(self, args):
         execute_args = ExecuteArgs(
@@ -543,7 +566,28 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
+            split=args.split,
+            repeat=args.repeat,
         )
+        if execute_args.repeat < 1:
+            self.parser.error("--repeat requires a positive integer.")
+        if execute_args.split and not execute_args.on:
+            self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if execute_args.on:
+            from optics_framework.helper.device_pool import pool_main
+
+            pool_main(
+                execute_args.folder_path,
+                execute_args.on,
+                execute_args.split,
+                include=execute_args.include,
+                exclude=execute_args.exclude,
+                output=execute_args.output,
+                runner=execute_args.runner,
+                repeat=execute_args.repeat,
+            )
+            return
         from optics_framework.helper.execute import execute_main
 
         execute_main(
@@ -552,6 +596,7 @@ class ExecuteCommand(Command):
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            repeat=execute_args.repeat,
         )
 
 
@@ -572,7 +617,7 @@ class LiveCommand(Command):
             default=None,
             help=(
                 "Path to a project folder containing a config.yaml (with exactly one enabled "
-                "driver_sources entry — appium/selenium/playwright — and at least one enabled "
+                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and at least one enabled "
                 "elements_sources) plus elements. Defaults to the current directory."
             ),
         )

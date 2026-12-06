@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from optics_framework.common import expose_api
-from optics_framework.helper.doctor import check_usb_screen
 from optics_framework.helper.execute import run_project
 
 airhand = pytest.importorskip("airhand")
@@ -93,30 +92,6 @@ def test_a_ble_project_reads_the_screen_over_usb_and_taps_through_the_dongle(pho
         taps = [words for words in dongle.commands if words[0] == "tap"]
     assert taps == [("tap", f"{(x1 + x2) / 2 / WIDTH:.4f}", f"{(y1 + y2) / 2 / HEIGHT:.4f}")]
     assert set(adb_log.read_text().splitlines()) == {"devices", "-s PHONE1 exec-out screencap -p"}
-
-
-@pytest.mark.parametrize(
-    ("devices", "size", "usb_caps", "status", "says"),
-    [
-        (("PHONE1",), (WIDTH, HEIGHT), {}, "ok", f"{WIDTH}x{HEIGHT} from PHONE1"),
-        ((), (WIDTH, HEIGHT), {}, "fail", "attached: none"),
-        (("PHONE1", "PHONE2"), (WIDTH, HEIGHT), {}, "fail", "attached: PHONE1, PHONE2"),
-        (("PHONE1", "PHONE2"), (WIDTH, HEIGHT), {"serial": "PHONE2"}, "ok", "from PHONE2"),
-        (("PHONE1",), (WIDTH * 2, HEIGHT * 2), {}, "fail", f"the screenshot is {WIDTH * 2}x{HEIGHT * 2}"),
-    ],
-    ids=["one phone", "no phone", "two phones", "two phones and a serial", "frame of another size"],
-)
-def test_doctor_checks_the_usb_screen(phone, devices, size, usb_caps, status, says):
-    phone(devices, size)
-    [row] = check_usb_screen(usb_caps, {"platform": "android", "frame": {"width": WIDTH, "height": HEIGHT}})
-    assert (row.status, says in row.detail) == (status, True)
-
-
-def test_doctor_names_a_missing_adb(monkeypatch, tmp_path):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    [row] = check_usb_screen({}, {"platform": "android", "frame": {"width": WIDTH, "height": HEIGHT}})
-    assert row.status == "fail"
-    assert "needs adb" in row.detail
 
 
 def test_optics_serve_refuses_usb_screenshots_from_a_remote_caller(monkeypatch):

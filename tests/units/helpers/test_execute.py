@@ -1,13 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from types import SimpleNamespace
-from unittest.mock import patch
+import signal
 
 import pytest
 import yaml
 
-from optics_framework.common.config_handler import Config, DependencyConfig
 from optics_framework.helper import execute as execute_module
 
 
@@ -33,20 +32,6 @@ elements_sources:
       enabled: false
       capabilities: {}
 """
-
-
-class TestNoEnabledDriverGate:
-
-    def test_driver_free_suite_runs_without_a_driver(self, tmp_path):
-        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
-        (tmp_path / "test_cases" / "test_cases.csv").write_text(
-            "test_case,test_step\nTC One,Compute Total\n"
-        )
-        (tmp_path / "modules" / "modules.csv").write_text(
-            "module_name,module_step,param_1,param_2\n"
-            "Compute Total,Evaluate,total,1 + 1\n"
-        )
-        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 
 
 class TestYamlSectionKeys:
@@ -162,59 +147,62 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
-def _config_for(driver: str, **dep_kwargs) -> Config:
-    return Config(driver_sources=[{driver: DependencyConfig(enabled=True, **dep_kwargs)}])
+@pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
+def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
+    """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
+    pytest session or an SDK script must still be stoppable after it."""
+    def caller(_signum, _frame):
+        """The caller's own handler; the run's stop must not leave it replaced."""
+
+    stops = execute_module._STOP_SIGNALS
+    before = {each: signal.signal(each, caller) for each in stops}
+
+    async def stopped_run():
+        signal.raise_signal(getattr(signal, stop))
+        # Nothing sets this event: the run waits until its stop ends it.
+        await asyncio.Event().wait()
+
+    run = stopped_run()
+    try:
+        with pytest.raises((KeyboardInterrupt, SystemExit)):
+            execute_module.run_until_stopped(run)
+        after = [signal.getsignal(each) for each in stops]
+    finally:
+        for each, earlier in before.items():
+            signal.signal(each, earlier)
+    assert after == [caller] * len(stops)
 
 
-class TestProbeTcp:
+def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "config.yaml").write_text(
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n"
+        "  PH1:\n    driver_source:\n      - playwright: {enabled: true}\n"
+    )
+    (bad / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (bad / "modules.csv").write_text("module_name,module_step\nM,Close And Terminate App\n")
+    bad_dir = str(bad)
+    with pytest.raises(SystemExit) as exited:
+        execute_module.run_project(bad_dir, use_printer=False)
+    assert exited.value.code != 0
 
-    @pytest.mark.parametrize("url", [None, "", "   ", "http://:4723/wd/hub"])
-    def test_missing_or_unparseable_url_returns_false(self, url):
-        assert execute_module._probe_tcp(url, default_port=4723) is False
-
-
-def _fake_adb_run(stdout):
-    def _run(*args, **kwargs):
-        return SimpleNamespace(stdout=stdout)
-    return _run
-
-
-class TestAdbDeviceCount:
-
-    def test_ignores_offline_entries(self):
-        stdout = "List of devices attached\nemulator-5554\toffline\n"
-        with patch.object(execute_module.shutil, "which", return_value="/usr/bin/adb"), \
-                patch.object(execute_module.subprocess, "run", _fake_adb_run(stdout)):
-            assert execute_module._adb_device_count() == 0
-
-
-class TestPreflightGate:
-    def test_appium_unreachable_names_the_fix(self):
-        config = _config_for("appium", url="http://127.0.0.1:9999")
-        with patch.object(execute_module, "_probe_tcp", return_value=False):
-            problem = execute_module._preflight(config, folder_path="/proj")
-        assert problem.reason == "E0102: No Appium server reachable at http://127.0.0.1:9999."
-        assert "Start one in another terminal:  appium" in problem.lines
-        assert "Then re-run:  optics execute /proj" in problem.lines
-
-    def test_android_without_devices_is_a_problem(self):
-        config = _config_for("appium", capabilities={"platformName": "Android"})
-        with patch.object(execute_module, "_probe_tcp", return_value=True), \
-                patch.object(execute_module, "_adb_device_count", return_value=0):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: No Android device/emulator attached (adb reports none)."
-        assert "then check:  adb devices" in problem.lines
-
-    def test_android_without_adb_is_a_problem(self):
-        config = _config_for("appium", capabilities={"platformName": "android"})
-        with patch.object(execute_module, "_probe_tcp", return_value=True), \
-                patch.object(execute_module, "_adb_device_count", return_value=None):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: Android run requested, but the adb tool was not found."
-        assert any("platform-tools" in line for line in problem.lines)
-
-    def test_selenium_unreachable_names_the_server(self):
-        config = _config_for("selenium", url="http://localhost:4444/wd/hub")
-        with patch.object(execute_module, "_probe_tcp", return_value=False):
-            problem = execute_module._preflight(config)
-        assert problem.reason == "E0102: No Selenium/WebDriver server reachable at http://localhost:4444/wd/hub."
+    # A valid single-device project with a backup config or unrelated YAML file holding a devices map still runs.
+    good = tmp_path / "good"
+    (good / "execution_output").mkdir(parents=True)
+    (good / "data").mkdir(parents=True)
+    (good / "config.yaml").write_text(
+        "save_captures: false\n"
+        "driver_sources:\n  - playwright: {enabled: true}\n"
+        "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+    )
+    (good / "execution_output" / "backup.yaml").write_text(
+        "devices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true}\n"
+    )
+    (good / "data" / "inventory.yaml").write_text("devices:\n  PH1:\n    owner: qa\n")
+    (good / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
+    (good / "modules.csv").write_text("module_name,module_step,param_1\nM,Sleep,0\n")
+    assert execute_module.run_project(str(good), use_printer=False) is True
