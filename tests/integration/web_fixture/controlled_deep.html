@@ -8,9 +8,13 @@
   <div id="deep"><input id="pin" type="password" oninput="this.setAttribute('value', this.value)"></div>
   <script>
     // 300 levels down: lxml's HTML parser drops what is nested 255 deep, so a parse alone never sees this field.
+    // Each level has no box of its own, since Chrome's renderer on Windows runs out of stack laying out 300 nested boxes.
     const pin = document.getElementById("pin");
     let box = document.getElementById("deep");
-    for (let level = 0; level < 300; level++) box = box.appendChild(document.createElement("div"));
+    for (let level = 0; level < 300; level++) {
+      box = box.appendChild(document.createElement("div"));
+      box.style.display = "contents";
+    }
     box.appendChild(pin);
   </script>
 </body>
