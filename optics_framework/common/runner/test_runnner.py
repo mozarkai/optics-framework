@@ -1023,8 +1023,6 @@ class TestRunner(Runner):
                 module_current, test_case_result, extra, dry_run
             ):
                 current.state = State.COMPLETED_FAILED
-                if not dry_run:
-                    self._capture_failure_artifacts(current.name)
                 await self._send_event(
                     EntityType.TEST_CASE,
                     current,
@@ -1041,6 +1039,9 @@ class TestRunner(Runner):
                     time.time() - start_time,
                     test_case_result.name,
                 )
+                # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
+                if not dry_run:
+                    self._capture_failure_artifacts(current.name)
                 return test_case_result
             module_current = module_current.next
 
@@ -1533,13 +1534,13 @@ class PytestRunner(Runner):
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
-        # A project with no devices block keeps the files that this runner gave it: none.
-        if self._devices and not (passed or dry_run):
-            self._capture_failure_artifacts(test_case)
         status = EventStatus.PASS if passed else EventStatus.FAIL
         self._queue_test_case_event(
             testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code, repeat=repeat,
         )
+        # A project with no devices block keeps the files that this runner gave it: none.
+        if self._devices and not (passed or dry_run):
+            self._capture_failure_artifacts(test_case)
         if self.popup_run.stop:
             self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
         result.status = status.value
