@@ -422,6 +422,10 @@ class DriverInterface(ABC):
         """The popup guard's view of ``source``, this driver's page source or None when it could not be read. A driver that can read popups overrides this."""
         return BlankScreen()
 
+    def discover_devices(self, platform: str | None = None) -> list[tuple[str, str]]:
+        """List available targets as (device ID, platform) pairs, optionally filtered by platform."""
+        self._unsupported("discover_devices")
+
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
         self._unsupported("read_logs")
