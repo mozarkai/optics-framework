@@ -324,6 +324,17 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
     holds a dry run's placeholder.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
+    return _known_value(method, param, params, elements, project_names)
+
+
+def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
+    """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads its value; ``None`` when it runs none or only the run knows which."""
+    return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
+
+
+def _known_value(
+    method: Callable[..., Any] | None, param: str | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> str | None:
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None
@@ -338,16 +349,6 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
         return None
     value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
-
-
-def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData) -> str | None:
-    """The module a ``runs_module`` step runs; ``None`` when it runs none or only the run knows which."""
-    param = getattr(method, "_runs_module", None)
-    signature = readable_signature(method) if param is not None else None
-    if signature is None:
-        return None
-    module = _bound_param(signature, param, *step_arguments(method, params, elements))
-    return module if isinstance(module, str) and not holds_dry_run_placeholder(module, elements) else None
 
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:

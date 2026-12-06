@@ -226,6 +226,16 @@ def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device
     assert device.calls == []
 
 
+@pytest.mark.parametrize("target, modules", [
+    ("Missing", {"Choose": [("Evaluate", "${target}", "'Read'")], "M": [("Condition", "True", "Choose"), ("Execute Module", "${target}")]}),
+    ("Read", {"M": [("Execute Module", "${target}", "store_as=target"), ("Press Element", "${price}")]}),
+], ids=["a step dry run skips may change it", "the step stores over it"])
+def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_value_holds(run, device, target, modules):
+    results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=ELEMENTS | {"target": target}, dry=True)
+
+    assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 @pytest.mark.parametrize("prefix", ["", "element="])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
