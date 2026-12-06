@@ -81,6 +81,7 @@ _optics_completions() {
             '--no-use-printer[Disable printer]' \
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
+            '*--on=[Run on these devices of the devices block]:device:' \
             '--help[-h]'
           ;;
 

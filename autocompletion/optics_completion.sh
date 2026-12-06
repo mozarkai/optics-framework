@@ -70,7 +70,7 @@ _optics_completions() {
       if [[ $prev == "--runner" ]]; then
         _optics_words "$runner_options"
       else
-        _optics_words "--runner --use-printer --no-use-printer --include --exclude -h --help"
+        _optics_words "--runner --use-printer --no-use-printer --include --exclude --on -h --help"
       fi
       ;;
 

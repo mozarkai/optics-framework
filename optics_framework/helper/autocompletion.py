@@ -95,6 +95,7 @@ _optics_completions() {
             '--no-use-printer[Same as --output none]' \
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
+            '*--on=[Run on these devices of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -221,7 +222,7 @@ _optics_completions() {
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
       else
-        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude -h --help"
+        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude --on -h --help"
       fi
       ;;
 
