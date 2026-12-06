@@ -1046,6 +1046,7 @@ class TestRunner(Runner):
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
@@ -1060,7 +1061,6 @@ class TestRunner(Runner):
         self._check_params(keyword_node.name, method, written)
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
-        module = dry_run_module(method, written, self.elements)
         if module is not None:
             self._dry_run_steps(module, path)
 
