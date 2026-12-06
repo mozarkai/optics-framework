@@ -50,7 +50,7 @@ def is_keyword_param(param: str) -> bool:
 
 
 def _split_params_with_slots(
-    method: Callable, param_strings: List[str]
+    method: Callable, param_strings: List[str], *, element_bound: bool = False
 ) -> Tuple[List[str], Dict[str, str], List[int], Dict[str, int]]:
     signature = readable_signature(method)
     names = list(signature.parameters) if signature else []
@@ -60,7 +60,7 @@ def _split_params_with_slots(
     keywords: Dict[str, str] = {}
     named_slots: Dict[str, int] = {}
     named = {p.split("=", 1)[0].strip() for p in param_strings if is_keyword_param(p)}
-    locator_first = names[:1] == ["element"] and "element" not in named
+    locator_first = not element_bound and names[:1] == ["element"] and "element" not in named
     for i, param in enumerate(param_strings):
         key, _, value = param.partition("=")
         key = key.strip()
@@ -78,7 +78,7 @@ def _split_params_with_slots(
 
 
 def split_params_by_signature(
-    method: Callable, param_strings: List[str]
+    method: Callable, param_strings: List[str], *, element_bound: bool = False
 ) -> Tuple[List[str], Dict[str, str]]:
     """Split params into (positional, keyword) using the target method's signature.
 
@@ -91,9 +91,10 @@ def split_params_by_signature(
     ``text=``/``css=``/``xpath=`` token of a keyword whose first parameter is
     ``element`` is that element unless ``element=`` is named, so
     ``Enter Text,text=Name,Ava`` locates ``text=Name`` instead of typing "Name". When the signature cannot be read the historical behaviour
-    is kept (every ``key=value`` is a keyword argument).
+    is kept (every ``key=value`` is a keyword argument). If the caller already bound the element,
+    ``element_bound`` disables the first-token locator exception.
     """
-    positional, keywords, _, _ = _split_params_with_slots(method, param_strings)
+    positional, keywords, _, _ = _split_params_with_slots(method, param_strings, element_bound=element_bound)
     return positional, keywords
 
 

@@ -197,3 +197,18 @@ def test_self_heal_duplicate_named_parameters_are_a_controlled_failure(tmp_path)
 
     assert not result.ok
     assert "supplied more than once" in result.message
+
+
+def test_self_heal_accepts_named_text_after_an_explicit_locator(tmp_path, monkeypatch):
+    action = phone_keywords(Phone([]), tmp_path).action_keyword
+    calls = []
+
+    def enter_text(element, text):
+        calls.append((element, text))
+
+    monkeypatch.setitem(action._heal_dispatch, "enter_text", enter_text)
+
+    result = action._heal_execute("enter_text //input text=first")
+
+    assert result.ok
+    assert calls == [("//input", "first")]
