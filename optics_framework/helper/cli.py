@@ -534,6 +534,7 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument("--repeat", type=int, metavar="N", help="Run the suite 2–100 times and analyze flaky cases")
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -544,6 +545,11 @@ class ExecuteCommand(Command):
             include=args.include,
             exclude=args.exclude,
         )
+        if args.repeat is not None:
+            from optics_framework.helper.repeat_runs import repeat_main
+
+            repeat_main(execute_args, args.repeat)
+            return
         from optics_framework.helper.execute import execute_main
 
         execute_main(

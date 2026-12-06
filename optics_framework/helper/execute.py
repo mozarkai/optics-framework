@@ -706,6 +706,7 @@ class RunnerArgs(BaseModel):
     output: OutputMode | None = None
     include: list[str] | None = None
     exclude: list[str] | None = None
+    execution_output_path: str | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -762,6 +763,10 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+        if args.execution_output_path is not None:
+            self.config.execution_output_path = args.execution_output_path
+            self.config.log_path = None
+            self.config.json_path = None
         self._load_popup_rules()
 
         # Load templates after config is set
@@ -1028,6 +1033,7 @@ def run_project(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    *, execution_output_path: str | None = None,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
@@ -1040,6 +1046,7 @@ def run_project(
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude,
+        execution_output_path=execution_output_path,
     )
     runner_instance = ExecuteRunner(args)
     problem = _preflight(getattr(runner_instance, "config", None), folder_path)

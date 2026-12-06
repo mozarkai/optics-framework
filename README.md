@@ -169,6 +169,8 @@ optics dry_run my_test_project    # check keywords, parameters, elements and mod
 optics execute my_test_project    # run the suite
 ```
 
+Run a suite repeatedly with `optics execute my_test_project --repeat 20`. The initial sequential implementation supports the default runner and starts a new session for every attempt; tests should reset application state using setup/teardown. A unique sibling directory holds each run's report, logs and captures, plus `flaky.json` with pass/fail/incomplete counts and the first observed keyword-status divergence. Any failed or incomplete run returns a nonzero exit status. The analysis reports observations, not proven causes; multi-device scheduling and screen fingerprint analysis are future work.
+
 Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.
