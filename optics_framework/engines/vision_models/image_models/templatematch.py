@@ -33,6 +33,8 @@ _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
+# How much smaller or larger, per side, a SIFT match may be than its template.
+_SIFT_SCALE_LIMITS = (0.1, 10.0)
 _TEMPLATE_CACHE_SIZE = 64
 _TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 
@@ -187,6 +189,22 @@ def _refine_scale(
     trials = ((s, _refine(frame, _resize(template, s), center, margin)) for s in (scale / half_step, scale, scale * half_step))
     scored = [(hit.score, s) for s, hit in trials if hit is not None]
     return max(scored)[1] if scored else scale
+
+
+def _plausible_outline(corners: np.ndarray, template_area: float) -> bool:
+    """Whether a template's projected corners (TL, TR, BR, BL) can outline it on screen.
+
+    The outline must be convex and turn the same way as the template (a
+    mirrored, twisted or collapsed one is a homography that RANSAC fitted to
+    stray matches) and keep its area within ``_SIFT_SCALE_LIMITS`` squared.
+    """
+    edges = np.roll(corners, -1, axis=0) - corners
+    following = np.roll(edges, -1, axis=0)
+    if not np.all(edges[:, 0] * following[:, 1] - edges[:, 1] * following[:, 0] > 0):
+        return False
+    area = 0.5 * float(np.sum(corners[:, 0] * np.roll(corners[:, 1], -1) - np.roll(corners[:, 0], -1) * corners[:, 1]))
+    low, high = _SIFT_SCALE_LIMITS
+    return low**2 <= area / template_area <= high**2
 
 
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
@@ -450,6 +468,8 @@ class TemplateMatchingHelper(ImageInterface):
             bbox_transformed = cv2.perspectiveTransform(bbox_pts, m)
         except cv2.error as e:
             raise RuntimeError(f"Perspective transformation failed: {e}") from e
+        if not _plausible_outline(bbox_transformed.reshape(4, 2), w * h):
+            raise RuntimeError("SIFT homography maps the template to an impossible shape.")
         top_left = (
             int(bbox_transformed[0][0][0]),
             int(bbox_transformed[0][0][1]),
