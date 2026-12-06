@@ -94,12 +94,7 @@ def _save_annotated_for_result(
     if not execution_dir:
         return
     if annotated is not None:
-        utils.save_screenshot(
-            annotated,
-            f"{func_name}_image_detection_result",
-            output_dir=execution_dir,
-            time_stamp=utils.get_timestamp(),
-        )
+        utils.save_screenshot(annotated, f"{func_name}_image_detection_result", output_dir=execution_dir)
         return
     if result.is_coordinates or screenshot_np is None:
         return
@@ -109,12 +104,7 @@ def _save_annotated_for_result(
     framed = boxed_frame(screenshot_np, element_source, lambda: [element_source.get_bbox_for_element(result.value)])
     if framed is None:
         return
-    utils.save_screenshot(
-        framed,
-        f"{func_name}_element_detection_result",
-        output_dir=execution_dir,
-        time_stamp=utils.get_timestamp(),
-    )
+    utils.save_screenshot(framed, f"{func_name}_element_detection_result", output_dir=execution_dir)
 
 
 def _is_covered(located: Any, allow_covered: bool) -> bool:
