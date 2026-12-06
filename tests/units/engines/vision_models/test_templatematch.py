@@ -124,6 +124,7 @@ class TestFindElement:
             pytest.param([[-2, 0, 200], [0, 2, 60], [0, 0, 1]], id="mirrored"),
             pytest.param([[0.01, 0, 140], [0, 0.01, 102], [0, 0, 1]], id="collapsed"),
             pytest.param([[1, 0, 80], [0, 1, 60], [-0.02, 0, 1]], id="twisted"),
+            pytest.param([[1, 0, 80], [0, 0.0625, 60], [0, 0, 1]], id="squashed"),
         ],
     )
     def test_sift_rejects_an_impossible_outline(self, rng, templated, monkeypatch, homography):
@@ -135,6 +136,34 @@ class TestFindElement:
 
         with pytest.raises(RuntimeError, match="impossible shape"):
             helper.find_element(frame, "btn.png")
+
+    def test_sift_accepts_a_rotated_outline(self, rng, templated, monkeypatch):
+        template, frame = scaled_scene(rng)
+        helper = templated("btn.png", template)
+        rotated = np.array([[0, -2, 200], [2, 0, 50], [0, 0, 1]], float)  # a quarter turn at twice the size
+        monkeypatch.setattr(cv2, "findHomography", lambda src, dst, *_: (rotated, np.ones((len(src), 1), np.uint8)))
+
+        found, center, _ = helper.find_element(frame, "btn.png")
+
+        assert found is True
+        assert center == (200 - 42, 50 + 60)
+
+
+class TestAssertElements:
+    def test_a_template_sift_misses_does_not_stop_the_others(self, rng, tmp_path):
+        frame = noise(rng, 150, 200, 3)
+        present = noise(rng, 16, 24, 3)
+        frame_with(frame, present, [(40, 60)])
+        helper = make_helper()
+        for name, image in (("absent.png", noise(rng, 30, 40, 3)), ("present.png", present)):
+            cv2.imwrite(str(tmp_path / name), image)
+            helper.templates.add_template(name, str(tmp_path / name))
+
+        found, _ = helper.assert_elements(frame, ["absent.png", "present.png"], rule="any")
+
+        assert found is True
+        with pytest.raises(RuntimeError, match="assert_elements failed"):
+            helper.assert_elements(frame, ["absent.png", "present.png"], rule="all")
 
 
 class TestTemplateCache:
