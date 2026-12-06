@@ -323,6 +323,28 @@ def test_pfkey_legend_and_region_wire_e2e() -> None:
             driver.terminate()
 
 
+def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            driver.enter_text_element(screen_src.locate("label=USERID"), "IBMUSER")
+            driver.enter_text_element(screen_src.locate("label=PASSWORD"), "SYS1")
+            driver.press_keycode("ENTER")
+            driver.press_keycode("PF1")
+            driver.enter_text_element(screen_src.locate("field=ACCOUNT NUMBER"), "1001")
+            driver.press_keycode("ENTER")
+
+            screen_src.assert_elements(["BALANCE:       1250.00"], timeout=5, rule="all")
+            phrase = screen_src.locate("balance: 1250.00")
+            assert phrase is not None
+            assert phrase.text == "BALANCE:        1250.00"
+            assert (phrase.row, phrase.col) == (9, 11)
+            assert screen_src.locate("BALANCE: 9999.99") is None
+        finally:
+            driver.terminate()
+
+
 def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
     project_dir = tmp_path / "popup_project"
     with MockTn3270Server(tn3270e=True, broadcast_on_logon=True) as server:
