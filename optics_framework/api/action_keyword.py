@@ -1035,7 +1035,7 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
-            if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
+            if fallback.advances(e) and fallback.more_to_try():
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False

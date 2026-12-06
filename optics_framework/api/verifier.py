@@ -433,7 +433,7 @@ class Verifier:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False

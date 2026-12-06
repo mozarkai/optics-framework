@@ -453,3 +453,14 @@ class TestALocatorTheSourceRefuses:
     def test_fails_as_an_invalid_locator(self, tmp_path, check):
         keywords = phone_keywords(RegionPhone([Node("Submit", SUBMIT)]), tmp_path)
         expect_failure(lambda: check(keywords), Code.E0205, "Invalid region '1,2,3'; expected region=r1,c1,r2,c2.")
+
+    @pytest.mark.parametrize(("step", "done"), [
+        pytest.param(("Validate Screen", ["${login}", "0"]), lambda result, phone: result == [True], id="validate screen"),
+        pytest.param(("Detect And Press", ["${login}", "0"]), lambda result, phone: phone.taps == [SUBMIT], id="detect and press"),
+    ])
+    def test_the_next_value_of_the_element_is_tried(self, tmp_path, step, done):
+        phone = RegionPhone([Node("Login", SUBMIT)])
+        keywords = phone_keywords(phone, tmp_path, modules={"check": [step]})
+        for locator in ("region=1,2,3", "Login"):
+            keywords.flow_control.session.elements.add_element("login", locator)
+        assert done(keywords.flow_control.execute_module("check"), phone)
