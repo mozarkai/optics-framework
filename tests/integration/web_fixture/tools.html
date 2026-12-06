@@ -10,6 +10,7 @@
   <section>
     <label for="attachment">Attachment</label>
     <input id="attachment" type="file" multiple required onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')">
+    <label for="draft-name">Draft name</label>
     <input id="draft-name" value="keep">
   </section>
   <button onclick="document.getElementById('attachment').click()">Choose photo</button>
