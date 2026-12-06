@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from optics_framework.common.agent_core import ELEMENT_SLOTS, HIDDEN_PARAMS, VALUE_PARAMS
 from optics_framework.common.error import OpticsError
 from optics_framework.helper.project_edit import (
-    AddElement, AddSteps, AddTestStep, Change, Project, Step, config_sources, edit_project, session_csv,
+    AddElement, AddSteps, AddTestStep, Change, Project, Step, config_devices, config_sources, edit_project, session_csv,
 )
 
 PAGE = Path(__file__).with_name("builder_page")
@@ -78,12 +78,8 @@ class ProjectEdits(BaseModel):
 async def _read_bounded_body(request: Request, limit: int) -> bytes:
     """Read the raw request body up to ``limit`` bytes, refusing oversized payloads before JSON parsing."""
     header = request.headers.get("content-length")
-    if header is not None:
-        try:
-            if int(header) > limit:
-                raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
-        except ValueError:
-            pass
+    if header is not None and header.isdecimal() and int(header) > limit:
+        raise HTTPException(status_code=413, detail=f"Request body exceeds the {limit // (1024 * 1024)} MB limit.")
     buf = bytearray()
     async for chunk in request.stream():
         buf.extend(chunk)
@@ -147,7 +143,8 @@ async def project_edits(request: Request):
         changed, project = await asyncio.to_thread(edit_project, body.files, [_change(change) for change in body.changes])
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    return {"files": changed, "project": _project_reply(project), "sources": config_sources(body.files)}
+    return {"files": changed, "project": _project_reply(project), "sources": config_sources(body.files),
+            "devices": config_devices(body.files) or []}
 
 
 @router.get("/v1/builder/params")
@@ -157,18 +154,7 @@ async def builder_params():
     return {"element": list(ELEMENT_SLOTS), "typed_value": VALUE_PARAMS, "hidden": list(HIDDEN_PARAMS)}
 
 
-@router.get("/builder", include_in_schema=False)
-async def builder_page() -> Response:
-    return _page_file("index.html")
-
-
-@router.get("/builder/{name}", include_in_schema=False, responses={404: {"description": "No file of the page has this name"}})
-async def builder_file(name: str) -> Response:
-    if name not in PAGE_FILES:
-        raise HTTPException(status_code=404, detail="Not Found")
-    return _page_file(name)
-
-
+PAGE_HEADERS = {"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
 PAGE_FILES = {
     "index.html": "text/html; charset=utf-8",
     "builder.css": "text/css; charset=utf-8",
@@ -176,9 +162,15 @@ PAGE_FILES = {
 }
 
 
-def _page_file(name: str) -> Response:
-    return Response(
-        (PAGE / name).read_bytes(),
-        media_type=PAGE_FILES[name],
-        headers={"Content-Security-Policy": PAGE_POLICY, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
-    )
+def _sends(name: str, media_type: str):
+    path = PAGE / name
+
+    async def page_file() -> FileResponse:
+        return FileResponse(path, media_type=media_type, headers=PAGE_HEADERS)
+    return page_file
+
+
+# Each file of the page has its own route, so no part of a request names a path.
+router.add_api_route("/builder", _sends("index.html", PAGE_FILES["index.html"]), include_in_schema=False)
+for _name, _media_type in PAGE_FILES.items():
+    router.add_api_route(f"/builder/{_name}", _sends(_name, _media_type), include_in_schema=False)

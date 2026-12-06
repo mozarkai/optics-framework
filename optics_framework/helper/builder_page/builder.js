@@ -23,6 +23,7 @@ const state = {
   secrets: new Map(),   // step id -> a secret value typed while building; kept in memory only, never sent to a file
   token: "",            // optional OPTICS_API_TOKEN bearer token; kept in memory only
   preview: null,
+  saving: false,        // a save reads state.dir and state.files across its waits, so no folder is opened meanwhile
 };
 
 function say(message, error = false) {
@@ -115,6 +116,7 @@ function clearPreview() {
 }
 
 async function openProject() {
+  if (state.saving) throw new Error("A save is in progress; open the folder when it ends.");
   state.dir = await window.showDirectoryPicker({mode: "readwrite"});
   const files = new Map();
   const skipped = [];
@@ -135,6 +137,9 @@ async function loadProject() {
   }
   fillList("modules", Object.keys(state.project.modules));
   fillList("test-cases", Object.keys(state.project.test_cases));
+  fillList("test-devices", reply.devices);
+  const named = Object.values(state.project.test_cases).flat().some((step) => step.device);
+  $("test-device").value ||= named && reply.devices.length === 1 ? reply.devices[0] : "";
   renderFileChoices();
 }
 
@@ -278,7 +283,7 @@ function rowSignature(width, height) {
 }
 
 function makeBox(row, index, width, height, picked) {
-  if (!row.bounds) return null;
+  if (!row.bounds || !width || !height) return null;  // with no screenshot drawn yet, a box has nothing to sit on
   const {x1, y1, x2, y2} = row.bounds;
   const box = document.createElement("div");
   Object.assign(box.style, {
@@ -292,8 +297,8 @@ function makeBox(row, index, width, height, picked) {
 
 function drawRows() {
   const shot = $("shot");
-  const width = shot.naturalWidth || 1;
-  const height = shot.naturalHeight || 1;
+  const width = shot.naturalWidth;
+  const height = shot.naturalHeight;
   const picked = state.picked && rowKey(state.picked.row);
   const sig = rowSignature(width, height);
   if (sig === state.renderedSig) {
@@ -361,12 +366,20 @@ async function pick(index) {
   renderParams();
 }
 
+// A crop of the screen is a file in the session's own folder, so a saved element cannot name it.
+function sessionOnly(candidate) {
+  return candidate.kind === "image" && !candidate.saved;
+}
+
 function renderCandidates(reply) {
   const body = $("candidates").tBodies[0];
-  body.replaceChildren(...reply.order.map((index, rank) => {
+  const first = reply.order.find((index) => !sessionOnly(reply.candidates[index]));
+  body.replaceChildren(...reply.order.map((index) => {
     const candidate = reply.candidates[index];
     const row = document.createElement("tr");
-    const use = Object.assign(document.createElement("input"), {type: "checkbox", checked: rank === 0, value: candidate.locator});
+    const use = Object.assign(document.createElement("input"), {
+      type: "checkbox", checked: index === first, disabled: sessionOnly(candidate), value: candidate.locator,
+    });
     use.setAttribute("aria-label", `Save ${candidate.locator}`);
     use.addEventListener("change", () => { $("element-name").value = elementName(reply); renderParams(); });
     const looks = document.createElement("td");
@@ -381,7 +394,7 @@ function renderCandidates(reply) {
     row.append(
       cell(use),
       cell(Object.assign(document.createElement("code"), {textContent: candidate.locator})),
-      cell(document.createTextNode([candidate.kind, ...(candidate.saved ? ["saved"] : [])].join(", "))),
+      cell(document.createTextNode([candidate.kind, ...(candidate.saved ? ["saved"] : []), ...(sessionOnly(candidate) ? ["this session only"] : [])].join(", "))),
       cell(document.createTextNode(candidate.checked ? `${candidate.survived} of ${candidate.checked}` : "not checked")),
       looks,
     );
@@ -564,7 +577,8 @@ function elementsFile() {
 }
 
 async function runStep(step) {
-  if (!state.session) throw new Error("Start or pick a session first");
+  const session = state.session;  // the session in use when Run was clicked; another may be picked while the step waits
+  if (!session) throw new Error("Start or pick a session first");
   const params = {...step.params};
   if (step.secret) {
     const typed = state.secrets.get(step.id);
@@ -575,8 +589,8 @@ async function runStep(step) {
   step.message = "";
   renderSteps();
   try {
-    await syncSession();
-    const reply = await api("POST", `/v1/sessions/${encodeURIComponent(state.session)}/action`, {mode: "keyword", keyword: step.keyword, params});
+    await syncSession(session);
+    const reply = await api("POST", `/v1/sessions/${encodeURIComponent(session)}/action`, {mode: "keyword", keyword: step.keyword, params});
     step.status = "pass";
     step.message = reply.data?.result !== undefined && reply.data.result !== null ? `Passed: ${JSON.stringify(reply.data.result)}` : "Passed";
   } catch (error) {
@@ -636,16 +650,26 @@ function changes() {
     keyword: step.keyword, params: step.params, secrets: step.secret ? {[step.secret.param]: step.secret.env} : {},
   }))});
   const testCase = $("test-case").value.trim();
-  if (testCase) list.push({add: "test_step", test_case: testCase, module, file: file("test_cases")});
+  const device = $("test-device").value.trim();
+  if (testCase) list.push({add: "test_step", test_case: testCase, module, device, file: file("test_cases")});
   return list;
 }
 
 async function preview() {
   if (!state.dir) throw new Error("Open the project folder first");
   const asked = changes();
-  const reply = await api("POST", "/v1/project/edits", {files: texts(), changes: asked});
-  const before = new Map(Object.keys(reply.files).map((name) => [name, state.files.get(name)?.text ?? null]));
-  state.preview = {dir: state.dir, before, files: reply.files, project: reply.project, steps: state.steps.filter((step) => !step.saved)};
+  // What the reply was made from: a step added, moved or removed, or a project opened while it was asked, would be
+  // saved as written although the reply left it out.
+  const dir = state.dir;
+  const sent = texts();
+  const steps = state.steps.filter((step) => !step.saved);
+  const reply = await api("POST", "/v1/project/edits", {files: sent, changes: asked});
+  const now = state.steps.filter((step) => !step.saved);
+  if (state.dir !== dir || now.length !== steps.length || now.some((step, index) => step !== steps[index])) {
+    throw new Error("The steps or the project changed while the preview was made; preview again.");
+  }
+  const before = new Map(Object.keys(reply.files).map((name) => [name, sent[name] ?? null]));
+  state.preview = {dir, before, files: reply.files, project: reply.project, steps};
   const out = $("preview-out");
   out.replaceChildren(...Object.entries(reply.files).map(([name, text]) => {
     const block = document.createElement("pre");
@@ -673,12 +697,20 @@ function addedLines(before, after) {
   });
 }
 
-async function fileHandle(name, create) {
-  const parts = name.split("/");
-  const dir = await parts.slice(0, -1).reduce(
+async function folderOf(name, create) {
+  return name.split("/").slice(0, -1).reduce(
     async (parent, part) => (await parent).getDirectoryHandle(part, {create}), Promise.resolve(state.dir),
   );
-  return dir.getFileHandle(parts.at(-1), {create});
+}
+
+async function fileHandle(name, create) {
+  return (await folderOf(name, create)).getFileHandle(name.split("/").at(-1), {create});
+}
+
+async function writeText(handle, text) {
+  const writable = await handle.createWritable();
+  await writable.write(text);
+  await writable.close();
 }
 
 async function fileChanged(name, expected) {
@@ -692,44 +724,57 @@ async function fileChanged(name, expected) {
   }
 }
 
-async function writeFiles(files) {
-  // Writes stay in order, and subsequent files are left alone if a write fails.
-  await Object.entries(files).reduce(async (previous, [name, text]) => {
-    await previous;
-    const handle = state.files.get(name)?.handle ?? await fileHandle(name, true);
-    const writable = await handle.createWritable();
-    await writable.write(text);
-    await writable.close();
-    state.files.set(name, {handle, text});
-  }, Promise.resolve());
+async function putBack(planned, name) {
+  const known = state.files.get(name);
+  if (known) return writeText(known.handle, planned.before.get(name));
+  return (await folderOf(name, false)).removeEntry(name.split("/").at(-1));
+}
+
+async function writeFiles(planned) {
+  // Writes stay in order. When one fails, each file the save wrote or made gets its earlier state back, so a
+  // retry does not add the same lines a second time. state.files learns of the new text only when all are written.
+  const handles = new Map();
+  const changed = [];
+  try {
+    await Object.entries(planned.files).reduce(async (previous, [name, text]) => {
+      await previous;
+      const known = state.files.get(name)?.handle;
+      const handle = known ?? await fileHandle(name, true);
+      if (!known) changed.push(name);
+      await writeText(handle, text);
+      if (known) changed.push(name);
+      handles.set(name, handle);
+    }, Promise.resolve());
+  } catch (error) {
+    const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name))))
+      .flatMap((result, index) => (result.status === "rejected" ? [changed[index]] : []));
+    if (!kept.length) throw error;
+    throw new Error(`${error.message}. These files kept the new lines: ${kept.join(", ")}; open the project again and check them.`);
+  }
+  for (const [name, handle] of handles) state.files.set(name, {handle, text: planned.files[name]});
 }
 
 async function save() {
   const planned = state.preview;
   if (!planned) throw new Error("Preview the changes first");
   if (planned.dir !== state.dir) throw new Error("Another project folder was opened; preview again before saving.");
+  if (state.saving) throw new Error("A save is in progress; wait until it ends.");
   // One save at a time across this browser's tabs; each file is read again so an edit made since it was opened,
   // here or in an editor, is never written over.
-  await navigator.locks.request(`optics-builder:${state.dir.name}`, async () => {
-    const names = Object.keys(planned.files);
-    const changed = await Promise.all(names.map((name) => fileChanged(name, planned.before.get(name) ?? null)));
-    const stale = names.filter((_, index) => changed[index]);
-    if (stale.length) {
-      throw new Error(`Changed on disk since the project was opened: ${stale.join(", ")}. Nothing was written; open the project again and save.`);
-    }
-    try {
-      await writeFiles(planned.files);
-    } catch (error) {
-      // Refresh project state from whatever files were written before the failure so Save and Run can retry cleanly.
-      try {
-        await loadProject();
-      } catch {
-        // Keep the original write error.
+  state.saving = true;
+  try {
+    await navigator.locks.request(`optics-builder:${state.dir.name}`, async () => {
+      const names = Object.keys(planned.files);
+      const changed = await Promise.all(names.map((name) => fileChanged(name, planned.before.get(name) ?? null)));
+      const stale = names.filter((_, index) => changed[index]);
+      if (stale.length) {
+        throw new Error(`Changed on disk since the project was opened: ${stale.join(", ")}. Nothing was written; open the project again and save.`);
       }
-      renderSteps();
-      throw error;
-    }
-  });
+      await writeFiles(planned);
+    });
+  } finally {
+    state.saving = false;
+  }
   for (const step of planned.steps) {
     step.saved = true;
     state.secrets.delete(step.id);
