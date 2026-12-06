@@ -2039,3 +2039,54 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+def test_repeat_cli_reports_mixed_real_browser_outcomes(tmp_path, cli):
+    """Serve one passing page and one failing page on consecutive suite launches."""
+    attempts = itertools.count()
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/attempt":
+                self.send_error(404)
+                return
+            ready = next(attempts) == 0
+            body = b"<html><body><h1 id='ready'>Ready</h1></body></html>" if ready else b"<html><body>Not ready</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            project = _project(
+                tmp_path / "shop", ["Assert Presence,css=#ready,1"],
+                launch_url=f"http://127.0.0.1:{server.server_port}/attempt",
+            )
+            result = cli("execute", project, "--repeat", "2", "--output", "none")
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    directory, = tmp_path.glob("shop.optics-repeat-*")
+    summary = json.loads((directory / "flaky.json").read_text(encoding="utf-8"))
+    assert [run["passed"] for run in summary["runs"]] == [True, False]
+    for run, status in zip(summary["runs"], ["PASS", "FAIL"]):
+        report = ElementTree.parse(directory / run["report"])
+        case = report.find(".//testcase[@name='Shop']")
+        assert case is not None
+        assert case.get("status") == status
+    row, = summary["cases"]
+    assert row["name"] == "Shop"
+    assert (row["passed"], row["failed"], row["incomplete"]) == (1, 1, 0)
+    assert row["flaky"] is True
+    assert row["first_divergence"]["keyword"] == "Assert Presence"
+    assert row["first_divergence"]["passing_run_statuses"] == ["PASS"]
+    assert row["first_divergence"]["failing_run_statuses"] == ["FAIL"]
