@@ -11,6 +11,7 @@ import signal
 import sys
 import time
 from collections import Counter, defaultdict, deque
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from multiprocessing.connection import Connection, wait
@@ -202,10 +203,8 @@ class _Pool:
         for device in active:
             for pipe in (device.stops, device.link, device.meeting):
                 if pipe is not None:
-                    try:
+                    with suppress(OSError):
                         pipe.close()
-                    except OSError:
-                        pass
         deadline = time.monotonic() + 15.0
         for device in active:
             device.process.join(timeout=max(0.0, deadline - time.monotonic()))
@@ -573,10 +572,8 @@ class _Pool:
 
 def _tell(link: Connection, message: tuple) -> None:
     """Answer a device; one whose process has just ended is left to the end of its pipe, which the loop reads next."""
-    try:
+    with suppress(OSError):
         link.send(message)
-    except OSError:
-        pass
 
 
 def _send(device: _Device, signum: int) -> None:

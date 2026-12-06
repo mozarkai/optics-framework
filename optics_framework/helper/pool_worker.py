@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import time
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from enum import StrEnum
 from multiprocessing.connection import Connection
 from typing import AsyncIterator, Callable, Iterator, NamedTuple, Optional
@@ -308,10 +308,8 @@ def _session_opened(link: _Link) -> Callable[[str], None]:
 def _report_problem(link: _Link, lines: list[str], code: str) -> None:
     """Tell the pool why this device cannot start. A pool that died has no one to tell, and the device still writes its
     report and ends what it started."""
-    try:
+    with suppress(OSError):
         link.send((Ask.PROBLEM, lines, code))
-    except OSError:
-        pass
 
 
 def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignment: Assignment) -> None:
