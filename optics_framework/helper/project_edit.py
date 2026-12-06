@@ -340,7 +340,7 @@ def _target(change: Change, project: Project, texts: Mapping[str, str]) -> tuple
         )
     wanted = checked_name(change.file) if change.file else None
     if wanted and not _read_by_runner(wanted):
-        raise refuse(f"optics execute does not read {wanted}: it skips the folders {', '.join(sorted(SKIP_SCAN_DIRS))}",
+        raise refuse(f"optics execute does not read {wanted}: it skips hidden folders and {', '.join(sorted(SKIP_SCAN_DIRS))}",
                      hint="Save into a file outside those folders.")
     if owners:
         if wanted and wanted != owners[0]:
