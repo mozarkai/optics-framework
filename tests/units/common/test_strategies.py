@@ -60,6 +60,28 @@ class TestStatusBar:
         phone = Phone(CLOCK_AND_KEY)
         assert ocr_points(phone, StatusBarPhone(phone, bar=None)) == [(20, 5)]
 
+    @pytest.mark.parametrize(("window", "bar", "key"), [
+        pytest.param((100, 80), (0, 0, 100, 8), (20, 80), id="android: a window the navigation bar shortens"),
+        pytest.param((50, 50), (0, 0, 50, 5), (10, 40), id="ios: a bar in points on a screenshot in pixels"),
+    ])
+    def test_the_status_bar_sits_at_the_top_of_the_screenshot_at_the_scale_its_width_gives(self, window, bar, key):
+        phone = Phone(CLOCK_AND_KEY)
+        driver = AppiumWindow(phone, bar, window)
+        assert ocr_points(phone, driver) == [key]  # the key, at its place in the window
+
+
+class AppiumWindow(StatusBarPhone):
+    """An Appium phone whose window, in its own units, may be shorter or smaller than the 100-pixel screenshot."""
+
+    NAME = "appium"
+
+    def __init__(self, phone, bar, window):
+        super().__init__(phone, bar)
+        self.window = window
+
+    def get_window_size(self):
+        return dict(zip(("width", "height"), self.window))
+
 
 class TestLocate:
     def test_an_image_is_found_by_template_matching(self):

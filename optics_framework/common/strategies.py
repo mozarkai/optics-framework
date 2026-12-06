@@ -442,12 +442,23 @@ def _in_status_bar(element_source: Any, screenshot: Any) -> Optional[Callable[[T
     def inside(point: Tuple[int, int]) -> bool:
         if not bar:
             found = driver.status_bar()
-            box = found and ((found["x"], found["y"]), (found["x"] + found["width"], found["y"] + found["height"]))
-            bar.append(utils.scale_bboxes_for_screenshot([box], element_source, screenshot)[0] if box else None)
+            bar.append(_bar_in_screenshot(found, screenshot) if found else None)
         box = bar[0]
         return box is not None and box[0][0] <= point[0] < box[1][0] and box[0][1] <= point[1] < box[1][1]
 
     return inside
+
+
+def _bar_in_screenshot(bar: dict, screenshot: Any) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """The status bar's box in ``screenshot`` pixels. The bar spans the screen's width at its top, so its width gives the
+    scale from the driver's units (pixels on Android, points on iOS) to the screenshot's, with no offset: the window
+    may be shorter than the screen (Android's navigation bar) or centred in it (an iOS compatibility app), the bar is not."""
+    width = getattr(screenshot, "shape", (0, 0))[1]
+    if not width or bar["width"] <= 0:
+        return None
+    scale = width / bar["width"]
+    left, top = bar["x"] * scale, bar["y"] * scale
+    return (left, top), (left + bar["width"] * scale, top + bar["height"] * scale)
 
 
 def _match_index(matches: list[TextMatch], box: tuple) -> Optional[int]:
@@ -1493,7 +1504,11 @@ class _ReadDuringPolls:
             return found
         hit, self.hit = self.hit, None
         if _still_shown(self.ocr, hit):
-            return _from_screen_hit(self.ocr, self._element, hit)
+            rank_last = _in_status_bar(self.ocr.element_source, hit.frame)
+            if rank_last is not None:  # the poll worker could not ask the driver; the frame is read once, so ranking is free
+                hit = self.ocr.read(hit.frame, self._element, self._index, rank_last=rank_last)
+            if hit is not None:
+                return _from_screen_hit(self.ocr, self._element, hit)
         # A lookup between the poll and here moved the screen (a scroll): read it again, as the ladder always did.
         return self._manager._try_strategy_locate(
             self.ocr, self._element, self._element_type, False, None, None, None, None, self._index

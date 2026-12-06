@@ -15,7 +15,7 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import ElementData, ModuleData
-from tests.units.fakes import Node, Phone, PhoneBuilder, PhoneOCR, PhoneSource
+from tests.units.fakes import Node, Phone, PhoneBuilder, PhoneDriver, PhoneOCR, PhoneSource
 
 PAY = (60, 80)
 TIMEOUT_S = 10.0
@@ -293,3 +293,13 @@ def test_a_text_that_moves_while_ocr_reads_is_pressed_at_its_new_position(web, m
     action.press_element("Pay")
 
     assert phone.taps == [moved]
+
+
+def test_a_hit_read_during_the_polls_counts_the_status_bar_after_the_app(web, monkeypatch):
+    status_bar = {"x": 0, "y": 0, "width": 100, "height": 10}
+    monkeypatch.setattr(PhoneDriver, "status_bar", lambda self: status_bar)
+    phone, action = web.build(Node("1", (20, 5), ocr=True), Node("1", PAY, ocr=True))  # the clock at 1:55, the 1 key
+
+    action.press_element("1")
+
+    assert phone.taps == [PAY]
