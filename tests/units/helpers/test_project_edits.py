@@ -240,6 +240,8 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
     (MODULE_FILES["csv"], {"add": "steps", "module": "Type", "steps": [{"keyword": "Press Element", "params": {"elemnt": "${x}"}}]}, ["Press Element has no param elemnt"]),
     (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "../outside.csv", "steps": [{"keyword": "Launch App"}]}, ["../outside.csv"]),
     (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "/etc/modules.csv", "steps": [{"keyword": "Launch App"}]}, ["/etc/modules.csv"]),
+    (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "generated/modules.csv", "steps": [{"keyword": "Launch App"}]},
+     ["optics execute does not read generated/modules.csv"]),
     ({"m.yaml": "Modules:\n  Type: [Launch App]\n"}, {"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}, ["m.yaml", "Type"]),
     ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nuser,css=#u\n"},
      {"add": "element", "name": "user", "locators": ["css=#user"]}, ["user", "elements.csv"]),
@@ -250,6 +252,15 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
 def test_a_change_that_cannot_be_saved_as_asked_changes_nothing(files, change, names):
     """Secrets, unknown keywords/params, path traversal, un-editable flow YAML, and collisions are refused."""
     assert_refused(edits(files, [change]), *names)
+
+
+def test_a_file_in_a_folder_the_runner_skips_is_not_part_of_the_project():
+    files = {**MODULE_FILES["csv"], "execution_output/modules.csv": "module_name,module_step\nOld,Launch App\n",
+             "execution_output/config.yaml": "driver_sources:\n  - playwright: {enabled: true}\nelements_sources: []\n"}
+    reply = edits(files, [])
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert (list(body["project"]["modules"]), list(body["project"]["files"]), body["sources"]) == (["Type"], ["modules.csv"], {})
 
 
 def test_a_project_with_no_file_of_a_kind_gets_a_new_one_where_asked(tmp_path):

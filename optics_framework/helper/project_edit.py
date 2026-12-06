@@ -30,7 +30,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import escape_csv_value
-from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
+from optics_framework.helper.execute import SKIP_SCAN_DIRS, identify_file_content, load_elements, load_modules, load_test_cases
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
 MODULES, ELEMENTS, TEST_CASES = "modules", "elements", "test_cases"
@@ -109,6 +109,11 @@ def _invalid_relpath(name: str, path: PurePosixPath) -> bool:
     return any(ch in name for ch in ("\\", ":", "\0"))
 
 
+def _read_by_runner(name: str) -> bool:
+    """False for a file in a folder that optics execute does not read (``SKIP_SCAN_DIRS``)."""
+    return not SKIP_SCAN_DIRS.intersection(PurePosixPath(name).parts[:-1])
+
+
 def checked_name(name: str) -> str:
     """A project file's name relative to the project folder, refused when it could leave the folder."""
     path = PurePosixPath(name)
@@ -171,9 +176,10 @@ def read_project(files: Mapping[str, str], *, required: set[str] | None = None) 
     """The project the files hold, read by the runner's readers and merged as ``optics execute`` merges it."""
     for name in files:
         checked_name(name)
+    read = {name: text for name, text in files.items() if _read_by_runner(name)}
     must_parse = required or set()
-    with _on_disk(files) as paths:
-        kinds = {name: _kinds(name, files[name], path, strict=name in must_parse) for name, path in paths.items()}
+    with _on_disk(read) as paths:
+        kinds = {name: _kinds(name, read[name], path, strict=name in must_parse) for name, path in paths.items()}
         listed = {kind: [paths[name] for name in sorted(paths) if kind in kinds[name]] for kind in YAML_SECTIONS}
         return Project(
             test_cases=load_test_cases(listed[TEST_CASES]),
@@ -333,6 +339,9 @@ def _target(change: Change, project: Project, texts: Mapping[str, str]) -> tuple
             hint=f"Keep {name!r} in one file, then add the steps.",
         )
     wanted = checked_name(change.file) if change.file else None
+    if wanted and not _read_by_runner(wanted):
+        raise refuse(f"optics execute does not read {wanted}: it skips the folders {', '.join(sorted(SKIP_SCAN_DIRS))}",
+                     hint="Save into a file outside those folders.")
     if owners:
         if wanted and wanted != owners[0]:
             raise refuse(f"The {label} {name!r} is defined in {owners[0]}, not in {wanted}")
@@ -725,7 +734,7 @@ SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_de
 
 def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
     """Each project YAML file that parses to a map, in name order."""
-    for name in sorted(files):
+    for name in sorted(filter(_read_by_runner, files)):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
                 data = parse_yaml(files[name], name)
