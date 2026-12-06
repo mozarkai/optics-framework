@@ -933,12 +933,14 @@ class FlowControl:
         if meet is not None:
             meet(point, None, float(timeout))
 
+    @raw_params(1)
     def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
         """Checks ``value`` from every device of a pool run against one rule, once every device has given it.
 
         ``rule`` counts the devices whose value is a text, ``Booked: exactly 1`` for a seat that only one device
-        may get, with ``at most`` and ``at least`` too; ``same`` wants every device's value to be the same. Outside
-        a pool run with one device, that device's value is checked.
+        may get, with ``at most`` and ``at least`` too; ``same`` wants every device's value to be the same. A
+        ``${name}`` in ``rule`` takes each device's own value, so ``${ticket}: exactly 1`` wants every device's
+        ticket to differ. Outside a pool run with one device, that device's value is checked.
 
         :param value: This device's value, such as what the screen said after a step.
         :param rule: ``<value>: exactly <n>``, ``<value>: at most <n>``, ``<value>: at least <n>`` or ``same``.
@@ -946,10 +948,12 @@ class FlowControl:
         :return: Each value with the devices that had it.
         """
         meet = self._require_pool_meeting("Check Across Devices")
+        own_rule = self._resolve_placeholders(rule)
+        # The devices meet at the rule as written: with each device's ${name} filled in, they would never meet.
         values = meet(f"check: {rule}", value, float(timeout)) if meet is not None else {"this device": value}
-        kept, said = judge(rule, values)
+        kept, said = judge(own_rule, values)
         if not kept:
-            raise OpticsError(Code.E0401, message=f"'{rule}' does not hold: {said}.")
+            raise OpticsError(Code.E0401, message=f"'{own_rule}' does not hold: {said}.")
         return said
 
     @defines_variables(_first_param_variable)
