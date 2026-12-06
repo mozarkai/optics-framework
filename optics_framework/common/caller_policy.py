@@ -316,6 +316,11 @@ ENV_TN3270_REQUIRE_TLS = "OPTICS_TN3270_REQUIRE_TLS"
 _TN3270_CERT_FIELDS = frozenset({"ca_cert", "client_cert", "client_key"})
 _TRUE_TOKENS = frozenset({"true", "1", "yes", "on"})
 _FALSE_TOKENS = frozenset({"false", "0", "no", "off"})
+_ALLOWED_HOSTS_HINT = (
+    f"The operator of this server allows target hosts with {ENV_TN3270_ALLOWED_HOSTS}; "
+    "connect to a host it allows, or ask the operator to add yours."
+)
+_URL_HINT = "Write the target as tn3270://host:port, or tn3270s://host:port for TLS."
 
 
 def _parse_bool(value: Any, default: bool, field: str) -> bool:
@@ -329,7 +334,7 @@ def _parse_bool(value: Any, default: bool, field: str) -> bool:
             return True
         if norm in _FALSE_TOKENS:
             return False
-    raise OpticsError(Code.E0501, f"tn3270: invalid boolean value for '{field}'.")
+    raise OpticsError(Code.E0501, f"tn3270: invalid boolean value for '{field}'.", hint=f"Set {field} to true or false.")
 
 
 def _split_pattern(pattern: str) -> tuple[str, int | None]:
@@ -388,9 +393,13 @@ def _validate_resolved_ip(
     ip = ipaddress.ip_address(raw_addr.split("%", 1)[0])
     is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified
     if is_restricted and not _ip_explicitly_allowed(ip, port, patterns):
-        raise OpticsError(Code.E0501, f"tn3270: resolved address '{raw_addr}' for '{host}' is blocked for remote callers.")
+        raise OpticsError(
+            Code.E0501, f"tn3270: resolved address '{raw_addr}' for '{host}' is blocked for remote callers.", hint=_ALLOWED_HOSTS_HINT
+        )
     if ip_only_allowlist and not any(_pattern_matches_target(str(ip), port, p) for p in patterns):
-        raise OpticsError(Code.E0501, f"tn3270: resolved address '{raw_addr}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}.")
+        raise OpticsError(
+            Code.E0501, f"tn3270: resolved address '{raw_addr}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}.", hint=_ALLOWED_HOSTS_HINT
+        )
 
 
 def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
@@ -411,11 +420,11 @@ def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tu
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()
     if scheme not in ("tn3270", "tn3270s"):
-        raise OpticsError(Code.E0501, f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.")
+        raise OpticsError(Code.E0501, f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.", hint=_URL_HINT)
     try:
         url_port = parts.port
     except ValueError as exc:
-        raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", cause=exc) from exc
+        raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", cause=exc, hint=_URL_HINT) from exc
     return parts.hostname or host, url_port or port, (scheme == "tn3270s" or use_tls)
 
 
@@ -427,7 +436,7 @@ def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[
     if url:
         host, port, use_tls = _url_endpoint_overrides(url, host, port, use_tls)
     if not host:
-        raise OpticsError(Code.E0501, "tn3270 requires either url (tn3270://host:port) or capabilities.host.")
+        raise OpticsError(Code.E0501, "tn3270 requires either url (tn3270://host:port) or capabilities.host.", hint=_URL_HINT)
     default_port = 992 if use_tls else 23
     resolved_port = default_port if port is None else int(port)
     return host, resolved_port, use_tls
@@ -444,16 +453,25 @@ def refuse_tn3270_remote_target(
         raise OpticsError(
             Code.E0501,
             "tn3270: TLS certificate paths are read only from a project's config.yaml or a local stdio MCP server",
+            hint="Leave out ca_cert, client_cert and client_key; the server checks the host with its own trusted certificates.",
         )
     raw_allowed = os.environ.get(ENV_TN3270_ALLOWED_HOSTS, "")
     patterns = [tok.strip() for tok in raw_allowed.split(",") if tok.strip()]
     if not patterns:
-        raise OpticsError(Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts")
+        raise OpticsError(
+            Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts", hint=_ALLOWED_HOSTS_HINT
+        )
     host, port, use_tls = parse_tn3270_target(url, capabilities)
     verify_tls = _parse_bool(capabilities.get("verify_tls"), True, "verify_tls")
     require_tls = os.environ.get(ENV_TN3270_REQUIRE_TLS, "").strip().lower() in _TRUE_TOKENS
     if require_tls and (not use_tls or not verify_tls):
-        raise OpticsError(Code.E0501, f"tn3270: remote sessions require verified TLS ({ENV_TN3270_REQUIRE_TLS})")
+        raise OpticsError(
+            Code.E0501,
+            f"tn3270: remote sessions require verified TLS ({ENV_TN3270_REQUIRE_TLS})",
+            hint="Connect with a tn3270s:// URL, and leave verify_tls on.",
+        )
     if not any(_pattern_matches_target(host, port, pat) for pat in patterns):
-        raise OpticsError(Code.E0501, f"tn3270: host '{host}:{port}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}")
+        raise OpticsError(
+            Code.E0501, f"tn3270: host '{host}:{port}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}", hint=_ALLOWED_HOSTS_HINT
+        )
     return _resolve_and_pin_ip(host, port, patterns) if resolve_dns else None
