@@ -13,6 +13,8 @@ import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -571,6 +573,20 @@ def warn_if_ambiguous(element: str, count: int, index: int) -> None:
         )
 
 
+_absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
+
+
+@contextmanager
+def absence_check() -> Iterator[None]:
+    """Inside, compare_text takes no near spelling: a check that a text is gone must not see it in another text,
+    such as ``Account Found`` in ``Account Not Found``."""
+    token = _absence_check.set(True)
+    try:
+        yield
+    finally:
+        _absence_check.reset(token)
+
+
 def compare_text(given_text, target_text, strict: bool = False):
     """
     Compare two text values using exact, partial, and fuzzy matching.
@@ -603,6 +619,9 @@ def compare_text(given_text, target_text, strict: bool = False):
         internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
         internal_logger.debug(f'Partial match found for text: {target_text}')
         return True
+
+    if _absence_check.get():
+        return False
 
     # 3. Fuzzy Match (only if exact and partial checks fail)
     fuzzy_match_score = fuzz.ratio(given_text, target_text)
