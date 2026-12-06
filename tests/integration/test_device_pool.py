@@ -345,13 +345,16 @@ def test_a_device_lost_in_a_test_case_hands_it_to_another_device_once(tmp_path, 
     assert (run.wait(120), len(killed), long, [case for case in suites[first] if case[0] == "Long"]) == (code, kills, expected, [])
 
 
-def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm):
+# Killed as Long starts, or while its Sleep holds no browser call: its next Launch App then finds no browser to reach.
+@pytest.mark.parametrize("kill_at", ['RUNNING  test case "Long" on PH1', 'RUNNING      keyword "Sleep" on PH1'],
+                         ids=["as the test case starts", "while a step sleeps"])
+def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm, kill_at):
     folder = _project(tmp_path, _farm_config(farm), FARM_CASES, FARM_MODULES)
     run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
     lines = []
     for line in _lines(run):
         lines.append(line)
-        if 'RUNNING  test case "Long" on PH1' in line:
+        if kill_at in line:
             farm["PH1"][0].kill()
     suites = _suites(folder)
     lost = 'device "PH1": lost:' in "".join(lines)

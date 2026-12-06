@@ -326,9 +326,10 @@ class Playwright(DriverInterface):
         started_browser = False
         try:
             if self.page is None or self.page.is_closed():
+                lost = self.page is not None
                 await self._end_session()
                 started_browser = True
-                await self._start_browser()
+                await (self._start_again() if lost else self._start_browser())
 
             if app_identifier:
                 internal_logger.debug("[Playwright] Navigating to %s", app_identifier)
@@ -349,6 +350,13 @@ class Playwright(DriverInterface):
                 await self._cleanup_resources()
             internal_logger.debug("[Playwright] Launch failed", exc_info=True)
             raise OpticsError(Code.E0102, str(e), cause=e)
+
+    async def _start_again(self):
+        """Start a browser for a session whose page closed under it; one that does not start means the device is gone."""
+        try:
+            await self._start_browser()
+        except Exception as e:
+            raise OpticsError(Code.E0106, message="The browser of this session is gone", cause=e) from e
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
