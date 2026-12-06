@@ -546,6 +546,10 @@ class _NoLock:
         return None
 
 
+def _write_at_once():
+    return None
+
+
 def _write_once_both_checked():
     """A write that starts only when two bookings have found the seat free, however far apart the two devices press."""
     both = threading.Barrier(2)
@@ -562,7 +566,7 @@ def seats(request):
     server.booked = None
     locked = request.param == "locked"
     server.guard = threading.Lock() if locked else _NoLock()
-    server.write = (lambda: time.sleep(1.0)) if locked else _write_once_both_checked()
+    server.write = _write_at_once if locked else _write_once_both_checked()
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield request.param, f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -614,7 +618,7 @@ def _failures(folder):
 @pytest.fixture
 def locked_seats():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Seats)
-    server.booked, server.guard, server.write = None, threading.Lock(), lambda: time.sleep(0.2)
+    server.booked, server.guard, server.write = None, threading.Lock(), _write_at_once
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
