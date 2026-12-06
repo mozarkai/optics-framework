@@ -54,7 +54,8 @@ _optics_completions() {
       _describe 'command' _optics_subcommands
       ;;
     args)
-      case $words[2] in
+      # The *:: action shifts words so the subcommand is first.
+      case $words[1] in
         list|config|completion|quickstart)
           _arguments '--help[-h]'
           ;;
@@ -89,6 +90,7 @@ _optics_completions() {
 
         dry_run|dry-run|execute)
           _arguments \
+            '1:project_folder:_files -/' \
             '--runner=[Runner]:runner:(${runners[@]})' \
             '--output=[Progress output]:output:(auto tree plain jsonl none)' \
             '--use-printer[Same as --output tree]' \
@@ -111,8 +113,8 @@ _optics_completions() {
 
         generate)
           _arguments \
-            '*:project_path:_files' \
-            '*:output_file:_files' \
+            '1:project_folder:_files -/' \
+            '--output=[Output file name]::output_file:_files' \
             '--framework=[Framework]:framework:(${frameworks[@]})' \
             '--help[-h]'
           ;;
@@ -158,6 +160,26 @@ _optics_words() {
 _optics_paths() {
   compopt -o filenames 2>/dev/null
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
+}
+
+_optics_has_project() {
+  local i word selection=0 positional=0
+  for ((i=2; i<COMP_CWORD; i++)); do
+    word=${COMP_WORDS[i]}
+    [[ $positional == 1 ]] && return 0
+    case $word in
+      --) positional=1 ;;
+      --runner|--framework|--output)
+        ((i++))
+        [[ ${COMP_WORDS[i]} == = ]] && ((i++))
+        selection=0
+        ;;
+      --include|--exclude|--include=*|--exclude=*) selection=1 ;;
+      -*) selection=0 ;;
+      *) [[ $selection == 0 ]] && return 0 ;;
+    esac
+  done
+  return 1
 }
 
 _optics_completions() {
@@ -220,8 +242,10 @@ _optics_completions() {
         _optics_words "$runner_options"
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
-      else
+      elif [[ $cur == -* ]] || _optics_has_project; then
         _optics_words "--runner --output --use-printer --no-use-printer --include --exclude -h --help"
+      elif [[ $prev != "--include" && $prev != "--exclude" ]]; then
+        _optics_paths -d
       fi
       ;;
 
@@ -237,15 +261,14 @@ _optics_completions() {
       ;;
 
     generate)
-      _optics_words "-h --help"
       if [[ $prev == "--framework" ]]; then
         _optics_words "pytest robot"
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
-      elif [[ $prev == "--project_path" ]]; then
-        _optics_paths -d
+      elif [[ $cur == -* ]] || _optics_has_project; then
+        _optics_words "--framework --output -h --help"
       else
-        : # keep the default --help completion set above
+        _optics_paths -d
       fi
       ;;
 
@@ -291,8 +314,8 @@ def write_completion_scripts():
     optics_dir.mkdir(exist_ok=True)
     zsh_path = optics_dir / "optics_completion.zsh"
     bash_path = optics_dir / "optics_completion.sh"
-    zsh_path.write_text(_render(ZSH_COMPLETION_CONTENT))
-    bash_path.write_text(_render(BASH_COMPLETION_CONTENT))
+    zsh_path.write_text(_render(ZSH_COMPLETION_CONTENT), encoding="utf-8", newline="\n")
+    bash_path.write_text(_render(BASH_COMPLETION_CONTENT), encoding="utf-8", newline="\n")
     return zsh_path, bash_path
 
 def _manual_instruction(rc_file: Path, source_line: str) -> str:

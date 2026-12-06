@@ -89,3 +89,40 @@ def test_an_index_picks_that_match_of_a_repeated_name(source):
 
 def test_one_look_answers_each_element(source):
     assert source().check_elements(["Buy 101 devices", "Checkout"]) == [True, False]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_text_locator_finds_android_field_by_hint(source, strict):
+    hint_page = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint="Email address" clickable="true" bounds="[10,20][500,100]"/>'
+        "</hierarchy>"
+    )
+    src = source(strict=strict, page=hint_page)
+    assert src.locate("Email address").rect == {"x": 10, "y": 20, "width": 490, "height": 80}
+    assert src.check_elements(["Email address"]) == [True]
+
+
+def test_a_text_locator_finds_android_field_by_padded_hint(source):
+    padded_page = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint=" Email address " clickable="true" bounds="[10,20][500,100]"/>'
+        "</hierarchy>"
+    )
+    src = source(strict=True, page=padded_page)
+    assert src.locate("Email address").rect == {"x": 10, "y": 20, "width": 490, "height": 80}
+
+
+def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
+    mixed_page = (
+        '<hierarchy rotation="0">'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint="Email address" clickable="true" bounds="[10,20][500,100]"/>'
+        '<android.widget.EditText class="android.widget.EditText" text="" content-desc="" '
+        'hint=" Email address " clickable="true" bounds="[10,120][500,200]"/>'
+        "</hierarchy>"
+    )
+    src = source(strict=True, page=mixed_page)
+    assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}

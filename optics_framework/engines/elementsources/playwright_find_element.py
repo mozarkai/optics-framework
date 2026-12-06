@@ -6,6 +6,8 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code, pl
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import utils
 from optics_framework.engines.drivers import playwright_locator
+from optics_framework.engines.elementsources.playwright_page_source import PAGE_HTML_JS, html_with_frames, read_frames
+from lxml import etree  # type: ignore
 
 # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
 _RECT_SCRIPT = """els => {
@@ -18,6 +20,7 @@ _RECT_SCRIPT = """els => {
 
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
+    polls_for_element = True
 
     def __init__(self, driver: Optional[Any] = None):
         self.driver = driver
@@ -54,9 +57,11 @@ class PlaywrightFindElement(ElementSourceInterface):
             Tuple[str, str]: (page_source, timestamp)
         """
         page = self._require_page()
-        html = self.driver.run(page.content())
+        html = str(self.driver.run(page.evaluate(PAGE_HTML_JS)))
         timestamp = utils.get_timestamp()
-        return str(html), str(timestamp)
+        tree = etree.HTML(html)
+        frames = read_frames(self.driver, page) if tree is not None else []
+        return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
         """

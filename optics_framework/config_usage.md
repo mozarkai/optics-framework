@@ -37,6 +37,26 @@ driver_sources:
         }
 ```
 
+### Playwright failure traces
+
+Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces
+from failing local `optics execute` runs. Tracing is off by default.
+
+```yaml
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: true
+        trace_on_failure: true
+```
+
+A failed run writes `playwright-traces-*/trace.zip` under its execution output
+directory. A run that opens multiple browser contexts can leave several ZIPs.
+Open one locally with `playwright show-trace path/to/trace.zip`. Successful
+runs discard traces. Archives can contain screenshots, page contents, and
+network data, so review them before sharing or uploading them as CI artifacts.
+
 ### ble
 - What it does: Drives a phone through a USB HID dongle that pairs with it over Bluetooth as a keyboard and pointer.
 ```yaml
@@ -250,6 +270,12 @@ json_path: "./logs/test_logs.json"
 - What it does: Pause duration (in seconds) between actions.
 ```bash
 halt_duration: 0.1  # 100ms pause between actions
+```
+
+### ocr_while_waiting
+- What it does: While a web find-element lookup waits for a text, reads the screen with a local OCR engine and acts on a hit once the text is still in place on a new screenshot. Text only OCR can see (a canvas, an image) is then found in about a second instead of after `element_timeout_ms`. With it on, OCR-visible text wins over a page element that appears after about the first second. On by default; set to `false` to turn off. Cloud OCR engines are never read early.
+```bash
+ocr_while_waiting: true  # on by default; set to false to turn off
 ```
 
 ### project_path
