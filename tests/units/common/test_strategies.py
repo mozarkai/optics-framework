@@ -167,11 +167,6 @@ def _locate(manager):
     pytest.param("get_interactive_elements", _dead(), lambda m: m.get_interactive_elements(), Code.E0106,
                  id="screen elements"),
     pytest.param("locate", WebDriverException("stale element reference"), _locate, Code.E0201, id="a locate that fails"),
-    pytest.param("locate", OpticsError(Code.E0205, message="Region (30,1,30,80) is outside 24x80."), _locate, Code.E0205,
-                 id="a locate that refuses the locator"),
-    pytest.param("check_elements", OpticsError(Code.E0205, message="Invalid region '1,2,3'."),
-                 lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"), Code.E0205,
-                 id="an assert that refuses the locator"),
     pytest.param("capture_screenshot_bytes", RuntimeError("hub timeout"), lambda m: m.capture_screenshot_bytes(),
                  Code.E0303, id="a screenshot that fails"),
     pytest.param("get_interactive_elements", RuntimeError("tree read timed out"), lambda m: m.get_interactive_elements(),
@@ -184,3 +179,17 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(("method", "call"), [
+    pytest.param("locate", _locate, id="locate"),
+    pytest.param("check_elements", lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"), id="assert"),
+])
+def test_a_refused_locator_outlasts_a_later_source_that_fails(fake_time, method, call):
+    refusing, failing = source_of(Phone([])), source_of(Phone([]))
+    setattr(refusing, method, _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'.")))
+    setattr(failing, method, _raises(WebDriverException("stale element reference")))
+    screen = phone_screen(None, sources=[refusing, failing])
+    with pytest.raises(OpticsError) as caught:
+        call(screen)
+    assert caught.value.code == Code.E0205
