@@ -1,5 +1,6 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import builtins
+from xml.etree import ElementTree
 import pytest
 
 from optics_framework.common import test_context
@@ -233,4 +234,23 @@ class TestPytestRunner:
             if e.entity_type == "test_case" and e.status != RUNNING
         ]
         assert finished == [(name, PASS) for name in names]
-        assert (tmp_path / "junit_output.xml").is_file()
+        report = ElementTree.parse(tmp_path / "junit_output.xml")
+        suite = report.find(".//testsuite")
+        assert suite is not None
+        assert suite.attrib["tests"] == "4"
+        assert suite.attrib["failures"] == "0"
+        assert suite.attrib["errors"] == "0"
+        assert suite.attrib["skipped"] == "0"
+        cases = report.findall(".//testcase")
+        assert [case.attrib["name"] for case in cases] == [
+            "test_0_café",
+            "test_1_東京",
+            "test_2_Launch__",
+            "test_3_Deploy__",
+        ]
+        assert all(
+            case.find("failure") is None
+            and case.find("error") is None
+            and case.find("skipped") is None
+            for case in cases
+        )
