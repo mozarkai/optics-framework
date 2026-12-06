@@ -105,7 +105,9 @@ class TestYAMLDataReader:
         }
 
     def test_parse_module_step_prefers_a_module_of_the_same_name(self):
-        assert parse_module_step("Sleep Well", {"Sleep Well"}) == ("Sleep Well", [])
+        names = {"Sleep Well", "sleep_well"}
+        assert parse_module_step("sleep_well", names) == ("sleep_well", [])
+        assert parse_module_step("SLEEP__WELL", names) == ("Sleep Well", [])
         assert parse_module_step("Sleep Well") == ("Sleep", ["Well"])
 
     @pytest.mark.parametrize("step", ["Add Note now", "With Traceback now", "To Payload now", "Log now"])

@@ -149,13 +149,37 @@ def _keyword_names() -> frozenset:
     return frozenset(_keyword_catalogue())
 
 
-def _matched_module_name(step: str, module_names: Set[str]) -> Optional[str]:
+def _normalized_module_names(names: Iterable[str]) -> Iterable[tuple[str, str]]:
+    for name in sorted(map(str, names)):
+        if "${" not in name:
+            yield _keyword_slug(name), name
+
+
+class ModuleNameIndex:
+    """Resolve exact and normalized YAML module references using one index per project."""
+
+    def __init__(self, names: Iterable[str]):
+        self._exact = frozenset(names)
+        self._normalized: dict[str, str] = {}
+        for normalized, name in _normalized_module_names(self._exact):
+            self._normalized.setdefault(normalized, name)
+
+    def including(self, names: Iterable[str]) -> "ModuleNameIndex":
+        additional = set(names).difference(self._exact)
+        return ModuleNameIndex(self._exact | additional) if additional else self
+
+    def match(self, step: str) -> str | None:
+        if step in self._exact:
+            return step
+        return self._normalized.get(_keyword_slug(step))
+
+
+def _matched_module_name(step: str, module_names: Set[str]) -> str | None:
     if step in module_names:
         return step
-    step_slug = _keyword_slug(step)
-    for name in sorted(module_names, key=str):
-        name = str(name)
-        if "${" not in name and _keyword_slug(name) == step_slug:
+    normalized = _keyword_slug(step)
+    for alias, name in _normalized_module_names(module_names):
+        if alias == normalized:
             return name
     return None
 
@@ -214,16 +238,22 @@ def _catalogue_match(step: str) -> Optional[Tuple[str, List[str]]]:
     return None
 
 
-def parse_module_step(step: str, module_names: Optional[Set[str]] = None) -> Tuple[str, List[str]]:
+def parse_module_step(
+    step: str, module_names: Set[str] | ModuleNameIndex | None = None
+) -> Tuple[str, List[str]]:
     """Split a YAML module step into its keyword, or a module named in ``module_names``, and its params."""
     step = step.strip()
     if not step:
         return "", []
 
-    if module_names:
+    if isinstance(module_names, ModuleNameIndex):
+        matched = module_names.match(step)
+    elif module_names:
         matched = _matched_module_name(step, module_names)
-        if matched is not None:
-            return matched, []
+    else:
+        matched = None
+    if matched is not None:
+        return matched, []
 
     # The catalogue answers first, or a keyword whose first param is a plain value has
     # nothing to split on and `Sleep 5` reads as a keyword named `sleep 5`.
@@ -586,13 +616,13 @@ class YAMLDataReader(DataReader):
         return test_cases
 
     def _process_module_steps(
-        self, steps: List[str], module_names: Optional[Set[str]] = None
+        self, steps: List[str], module_names: ModuleNameIndex
     ) -> List[Tuple[str, List[str]]]:
         """
         Process a list of module steps into a list of (keyword, params) tuples.
 
         :param steps: List of step strings.
-        :param module_names: Names defined in the same file, passed through to the step parser.
+        :param module_names: Indexed names defined in the project and current file.
         :return: List of (keyword, params) tuples.
         """
         module_steps = []
@@ -603,7 +633,7 @@ class YAMLDataReader(DataReader):
         return module_steps
 
     def read_modules(
-        self, file_path: str, module_names: Optional[Set[str]] = None
+        self, file_path: str, module_names: Set[str] | ModuleNameIndex | None = None
     ) -> Dict[str, List[Tuple[str, List[str]]]]:
         """
         Read a YAML file containing module information and return a dictionary mapping
@@ -620,7 +650,11 @@ class YAMLDataReader(DataReader):
         entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
-        known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
+        local_names = {str(name).strip() for name, _ in entries if str(name).strip()}
+        if isinstance(module_names, ModuleNameIndex):
+            known_modules = module_names.including(local_names)
+        else:
+            known_modules = ModuleNameIndex(local_names.union(module_names or ()))
         modules = {}
         for name, written in entries:
             name, steps = str(name).strip(), yaml_steps(written)

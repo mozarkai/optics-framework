@@ -93,6 +93,46 @@ class TestYamlSectionKeys:
             assert report.count(f'<testcase name="{name}"') == 1
 
 
+def test_loading_yaml_modules_preserves_reference_precedence_across_files(tmp_path):
+    caller = tmp_path / "caller.yaml"
+    caller.write_text(
+        'Modules:\n  Caller: [sleep_well, SLEEP__WELL, "Wait ${duration}", "wait ${duration}", Sleep 5]\n'
+        '  "Wait ${duration}": [Sleep 0]\n',
+        encoding="utf-8",
+    )
+    yaml_modules = tmp_path / "target.yaml"
+    yaml_modules.write_text("Modules:\n  sleep_well: [Sleep 0]\n", encoding="utf-8")
+    csv_modules = tmp_path / "target.csv"
+    csv_modules.write_text(
+        "module_name,module_step,param_1\nSleep Well,Sleep,1\n", encoding="utf-8"
+    )
+
+    loaded = execute_module.load_modules(
+        [str(caller), str(yaml_modules), str(csv_modules)]
+    )
+
+    assert loaded.get_module_definition("Caller") == [
+        ("sleep_well", []),
+        ("Sleep Well", []),
+        ("Wait ${duration}", []),
+        ("wait", ["${duration}"]),
+        ("Sleep", ["5"]),
+    ]
+
+
+def test_loading_yaml_modules_keeps_names_local_to_each_load(tmp_path):
+    caller = tmp_path / "caller.yaml"
+    caller.write_text("Modules:\n  Caller: [Sleep Well]\n", encoding="utf-8")
+    target = tmp_path / "target.yaml"
+    target.write_text("Modules:\n  Sleep Well: [Sleep 0]\n", encoding="utf-8")
+
+    with_target = execute_module.load_modules([str(caller), str(target)])
+    without_target = execute_module.load_modules([str(caller)])
+
+    assert with_target.get_module_definition("Caller") == [("Sleep Well", [])]
+    assert without_target.get_module_definition("Caller") == [("Sleep", ["Well"])]
+
+
 class TestPartialConfigIsNamed:
 
     @pytest.mark.parametrize("config_text, warned", [
