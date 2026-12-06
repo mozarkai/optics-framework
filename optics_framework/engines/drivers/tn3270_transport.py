@@ -465,7 +465,7 @@ class TnzTransport:
 
         self._run(_do)
 
-    def _wait_unlocked_in_worker(self, client: Any, timeout_s: float) -> None:
+    def _wait_unlocked_in_worker(self, client: Any, timeout_s: float, setting: str = "aid_timeout_ms") -> None:
         deadline = time.monotonic() + timeout_s
         while client.pwait or client.system_lock_wait:
             if client.seslost:
@@ -477,7 +477,7 @@ class TnzTransport:
                     Code.E0405,
                     message=f"Timed out after {timeout_s:.1f}s waiting for TN3270 keyboard unlock.",
                     hint="A busy host, for example during many logons at once, can hold the keyboard longer: "
-                    "raise aid_timeout_ms in the tn3270 capabilities.",
+                    f"raise {setting} in the tn3270 capabilities.",
                 )
             client.wait(timeout=min(0.25, remaining))
 
@@ -495,7 +495,7 @@ class TnzTransport:
                 self._connected = False
                 raise Tn3270SessionLost("TN3270 host disconnected during screen settle.")
             if client.pwait or client.system_lock_wait:
-                self._wait_unlocked_in_worker(client, max(0.1, deadline - time.monotonic()))
+                self._wait_unlocked_in_worker(client, max(0.1, deadline - time.monotonic()), "settle_timeout_ms")
             cur_sig = (bytes(client.plane_fa), bytes(client.plane_dc), client.curadd)
             if cur_sig != sig:
                 sig = cur_sig
