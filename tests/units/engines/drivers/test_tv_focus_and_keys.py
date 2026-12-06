@@ -21,6 +21,8 @@ from optics_framework.engines.drivers.appium_tv import (
 
 pytestmark = pytest.mark.white_box
 
+STAMP = "2026-12-04T00:00:00Z"
+
 
 class Node:
     """One element of the TV's page, as the driver gets it back from a lookup."""
@@ -47,13 +49,16 @@ def a_keyboard(letters: str, backspace: bool = True) -> list[Node]:
 
 
 class Events:
-    """The event SDK the driver stamps a selection with."""
+    """The event SDK the driver stamps a selection with; counts the presses each stamp was asked for after."""
 
-    def __init__(self):
+    def __init__(self, presses: list[str]):
+        self._presses = presses
         self.captured: list[tuple[str, object]] = []
+        self.stamped_after: list[int] = []
 
     def get_current_time_for_events(self):
-        return "2026-12-04T00:00:00Z"
+        self.stamped_after.append(len(self._presses))
+        return STAMP
 
     def capture_event_with_time_input(self, name, timestamp):
         self.captured.append((name, timestamp))
@@ -71,7 +76,7 @@ class Screen:
         self.presses: list[str] = []
         self.refs: list[object] = []
         self.shown = set(tiles)
-        self.events = Events()
+        self.events = Events(self.presses)
         self.field: Node | None = None
         self.deaf = False
 
@@ -172,6 +177,22 @@ def test_focus_on_the_target_already_presses_enter_and_no_direction():
     app.press_element(tiles[2], repeat=1)
 
     assert screen.presses == ["ENTER"]
+
+
+@pytest.mark.parametrize(
+    ("event_name", "captured"),
+    [(None, []), ("tile opened", [("tile opened", STAMP)])],
+)
+def test_a_selection_stamps_the_time_before_pressing_whether_or_not_it_names_an_event(event_name, captured):
+    tiles = a_row()
+    app, screen = tv_with(tiles)
+
+    app.press_element(tiles[1], repeat=2, event_name=event_name)
+
+    # One stamp, taken after the walk and before the first ENTER, so an event captured afterwards
+    # times the press itself and not the work that followed it.
+    assert screen.events.stamped_after == [1]
+    assert screen.events.captured == captured
 
 
 def test_an_element_the_screen_does_not_show_fails_the_step():
