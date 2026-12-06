@@ -257,3 +257,16 @@ def test_distinct_loop_variables_reach_each_body_iteration(run, device):
 
     assert results["TC"].status == "PASS"
     assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
+
+
+def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_path):
+    results = run(
+        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body")]},
+        {"TC": ["Loop"]},
+    )
+
+    assert results["TC"].status == "FAIL"
+    assert device.calls == []
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(".//kw[@name='Run Loop']")
+    assert step.get("code") == Code.E0403.value
