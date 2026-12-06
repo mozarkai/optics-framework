@@ -622,19 +622,24 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
     assert _failures(folder) == {"PH1": ["The other devices did not reach 'book seat A1' within 3 s."], "PH2": []}
 
 
+SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
+
+
 @pytest.mark.parametrize("step", ["${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1"],
                          ids=["positional", "named"])
-@pytest.mark.parametrize(("tickets", "failures"), [
-    ({"PH1": "T1", "PH2": "T2"}, {"PH1": [], "PH2": []}),
-    ({"PH1": "T1", "PH2": "T1"}, {device: ["'T1: exactly 1' does not hold: T1 on PH1, PH2."] for device in ("PH1", "PH2")}),
+@pytest.mark.parametrize(("tickets", "code", "status", "failures"), [
+    ({"PH1": "T1", "PH2": "T2"}, 0, "PASS", []),
+    ({"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET]),
 ], ids=["distinct", "shared"])
-def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, failures):
+def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, code, status, failures):
     config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{ticket: {ticket}}}\n" for device, ticket in tickets.items())
     modules = f"module_name,module_step,param_1,param_2,param_3\nTake,Check Across Devices,{step}\n"
     folder = _project(tmp_path, config, [("Own Ticket", "Take")], modules)
     started = time.monotonic()
-    cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "plain")
-    assert (_failures(folder), time.monotonic() - started < 45) == (failures, True)
+    result = cli("execute", str(folder), "--on", "PH1", "PH2", "--output", "plain")
+    took = time.monotonic() - started
+    assert (result.returncode, _suites(folder), _failures(folder), took < 45) == (
+        code, {device: [("Own Ticket", status, None)] for device in tickets}, {device: failures for device in tickets}, True)
 
 
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
