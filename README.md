@@ -169,6 +169,8 @@ optics dry_run my_test_project    # check keywords, parameters, elements and mod
 optics execute my_test_project    # run the suite
 ```
 
+Check application-suite timing budgets after a run with `optics perf-check execution_output/junit_output.xml --max-case-seconds 30 --max-suite-seconds 300`. Use `--baseline baseline.xml --regression-percent 20` for relative budgets. The suite budget sums recorded case times (including wrappers), not wall-clock time. Zero-duration baselines cannot support a relative comparison. Incomplete reports are rejected; a budget violation exits 1.
+
 Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.
