@@ -338,6 +338,38 @@ def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps
     assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
 
 
+def test_every_workspace_stream_starts_with_the_current_screen(monkeypatch, session):
+    class _FakeVerifier:
+        def _safe_capture_screenshot_np(self):
+            return None
+
+        def _collect_interactive_elements(self, _filter_config, _screenshot_np):
+            return [{"name": "btn"}]
+
+        def capture_pagesource(self):
+            return {"page_source": "<screen>home</screen>", "timestamp": "t"}
+
+    monkeypatch.setattr(
+        session.optics,
+        "build",
+        lambda cls: _FakeVerifier() if cls is Verifier else None,
+    )
+
+    async def first_message_of_a_new_stream():
+        gen = expose_api.workspace_generator(session, interval_seconds=0, include_source=True)
+        try:
+            return json.loads((await asyncio.wait_for(gen.__anext__(), timeout=2))["data"])
+        finally:
+            await gen.aclose()
+
+    async def open_two_streams_on_an_unchanged_screen():
+        return [await first_message_of_a_new_stream(), await first_message_of_a_new_stream()]
+
+    first, second = asyncio.run(open_two_streams_on_an_unchanged_screen())
+    assert expose_api.KEY_SOURCE in first
+    assert expose_api.KEY_SOURCE in second
+
+
 def test_a_full_server_refuses_new_sessions_until_one_ends(monkeypatch, client, session):
     monkeypatch.setattr(expose_api.session_manager, "limit", 1)
 
