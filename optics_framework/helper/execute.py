@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api import ActionKeyword, AppManagement, Verifier
+from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
@@ -1153,12 +1153,7 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = {
-            name
-            for api_class in (ActionKeyword, AppManagement, Verifier)
-            for name in dir(api_class)
-            if not name.startswith("_")
-        }
+        device_keywords = device_keyword_names()
         modules = self.modules_data.modules
         pending = [name for steps in self.filtered_test_cases.values() for name in steps]
         seen: set[str] = set()

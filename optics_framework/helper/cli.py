@@ -635,9 +635,9 @@ class LiveCommand(Command):
             nargs="?",
             default=None,
             help=(
-                "Path to a project folder containing a config.yaml (with exactly one enabled "
-                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and at least one enabled "
-                "elements_sources) plus elements. Defaults to the current directory."
+                "Path to a project folder containing a config.yaml (with one enabled "
+                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and elements_sources, "
+                "or no enabled driver for API/flow-only projects) plus elements. Defaults to the current directory."
             ),
         )
         parser.set_defaults(func=self.execute)

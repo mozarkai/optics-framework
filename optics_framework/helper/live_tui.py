@@ -46,7 +46,8 @@ from optics_framework.helper.live import (
 )
 
 
-_STATUS_HINT = "/help · /quit · Tab complete · Ctrl-K keywords · Ctrl-N AI mode"
+_STATUS_HINT_BASE = "/help · /quit · Tab complete · Ctrl-K keywords"
+_STATUS_HINT = f"{_STATUS_HINT_BASE} · Ctrl-N AI mode"
 _STATUS = "class:status"
 MAX_QUEUED_COMMANDS = 20
 
@@ -369,6 +370,7 @@ class LiveTUI:
             mode = (_RUNNING, "AI …" if self._nl_running else "AI ●")
         else:
             mode = ("class:status.rec", "rec ●")
+        hint = _STATUS_HINT if getattr(self.controller, "has_driver", True) else _STATUS_HINT_BASE
         return [
             ("class:status.device", device),
             ("class:status.sep", "  ·  "),
@@ -376,7 +378,7 @@ class LiveTUI:
             (_RUNNING, f"  ·  {len(self._commands)} queued" if self._commands else ""),
             (_STATUS, f"  ·  paused: {self._queue_pause}" if self._queue_pause else ""),
             ("class:status.sep", "  ·  "),
-            (_STATUS, _STATUS_HINT),
+            (_STATUS, hint),
         ]
 
     # -- Overlay (selection list) -------------------------------------------------
@@ -803,6 +805,10 @@ class LiveTUI:
         if self._nl_running:
             self._info("Can't switch modes while a natural-language run is active (Ctrl-X to abort).")
             return
+        if not self._nl_mode and not getattr(self.controller, "has_driver", True):
+            self._info("Natural-language mode needs an enabled driver in config.yaml's driver_sources.")
+            get_app().invalidate()
+            return
         self._nl_mode = not self._nl_mode
         self.input_buffer.cancel_completion()
         if self._nl_mode:
@@ -962,7 +968,7 @@ class LiveTUI:
         if not self.controller.supports_device_switching():
             self._info(
                 f"Device switching is available for Appium sessions only — this session "
-                f"uses {self.controller.driver_type}."
+                f"uses {self.controller.driver_type or self.controller.active_target()}."
             )
             return
         if arg:
@@ -1149,7 +1155,8 @@ class LiveTUI:
         log_path = getattr(self.controller, "live_log_path", None)
         if log_path:
             self._info(f"Session log: {log_path}")
-        self._run_keyword_async("launch_app")
+        if getattr(self.controller, "has_driver", True):
+            self._run_keyword_async("launch_app")
         # adb hot-plug auto-init only applies to Android Appium sessions; iOS devices
         # are still listed/switchable via /device.
         if self.controller.supports_adb_hotplug():
