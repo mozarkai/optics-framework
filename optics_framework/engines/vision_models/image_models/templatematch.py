@@ -35,6 +35,8 @@ _EQUALIZE_TILE_PX = 192
 _DEFAULT_SCALE_RANGE = (0.8, 1.25)
 # How much smaller or larger, per side, a SIFT match may be than its template.
 _SIFT_SCALE_LIMITS = (0.1, 10.0)
+# The least sine of a SIFT match's corner angle: every corner between 30 and 150 degrees.
+_SIFT_CORNER_SINE = 0.5
 _TEMPLATE_CACHE_SIZE = 64
 _TEMPLATE_CACHE_BYTES = 32 * 1024 * 1024
 
@@ -194,16 +196,21 @@ def _refine_scale(
 def _plausible_outline(corners: np.ndarray, width: int, height: int) -> bool:
     """Whether a template's projected corners (TL, TR, BR, BL) can outline it on screen.
 
-    The outline must be convex and turn the same way as the template (a
-    mirrored, twisted or collapsed one is a homography that RANSAC fitted to
-    stray matches), and each side must stay within ``_SIFT_SCALE_LIMITS`` of
-    the length of the template side it maps.
+    Each corner must turn the same way as the template's, by an angle within
+    ``_SIFT_CORNER_SINE`` of a right angle (a mirrored, twisted, sheared or
+    collapsed outline is a homography that RANSAC fitted to stray matches), and
+    each side must stay within ``_SIFT_SCALE_LIMITS`` of the length of the
+    template side it maps.
     """
     edges = np.roll(corners, -1, axis=0) - corners
-    following = np.roll(edges, -1, axis=0)
-    if not np.all(edges[:, 0] * following[:, 1] - edges[:, 1] * following[:, 0] > 0):
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    if not np.all(lengths > 0):
         return False
-    ratios = np.hypot(edges[:, 0], edges[:, 1]) / np.array([width, height, width, height], float)
+    following = np.roll(edges, -1, axis=0)
+    sines = (edges[:, 0] * following[:, 1] - edges[:, 1] * following[:, 0]) / (lengths * np.roll(lengths, -1))
+    if not np.all(sines >= _SIFT_CORNER_SINE):
+        return False
+    ratios = lengths / np.array([width, height, width, height], float)
     low, high = _SIFT_SCALE_LIMITS
     return bool(np.all((ratios >= low) & (ratios <= high)))
 

@@ -125,6 +125,7 @@ class TestFindElement:
             pytest.param([[0.01, 0, 140], [0, 0.01, 102], [0, 0, 1]], id="collapsed"),
             pytest.param([[1, 0, 80], [0, 1, 60], [-0.02, 0, 1]], id="twisted"),
             pytest.param([[1, 0, 80], [0, 0.0625, 60], [0, 0, 1]], id="squashed"),
+            pytest.param([[1, 1, 80], [0, 0.001, 60], [0, 0, 1]], id="sheared flat"),
         ],
     )
     def test_sift_rejects_an_impossible_outline(self, rng, templated, monkeypatch, homography):
@@ -137,16 +138,24 @@ class TestFindElement:
         with pytest.raises(RuntimeError, match="impossible shape"):
             helper.find_element(frame, "btn.png")
 
-    def test_sift_accepts_a_rotated_outline(self, rng, templated, monkeypatch):
+    @pytest.mark.parametrize(
+        ("homography", "center"),
+        [
+            pytest.param([[0, -2, 200], [2, 0, 50], [0, 0, 1]], (200 - 42, 50 + 60), id="a quarter turn at twice the size"),
+            pytest.param([[2, 0.1, 80], [0.05, 2, 60], [0.0005, 0.0002, 1]], (139, 101), id="a camera's slight tilt"),
+        ],
+    )
+    def test_sift_accepts_a_plausible_outline(self, rng, templated, monkeypatch, homography, center):
         template, frame = scaled_scene(rng)
         helper = templated("btn.png", template)
-        rotated = np.array([[0, -2, 200], [2, 0, 50], [0, 0, 1]], float)  # a quarter turn at twice the size
-        monkeypatch.setattr(cv2, "findHomography", lambda src, dst, *_: (rotated, np.ones((len(src), 1), np.uint8)))
+        monkeypatch.setattr(
+            cv2, "findHomography", lambda src, dst, *_: (np.array(homography, float), np.ones((len(src), 1), np.uint8))
+        )
 
-        found, center, _ = helper.find_element(frame, "btn.png")
+        found, located, _ = helper.find_element(frame, "btn.png")
 
         assert found is True
-        assert center == (200 - 42, 50 + 60)
+        assert located == center
 
 
 class TestAssertElements:
