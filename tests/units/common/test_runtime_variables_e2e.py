@@ -278,17 +278,17 @@ _ERRORS = "error_code,match_string,description,severity\n"
 
 @pytest.mark.parametrize("files", [
     pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n"
-                                                     "PAY_FAIL,card declined,Card was declined,high\n"},
+                                                     "PAY_FAIL,card declined,Card was declined,medium\n"},
                  id="two rows of one file"),
     pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n",
-                  "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,high\n"},
+                  "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,medium\n"},
                  id="one row in each of two files"),
 ])
 @pytest.mark.parametrize("shown, found", [
-    pytest.param("Payment failed, try again", ["payment failed | Payment failed"], id="first definition"),
-    pytest.param("Card declined", ["card declined | Card was declined"], id="later definition"),
+    pytest.param("Payment failed, try again", ["high | payment failed | Payment failed"], id="first definition"),
+    pytest.param("Card declined", ["medium | card declined | Card was declined"], id="later definition"),
     pytest.param("Payment failed: card declined",
-                 ["payment failed | Payment failed", "card declined | Card was declined"], id="both definitions"),
+                 ["high | payment failed | Payment failed", "medium | card declined | Card was declined"], id="both definitions"),
 ])
 def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
         run, device, monkeypatch, tmp_path, files, shown, found):
@@ -302,4 +302,4 @@ def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
 
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
-    assert sorted(failures) == sorted(f"PAY_FAIL | high | {match}" for match in found)
+    assert sorted(failures) == sorted(f"PAY_FAIL | {match}" for match in found)
