@@ -5,10 +5,11 @@
   <h1>Order summary</h1>
   <button onclick="document.getElementById('status').textContent = 'Top pay pressed'">Pay now</button>
   <p id="status"></p>
-  <iframe id="checkout" title="Checkout" src="frame_checkout.html" width="520" height="320"></iframe>
+  <iframe id="checkout" title="Checkout" width="520" height="320"></iframe>
   <script>
     const params = new URLSearchParams(location.search), checkout = document.getElementById('checkout');
-    if (params.get('checkout')) checkout.src = params.get('checkout');
+    // One navigation: swapping a same-site load for a cross-site one mid-flight at times leaves Chromium's frame uncommitted.
+    checkout.src = params.get('checkout') || 'frame_checkout.html';
     if (params.has('below')) checkout.style.marginTop = '3000px';
     if (params.has('scale')) checkout.style.cssText += 'transform: scale(1.5); transform-origin: 0 0; border: 4px solid;';
     if (params.has('tall')) checkout.height = 2000;
