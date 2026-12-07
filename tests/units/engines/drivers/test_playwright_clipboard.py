@@ -52,7 +52,7 @@ class Page:
 
 
 class Context:
-    """Chromium writes only where ``clipboard-write`` was granted; WebKit writes without a grant and knows no such name."""
+    """Chromium writes only where ``clipboard-write`` was granted; WebKit/Firefox write without a grant."""
 
     def __init__(self, clipboard, grant_error=None, hang=False, refuse=False, browser="chromium"):
         self.clipboard = clipboard
@@ -67,10 +67,15 @@ class Context:
             raise self.grant_error
         if self.browser == "webkit" and "clipboard-write" in permissions:
             raise PlaywrightError("Unknown permission: clipboard-write")
+        if self.browser == "firefox" and (
+            "clipboard-read" in permissions or "clipboard-write" in permissions
+        ):
+            raise PlaywrightError("Unknown permission: clipboard-read")
         self.grants.append((list(permissions), origin))
 
     def may_write(self, url):
-        if self.browser == "webkit":
+        # WebKit and Firefox (testing prefs) write without a Permissions-API grant.
+        if self.browser in ("webkit", "firefox"):
             return True
         parts = urlsplit(url)
         return any("clipboard-write" in names and origin in (None, f"{parts.scheme}://{parts.netloc}") for names, origin in self.grants)
@@ -96,7 +101,10 @@ def session(browser="chromium", url="https://shop.example/invite", reply=None, g
     return driver, clipboard
 
 
-@pytest.mark.parametrize(("browser", "supported"), [("chromium", True), ("webkit", True), ("firefox", False)])
+@pytest.mark.parametrize(
+    ("browser", "supported"),
+    [("chromium", True), ("webkit", True), ("firefox", True), ("edge", False)],
+)
 def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, supported):
     driver, _ = session(browser)
 
@@ -105,14 +113,20 @@ def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, s
 
 
 @pytest.mark.parametrize("use", [lambda d: d.get_clipboard_text(), lambda d: d.set_clipboard_text("x")], ids=["get", "set"])
-def test_firefox_refuses_the_clipboard_with_e0105(use):
-    driver, _ = session("firefox")
+def test_firefox_uses_the_clipboard_without_grant_permissions(use):
+    """Firefox has no clipboard permission names; Optics relies on launch prefs and skips grant_permissions."""
+    driver, _ = session("firefox", reply={"text": "REF-2026"})
 
-    with pytest.raises(OpticsError) as refused:
-        use(driver)
+    use(driver)
 
-    assert refused.value.code == Code.E0105
-    assert "firefox" in str(refused.value)
+    assert driver._context.grants == []
+    assert driver._clipboard_used is True
+
+
+def test_firefox_launch_options_include_clipboard_testing_prefs():
+    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+
+    assert driver._launch_options()["firefox_user_prefs"] == Playwright._FIREFOX_CLIPBOARD_PREFS
 
 
 @pytest.mark.parametrize(("url", "reply", "grant_error", "says"), [
@@ -160,9 +174,10 @@ def test_about_blank_does_not_grant_context_wide_or_mark_clipboard_used():
     ("chromium", True, "https://shop.example/invite", False, [""]),
     ("chromium", True, "http://plain.example/", False, [""]),
     ("webkit", True, "https://shop.example/invite", False, [""]),
+    ("firefox", True, "https://shop.example/invite", False, [""]),
     ("chromium", False, "https://shop.example/invite", False, []),
     ("chromium", True, "https://shop.example/invite", True, []),
-], ids=["used", "used, then an insecure page", "webkit", "untouched", "clear refused"])
+], ids=["used", "used, then an insecure page", "webkit", "firefox", "untouched", "clear refused"])
 def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(internal_log, browser, used, last_url, refuse, cleared):
     driver, clipboard = session(browser, reply={"text": "REF-2026"}, refuse=refuse)
     if used:

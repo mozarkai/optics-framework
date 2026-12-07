@@ -66,11 +66,16 @@ class SeleniumDriver(DriverInterface):
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
-    # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
-    _CLIPBOARD_BROWSERS = frozenset({"chrome"})
+    # Chrome uses W3C setPermissions; Firefox has no clipboard permission names, so Optics sets testing prefs at start.
+    _CLIPBOARD_BROWSERS = frozenset({"chrome", "firefox"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
     # Chrome's real headless switches only; --headless-fake / --headless=false must not pass as headless.
     _HEADLESS_ARGS = frozenset({"--headless", "--headless=new", "--headless=old"})
+    _FIREFOX_HEADLESS_ARGS = frozenset({"-headless", "--headless"})
+    _FIREFOX_CLIPBOARD_PREFS = {
+        "dom.events.testing.asyncClipboard": True,
+        "dom.events.asyncClipboard.readText": True,
+    }
     _CLIPBOARD_CLEAR_LOAD_S = 10
     _CLIPBOARD_JS = """const [write, text, done] = arguments;
     (async () => {
@@ -132,6 +137,9 @@ class SeleniumDriver(DriverInterface):
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
+        # Re-apply after moz:firefoxOptions from capabilities, so a caller's prefs dict cannot drop clipboard prefs.
+        if browser_name_val == "firefox":
+            self._enable_firefox_clipboard(options)
 
         try:
             self.driver = webdriver.Remote(
@@ -164,9 +172,15 @@ class SeleniumDriver(DriverInterface):
             options.add_experimental_option("excludeSwitches", ["enable-automation"])
         elif browser_name_val == "firefox":
             options = FirefoxOptions()
+            self._enable_firefox_clipboard(options)
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
         return options
+
+    def _enable_firefox_clipboard(self, options: FirefoxOptions) -> None:
+        """Let navigator.clipboard work in Firefox automation without a paste prompt (testing prefs)."""
+        for name, value in self._FIREFOX_CLIPBOARD_PREFS.items():
+            options.set_preference(name, value)
 
     def _set_options_capabilities(self, options: Any, final_caps: dict):
         for key, value in final_caps.items():
@@ -603,6 +617,15 @@ class SeleniumDriver(DriverInterface):
         # A headless browser keeps a clipboard of its own; a headed one uses its machine's.
         # debuggerAddress attaches to an existing (often headed) browser and ignores --headless.
         # Malformed goog:chromeOptions / args fail closed as host clipboard.
+        browser = str(self.capabilities.get("browserName", "")).lower()
+        if browser == "firefox":
+            options = self.capabilities.get("moz:firefoxOptions")
+            if not isinstance(options, dict):
+                return True
+            args = options.get("args", [])
+            if not isinstance(args, list):
+                return True
+            return not any(str(arg) in self._FIREFOX_HEADLESS_ARGS for arg in args)
         options = self.capabilities.get(ChromeOptions.KEY)
         if not isinstance(options, dict):
             return True
@@ -626,7 +649,9 @@ class SeleniumDriver(DriverInterface):
     def _clipboard(self, write: bool, text: str = "") -> str:
         browser = self._browser_name()
         if browser not in self._CLIPBOARD_BROWSERS:
-            raise OpticsError(Code.E0105, f"The clipboard is not supported in {browser or 'this browser'}; use chrome.")
+            raise OpticsError(
+                Code.E0105, f"The clipboard is not supported in {browser or 'this browser'}; use chrome or firefox."
+            )
         driver = self.require_webdriver()
         action = "set" if write else "read"
         try:
@@ -653,8 +678,11 @@ class SeleniumDriver(DriverInterface):
     def _grant_clipboard(self, driver: webdriver.Remote) -> None:
         """Grant the clipboard to the current page's site, through the W3C Set Permission command.
 
+        Chrome only: geckodriver has no clipboard permission names, so Firefox relies on launch prefs instead.
         ``about:`` and ``data:`` pages are skipped (not secure); ``file:`` is granted without an HTTP origin key.
         """
+        if self._browser_name() != "chrome":
+            return
         url = urlsplit(driver.current_url)
         if url.scheme in ("http", "https"):
             origin = f"{url.scheme}://{url.netloc}"

@@ -1620,9 +1620,9 @@ class ActionKeyword:
         """
         Read plaintext text from the device clipboard.
 
-        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
-        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
-        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium, WebKit or Firefox, and
+        Selenium sessions in Chrome or Firefox. Other drivers and browsers raise E0105. A remote session
+        (``optics serve``, HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
         Use ``store_as`` with a secret-named variable (for example ``api_token``) so the
         value is masked in logs and reports.
         """
@@ -1634,9 +1634,9 @@ class ActionKeyword:
         """
         Put plaintext text on the device clipboard.
 
-        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium or WebKit, and
-        Selenium sessions in Chrome. Other drivers and browsers raise E0105. A remote session (``optics serve``,
-        HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
+        Supported on Appium Android and iOS sessions, Playwright sessions in Chromium, WebKit or Firefox, and
+        Selenium sessions in Chrome or Firefox. Other drivers and browsers raise E0105. A remote session
+        (``optics serve``, HTTP MCP) gets E0501 for a headed browser, whose clipboard is the server's own.
         Prefix a secret with ``@:`` (for example ``@:invite_token``) so it is masked
         in logs and reports.
         """

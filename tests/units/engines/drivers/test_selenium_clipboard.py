@@ -64,7 +64,7 @@ def session(browser="chrome", url="https://shop.example/invite", reply=None, arg
     return driver
 
 
-@pytest.mark.parametrize(("browser", "supported"), [("chrome", True), ("firefox", False)])
+@pytest.mark.parametrize(("browser", "supported"), [("chrome", True), ("firefox", True), ("safari", False)])
 def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, supported):
     driver = session(browser)
 
@@ -72,14 +72,23 @@ def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, s
     assert driver.supports("set_clipboard_text") is supported
 
 
-def test_firefox_refuses_the_clipboard_with_e0105():
-    driver = session("firefox")
+def test_firefox_uses_the_clipboard_without_set_permissions():
+    """geckodriver cannot grant clipboard permissions; Firefox relies on launch prefs instead."""
+    driver = session("firefox", reply={"text": "REF-2026"})
 
-    with pytest.raises(OpticsError) as refused:
-        driver.get_clipboard_text()
+    assert driver.get_clipboard_text() == "REF-2026"
+    driver.set_clipboard_text("WELCOME2026")
 
-    assert refused.value.code == Code.E0105
     assert driver.driver.granted == []
+    assert driver.driver.writes == ["WELCOME2026"]
+
+
+def test_firefox_session_options_include_clipboard_testing_prefs():
+    driver = SeleniumDriver({"capabilities": {"browserName": "firefox"}}, event_sdk=Events())
+    options = driver._get_browser_options("firefox")
+
+    assert options.preferences["dom.events.testing.asyncClipboard"] is True
+    assert options.preferences["dom.events.asyncClipboard.readText"] is True
 
 
 def test_a_site_is_granted_the_clipboard_once():
@@ -167,6 +176,27 @@ def test_uses_host_clipboard_matches_real_headless_flags_and_fails_closed(chrome
         {"capabilities": {"browserName": "chrome", "goog:chromeOptions": chrome_options}},
         event_sdk=Events(),
     )
+
+    assert driver.uses_host_clipboard() is host
+
+
+@pytest.mark.parametrize(
+    ("firefox_options", "host"),
+    [
+        ({"args": ["-headless"]}, False),
+        ({"args": ["--headless"]}, False),
+        ({"args": []}, True),
+        ("not-a-dict", True),
+        ({"args": "not-a-list"}, True),
+        (None, True),
+    ],
+    ids=["-headless", "--headless", "headed", "malformed options", "malformed args", "missing options"],
+)
+def test_firefox_uses_host_clipboard_matches_headless_args_and_fails_closed(firefox_options, host):
+    caps = {"browserName": "firefox"}
+    if firefox_options is not None:
+        caps["moz:firefoxOptions"] = firefox_options
+    driver = SeleniumDriver({"capabilities": caps}, event_sdk=Events())
 
     assert driver.uses_host_clipboard() is host
 
