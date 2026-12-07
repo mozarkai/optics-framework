@@ -90,6 +90,11 @@ TEXT_ENGINES = EngineCategory(
             name="Apple Vision", extra="apple-vision", packages=["pyobjc-framework-vision"], aliases=["apple_vision"],
             platforms=["darwin"],
         ),
+        "Windows OCR": EngineBackend(
+            name="Windows OCR", extra="windows-ocr",
+            packages=["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"],
+            aliases=["windows_ocr"], platforms=["win32"],
+        ),
         "RapidOCR": EngineBackend(name="RapidOCR", extra="rapidocr", packages=["rapidocr", "onnxruntime"]),
         "EasyOCR": EngineBackend(name="EasyOCR", extra="easyocr", packages=["easyocr"]),
         "Pytesseract": EngineBackend(name="Pytesseract", extra="pytesseract", packages=["pytesseract", "pillow"]),
@@ -538,7 +543,9 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
     A request carrying an explicit ``version`` also adds its primary package as a
     concrete pinned requirement (e.g. ``appium-python-client==6.1.2``); pip
     intersects that with the extra's own bound, so an override outside the
-    supported range fails loudly rather than silently downgrading it.
+    supported range fails loudly rather than silently downgrading it. An engine
+    skipped on this platform drops its override with it: the extra's platform
+    marker does not cover a direct requirement.
     ``packages[0]`` is each engine's primary package — the one a version
     override targets. Extra packages, like pytesseract's pillow, stay on the
     extra's bound.
@@ -560,7 +567,7 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
         return False, "No engines selected."
 
     spec = optics_spec({req.engine.extra for req in requests})
-    pinned = [f"{req.engine.packages[0]}{req.version}" for req in requests if req.version]
+    pinned = [f"{req.engine.packages[0]}{req.version}" for req in requests if req.version and req.engine.runs_here()]
 
     env = detect()
     plan = plan_install(env, [spec, *pinned])

@@ -22,20 +22,26 @@ def venv(tool_folder, monkeypatch, tmp_path):
 
 @pytest.mark.usefixtures("venv")
 class TestInstallExtras:
-    @pytest.mark.parametrize(("tokens", "lines"), [
+    @pytest.mark.parametrize(("tokens", "lines", "pins"), [
         (["appium==6.1.2", "pytesseract"],
-         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."]),
+         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."],
+         ["appium-python-client==6.1.2"]),
         (["playwright"],
-         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
+         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."], []),
         (["apple-vision", "easyocr"],
-         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
+         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."], []),
+        (["windows-ocr==4!10.0.28000.2705", "easyocr"],
+         ["Installed EasyOCR (easyocr).", "Skipped Windows OCR: not available on linux."], []),
     ])
-    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
-        tools()
+    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines, pins):
+        ran = tools()
         monkeypatch.setattr(sys, "platform", "linux")
         ok, message = install_extras(resolve_engines(tokens)[0])
         assert ok is True
         assert message.splitlines()[:len(lines)] == lines
+        command = ran()[0].split()
+        spec = next(i for i, word in enumerate(command) if word.startswith("optics-framework["))
+        assert command[spec + 1:] == pins
 
 
 def _pyproject_extras() -> dict:

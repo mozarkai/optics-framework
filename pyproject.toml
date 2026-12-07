@@ -63,6 +63,9 @@ pytesseract = { version = ">=0.3.10,<0.4.0", optional = true }
 rapidocr = { version = ">=3.4,<4.0", optional = true }
 onnxruntime = { version = ">=1.20,<2.0", optional = true }
 pyobjc-framework-vision = { version = ">=10.0,<14.0", optional = true, markers = "sys_platform == 'darwin'" }
+"winrt-Windows.Media.Ocr" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Graphics.Imaging" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
+"winrt-Windows.Globalization" = { version = ">=4!10.0.28000.2705,<4!11", optional = true, markers = "sys_platform == 'win32'" }
 pillow = { version = ">=12.3,<14.0", optional = true }
 google-cloud-vision = { version = ">=3.4,<4.0", optional = true }
 google-auth = { version = ">=2.15,<3.0", optional = true }
@@ -87,6 +90,7 @@ easyocr = ["easyocr"]
 pytesseract = ["pytesseract", "pillow"]
 rapidocr = ["rapidocr", "onnxruntime"]
 apple-vision = ["pyobjc-framework-vision"]
+windows-ocr = ["winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization"]
 google-vision = ["google-cloud-vision", "google-auth"]
 gemini = ["google-genai"]
 openai = ["openai"]
@@ -99,12 +103,14 @@ web = ["selenium", "playwright", "websockets"]
 vision = [
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 llm = ["google-genai", "openai", "anthropic"]
 all = [
 	"appium-python-client", "selenium", "playwright", "websockets", "airhand", "tnz", "ebcdic",
 	"rapidocr", "onnxruntime", "pyobjc-framework-vision", "easyocr", "pytesseract", "pillow", "google-cloud-vision",
 	"google-auth", "google-genai", "openai", "anthropic",
+	"winrt-Windows.Media.Ocr", "winrt-Windows.Graphics.Imaging", "winrt-Windows.Globalization",
 ]
 
 [tool.poetry.group.dev.dependencies]
