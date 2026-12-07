@@ -48,3 +48,13 @@ def test_one_keyword_shows_its_parameters_in_column_order(optics_list, name):
 def test_a_keyword_that_takes_any_number_of_columns_says_so(optics_list, name, first):
     lines = optics_list(name).stdout.splitlines()
     assert lines[first].split() == [f"param_{first}...", "args..."]
+
+
+def test_a_keyword_that_gives_a_value_back_names_the_column_that_keeps_it(optics_list):
+    lines = optics_list("Get Text").stdout.splitlines()
+    assert "  store_as=<name>" in lines
+    assert lines.index("  store_as=<name>") > lines.index("  param_1  element")
+
+
+def test_a_keyword_that_gives_nothing_back_does_not_name_that_column(optics_list):
+    assert "store_as" not in optics_list("Enter Text").stdout
