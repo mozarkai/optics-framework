@@ -1932,3 +1932,30 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+def test_visual_assertion_through_real_project_and_browser(tmp_path):
+    import base64
+    import yaml
+
+    # A static local document avoids animations, remote resources and font-dependent changes.
+    page = tmp_path / "static.html"
+    page.write_text("<html><body style='margin:0;background:#174682'></body></html>", encoding="utf-8")
+    config = CONFIG + "save_captures: false\n"
+    with Optics() as optics:
+        settings = yaml.safe_load(config)
+        settings["execution_output_path"] = str(tmp_path / "capture")
+        optics.setup(config=settings)
+        optics.launch_app(page.as_uri())
+        baseline = base64.b64decode(optics.capture_screenshot())
+    (tmp_path / "approved.png").write_bytes(baseline)
+    project = _project(tmp_path, ["Assert Visual Match,approved.png,max_changed_fraction=0"],
+                       config=config, launch_url=page.as_uri())
+    assert run_project(project, use_printer=False) is True
+    page.write_text("<html><body style='margin:0;background:#c44425'></body></html>", encoding="utf-8")
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    step = report.find(".//kw[@name='Assert Visual Match']")
+    assert step is not None
+    assert step.get("status") == "FAIL"
+    assert step.get("code") == Code.E0401.value
+    assert not list((tmp_path / "execution_output").glob("visual_diff_*.png"))

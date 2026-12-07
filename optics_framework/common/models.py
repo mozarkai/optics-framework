@@ -361,6 +361,13 @@ class TemplateData(BaseModel):
     """Structure for template image mappings."""
     templates: Dict[str, str] = Field(default_factory=dict)
 
+    ambiguous_visual_names: set[str] = Field(default_factory=set, exclude=True)
+
+    def add_discovered_template(self, name: str, path: str) -> None:
+        """Remember duplicate discovered names without changing legacy locator lookup."""
+        if name in self.templates and self.templates[name] != path:
+            self.ambiguous_visual_names.add(name)
+        self.add_template(name, path)
     def add_template(self, name: str, path: str):
         self.templates[name] = path
 

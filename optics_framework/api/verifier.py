@@ -1,4 +1,6 @@
 import time
+from pathlib import Path
+from uuid import uuid4
 from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import Callable, Optional, Any, List, Tuple
@@ -13,6 +15,7 @@ from optics_framework.common.runner.step_params import resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.visual_regression import compare_frames, read_visual_image
 
 # E0601: a popup rule names a module this session does not have, so the screen was never checked.
 _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
@@ -443,6 +446,46 @@ class Verifier:
         if not found and fallback.more_to_try():
             raise ElementNotFound(elements)
         return found
+
+    def assert_visual_match(
+        self, baseline: str, min_similarity: str = "0.98", max_changed_fraction: str = "0.01",
+        pixel_tolerance: str = "8", ignore_regions: str = "",
+    ) -> bool:
+        """Compare the live screen to an approved image registered in the session's template assets.
+
+        :param baseline: Registered template image name, not an arbitrary filesystem path.
+        :param min_similarity: Minimum grayscale structural similarity (0 to 1).
+        :param max_changed_fraction: Maximum fraction of unmasked pixels allowed to change (0 to 1).
+        :param pixel_tolerance: Maximum per-channel difference ignored for changed-pixel counting (0 to 255).
+        :param ignore_regions: Pixel rectangles x:y:width:height, separated by semicolons.
+        """
+        templates = getattr(self.session, "templates", None)
+        explicit = baseline in (getattr(self.session, "request_template_overrides", None) or {})
+        explicit = explicit or baseline in (getattr(self.session, "inline_templates", None) or {})
+        if templates is not None and baseline in templates.ambiguous_visual_names and not explicit:
+            raise OpticsError(Code.E0403, message="Visual baseline name is ambiguous; use a unique image filename.")
+        path = self.session._template_resolver.get_template_path(baseline)
+        if not path:
+            raise OpticsError(Code.E0403, message="Visual baseline is not a registered template image.")
+        try:
+            expected = read_visual_image(Path(path))
+            actual = self.strategy_manager.capture_screenshot()
+            result, diff = compare_frames(expected, actual, min_similarity, max_changed_fraction,
+                                          pixel_tolerance, ignore_regions)
+        except (OSError, ValueError) as exc:
+            raise OpticsError(Code.E0403, message=f"Cannot compare visual baseline: {exc}") from exc
+        if result.passed:
+            return True
+        message = result.reason
+        if result.similarity is not None:
+            message += f" Similarity={result.similarity:.6f}; changed fraction={result.changed_fraction:.6f}."
+        else:
+            message += f" Expected {result.baseline_size}; got {result.actual_size}."
+        if diff is not None and self.capture_output_dir:
+            filename = utils.save_capture_image(diff, f"visual_diff_{uuid4().hex}", self.capture_output_dir)
+            if filename:
+                message += f" Difference mask: {filename}"
+        raise OpticsError(Code.E0401, message=message)
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """

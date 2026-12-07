@@ -140,7 +140,7 @@ def discover_templates(project_path: str) -> TemplateData:
         if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
             skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
         ):
-            template_data.add_template(image_file.name, str(image_file))
+            template_data.add_discovered_template(image_file.name, str(image_file))
     return template_data
 
 

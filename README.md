@@ -315,7 +315,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 | Kind | Keywords |
 |---|---|
 | **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Get Text · Sleep · Execute Script |
-| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
+| **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Assert Visual Match · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
@@ -336,10 +336,31 @@ optics live         Run keywords one at a time on a device
 optics generate     Write pytest or Robot Framework code from a project
 optics serve        Start the HTTP API
 optics mcp          Start the MCP server (install registers it with Claude Code)
+optics visual       Approve and compare visual baselines
 optics completion   Install shell completion
 ```
 
 See the [CLI reference](https://optics-framework.org/docs/reference/cli?ref=readme) for every option.
+
+## Visual regression testing
+
+Compare screenshots against explicitly approved reference images. The comparison is local and does not require an AI model.
+
+```bash
+optics visual approve current.png checkout-baseline.png
+optics visual compare checkout-baseline.png next-release.png --diff checkout-diff.png
+```
+
+The approve command creates a new PNG and refuses to overwrite any existing file. Review and replace a baseline deliberately through your normal version-control workflow. Compare prints JSON and exits 1 for a mismatch, 0 for a match. Invalid input exits nonzero. Optional arguments: `--min-similarity 0.98`, `--max-changed-fraction 0.01`, `--pixel-tolerance 8`, `--ignore-regions "0:0:100:25;200:0:50:25"`. Both the grayscale SSIM and changed-pixel fraction must pass. A pixel changes when any BGR channel differs by more than the tolerance. Ignore regions use absolute screenshot pixels; dimensions must match exactly. A size mismatch fails without a diff mask. PNG and JPEG input is bounded to 8.4 million pixels and at least 7x7 pixels. SSIM is evaluated in 512-pixel tiles with overlapping windows to bound temporary memory without changing the pixel-level score.
+
+For a live test, place the approved PNG among the project's registered template images, ensure its filename is unique among discovered project images, then use the keyword in CSV:
+
+```csv
+module_name,module_step,param_1,param_2,param_3
+Checkout,Assert Visual Match,checkout-baseline.png,min_similarity=0.98,max_changed_fraction=0.01
+```
+
+The Python SDK and Robot Framework also expose this keyword. A mismatch raises E0401 and flows through the existing JUnit failure reporting; when capture output is enabled, a unique red-on-black changed-pixel PNG is saved. Existing baselines are never updated by an assertion. Remote callers can reference registered session assets only, not arbitrary paths. Keep approved images and screenshots free of sensitive information; masking a comparison region is not screenshot redaction. Capture at a consistent device size, scale and rendering environment; disable animations or wait for a deterministic application-ready state before asserting. No automatic retry or resizing can turn a transient mismatch into a pass. This detects visual differences, not functional correctness.
 
 ## Contribute
 
