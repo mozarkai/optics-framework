@@ -45,9 +45,10 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         raise ValueError("Invalid rule. Use 'any' or 'all'.")
     deadline = time.monotonic() + timeout_s
     while not holds(check(driver, elements, visible)):
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise TimeoutError(f"Timeout reached: rule '{rule}' not met (visible={visible}): {elements}")
-        time.sleep(_POLL_INTERVAL_S)
+        time.sleep(min(_POLL_INTERVAL_S, remaining))
 
 
 def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]:
