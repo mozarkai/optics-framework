@@ -6,3 +6,5 @@ _RULE = (Path(__file__).resolve().with_name("chrome_extension") / "visible-rects
 # Per element [left, top, right, bottom] of what shows (with onScreen, the part the window shows now), or null.
 VISIBLE_RECTS_JS = f"(els, onScreen) => {{\n{_RULE}\nreturn opticsVisibleRects(els, onScreen);\n}}"
 VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS})(els, onScreen).map((part) => part !== null)"
+# The rule itself, for a script that clips by its functions: the element lists' BOUNDS_JS.
+VISIBILITY_RULE_JS = _RULE
