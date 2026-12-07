@@ -50,6 +50,7 @@ class Row:
     rid_attr: str = "resource-id"
     loc: str = ""
     bounds: tuple[int, int, int, int] | None = None
+    window_bounds: tuple[int, int, int, int] | None = field(default=None, compare=False)
     secret: bool = False
     hint: str = ""
     holds_value: bool = False
@@ -475,7 +476,7 @@ class RefTable:
                 key = _identity(fields, bounds, context, following, ids[fields["rid"]] == 1)
                 ref = self._ref(key, seen[key])
                 seen[key] += 1
-            row = Row(ref=ref, **fields)
+            row = Row(ref=ref, window_bounds=bounds, **fields)
             self._issued[row.ref] = row
             every.append(row)
         pool = [r for r in every if _matches(r, query)] if query else every
@@ -720,7 +721,7 @@ def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
             return rungs[0], ""
         why = "is not on the screen" if row is None else "has no locator or text"
         return "", f"{item} {why}, so it was not recorded"
-    if utils.determine_element_type(item) != "Text":
+    if utils.is_terminal_locator(item) or utils.determine_element_type(item) != "Text":
         return item, ""
     text = fold(item.removeprefix("text="))
     row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)

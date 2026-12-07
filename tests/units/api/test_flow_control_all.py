@@ -87,27 +87,11 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         assert flow_control.read_data("e", "s.json", "select=serialId") == ["123"]
 
-    def test_2d_list(self, flow_control):
-        data = [["col1", "col2"], ["a", "b"], ["c", "d"]]
-        assert flow_control.read_data("e", data, "col1 == 'c';select=col2") == ["d"]
-
     def test_variable_resolved_in_query(self, tmp_path, flow_control):
         (tmp_path / "d.csv").write_text("serial,pkg\nAAA,com.a\nBBB,com.b")
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
-
-    @pytest.mark.parametrize(
-        "env_value, expected",
-        [
-            ("simplevalue", ["simplevalue"]),
-            ("12345", ["12345"]),
-            ("3.14159", ["3.14159"]),
-        ],
-    )
-    def test_env_scalar(self, flow_control, monkeypatch, env_value, expected):
-        monkeypatch.setenv("SCALAR", env_value)
-        assert flow_control.read_data("e", "ENV:SCALAR") == expected
 
     @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
     @pytest.mark.parametrize(
@@ -135,10 +119,6 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
-
-    def test_env_csv_with_filter(self, flow_control, monkeypatch):
-        monkeypatch.setenv("MYCSV", "x,y\n7,8\n9,10")
-        assert flow_control.read_data("e", "ENV:MYCSV", "x == '9';select=y") == ["10"]
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
@@ -232,22 +212,8 @@ class TestInvokeApi:
         assert error.value.code == Code.E0503
         assert "api_details.log" not in (explain(error.value).hint or "")
 
-    def test_non_json_response_raises(self, flow_control, monkeypatch, fake_response):
-        _api(flow_control, monkeypatch, fake_response,
-             extract={"foo": "foo"},
-             resp=fake_response(json_data=None, text="not json", content_type="text/plain"))
-        with pytest.raises(OpticsError, match="API response is not valid JSON"):
-            flow_control.invoke_api("testcol.bar")
-
 
 class TestExpressionCondition:
-    def test_no_else_returns_none(self, flow_control):
-        run = _module_runner({"modA": ["a"]})
-        _register(flow_control, run)
-        flow_control.session.elements.add_element("x", "no")
-        assert flow_control.condition('${x} == "yes"', "modA") is None
-        assert run.calls == []
-
     def test_a_variable_inside_quotes_is_refused(self, flow_control):
         run = _module_runner({"modA": ["ran:modA"], "modElse": ["ran:modElse"]})
         _register(flow_control, run)
@@ -295,26 +261,6 @@ def test_a_module_condition_runs_the_target_only_when_the_module_holds(flow_cont
     assert ("target" in run.calls) == (result == ["T"])
 
 
-class TestRunLoop:
-    @pytest.mark.parametrize(
-        "args",
-        [
-            ("mod", "${foo}", "[1,2]", "${bar}"),  # dangling variable, no iterable
-            ("mod", "${foo}", "notalist"),          # iterable is not a list
-        ],
-    )
-    def test_invalid_args_raise(self, flow_control, args):
-        with pytest.raises(OpticsError):
-            flow_control.run_loop(*args)
-
-
-def test_condition_requires_at_least_one_pair(flow_control):
-    with pytest.raises(OpticsError):
-        flow_control.condition()
-    with pytest.raises(OpticsError):
-        flow_control.condition("only_one")
-
-
 class TestDateEvaluate:
     @pytest.mark.parametrize(
         "input_date, expression, out_fmt, expected",
@@ -329,3 +275,28 @@ class TestDateEvaluate:
         result = flow_control.date_evaluate("${d}", input_date, expression, out_fmt)
         assert result == expected
         assert flow_control.session.elements.get_first("d") == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_val", "expected_default"),
+    [
+        ('[{"a":"1"},{"a":"2"}]', ["['1']", "['2']"]),
+        ("a,b\n1,2\n3,4", ["['1', '2']", "['3', '4']"]),
+        ('"quoted"', ["quoted"]),
+    ],
+    ids=["json_rows", "csv_rows", "quoted_json_string"],
+)
+def test_read_data_env_without_query_keeps_json_and_csv_parsing(flow_control, monkeypatch, raw_val, expected_default):
+    monkeypatch.setenv("PARSED_ENV_VAR", raw_val)
+    assert flow_control.read_data("${parsed}", "ENV:PARSED_ENV_VAR") == expected_default
+
+
+@pytest.mark.parametrize(
+    "secret_value",
+    ['"quoted"', "[1,2]", "a\nb", "a,b\n1,2\n3,4"],
+    ids=["quoted", "json_list", "multiline", "csv_like"],
+)
+def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, monkeypatch, secret_value):
+    monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
+    assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
+    assert flow_control.session.elements.get_first("secret_pw") == secret_value

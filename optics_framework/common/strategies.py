@@ -285,6 +285,13 @@ class TextDetectionStrategy(LocatorStrategy):
     def element_source(self) -> ElementSourceInterface:
         return self._element_source
 
+    def _skip_terminal_ocr(self, element: str) -> bool:
+        return bool(
+            self.strategy_manager
+            and self.strategy_manager.has_terminal_source
+            and utils.is_terminal_locator(element)
+        )
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
@@ -368,10 +375,7 @@ class TextDetectionStrategy(LocatorStrategy):
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
-        try:
-            _, results = self.text_detection.detect_text(screenshot)
-        except ValueError:
-            return []
+        _, results = self.text_detection.detect_text(screenshot)
         results = results or []
         strict = self._strict()
         rows = []
@@ -398,19 +402,22 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.
+        return utils.determine_element_type(element) != "CSS" and not self._skip_terminal_ocr(element)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        texts = [_ocr_text(element) for element in elements]
-        found = dict.fromkeys(texts, False)
+        texts = [None if self._skip_terminal_ocr(el) else _ocr_text(el) for el in elements]
+        ocr_texts = [t for t in texts if t is not None]
+        if not ocr_texts:
+            return [False] * len(elements), None
+        found = dict.fromkeys(ocr_texts, False)
         _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, texts, found, frame.copy(), self._strict())
-        return [found[text] for text in texts], annotated_frame
+        annotated_frame = match_and_annotate(ocr_results, ocr_texts, found, frame.copy(), self._strict())
+        return [found[t] if t is not None else False for t in texts], annotated_frame
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
@@ -463,13 +470,22 @@ def _invalid_xpath(element: str, effective: str, text_only: bool) -> Optional[Op
     )
 
 
+def _refused_locator(error: Optional[Exception]) -> Optional[OpticsError]:
+    """A source's E0205: the locator itself is wrong, which "not on the screen" would hide."""
+    return error if isinstance(error, OpticsError) and error.code == Code.E0205 else None
+
+
 def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Exception], hint: Optional[str]) -> OpticsError:
-    return ElementNotFound(element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint)
+    return _refused_locator(cause) or ElementNotFound(
+        element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint
+    )
 
 
 def _assert_miss(
     elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
 ) -> OpticsError:
+    if refused := _refused_locator(state.last_exception):
+        return refused
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
@@ -645,6 +661,10 @@ class _AssertState:
     frame: np.ndarray | None = None
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
+
+    def failed(self, error: Exception) -> None:
+        """Record ``error`` as the miss to report, unless a source already refused the locator."""
+        self.last_exception = _refused_locator(self.last_exception) or error
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -1006,7 +1026,7 @@ class StrategyManager:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        strategies = self._locate_strategies(text_only)
+        strategies = self._locate_strategies(text_only, effective_element)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
@@ -1043,15 +1063,28 @@ class StrategyManager:
         probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
         return None, probe.hit
 
+    @property
+    def has_terminal_source(self) -> bool:
+        """True when this session includes a ``tn3270_screen`` element source."""
+        sources = getattr(self.element_source, "instances", None) or (self.element_source,)
+        return any(getattr(src, "NAME", None) == "tn3270_screen" for src in sources)
+
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
-        _, text_only = utils.parse_text_only_prefix(element)
+        effective, text_only = utils.parse_text_only_prefix(element)
         element_type = utils.determine_element_type(element)
-        able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
+        checked = effective if text_only else element
+        able = [
+            s
+            for s in self._locate_strategies(text_only, effective)
+            if s.supports(element_type, s.element_source) and s.can_assert(checked)
+        ]
         return bool(able) and all(_is_vision(s) for s in able)
 
-    def _locate_strategies(self, text_only: bool) -> list:
+    def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         if not text_only:
+            if self.has_terminal_source and utils.is_terminal_locator(effective_element):
+                return [s for s in self.locator_strategies if type(s).__name__ != "TextDetectionStrategy"]
             return self.locator_strategies
         return [s for s in self.locator_strategies if type(s).__name__ != "TextElementStrategy"]
 
@@ -1174,7 +1207,8 @@ class StrategyManager:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
-                state.last_exception, frame = e, None
+                state.failed(e)
+                frame = None
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1201,7 +1235,7 @@ class StrategyManager:
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
-            state.last_exception = e
+            state.failed(e)
             state.strategies.remove(strategy)
             return None
         finally:
@@ -1444,7 +1478,7 @@ def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | 
             ) -> tuple[Exception | None, Exception | None]:
     """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
     # A missing OCR engine explains nothing when a native lookup also ran.
-    if text_only or not _is_unconfigured_ocr(strategy):
+    if (text_only or not _is_unconfigured_ocr(strategy)) and not _refused_locator(last):
         last = error
     return last, (error if _is_blind(error) else blind)
 

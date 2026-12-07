@@ -28,6 +28,11 @@ def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
 
 
+def _says_why(error: Optional[OpticsError]) -> bool:
+    """A failed lookup to raise as it is: a miss that names the element, or a locator the source refused."""
+    return isinstance(error, ElementNotFound) or getattr(error, "code", None) == Code.E0205
+
+
 class Verifier:
     """
     Provides methods to verify elements, screens, and data integrity.
@@ -118,7 +123,7 @@ class Verifier:
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
+            if e.code in (*_POPUP_ENDS, Code.E0205) or (reraise_miss and _is_miss(e) and fallback.more_to_try()):
                 raise
             return False
 
@@ -165,7 +170,7 @@ class Verifier:
         else:
             missed = None
         if result is None or result.value is None:
-            raise missed if isinstance(missed, ElementNotFound) else ElementNotFound(element, cause=missed)
+            raise missed if _says_why(missed) else ElementNotFound(element, cause=missed)
         located = result.value
         check, positive, opposite = self._ELEMENT_STATES[state]
         if isinstance(located, tuple):
@@ -428,7 +433,7 @@ class Verifier:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
@@ -557,7 +562,7 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
 
@@ -565,7 +570,8 @@ class Verifier:
         as \\n, tabs as \\t, etc.) so output can be pasted into elements.csv or similar.
         On Appium sources, element bounds are returned in the screenshot's pixel space.
 
-        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]).
+        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]), or one string
+            naming them, comma-separated (e.g., "buttons,inputs").
         :param compact: When True, return only actionable elements (labels folded in,
             with an ``act`` list) plus standalone visible text (``act: []``), as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}`` (``loc``: a web
@@ -575,6 +581,9 @@ class Verifier:
         :return: A list of interactive elements.
         """
         compact = utils.to_bool(compact)
+        if isinstance(filter_config, str):
+            # A test step or MCP call passes a string, which the sources would read one letter at a time.
+            filter_config = [name.strip() for name in filter_config.split(",") if name.strip()]
         screenshot_np = self._safe_capture_screenshot_np() if self._bounds_need_screenshot() else None
         elements = self._collect_interactive_elements(filter_config, screenshot_np, compact=compact)
         if compact:

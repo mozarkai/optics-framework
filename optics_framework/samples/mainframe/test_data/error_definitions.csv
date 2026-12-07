@@ -1,0 +1,5 @@
+error_code,match_string,description,severity
+CICS_ABEND,ABEND,Mainframe transaction abended abnormally,critical
+CICS_TXN,DFHAC2001,CICS transaction identifier not recognized,high
+RACF_AUTH,ICH408I,RACF authorization failure on z/OS,high
+VTAM_ERR,IKJ56700A,TSO/VTAM logon error prompt,medium

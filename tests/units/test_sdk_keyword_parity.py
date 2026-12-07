@@ -8,6 +8,7 @@ import pytest
 from optics_framework.api.keywords import KEYWORD_SOURCES
 from optics_framework.helper.generate import generate_test_file
 from optics_framework.optics import Optics
+from tests.units.fakes import optics_over
 
 pytestmark = pytest.mark.white_box
 
@@ -143,9 +144,8 @@ def _run_robot_step(path, optics):
     pytest.param("app_management", "Launch Other App", ["pkg", "ev"], {"app_name": "pkg", "event_name": "ev"}, id="launch_other_app"),
 ])
 def test_a_generated_step_passes_each_cell_to_the_param_the_runner_binds_it_to(tmp_path, framework, component, keyword, cells, expected):
-    optics = Optics()
     recorder = _Recorder()
-    setattr(optics, component, recorder)
+    optics = optics_over(**{component: recorder})
     path = _generate(tmp_path, keyword, cells, framework)
     (_run_pytest_step if framework == "pytest" else _run_robot_step)(path, optics)
     received = recorder.calls["_".join(keyword.split()).lower()]

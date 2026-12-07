@@ -25,7 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -133,7 +133,7 @@ def _keyword_name(func_name: str) -> str:
 def _refuse_covered(located: Any, element: Any, allow_covered: bool) -> None:
     """Fail a web point that something else covers, so the next strategy's result gets a try."""
     if _is_covered(located, allow_covered):
-        raise OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+        raise NotActed(f"'{element}' is covered by another element on the page.")
 
 
 def _bounds_area(bounds: Optional[dict]) -> int:
@@ -652,7 +652,7 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0405, Code.E0106):
+            if e.code in (Code.E0403, Code.E0405, Code.E0106):
                 raise  # the action ran, or the device is gone: another result cannot do better
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
@@ -695,9 +695,9 @@ class ActionKeyword:
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
-            act_ran = act_ran or not _is_covered(result.value, allow_covered)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
+                act_ran = act_ran or not isinstance(error, NotActed)
                 last_exception = error
                 unsupported = unsupported and _unsupported(error)
                 continue
@@ -764,6 +764,7 @@ class ActionKeyword:
             screenshot=self._fresh_screenshot,
             save_image=lambda image, name: utils.save_capture_image(image, name, self.capture_output_dir),
             save_text=lambda text, name: utils.save_capture_text(text, name, self.capture_output_dir),
+            key=lambda key: self._popup_driver_call("press_keycode", key),
         )
 
     def _popup_screen(self, source: Optional[str]) -> PopupScreen:
@@ -936,7 +937,7 @@ class ActionKeyword:
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", text)
+        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
@@ -1035,7 +1036,7 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
-            if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
+            if fallback.advances(e) and fallback.more_to_try():
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False

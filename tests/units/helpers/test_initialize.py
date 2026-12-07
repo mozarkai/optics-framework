@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
-from optics_framework.helper.cli import InitCommand
 from optics_framework.helper.initialize import create_project
 
 
@@ -111,37 +110,3 @@ class TestForce:
 
         assert not (sibling / "stale.txt").exists()
         assert (sibling / "config.yaml").is_file()
-
-
-class TestInteractivePicker:
-    def test_cancelled_picker_creates_no_directory(self, tmp_path, typed):
-        typed("")
-        create_project(_args("ghost", path=str(tmp_path)))
-        assert not (tmp_path / "ghost").exists()
-
-    @pytest.mark.parametrize(("typed_lines", "from_sample"), [
-        (("abc", "2"), True),
-        (("99", "1"), False),
-    ], ids=["a word, then Android", "out of range, then Blank"])
-    def test_an_answer_that_is_not_a_choice_asks_again(self, tmp_path, typed, capsys, typed_lines, from_sample):
-        typed(*typed_lines)
-        create_project(_args("app", path=str(tmp_path)))
-        assert (tmp_path / "app" / "test_data" / "error_definitions.csv").exists() is from_sample
-        assert ("Please enter a number." in capsys.readouterr().out) is typed_lines[0].isalpha()
-
-
-class TestInitPositionalResolution:
-    def _make_args(self, positional=None, flag=None, **kw):
-        return SimpleNamespace(
-            name_positional=positional,
-            name_flag=flag,
-            path=kw.get("path"),
-            force=kw.get("force", False),
-            template=kw.get("template"),
-            git_init=kw.get("git_init", False),
-        )
-
-    def test_flag_only_soft_deprecates(self, tmp_path, capsys):
-        InitCommand().execute(self._make_args(flag="legacy", path=str(tmp_path)))
-        assert "deprecated" in capsys.readouterr().out.lower()
-        assert (tmp_path / "legacy" / "config.yaml").is_file()

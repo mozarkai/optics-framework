@@ -4,7 +4,7 @@ import os
 import json
 import inspect
 from abc import ABC, abstractmethod
-from typing import Optional, List, Any, Callable
+from typing import AsyncIterable, Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -17,7 +17,7 @@ from optics_framework.common.logging_config import LoggerContext, internal_logge
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
 from optics_framework.common.utils import _is_list_type
-from optics_framework.api.keywords import build_keywords
+from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
 
 NO_TEST_CASES_LOADED = "No test cases loaded"
@@ -29,10 +29,12 @@ class ExecutionParams(BaseModel):
     session_id: str = Field(default_factory=lambda: str(uuid4()))
     mode: str
     keyword: Optional[str] = None
-    params: List[str | None] = Field(default_factory=list)
+    params: List[Any] = Field(default_factory=list)
     # test_cases, modules, elements, apis are now part of Session
     runner_type: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
+    # A batch that takes its test cases as they are handed out, as a device of a pool run does.
+    cases: Optional[AsyncIterable[TestCaseNode]] = None
 
 
 class Executor(ABC):
@@ -45,9 +47,12 @@ class Executor(ABC):
 class BatchExecutor(Executor):
     """Executes batch test cases."""
 
-    def __init__(self, test_case: Optional[TestCaseNode], event_manager: EventManager):
+    def __init__(
+        self, test_case: Optional[TestCaseNode], event_manager: EventManager, cases: Optional[AsyncIterable[TestCaseNode]] = None,
+    ):
         self.test_case = test_case
         self.event_manager = event_manager
+        self.cases = cases
         if not self.test_case:
             raise OpticsError(Code.E0702, message="Test case is required")
 
@@ -71,7 +76,7 @@ class BatchExecutor(Executor):
             status = EventStatus.NOT_RUN
             message = "No test case to execute"
             if self.test_case:
-                await runner.run_all()
+                await runner.run_all(self.cases)
                 all_passed = all(
                     tc.status == "PASS" for tc in runner.result_printer.test_state.values())
                 failed = not all_passed
@@ -134,7 +139,7 @@ class DryRunExecutor(Executor):
         return runner.result_printer.test_state
 
 
-def _deserialize_single_param(param_value: str | None, param_type: Any) -> Any:
+def _deserialize_single_param(param_value: Any, param_type: Any) -> Any:
     """Deserialize one param when its type is a list; otherwise return as-is."""
     if param_type is None or not _is_list_type(param_type):
         return param_value
@@ -145,14 +150,14 @@ def _deserialize_single_param(param_value: str | None, param_type: Any) -> Any:
         return param_value
 
 
-def _deserialize_params(method: Callable[..., Any], params: List[str | None]) -> List[Any]:
+def _deserialize_params(method: Callable[..., Any], params: List[Any]) -> List[Any]:
     """
     Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
 
     Args:
         method: The keyword method
-        params: List of string parameters
+        params: The keyword's params, in order
 
     Returns:
         List of deserialized parameters
@@ -168,7 +173,7 @@ def _deserialize_params(method: Callable[..., Any], params: List[str | None]) ->
 class KeywordExecutor(Executor):
     """Executes a single keyword."""
 
-    def __init__(self, keyword: str, params: List[str | None], event_manager: EventManager):
+    def __init__(self, keyword: str, params: List[Any], event_manager: EventManager):
         self.keyword = keyword
         self.params = params
         self.event_manager = event_manager
@@ -188,7 +193,7 @@ class KeywordExecutor(Executor):
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
-                    result = await asyncio.to_thread(method, *deserialized_params)
+                    result = await asyncio.to_thread(session.on_device, method, *deserialized_params)
                     heal_info = pop_heal(runner.keyword_map)
             except Exception as e:
                 await event_manager.publish_event(Event(
@@ -239,20 +244,28 @@ class RunnerFactory:
         session: Session,
         runner_type: str,
         use_printer: bool,
-        event_manager: EventManager
+        event_manager: EventManager,
+        dry_run: bool = False,
     ) -> Runner:
+        if dry_run:
+            # no device opens; FlowControl needs none, and a keyword's dry-run check reads this session's project data
+            keyword_map = keyword_shapes() | build_keywords(session, device=False).keyword_map
+        else:
+            keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
 
-        keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
-
+        devices = {
+            identifier: (device, keyword_map if dry_run else build_keywords(device, device=device.driver is not None).keyword_map)
+            for identifier, device in session.devices.items()
+        }
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()
             runner = TestRunner(
-                session, keyword_map, result_printer, event_manager=event_manager
+                session, keyword_map, result_printer, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "pytest":
             runner = PytestRunner(
-                session, keyword_map, event_manager=event_manager
+                session, keyword_map, event_manager=event_manager, devices=devices,
             )
         elif runner_type == "keyword_runner":
             runner = KeywordRunner(keyword_map)
@@ -317,7 +330,7 @@ class ExecutionEngine:
     ) -> Executor:
         """Create the mode-specific executor; publish errors and raise on failure."""
         if params.mode == "batch":
-            return BatchExecutor(test_case=session.test_cases, event_manager=event_manager)
+            return BatchExecutor(test_case=session.test_cases, event_manager=event_manager, cases=params.cases)
         if params.mode == "dry_run":
             return DryRunExecutor(test_case=session.test_cases, event_manager=event_manager)
         if params.mode == "keyword":
@@ -398,7 +411,7 @@ class ExecutionEngine:
 
         with LoggerContext(params.session_id):
             runner = RunnerFactory.create_runner(
-                session, runner_type, use_printer, event_manager=event_manager
+                session, runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
             )
             if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
                 internal_logger.debug("Starting result printer live display")

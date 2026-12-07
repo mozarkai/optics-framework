@@ -7,6 +7,7 @@ from lxml import etree
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.page_masking import masked_appium_source
 from optics_framework.common.xpath_index import XPathIndex
 ## Removed import of get_appium_driver (no longer needed)
 
@@ -208,13 +209,19 @@ class UIHelper:
             page_source, time_stamp, tree = held
         else:
             time_stamp = utils.get_timestamp()
-            page_source = self.driver.page_source()
-            tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+            tree, page_source = self._parsed(self.driver.page_source())
             if getattr(self._held, "depth", 0):
                 self._held.read = (page_source, time_stamp, tree)
             internal_logger.debug(f"Page source fetched at: {time_stamp}")
         self.tree, self.root = tree, tree.getroot()
         return page_source, time_stamp, tree
+
+    def _parsed(self, page_source: str) -> Tuple[Any, str]:
+        """The tree and the text of a page source as every Appium source reads it: a web page as HTML, a password field masked."""
+        tree, page_source = masked_appium_source(self.driver, page_source)
+        if tree is None:
+            raise OpticsError(Code.E0403, message="The page source is empty.")
+        return tree, page_source
 
     # fetching page source and handling UI tree
     def get_distinct_page_source(self):
@@ -233,7 +240,7 @@ class UIHelper:
             return None, time_stamp
 
         self.prev_hash = new_hash
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode("utf-8")))
+        self.tree, page_source = self._parsed(page_source)
         self.root = self.tree.getroot()
         internal_logger.debug(f"Page source fetched at: {time_stamp}")
         return page_source, time_stamp
@@ -1091,9 +1098,7 @@ class UIHelper:
                 (with descendant labels folded in) plus standalone visible text (act: []).
         """
         page_source, _ = self.get_page_source()
-        root = etree.ElementTree(
-            etree.fromstring(page_source.encode("utf-8"))
-        ).getroot()
+        root = self._parsed(page_source)[0].getroot()
         if compact:
             return self._extract_compact_interactives(root)
         elements = root.xpath(".//*")

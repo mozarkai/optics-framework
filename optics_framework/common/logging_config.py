@@ -178,6 +178,12 @@ def register_config_secret(name: str, value: str) -> None:
             _reorder()
 
 
+def secret_of(name: str, value: str) -> str | None:
+    """The text to mask for a named value: a ``@:``-marked value without its mark, or the value of a secret name."""
+    bare = value.removeprefix(SENSITIVE_PREFIX)
+    return bare if (bare != value or is_secret_name(name)) and len(bare) >= MIN_SECRET_LENGTH else None
+
+
 def register_marked_secret(value: Any) -> None:
     """Mask a ``@:``-marked value whole in later logs: the session's, else the most recent few of this process."""
     if not (isinstance(value, str) and value.startswith(SENSITIVE_PREFIX)):
@@ -510,6 +516,14 @@ def quiet_console_logs():
     File handlers keep their configured levels and still record everything.
     """
     logging_manager.internal_console_handler.setLevel(logging.WARNING)
+
+
+def silence_console_logs():
+    """Write no log record to the terminal; file handlers still get every record.
+
+    A device of a pool run uses this: several processes share one terminal, and the pool's own view shows their runs."""
+    logging_manager.internal_logger.removeHandler(logging_manager.internal_console_handler)
+    logging_manager.execution_logger.addHandler(logging.NullHandler())
 
 
 def decouple_console_logs():
