@@ -218,8 +218,9 @@ class TestInvokeApi:
         response = fake_response(json_data={"ok": True})
         _api(flow_control, monkeypatch, fake_response, resp=response)
         api = flow_control.session.apis.collections["testcol"].apis["bar"]
-        api.request.params = {"tag": ("${resource}", "static")}
+        api.request.params = {"tag": ("${resource}", "static"), "token": ("${unregistered}",)}
         flow_control.session.elements.add_element("resource", "a+b&c")
+        flow_control.session.elements.add_element("unregistered", "tup+sec&1")
         calls = []
 
         def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
@@ -232,7 +233,9 @@ class TestInvokeApi:
         assert resolved == ("hello_a+b&c", "a+b&c")
         assert isinstance(resolved, tuple)
         assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
-        assert calls == ["http://dummy/foo?tag=a%2Bb%26c&tag=static"]
+        assert calls == ["http://dummy/foo?tag=a%2Bb%26c&tag=static&token=tup%2Bsec%261"]
+        assert "tup+sec&1" in flow_control.session.elements.secrets
+        assert "tup%2Bsec%261" in flow_control.session.elements.secrets
 
 
 class TestExpressionCondition:

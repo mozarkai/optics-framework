@@ -1373,7 +1373,7 @@ class FlowControl:
         """Each value whose own key reads as a secret, unless it is plain words; a ``Bearer <token>`` also yields the token."""
         if isinstance(value, dict):
             return {text for key, item in value.items() for text in FlowControl._secret_texts(item, is_secret_name(str(key)))}
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
         text = FlowControl._scalar_text(value)
         if not secret or text is None:
@@ -1389,7 +1389,7 @@ class FlowControl:
         """Every text and number in a value the test stores under a secret name."""
         if isinstance(value, dict):
             value = list(value.values())
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return {text for item in value for text in FlowControl._named_texts(item)}
         text = FlowControl._scalar_text(value)
         return set() if text is None else {text}
