@@ -23,8 +23,14 @@ def _box(observation, width: int, height: int) -> list[tuple[int, int]]:
     return [(left, top), (right, top), (right, bottom), (left, bottom)]
 
 
+_BUSY_MESSAGE = "apple_vision: the previous OCR request is still running."
+
+
 class AppleVisionHelper(TextInterface):
     """OCR with the macOS Vision framework."""
+
+    def _busy_read_error(self) -> OpticsError:
+        return OpticsError(Code.E0401, message=_BUSY_MESSAGE)
 
     def __init__(self, config=None):
         """``capabilities.recognition_level`` is ``accurate`` (default) or ``fast``; ``capabilities.languages`` defaults to ``["en-US"]``."""
@@ -48,7 +54,7 @@ class AppleVisionHelper(TextInterface):
 
     def detect_text(self, input_data: np.ndarray):
         if not self._inflight.acquire(blocking=False):
-            raise OpticsError(Code.E0401, message="apple_vision: the previous OCR request is still running.")
+            raise self._busy_read_error()
         done, results, errors = threading.Event(), [], []
 
         def read(frame):
