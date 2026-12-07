@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass, field
 from importlib import metadata
 from pathlib import Path
 
-import requests
 from packaging.requirements import Requirement
 from packaging.version import InvalidVersion, Version
 
@@ -79,6 +78,8 @@ def _version(text: str) -> Version | None:
 
 def _headlines(surface: str, cached: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
     """Each release's headline from the site; ``cached`` when the site is down or answers something else."""
+    import requests  # imported here: the CLI imports this module for every command, and most never ask PyPI
+
     try:
         releases = requests.get(RELEASES_URL, headers={"User-Agent": user_agent(surface)}, timeout=_TIMEOUT_S).json()["releases"]
     except (requests.RequestException, ValueError, KeyError, TypeError):
@@ -98,6 +99,8 @@ def refresh(surface: str) -> State:
 
 def lookup(surface: str) -> State | None:
     """Read the newest release from PyPI now and cache it; None when PyPI does not answer."""
+    import requests  # imported here: the CLI imports this module for every command, and most never ask PyPI
+
     state = _load()
     try:
         latest = requests.get(PYPI_URL, headers={"User-Agent": user_agent(surface)}, timeout=_TIMEOUT_S).json()["info"]["version"]
