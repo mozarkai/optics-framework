@@ -178,6 +178,12 @@ class MaskedCall(NamedTuple):
     response_text: str
 
 
+def mask_json(value: Any) -> Any:
+    """``value``, as JSON holds it, with its secrets masked by the rules above; ``value`` itself when none is."""
+    found = _secrets_shown(set(_key_names(value)), json.dumps(value, ensure_ascii=False, default=str))
+    return value if found is None else _masked_tree(value, found)
+
+
 def masked_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """``headers`` as a report writes them, by the rules above."""
     return {
@@ -256,12 +262,12 @@ def _masked_json(text: str, held: Any) -> tuple[Any, str]:
         decoded = json.loads(text, object_pairs_hook=pairs)
     except ValueError:
         # response.text guesses an encoding that response.json() may not have used: write the body from its JSON.
-        found = _secrets_shown(set(_key_names(held)), json.dumps(held, ensure_ascii=False)) or frozenset()
+        masked = mask_json(held)
     else:
         found = _secrets_shown(names, json.dumps(decoded, ensure_ascii=False) if escaped else text)
         if found is None:
             return held, text
-    masked = _masked_tree(held, found)
+        masked = _masked_tree(held, found)
     return masked, json.dumps(masked, ensure_ascii=False)
 
 
