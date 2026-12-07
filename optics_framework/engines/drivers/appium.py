@@ -51,7 +51,7 @@ from optics_framework.common.utils import (
 )
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
-from optics_framework.engines.drivers import appium_fields, tv_page_source
+from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
@@ -117,7 +117,8 @@ _PROBE_JS = (
     "const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=\"true\"]')]"
     ".filter(e => e.getClientRects().length).pop();"
     "(modal || document.documentElement).appendChild(p); const r = p.getBoundingClientRect();"
-    "return [r.left, r.top, r.width, r.height];"
+    "return [r.left, r.top, r.width, r.height,"
+    " [v.offsetLeft, v.offsetTop, v.width, v.height, devicePixelRatio * v.scale]];"
 )
 _PROBE_REMOVE_JS = "document.getElementById(arguments[0])?.remove();"
 _GET_CONTEXTS = "mobile: getContexts"
@@ -435,6 +436,7 @@ class Appium(DriverInterface):
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
+        self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
 
@@ -2422,10 +2424,10 @@ class Appium(DriverInterface):
         return [None if rect is None else transform.to_screen(rect) for rect in rects]
 
     def _web_transform(self, driver: WebDriver) -> _PageTransform:
-        """Screen origin and screen units per CSS pixel of the page: browsers draw it under toolbars, so measure a probe."""
+        """Screen origin and screen units per CSS pixel of the page, from a probe or, for an unlisted page, the browser's views."""
         label = f"optics-probe-{uuid.uuid4().hex}"
         context = driver.current_context
-        left, top, width, height = driver.execute_script(_PROBE_JS, label)
+        *box, viewport = driver.execute_script(_PROBE_JS, label)
         platform = "ios" if self._is_ios() else "android"
         # Some Chrome builds report an image's aria-label as its text rather than its content description.
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
@@ -2435,10 +2437,15 @@ class Appium(DriverInterface):
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
                 rects, web_views = self._native_probe(driver, query, platform)
+                if self._page_unlisted:
+                    # A modal with a transform moves the probe inside it, so take the viewport's own box.
+                    box = viewport[:4]
+                    rects = web_views = self._unlisted_viewport(driver, *viewport[2:])
             finally:
                 driver.switch_to.context(context)
         finally:
             driver.execute_script(_PROBE_REMOVE_JS, label)
+        left, top, width, height = box
         if len(rects) != 1 or not width or not height:
             raise OpticsError(
                 Code.E0201,
@@ -2455,13 +2462,35 @@ class Appium(DriverInterface):
         self, driver: WebDriver, query: tuple[str, str], platform: str,
     ) -> tuple[list[dict[str, int]], list[dict[str, int]]]:
         """The probe's native rects and the web views on the screen."""
+        # Showing the browser again did not list this page, so no probe is there to wait for.
+        if self._page_unlisted and self._in_browser(driver, platform) and not self._web_views(driver, platform):
+            return [], []
         rects = self._probe_rects(driver, query)
-        if not rects and platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values():
+        shown_again = not rects and self._in_browser(driver, platform)
+        if shown_again:
             # Chrome drops the page from the accessibility tree when a tab is activated just after the
             # one in front closed, until the browser is shown again.
             driver.execute_script("mobile: backgroundApp", {"seconds": 0})
             rects = self._probe_rects(driver, query)
-        return rects, [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+        web_views = self._web_views(driver, platform)
+        self._page_unlisted = shown_again and not web_views
+        return rects, web_views
+
+    def _in_browser(self, driver: WebDriver, platform: str) -> bool:
+        return platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values()
+
+    @staticmethod
+    def _web_views(driver: WebDriver, platform: str) -> list[dict[str, int]]:
+        return [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+
+    def _unlisted_viewport(
+        self, driver: WebDriver, width: float, height: float, pixel_ratio: float,
+    ) -> list[dict[str, int]]:
+        """Screen rect of the visual viewport of a browser page that Android does not list, from the browser's own views."""
+        root = etree.fromstring(driver.page_source.encode("utf-8"))
+        area = appium_browser_view.page_area(root, tuple(self.ANDROID_BROWSER_PACKAGES.values()))
+        viewport = area and appium_browser_view.viewport_in(area, width, height, pixel_ratio)
+        return [viewport] if viewport else []
 
     @staticmethod
     def _probe_rects(driver: WebDriver, query: tuple[str, str]) -> list[dict[str, int]]:
