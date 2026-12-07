@@ -212,6 +212,28 @@ class TestInvokeApi:
         assert error.value.code == Code.E0503
         assert "api_details.log" not in (explain(error.value).hint or "")
 
+    def test_tuple_values_in_request_params_resolve_placeholders_and_keep_type(
+        self, flow_control, monkeypatch, fake_response,
+    ):
+        response = fake_response(json_data={"ok": True})
+        _api(flow_control, monkeypatch, fake_response, resp=response)
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.request.params = {"tag": ("${resource}", "static")}
+        flow_control.session.elements.add_element("resource", "a+b&c")
+        calls = []
+
+        def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
+            calls.append(url)
+            return response
+
+        monkeypatch.setattr("requests.Session.request", request)
+
+        resolved = flow_control._resolve_placeholders(("hello_${resource}", "${resource}"))
+        assert resolved == ("hello_a+b&c", "a+b&c")
+        assert isinstance(resolved, tuple)
+        assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
+        assert calls == ["http://dummy/foo?tag=a%2Bb%26c&tag=static"]
+
 
 class TestExpressionCondition:
     def test_a_variable_inside_quotes_is_refused(self, flow_control):

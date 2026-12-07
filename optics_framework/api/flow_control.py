@@ -15,7 +15,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1278,13 +1278,15 @@ class FlowControl:
         return quote_plus(self._placeholder_value(ref))
 
     def _resolve_placeholders(self, data: Any) -> Any:
-        """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
+        """Recursively resolves ${...} placeholders in strings, dicts, lists, or tuples."""
         if isinstance(data, str):
             return utils.substitute_vars(data, self._placeholder_value)
         if isinstance(data, dict):
             return {k: self._resolve_placeholders(v) for k, v in data.items()}
         if isinstance(data, list):
             return [self._resolve_placeholders(i) for i in data]
+        if isinstance(data, tuple):
+            return tuple(self._resolve_placeholders(i) for i in data)
         return data
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
@@ -1456,7 +1458,7 @@ class FlowControl:
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": url,
+            "url": mask_secrets(url),
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
@@ -1478,7 +1480,11 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        masked_url = mask_secrets(url)
+        query_string = [
+            {"name": k, "value": "****" if is_secret_name(k) else mask_secrets(v)}
+            for k, v in parse_qsl(parsed_url.query)
+        ]
         safe_req_headers = _redact_headers(headers)
         safe_resp_headers = _redact_headers(response.headers)
 
@@ -1499,7 +1505,7 @@ class FlowControl:
             "time": time_taken,
             "request": {
                 "method": method,
-                "url": url,
+                "url": masked_url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],

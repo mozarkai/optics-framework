@@ -208,3 +208,16 @@ def test_request_params_and_query_placeholders_are_percent_encoded_and_masked(tm
     logs = (tmp_path / "execution_output" / "internal_logs.log").read_text(encoding="utf-8", errors="replace")
     assert "secret+val&1" not in logs
     assert "secret%2Bval%261" not in logs
+
+    api_log = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8")
+    assert "secret+val&1" not in api_log
+    assert "secret%2Bval%261" not in api_log
+    assert "token=****" in api_log
+
+    har_data = json.loads((tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8"))
+    har_req = har_data["log"]["entries"][0]["request"]
+    assert "secret+val&1" not in har_req["url"]
+    assert "secret%2Bval%261" not in har_req["url"]
+    assert "token=****" in har_req["url"]
+    assert {"name": "token", "value": "****"} in har_req["queryString"]
+    assert all("secret" not in entry["value"] for entry in har_req["queryString"])
