@@ -39,10 +39,12 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from optics_framework.common import locator_service
 from optics_framework.common.error import OpticsError
 from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
     ActionStatus, NLRunStatus, NLStepKind, SaveConflictError, UnsavedStepsError,
+    parse_locator_command,
 )
 
 
@@ -91,6 +93,7 @@ Slash commands (work in both modes)
                  With a devices block in config.yaml: select the device that the
                  next steps act on (save or discard its recorded steps first)
   /elements      Show named elements and their locators (read-only)
+  /locators      Measure locator durability for ${element}, a locator, or x,y
   /screenshot    Capture the device screen to a file
   /help          Show this reference
   /quit          End the session (driver teardown) and exit
@@ -907,6 +910,7 @@ class LiveTUI:
             "/save": self._cmd_save,
             "/device": self._cmd_device,
             "/elements": self._cmd_elements,
+            "/locators": self._cmd_locators,
             "/screenshot": self._cmd_screenshot,
             "/help": self._cmd_help,
             "/quit": self._cmd_quit,
@@ -1048,6 +1052,47 @@ class LiveTUI:
         lines.append("Press Esc to close.")
         self.open_popup("Elements", "\n".join(lines))
         get_app().invalidate()
+
+    def _cmd_locators(self, arg: str) -> None:
+        try:
+            kwargs = parse_locator_command(arg)
+        except OpticsError as exc:
+            self._info(exc.message)
+            return
+        self._busy = True
+        app = get_app()
+        pending = ActionResult(raw=f"/locators {arg}".strip(), status=ActionStatus.RUNNING)
+        self.entries.append(pending)
+
+        async def task() -> None:
+            loop = asyncio.get_running_loop()
+            try:
+                report = await loop.run_in_executor(
+                    None, functools.partial(self.controller.check_locators, **kwargs)
+                )
+                body = locator_service.format_report(report)
+                pending.status = ActionStatus.INFO
+                target_label = (report.get("target") or {}).get("label") or "<unlabelled>"
+                order = report.get("order") or []
+                candidates = report.get("candidates") or []
+                looks_count = len(report.get("looks") or [])
+                if order and candidates:
+                    best = candidates[order[0]]
+                    pending.message = (
+                        f"Locators for '{target_label}': best = {best['locator']} "
+                        f"({best['survived']}/{looks_count} looks)"
+                    )
+                else:
+                    pending.message = f"Locators for '{target_label}': no candidates found"
+                self.open_popup("Locators", f"{body}\n\nPress Esc to close.")
+            except Exception as exc:  # noqa: BLE001
+                pending.status = ActionStatus.FAIL
+                pending.message = f"Locator check failed: {exc}"
+            finally:
+                self._finish_command(pending.status == ActionStatus.FAIL)
+
+        app.create_background_task(task())
+        app.invalidate()
 
     def _cmd_screenshot(self, _arg: str) -> None:
         self._busy = True

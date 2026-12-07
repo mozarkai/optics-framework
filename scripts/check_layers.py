@@ -45,7 +45,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
                           "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.locator_service", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
 )
 
 
