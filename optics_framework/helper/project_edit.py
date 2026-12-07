@@ -755,12 +755,15 @@ def config_devices(files: Mapping[str, str]) -> list[str] | None:
 def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
     """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
     it is, so ``optics serve`` refuses it as it refuses any caller's."""
-    data = next((data for data in _yaml_maps(files) if "driver_sources" in data), None)
+    data = next((data for data in _yaml_maps(files)
+                 if "driver_sources" in data or is_devices_block(data.get("devices"))), None)
     if data is None:
         return {}
     sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
     if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
         sources["elements_sources"] = data["element_sources"]
+    if is_devices_block(data.get("devices")) and BASE_KEY not in data["devices"]:
+        sources["devices"] = data["devices"]
     return sources
 
 
