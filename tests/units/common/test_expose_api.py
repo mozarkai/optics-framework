@@ -416,7 +416,8 @@ def _healthcheck_path(service: str) -> str:
     return urlsplit(next(part for part in command if part.startswith("http"))).path
 
 
-@pytest.mark.parametrize("service", ["app", "dev"])
+# Only the images that install this repository's wheel: app and mcp install the release their Dockerfiles pin.
+@pytest.mark.parametrize("service", ["dev"])
 def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, client, service):
     """The healthcheck runs ``curl -f``, which fails on any status of 400 or more."""
     path = _healthcheck_path(service)
@@ -426,7 +427,7 @@ def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, c
     assert (healthy, client.get(path).status_code >= 400) == (200, True)
 
 
-@pytest.mark.parametrize("service", ["mcp", "mcp-dev"])
+@pytest.mark.parametrize("service", ["mcp-dev"])
 def test_an_mcp_container_turns_unhealthy_while_its_server_drains(service):
     state = ServerState(in_use=lambda: 0, limit=lambda: 0)
     probe = probe_endpoints(state)[_healthcheck_path(service)]
