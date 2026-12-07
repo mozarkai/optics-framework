@@ -132,6 +132,10 @@ class TestNoEngine:
     def test_another_locator_of_the_rule_any_still_passes(self, verifier):
         assert verifier(Node("Submit", SUBMIT)).assert_presence("logo.png|Submit", "0") is True
 
+    def test_the_rule_any_names_both_the_miss_and_the_locator_it_could_not_look_for(self, verifier):
+        expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence("logo.png|android.widget.Button", "0"),
+                       Code.E0201, "'android.widget.Button' is not on the screen. " + self.NO_SOURCE.format("logo.png") + ".")
+
     def test_the_rule_all_says_which_cannot_be_looked_for(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence("Submit|logo.png", "0", rule="all"),
                        Code.E0201, self.NO_SOURCE.format("logo.png"))
