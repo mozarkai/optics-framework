@@ -17,7 +17,7 @@ from optics_framework.common import expose_api, http_guard, session_manager
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
-from optics_framework.common.logging_config import register_secret, use_secrets
+from optics_framework.common.logging_config import internal_logger, register_secret, use_secrets
 from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
 
@@ -63,6 +63,25 @@ def session():
     session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
     yield expose_api.session_manager.get_session(session_id)
     expose_api.session_manager.terminate_session(session_id)
+
+
+def test_starting_a_session_logs_its_capabilities_without_the_secret_values(client, monkeypatch, caplog):
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+    monkeypatch.setattr(internal_logger, "propagate", True)
+    capabilities = {
+        "platformName": "Android", "api_token": "token-value", "api_key_env": "HUB_API_KEY",
+        "hub:options": {"password": "nested-value", "project": "checkout"},
+    }
+
+    started = client.post("/v1/sessions/start", json={
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": capabilities}}], "elements_sources": []})
+    expose_api.session_manager.terminate_session(started.json()["session_id"])
+
+    created = next(message for message in caplog.messages if message.startswith("Created session"))
+    assert "'api_token': '****', 'api_key_env': 'HUB_API_KEY'" in created
+    assert "{'password': '****', 'project': 'checkout'}" in created
+    assert "token-value" not in caplog.text
+    assert "nested-value" not in caplog.text
 
 
 def test_a_session_whose_app_does_not_close_is_still_stopped(client):
