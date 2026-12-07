@@ -1932,3 +1932,16 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_presence_requires_all_matches(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Assert Presence,css=#email|css=#password,2,rule=all",
+        "Assert Presence,css=#email|css=#missing,2,rule=any",
+        "Assert Presence,css=#email|css=#missing,2,rule=all",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is False
+    steps = _report(project).findall(".//kw[@name='Assert Presence']")
+    assert [step.get("status") for step in steps] == ["PASS", "PASS", "FAIL"]
