@@ -282,8 +282,9 @@ class TestDateEvaluate:
         ('[{"a":"1"},{"a":"2"}]', ["['1']", "['2']"]),
         ("a,b\n1,2\n3,4", ["['1', '2']", "['3', '4']"]),
         ('"quoted"', ["quoted"]),
+        ('{"a":"1","a":"2"} note', ['{"a":"1","a":"2"} note']),
     ],
-    ids=["json_rows", "csv_rows", "quoted_json_string"],
+    ids=["json_rows", "csv_rows", "quoted_json_string", "text_after_a_json_object"],
 )
 def test_read_data_env_without_query_keeps_json_and_csv_parsing(flow_control, monkeypatch, raw_val, expected_default):
     monkeypatch.setenv("PARSED_ENV_VAR", raw_val)
