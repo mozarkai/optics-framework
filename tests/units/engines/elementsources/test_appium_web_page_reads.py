@@ -60,7 +60,28 @@ def test_a_held_native_screen_never_answers_for_the_web_page(optics):
     assert ("Pay now" in native_source, reads) == (False, ["native", "web"])
 
 
-def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics, monkeypatch):
+@pytest.fixture
+def webview(optics, monkeypatch):
+    monkeypatch.setattr(Appium, "web_rects_to_screen", lambda _, rects: rects)
+
+    def on(page_source, current_tab):
+        server = AppiumServer({
+            "page_source": page_source,
+            "page script": ([{"x": 10, "y": 10, "width": 50, "height": 20}], None),
+            "window_handles": lambda: [current_tab()],
+            "current_window_handle": current_tab,
+            "contexts": [NATIVE, WEB],
+            "mobile: getContexts": [{"webviewName": WEB, "pages": [{"url": "https://shop.test"}],
+                                     "info": {"Android-Package": "com.android.chrome"}}],
+        })
+        session = optics(server, ("appium_web",))
+        server.answers["current_package"] = "com.android.chrome"
+        return session
+
+    return on
+
+
+def test_a_second_tab_in_the_same_webview_gets_its_own_read(webview):
     reads = []
     tab = "shop"
 
@@ -68,18 +89,7 @@ def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics, monkeypatch)
         reads.append(tab)
         return f'<html><body><button id="pay">{tab}</button></body></html>'
 
-    monkeypatch.setattr(Appium, "web_rects_to_screen", lambda _, rects: rects)
-    server = AppiumServer({
-        "page_source": page_source,
-        "page script": ([{"x": 10, "y": 10, "width": 50, "height": 20}], ["css=#pay"]),
-        "window_handles": lambda: [tab],
-        "current_window_handle": lambda: tab,
-        "contexts": [NATIVE, WEB],
-        "mobile: getContexts": [{"webviewName": WEB, "pages": [{"url": "https://shop.test"}],
-                                 "info": {"Android-Package": "com.android.chrome"}}],
-    })
-    session = optics(server, ("appium_web",))
-    server.answers["current_package"] = "com.android.chrome"
+    session = webview(page_source, lambda: tab)
     with one_page_read():
         shop = session.get_interactive_elements()
         tab = "checkout"
@@ -87,3 +97,25 @@ def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics, monkeypatch)
         again = session.get_interactive_elements()
     assert [[row["text"] for row in rows] for rows in (shop, checkout, again)] == [["shop"], ["checkout"], ["checkout"]]
     assert reads == ["shop", "checkout"]
+
+
+def test_returning_to_a_filter_rereads_the_webview(webview):
+    reads = []
+    label = "Buy"
+
+    def page_source():
+        reads.append(label)
+        return f'<html><body><button id="pay">{label}</button><input placeholder="Order note"></body></html>'
+
+    session = webview(page_source, lambda: "shop")
+    with one_page_read():
+        initial = session.get_interactive_elements("buttons")
+        label = "Pay now"
+        inputs = session.get_interactive_elements("inputs")
+        refreshed = session.get_interactive_elements("buttons")
+        again = session.get_interactive_elements("buttons")
+
+    assert [[row["text"] for row in rows] for rows in (initial, inputs, refreshed, again)] == [
+        ["Buy"], ["Order note"], ["Pay now"], ["Pay now"],
+    ]
+    assert reads == ["Buy", "Pay now", "Pay now"]

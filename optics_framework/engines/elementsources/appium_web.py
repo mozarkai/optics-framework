@@ -80,10 +80,11 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
         if not self._reads_native_screen():
             return []
+        inspection = web_inspection(filter_config, compact)
         with self.driver.web_page_context() as (driver, target):
-            rows = page_read(
-                driver, lambda: self._read_web_elements(driver, filter_config, compact),
-                context=(target, web_inspection(filter_config, compact)),
+            _, rows = page_read(
+                driver, lambda: (inspection, self._read_web_elements(driver, filter_config, compact)),
+                context=target, accepts=lambda held: held[0] == inspection,
             )
             return deepcopy(rows)
 

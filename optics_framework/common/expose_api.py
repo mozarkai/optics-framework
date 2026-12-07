@@ -1690,12 +1690,11 @@ def _source_or_empty(verifier: Verifier) -> str:
 def _read_workspace(
     verifier: Verifier, include_source: bool, filter_config: Optional[List[str]]
 ) -> Dict[str, Any]:
-    """One screen's screenshot, elements and (with ``include_source``) page source.
+    """Capture a screenshot, screen elements and optionally the page source.
 
-    The elements and the source come from one page read, in this one worker thread: read in two, they could show two
-    screens, and a read held in a thread the executor reuses would reach the next caller. One frame gives both the
-    image and the element bounds, so bounds are scaled to the pixels the client renders
-    (see Verifier._collect_interactive_elements).
+    The element list and page source share held reads in this worker thread. The hold ends with the snapshot so the
+    executor can reuse the thread for another caller. The separately captured screenshot provides the pixel dimensions
+    used to scale element bounds (see Verifier._collect_interactive_elements).
     """
     with one_page_read():
         screenshot_np = verifier._safe_capture_screenshot_np()
