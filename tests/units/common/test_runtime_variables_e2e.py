@@ -191,6 +191,34 @@ def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device
     assert device.calls == []
 
 
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+@pytest.mark.parametrize("defined", [False, True], ids=["missing nested loop body", "defined nested loop body"])
+def test_a_dry_run_checks_a_nested_loop_body_with_either_runner(run, device, tmp_path, runner, defined):
+    modules = {
+        "Entry": [("Execute Module", "Checkout Steps")],
+        "Checkout Steps": [("Run Loop", "Confirm Order", "2")],
+    }
+    if defined:
+        modules["Confirm Order"] = [("Sleep", "0")]
+
+    if runner == "pytest" and not defined:
+        with pytest.raises(OpticsError, match="Pytest execution failed"):
+            run(modules, {"Checkout": ["Entry"]}, dry=True, runner=runner)
+        report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        reported = " ".join(
+            text for element in report.iter() for text in (*element.attrib.values(), element.text or "")
+        )
+        assert "E0601" in reported
+        assert "Checkout Steps -> Confirm Order" in reported
+    else:
+        results = run(modules, {"Checkout": ["Entry"]}, dry=True, runner=runner)
+        if runner == "test_runner":
+            assert results["Checkout"].status == ("PASS" if defined else "FAIL")
+            if not defined:
+                assert "Checkout Steps -> Confirm Order" in _reasons(results, "Checkout")[0]
+    assert device.calls == []
+
+
 @pytest.mark.parametrize("target, modules", [
     ("Missing", {"Choose": [("Evaluate", "${target}", "'Read'")], "M": [("Condition", "True", "Choose"), ("Execute Module", "${target}")]}),
     ("Read", {"M": [("Execute Module", "${target}", "store_as=target"), ("Press Element", "${price}")]}),

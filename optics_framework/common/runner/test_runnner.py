@@ -76,11 +76,13 @@ class Runner:
     keyword_map: Dict[str, Callable[..., Any]]
     apis: ApiData
     elements: ElementData
+    modules: ModuleData
     session: Session
     screen: Session
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
+    _project_names: Counter[str] | None = None
 
     def _use_device(self, identifier: Optional[str]) -> None:
         """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
@@ -197,6 +199,76 @@ class Runner:
                 utils.save_page_source_file(mask_secrets(page_source), label, output_dir, time_stamp)
             except Exception as e:
                 internal_logger.warning("Failure capture '%s' skipped: %s", label, e)
+
+    def resolve_param(self, param: str) -> str:
+        var_name = utils.whole_var_name(param)
+        if var_name is None:
+            return param
+        resolved_value = self.elements.get_first(var_name)
+        if resolved_value is None:
+            raise undefined_element(var_name)
+        internal_logger.debug(f"Resolved '{param}' to '{resolved_value}'")
+        return resolved_value
+
+    def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
+        """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
+        written, store_as = utils.split_store_as(keyword_node.params)
+        method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        params = utils.substitute_inline(method, written, self.elements)
+        raw = utils.raw_param_indices(method)
+        resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
+        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        # Nothing runs here, so define the names a run would set.
+        if store_as is not None:
+            utils.require_store_name(store_as)
+        for name in defined_variables(method, keyword_node.params):
+            self.elements.store(name, dry_run_placeholder(name))
+        if isinstance(keyword_result, KeywordResult):
+            keyword_result.resolved_name = mask_secrets(
+                f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
+            )
+        if method is None:
+            raise keyword_not_found(keyword_node.name, self.keyword_map)
+        self._check_params(keyword_node.name, method, written)
+        for name in dry_run_names(method, value):
+            self.elements.store(name, dry_run_placeholder(name))
+        if module is not None:
+            self._dry_run_steps(module, path)
+
+    def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
+        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
+        if module_name in path:
+            raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
+        steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
+        if not steps:
+            where = f" (path: {' -> '.join((*path, module_name))})" if path else ""
+            raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules{where}.")
+        for keyword, params in steps:
+            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
+                self._dry_run_steps(keyword, (*path, module_name))
+            else:
+                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+
+    def _names_the_project_may_define(self) -> Counter[str]:
+        """How many steps may define each name, counted once per dry run over every module.
+
+        Every module counts: dry run walks only those a test case lists, not the ones Execute Module, Run Loop or Condition run.
+        """
+        if self._project_names is None:
+            steps = self.modules.modules.values() if isinstance(self.modules, ModuleData) else ()
+            self._project_names = Counter(
+                name
+                for module in steps
+                for keyword, params in module
+                for name in names_a_step_may_define(self.keyword_map.get("_".join(keyword.split()).lower()), params)
+            )
+        return self._project_names
+
+    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
+        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
+        positional, keywords = step_arguments(method, params, self.elements)
+        bind_params(name, method, positional, keywords)
 
     def _run_step(
         self, name: str, method: Callable, candidates: list[list[Any]], store_as: str | None,
@@ -463,16 +535,6 @@ class TestRunner(Runner):
             "keyword": keyword,
             "session_id": self.session_id,
         }
-
-    def resolve_param(self, param: str) -> str:
-        var_name = utils.whole_var_name(param)
-        if var_name is None:
-            return param
-        resolved_value = self.elements.get_first(var_name)
-        if resolved_value is None:
-            raise undefined_element(var_name)
-        internal_logger.debug(f"Resolved '{param}' to '{resolved_value}'")
-        return resolved_value
 
     def _init_test_case(self, test_case: str) -> TestCaseResult:
         test_context.current_test_case.set(test_case)
@@ -1059,65 +1121,6 @@ class TestRunner(Runner):
         )
         return test_case_result
 
-    def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
-        """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
-        written, store_as = utils.split_store_as(keyword_node.params)
-        method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
-        params = utils.substitute_inline(method, written, self.elements)
-        raw = utils.raw_param_indices(method)
-        resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
-        value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
-        # Nothing runs here, so define the names a run would set.
-        if store_as is not None:
-            utils.require_store_name(store_as)
-        for name in defined_variables(method, keyword_node.params):
-            self.elements.store(name, dry_run_placeholder(name))
-        if isinstance(keyword_result, KeywordResult):
-            keyword_result.resolved_name = mask_secrets(
-                f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
-            )
-        if method is None:
-            raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
-        for name in dry_run_names(method, value):
-            self.elements.store(name, dry_run_placeholder(name))
-        if module is not None:
-            self._dry_run_steps(module, path)
-
-    def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
-        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
-        if module_name in path:
-            raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
-        steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
-        if not steps:
-            raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
-        for keyword, params in steps:
-            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
-                self._dry_run_steps(keyword, (*path, module_name))
-            else:
-                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
-
-    def _names_the_project_may_define(self) -> Counter[str]:
-        """How many steps may define each name, counted once per dry run over every module.
-
-        Every module counts: dry run walks only those a test case lists, not the ones Execute Module, Run Loop or Condition run.
-        """
-        if self._project_names is None:
-            steps = self.modules.modules.values() if isinstance(self.modules, ModuleData) else ()
-            self._project_names = Counter(
-                name
-                for module in steps
-                for keyword, params in module
-                for name in names_a_step_may_define(self.keyword_map.get("_".join(keyword.split()).lower()), params)
-            )
-        return self._project_names
-
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
-
     async def _dry_run_step(
         self,
         keyword_node: KeywordNode,
@@ -1271,18 +1274,10 @@ class PytestRunner(Runner):
         self.event_manager = event_manager
         self._guard = SetupGuard()
         self._clear_failure()
+        self._project_names: Counter[str] | None = None
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
         PytestRunner.instance = self
-
-    def resolve_param(self, param: str) -> str:
-        var_name = utils.whole_var_name(param)
-        if var_name is None:
-            return param
-        value = self.elements.get_first(var_name)
-        if value is None:
-            _fail(f"Variable '{var_name}' not found")
-        return value
 
     def _execute_keyword(
         self,
@@ -1319,16 +1314,11 @@ class PytestRunner(Runner):
                     self.event_manager,
                 )
 
-    def _execute_keyword_dry_run(self, keyword, func_name, params, keyword_id, module_id):
-        if not self.keyword_map.get(func_name):
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
-        _, store_as = utils.split_store_as(params)
-        if store_as is not None:
-            try:
-                utils.require_store_name(store_as)
-                self.elements.store(store_as, f"<{store_as}>")
-            except OpticsError as e:
-                self._handle_keyword_fail(keyword, keyword_id, module_id, e)
+    def _execute_keyword_dry_run(self, keyword, _func_name, params, keyword_id, module_id):
+        try:
+            self._dry_run_keyword(KeywordNode(name=keyword, params=params))
+        except (ValueError, OpticsError) as e:
+            self._handle_keyword_fail(keyword, keyword_id, module_id, e)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
