@@ -28,12 +28,31 @@ _LIMIT_MS = 100
 
 class _Server(ThreadingHTTPServer):
     seen_paths: list[str]
+    seen_requests: list[dict]
     release_slow: threading.Event
     release_late: threading.Event
 
 
 class _Backend(BaseHTTPRequestHandler):
     server: _Server
+
+    def _record(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        self.server.seen_requests.append({
+            "method": self.command,
+            "headers": dict(self.headers),
+            "body": self.rfile.read(length) if length else b"",
+        })
+
+    def do_POST(self):
+        self._record()
+        self.server.seen_paths.append(self.path)
+        payload = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_GET(self):
         self.server.seen_paths.append(self.path)
@@ -66,6 +85,7 @@ class _Backend(BaseHTTPRequestHandler):
 def backend():
     server = _Server(("127.0.0.1", 0), _Backend)
     server.seen_paths = []
+    server.seen_requests = []
     server.release_slow = threading.Event()
     server.release_late = threading.Event()
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
@@ -77,12 +97,14 @@ def backend():
     server.server_close()
 
 
-def _write_api_project(tmp_path, backend: _Server, api_def: dict) -> None:
+def _write_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> None:
     collection = {
         "name": "Orders",
         "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
         "apis": {"call": api_def},
     }
+    if global_headers:
+        collection["global_headers"] = global_headers
     (tmp_path / "test_cases").mkdir(exist_ok=True)
     (tmp_path / "modules").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(_CONFIG)
@@ -91,8 +113,8 @@ def _write_api_project(tmp_path, backend: _Server, api_def: dict) -> None:
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Call\n")
 
 
-def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
-    _write_api_project(tmp_path, backend, api_def)
+def _run_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> ET.Element:
+    _write_api_project(tmp_path, backend, api_def, global_headers)
     run_project(str(tmp_path), use_printer=False)
     suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
     assert suite is not None
@@ -171,3 +193,86 @@ def test_an_invalid_max_ms_stops_the_run_before_any_request(tmp_path, backend, c
     assert "expected_result.max_ms" in "".join(shown.split())
     assert "s3cr3t" not in shown
     assert backend.seen_paths == []
+def test_a_later_content_type_of_another_case_decides_how_the_body_goes(tmp_path, backend):
+    _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"content-type": "application/json"}, "body": "hello"},
+        "expected_result": {"expected_status": 200},
+    }, global_headers={"Content-Type": "text/plain"})
+    sent = backend.seen_requests[-1]
+    # requests keeps the last value set for a header, whatever its case; so must the body classification.
+    assert [v for k, v in sent["headers"].items() if k.lower() == "content-type"] == ["application/json"]
+    assert sent["body"] == b'"hello"'
+
+
+def test_a_raw_body_is_sent_in_the_charset_its_content_type_declares(tmp_path, backend):
+    _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"Content-Type": "text/plain; charset=iso-8859-1"}, "body": "café"},
+        "expected_result": {"expected_status": 200},
+    })
+    assert backend.seen_requests[-1]["body"] == "café".encode("iso-8859-1")
+
+
+def test_an_unknown_charset_fails_the_step_before_it_is_sent(tmp_path, backend):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"Content-Type": "text/plain; charset=no-such"}, "body": "hello"},
+    })
+    failure = case.find("failure")
+    assert failure is not None
+    assert failure.get("code") == "E0503"
+    assert backend.seen_requests == []
+
+
+def test_a_quoted_content_type_parameter_does_not_hide_the_charset(tmp_path, backend):
+    _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {
+            "method": "POST",
+            "headers": {"Content-Type": 'text/plain; note="x;charset=ascii"; charset=utf-8'},
+            "body": "café",
+        },
+        "expected_result": {"expected_status": 200},
+    })
+    assert backend.seen_requests[-1]["body"] == "café".encode("utf-8")
+
+
+def test_har_records_the_bytes_of_an_empty_raw_body(tmp_path, backend):
+    _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"Content-Type": "text/plain; charset=utf-16"}, "body": ""},
+        "expected_result": {"expected_status": 200},
+    })
+    sent = "".encode("utf-16")  # the byte-order mark a charset can add to nothing
+    assert backend.seen_requests[-1]["body"] == sent
+    har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8"))
+    entry = next(e for e in har["log"]["entries"] if e["request"]["url"].endswith("/echo"))
+    assert (entry["request"]["bodySize"], entry["request"]["postData"]["text"]) == (len(sent), "")
+
+
+def test_an_escaped_charset_in_quotes_is_read_as_written(tmp_path, backend):
+    _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"Content-Type": 'text/plain; charset="ut\\f-8"'}, "body": "café"},
+        "expected_result": {"expected_status": 200},
+    })
+    assert backend.seen_requests[-1]["body"] == "café".encode("utf-8")
+
+
+def test_a_charset_that_cannot_encode_the_body_fails_the_step_before_it_is_sent(tmp_path, backend):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Echo",
+        "endpoint": "/echo",
+        "request": {"method": "POST", "headers": {"Content-Type": "text/plain; charset=undefined"}, "body": "hello"},
+    })
+    failure = case.find("failure")
+    assert failure is not None
+    assert failure.get("code") == "E0503"
+    assert backend.seen_requests == []
