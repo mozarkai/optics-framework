@@ -327,6 +327,7 @@ _ALLOWED_HOSTS_HINT = (
     "connect to a host it allows, or ask the operator to add yours."
 )
 _URL_HINT = "Write the target as tn3270://host:port, or tn3270s://host:port for TLS."
+_REQUIRE_TLS_HINT = f"The operator of this server must set {ENV_TN3270_REQUIRE_TLS} to true or false."
 
 
 def _parse_bool(value: Any, default: bool, field: str) -> bool:
@@ -469,7 +470,12 @@ def refuse_tn3270_remote_target(
         )
     host, port, use_tls = parse_tn3270_target(url, capabilities)
     verify_tls = _parse_bool(capabilities.get("verify_tls"), True, "verify_tls")
-    require_tls = os.environ.get(ENV_TN3270_REQUIRE_TLS, "").strip().lower() in _TRUE_TOKENS
+    raw_require_tls = os.environ.get(ENV_TN3270_REQUIRE_TLS, "").strip()
+    try:
+        require_tls = _parse_bool(raw_require_tls or None, False, ENV_TN3270_REQUIRE_TLS)
+    except OpticsError:
+        # An unreadable policy setting refuses the session instead of switching the policy off.
+        raise OpticsError(Code.E0501, f"tn3270: {ENV_TN3270_REQUIRE_TLS} is not true or false", hint=_REQUIRE_TLS_HINT) from None
     if require_tls and (not use_tls or not verify_tls):
         raise OpticsError(
             Code.E0501,
