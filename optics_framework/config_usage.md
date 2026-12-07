@@ -58,13 +58,13 @@ runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
 
 ### ble
-- What it does: Drives a phone through a USB HID dongle that pairs with it over Bluetooth as a keyboard and pointer.
+- What it does: Drives a phone, tablet, computer or TV through an ESP32 board on USB that pairs with it over Bluetooth as a keyboard, pointer and touch screen. Flash the board once with `airhand setup`.
 ```yaml
 driver_sources:
   - ble:
       enabled: false  # Set to true when needed
       capabilities:
-        serial: "3F9A21C0"            # the dongle's USB serial number, or use port
+        serial: "0001"                # the board's USB serial number from airhand list, or use port; leave both out for the only board
         platform: android             # android | ios
         frame: {width: 1080, height: 2340}
 ```

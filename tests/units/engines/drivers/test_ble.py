@@ -93,7 +93,7 @@ PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
 
 @pytest.mark.parametrize(
     ("firmware", "host", "says"),
-    [("airhand 0.1.6", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.5", "iPhone", "airhand update")],
+    [("airhand 0.2.0", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.7", "iPhone", "airhand setup")],
 )
 def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, host, says):
     fake = plugged(firmware=firmware, hosts=PAIRED)
