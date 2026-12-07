@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from typing import Optional, Any, Tuple, Callable, List
 import ast
+import contextlib
 import itertools
 import operator
 import re
@@ -303,7 +304,8 @@ class FlowControl:
 
         :param target: The module name to execute in the loop.
         :param args: A single count (e.g. ``"5"``), or variable-iterable pairs
-            (e.g. ``"${user}", "a|b|c"``) to iterate one value per run.
+            (e.g. ``"${user}", "a|b|c"``) to iterate one value per run. An iterable is a JSON
+            list (``["a", "b"]``), values separated by ``|``, or else one value.
         :return: One result list per iteration.
         """
         internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
@@ -414,20 +416,15 @@ class FlowControl:
         return parsed_iterables
 
     def _parse_single_iterable(self, iterable: Any, variable: str) -> List[Any]:
-        """Parses a single iterable, converting JSON strings, pipe-separated values, or validating lists."""
+        """Parses a single iterable: a JSON list, pipe-separated values, a list, or else one value."""
         if isinstance(iterable, str):
-            # First try pipe-separated values
+            if iterable.lstrip().startswith("["):
+                with contextlib.suppress(json.JSONDecodeError):
+                    return json.loads(iterable)
             if '|' in iterable:
-                values = [value.strip() for value in iterable.split('|')]
-                return values
-            # Then try JSON parsing
-            try:
-                values = json.loads(iterable)
-                if not isinstance(values, list):
-                    raise OpticsError(Code.E0403, message=f"Iterable '{iterable}' for variable '{variable}' must resolve to a list.")
-                return values
-            except json.JSONDecodeError:
-                raise OpticsError(Code.E0403, message=f"Invalid iterable format for variable '{variable}': '{iterable}'. Expected JSON list or pipe-separated values (value1|value2|value3).")
+                return [value.strip() for value in iterable.split('|')]
+            # Read Data stores a result of one row as its text, so that text is one value, not an error.
+            return [iterable] if iterable else []
         elif isinstance(iterable, list):
             # Handle case where we get a list with a single string that contains pipe-separated values
             if len(iterable) == 1 and isinstance(iterable[0], str) and '|' in iterable[0]:
