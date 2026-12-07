@@ -26,6 +26,7 @@ SPACE_NAMES = ("space", "spacebar", "␣")
 BACKSPACE = re.compile(r"back\s*space|⌫|(^|[-_])del(ete)?($|[-_])", re.IGNORECASE)
 ENTER_KEY = re.compile(r"^(enter|search|done|go|submit)$|↵|⏎", re.IGNORECASE)
 LAYER_KEY = re.compile(r"^[?&]?123$|^abc$|^#\+=$|^!#\$$|^sym(bols?)?$", re.IGNORECASE)
+SHIFT_KEY = re.compile(r"^(shift|caps(\s*lock)?|⇧|⇪|⬆)$|(^|[-_])(shift|caps[-_]?lock)($|[-_])", re.IGNORECASE)
 MASK_CHARS = frozenset("•●∙·*")
 REMOTE_KEYS = {
     SpecialKey.ESCAPE: "BACK", SpecialKey.UP: "UP", SpecialKey.DOWN: "DOWN",
@@ -44,14 +45,47 @@ var target = arguments[0], markers = arguments[1] || [];
 function cls(el) { var c = el.className; if (c && typeof c === 'object') c = c.baseVal; return String(c || ''); }
 function classTokens(s) { return s.split(/\s+/).filter(function (t) { return t; }); }
 function without(a, b) { return a.filter(function (t) { return b.indexOf(t) < 0; }); }
+function up(el) {
+  if (!el) return null;
+  if (el.parentElement) return el.parentElement;
+  var root = el.getRootNode ? el.getRootNode() : null;
+  if (root && root.host) return root.host;
+  try { return el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView.frameElement : null; } catch (e) { return null; }
+}
 function rect(el) {
-  for (; el && el.getBoundingClientRect; el = el.parentElement) {
+  for (; el && el.getBoundingClientRect; el = up(el)) {
     var r = el.getBoundingClientRect();
-    if (r.width && r.height) return [r.left, r.top, r.width, r.height];
+    if (r.width && r.height) {
+      var off = el.__opticsOff || [0, 0];
+      return [r.left + off[0], r.top + off[1], r.width, r.height];
+    }
   }
   return null;
 }
-var all = document.getElementsByTagName('*'), gained = [], lost = [], i, j;
+var all = [], roots = [document];
+function walk(root, ox, oy) {
+  var list = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  for (var k = 0; k < list.length; k++) {
+    var node = list[k];
+    node.__opticsOff = [ox, oy];
+    all.push(node);
+    if (node.shadowRoot) { roots.push(node.shadowRoot); walk(node.shadowRoot, ox, oy); }
+    if (node.tagName === 'IFRAME') {
+      try {
+        var doc = node.contentDocument;
+        if (doc && doc.documentElement) {
+          var ir = node.getBoundingClientRect(), cs = (node.ownerDocument.defaultView || window).getComputedStyle(node);
+          var fox = ox + ir.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+          var foy = oy + ir.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+          roots.push(doc);
+          walk(doc, fox, foy);
+        }
+      } catch (e) {}
+    }
+  }
+}
+walk(document, 0, 0);
+var gained = [], lost = [], i, j;
 for (i = 0; i < all.length; i++) {
   var el = all[i], now = cls(el), before = el.__opticsClass;
   el.__opticsClass = now;
@@ -60,8 +94,14 @@ for (i = 0; i < all.length; i++) {
   if (g.length) gained.push([el, g]);
   if (l.length) lost.push([el, l]);
 }
+function within(a, b) { return a.every(function (t) { return b.indexOf(t) >= 0; }); }
 // Focus is on one element at a time, so a focus marker is on one element only; an unfocused style moves too, but is on many.
-function unique(m) { return m.length > 0 && document.getElementsByClassName(m.join(' ')).length === 1; }
+function unique(m) {
+  if (!m.length) return false;
+  var hits = 0;
+  for (var k = 0; k < all.length; k++) if (within(m, classTokens(cls(all[k])))) hits++;
+  return hits === 1;
+}
 var moved = [];
 for (i = 0; i < gained.length; i++) for (j = 0; j < lost.length; j++) {
   if (gained[i][0] === lost[j][0] || gained[i][0].tagName !== lost[j][0].tagName) continue;
@@ -74,7 +114,6 @@ var gainers = unpaired(gained, lost), losers = unpaired(lost, gained);
 if (!moved.length && losers.length === 1) {
   for (i = 0; i < gainers.length; i++) if (gainers[i][1].length > moved.length && unique(gainers[i][1])) moved = gainers[i][1];
 }
-function within(a, b) { return a.every(function (t) { return b.indexOf(t) >= 0; }); }
 // markers[0] is the focus marker: the one an element gained last. One that stays put (the selected page) never leads.
 for (j = 0; !moved.length && j < markers.length; j++)
   for (i = 0; i < gained.length; i++) if (within(markers[j], gained[i][1]) && unique(markers[j])) { moved = markers[j]; break; }
@@ -85,17 +124,37 @@ if (moved.length) {
 function hasMarker(el, marker) {
   return !!el.classList && within(marker, classTokens(cls(el)));
 }
+function holds(outer, inner) {
+  for (var cur = inner; cur; cur = up(cur)) if (cur === outer) return true;
+  return false;
+}
 var focused = null, how = '';
-var flagged = document.querySelectorAll('[data-focused]:not([data-focused="false"])');
-for (i = flagged.length - 1; !focused && i >= 0; i--) if (rect(flagged[i])) { focused = flagged[i]; how = 'data-focused'; }
+for (var rIdx = roots.length - 1; !focused && rIdx >= 0; rIdx--) {
+  var flagged = roots[rIdx].querySelectorAll('[data-focused]:not([data-focused="false"])');
+  for (i = flagged.length - 1; !focused && i >= 0; i--) if (rect(flagged[i])) { focused = flagged[i]; how = 'data-focused'; }
+}
 for (i = 0; !focused && markers.length && i < all.length; i++)
   if (hasMarker(all[i], markers[0]) && rect(all[i])) { focused = all[i]; how = 'class'; }
 var active = document.activeElement;
-if (!focused && active && active !== document.body && active !== document.documentElement) { focused = active; how = 'dom'; }
+if (!focused && active && active !== document.body && active !== document.documentElement) {
+  while (active) {
+    if (active.shadowRoot && active.shadowRoot.activeElement) { active = active.shadowRoot.activeElement; continue; }
+    if (active.tagName === 'IFRAME') {
+      try {
+        if (active.contentDocument && active.contentDocument.activeElement && active.contentDocument.activeElement !== active.contentDocument.body) {
+          active = active.contentDocument.activeElement;
+          continue;
+        }
+      } catch (e) {}
+    }
+    break;
+  }
+  focused = active; how = 'dom';
+}
 return {
   focused: focused ? rect(focused) : null, how: how, markers: markers,
   text: focused ? (focused.innerText || focused.value || '').trim().slice(0, 40) : '',
-  on_target: !!focused && !!target && (focused === target || focused.contains(target) || target.contains(focused)),
+  on_target: !!focused && !!target && (holds(focused, target) || holds(target, focused)),
   target: target ? rect(target) : null,
   centre: [window.innerWidth / 2, window.innerHeight / 2, 1, 1]
 };
@@ -111,12 +170,44 @@ function own(el) {
   for (var i = 0; i < el.childNodes.length; i++) if (el.childNodes[i].nodeType === 3) t += el.childNodes[i].nodeValue;
   return t.trim();
 }
-function shown(el) { var r = el.getBoundingClientRect(); return r.width && r.height ? r : null; }
+function up(el) {
+  if (!el) return null;
+  if (el.parentElement) return el.parentElement;
+  var root = el.getRootNode ? el.getRootNode() : null;
+  return root && root.host ? root.host : null;
+}
+function collect(root, ox, oy, out) {
+  var list = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  for (var k = 0; k < list.length; k++) {
+    var node = list[k];
+    node.__opticsKeyOff = [ox, oy];
+    out.push(node);
+    if (node.shadowRoot) collect(node.shadowRoot, ox, oy, out);
+    if (node.tagName === 'IFRAME') {
+      try {
+        var doc = node.contentDocument;
+        if (doc && doc.documentElement) {
+          var ir = node.getBoundingClientRect(), cs = (node.ownerDocument.defaultView || window).getComputedStyle(node);
+          var fox = ox + ir.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
+          var foy = oy + ir.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+          collect(doc, fox, foy, out);
+        }
+      } catch (e) {}
+    }
+  }
+}
+function shown(el) {
+  var r = el.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  var off = el.__opticsKeyOff || [0, 0];
+  return {left: r.left + off[0], top: r.top + off[1], width: r.width, height: r.height};
+}
 function keyboard() {
-  var all = document.getElementsByTagName('*'), keys = [], seen = [], counts = [], i;
+  var all = [], keys = [], seen = [], counts = [], i;
+  collect(document, 0, 0, all);
   for (i = 0; i < all.length; i++) if (own(all[i]).length === 1 && shown(all[i])) keys.push(all[i]);
   if (keys.length < 6) return null;
-  for (i = 0; i < keys.length; i++) for (var a = keys[i].parentElement; a; a = a.parentElement) {
+  for (i = 0; i < keys.length; i++) for (var a = up(keys[i]); a; a = up(a)) {
     var n = seen.indexOf(a);
     if (n < 0) { seen.push(a); counts.push(1); } else counts[n]++;
   }
@@ -124,7 +215,7 @@ function keyboard() {
   for (i = 0; i < seen.length; i++) {
     if (counts[i] < need) continue;
     var d = 0;
-    for (var p = seen[i]; p; p = p.parentElement) d++;
+    for (var p = seen[i]; p; p = up(p)) d++;
     if (d > depth) { depth = d; best = seen[i]; }
   }
   return best;
@@ -147,7 +238,9 @@ function matches(el) {
   return false;
 }
 function nearest(scope) {
-  var best = null, bestD = Infinity, all = scope.getElementsByTagName('*');
+  var best = null, bestD = Infinity, all = [], baseOff = scope.__opticsKeyOff || [0, 0];
+  collect(scope, baseOff[0], baseOff[1], all);
+  if (scope.shadowRoot) collect(scope.shadowRoot, baseOff[0], baseOff[1], all);
   for (var i = 0; i < all.length; i++) {
     var el = all[i], r;
     if (!matches(el) || !(r = shown(el))) continue;
@@ -159,7 +252,7 @@ function nearest(scope) {
 }
 var board = keyboard(), scope = board || document, best = nearest(scope);
 // A row of wide keys (space, 123) can sit beside the grid of letters, so look a little further out too.
-for (var up = 0; board && !best && up < 2 && scope.parentElement; up++) { scope = scope.parentElement; best = nearest(scope); }
+for (var upStep = 0; board && !best && upStep < 2 && up(scope); upStep++) { scope = up(scope); best = nearest(scope); }
 return [best, !!board];
 """
 
@@ -350,9 +443,31 @@ class TvWebApp:
             key, keyboard = self._find_key([char.lower()] + (list(SPACE_NAMES) if char == " " else []))
         return key, keyboard
 
+    def _resolve_char(self, char: str) -> tuple[Any, bool]:
+        """Find ``char``, toggling Shift/Caps when a case-sensitive keyboard shows the opposite case."""
+        key, keyboard = self._find_key([char], exact=True)
+        if key is not None:
+            return key, keyboard
+        if char.isalpha() and char.swapcase() != char:
+            opposite, opp_kb = self._find_key([char.swapcase()], exact=True)
+            if opposite is not None:
+                shift, _ = self._find_key([], SHIFT_KEY, classes=True)
+                if shift is not None:
+                    self._select(shift, hide_labels=True)
+                    shifted, kb = _settle(
+                        lambda: self._find_key([char], exact=True),
+                        lambda found: found[0] is not None,
+                        SETTLE_TIMEOUT_S,
+                    )
+                    if shifted is not None:
+                        return shifted, kb
+                return opposite, opp_kb or keyboard
+        return self._find_key([char.lower()] + (list(SPACE_NAMES) if char == " " else []))
+
     def _key_for(self, char: str) -> Any:
-        """The key for ``char``, waiting for the keyboard to open and switching its layers (``123``, ``abc``)."""
-        key, _ = _settle(lambda: self._char_key(char), lambda found: found[0] is not None or found[1], KEYBOARD_WAIT_S)
+        """The key for ``char``, waiting for the keyboard to open and switching its layers (``123``, ``abc``, Shift/Caps)."""
+        _settle(lambda: self._char_key(char), lambda found: found[0] is not None or found[1], KEYBOARD_WAIT_S)
+        key, _ = self._resolve_char(char)
         for _ in range(MAX_LAYERS):
             if key is not None:
                 return key
@@ -361,7 +476,7 @@ class TvWebApp:
                 break
             # Focus may still rest on the key of the character typed before.
             self._select(layer, hide_labels=True)
-            key, _ = self._char_key(char)
+            key, _ = self._resolve_char(char)
         if key is None:
             raise OpticsError(Code.E0201, message="No on-screen key types the next character")
         return key

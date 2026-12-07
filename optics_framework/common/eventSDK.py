@@ -29,12 +29,15 @@ class EventSDK:
             key: value for key, value in data.items() if key != _EVENT_URL and not is_secret_name(key)
         }
         self.all_events = []
+        self._events_lock = threading.Lock()
+        self._missing_json_logged = False
+        self._missing_remote_logged = False
         self.real_time = False
 
     def _load_event_attributes_json(self):
         """Load and parse the event attributes JSON file once during initialization"""
         if not self.event_attributes_json_path:
-            execution_logger.info("Event attributes JSON file path is not set")
+            execution_logger.debug("Event attributes JSON file path is not set; local event capture only.")
             return {}
 
         try:
@@ -69,7 +72,8 @@ class EventSDK:
     def get_json_attribute(self, key):
         try:
             if not self.event_attributes_data:
-                internal_logger.warning("Event attributes JSON data not loaded")
+                if self.event_attributes_json_path:
+                    internal_logger.warning("Event attributes JSON data not loaded")
                 return None
 
             value = self.event_attributes_data.get(key)
@@ -109,7 +113,8 @@ class EventSDK:
         try:
             final_event_data = self.form_event_name(event_name) | self.form_event_attributes(event_attributes)
             event_data = {**final_event_data, **self.get_event_attributes()}
-            self.all_events.append(event_data)
+            with self._events_lock:
+                self.all_events.append(event_data)
             self.event_sdk_initializer(real_time, time_interval)
         except Exception as e:
             internal_logger.error("Unable to form final event data", exc_info=e)
@@ -122,18 +127,23 @@ class EventSDK:
 
     def send_real_time_events(self, interval):
         try:
-            while self.all_events:
-                threading.Timer(interval, self.send_batch_events, args=(self.all_events[:],)).start()
+            with self._events_lock:
+                batch = self.all_events[:]
                 self.all_events.clear()
+            if batch:
+                threading.Timer(interval, self.send_batch_events, args=(batch,)).start()
         except Exception as e:
             internal_logger.error("Unable to send real-time events", exc_info=e)
 
     def send_events_after_execution(self):
         try:
-            while self.all_events:
-                batch = self.all_events[:5]
+            while True:
+                with self._events_lock:
+                    if not self.all_events:
+                        break
+                    batch = self.all_events[:5]
+                    self.all_events = self.all_events[5:]
                 self.send_batch_events(batch)
-                self.all_events = self.all_events[5:]
         except Exception as e:
             internal_logger.error("Unable to send events after execution", exc_info=e)
 
@@ -225,9 +235,30 @@ class EventSDK:
             internal_logger.error("Unable to print event using printer", exc_info=e)
             execution_logger.info(f"Event data: {event_data}")
 
+    def _record_event(self, event_name, timestamp=None, **event_attributes):
+        try:
+            user_event_attrb = self.user_event_attributes(
+                event_name=event_name, timestamp=timestamp, **event_attributes
+            )
+            combined_dict = self.merge_dictionaries(user_event_attrb, self.get_event_attributes())
+            if not self.event_attributes_json_path and not self._missing_json_logged:
+                execution_logger.debug(
+                    "Event attributes JSON file path is not set; capturing events locally only."
+                )
+                self._missing_json_logged = True
+
+            # Print event to console
+            self.print_event(combined_dict)
+            execution_logger.debug(f"Captured event: {combined_dict}")
+            with self._events_lock:
+                self.all_events.append(combined_dict)
+
+        except Exception as e:
+            execution_logger.error("Unable to capture events", exc_info=e)
+
     def capture_event(self, event_name, **args):
         """
-        Captures events by forming the required attributes and sending them in a batch.
+        Captures events by forming the required attributes and sending them locally or in a batch.
 
         Args:
             event_name (str): The name of the event.
@@ -236,24 +267,11 @@ class EventSDK:
         Returns:
             None
         """
-        try:
-            user_event_attrb = self.user_event_attributes(event_name=event_name, **args)
-
-            if not self.event_attributes_json_path:
-                raise ValueError("Event attributes JSON file path is not set.")
-            combined_dict = self.merge_dictionaries(user_event_attrb, self.get_event_attributes())
-
-            # Print event to console
-            self.print_event(combined_dict)
-            execution_logger.debug(f"Captured event: {combined_dict}")
-            self.all_events.append(combined_dict)
-
-        except Exception as e:
-            execution_logger.error("Unable to capture events", exc_info=e)
+        self._record_event(event_name, **args)
 
     def capture_event_with_time_input(self, event_name, current_time, **event_attributes):
         """
-        Captures events by forming the required attributes and sending them in a batch.
+        Captures events by forming the required attributes with an explicit timestamp.
 
         Args:
             event_name (str): The name of the event.
@@ -263,28 +281,22 @@ class EventSDK:
         Returns:
             None
         """
-        try:
-            user_event_attrb = self.user_event_attributes(event_name=event_name, timestamp=current_time, **event_attributes)
-
-            if not self.event_attributes_json_path:
-                raise ValueError("Event attributes JSON file path is not set.")
-            combined_dict = self.merge_dictionaries(user_event_attrb, self.get_event_attributes())
-
-            # Print event to console
-            self.print_event(combined_dict)
-            execution_logger.debug(f"Captured event: {combined_dict}")
-            self.all_events.append(combined_dict)
-
-        except Exception as e:
-            execution_logger.error("Unable to capture events", exc_info=e)
+        self._record_event(event_name, timestamp=current_time, **event_attributes)
 
     def send_all_events(self):
-        if not self.all_events:
-            execution_logger.info("No events to send.")
-            return
-        execution_logger.debug(f"Sending {len(self.all_events)} captured events...")
-        # Create a copy for retry attempts
-        events_to_send = self.all_events.copy()
+        with self._events_lock:
+            if not self.all_events:
+                execution_logger.info("No events to send.")
+                return
+            default_sender = getattr(self.send_batch_events, "__func__", None) is EventSDK.send_batch_events
+            if default_sender and not self.event_attributes_json_path and not (self.event_url and self.bearer):
+                if not self._missing_remote_logged:
+                    execution_logger.debug("No event_attributes_json configured; skipping remote event upload.")
+                    self._missing_remote_logged = True
+                self.all_events.clear()
+                return
+            execution_logger.debug(f"Sending {len(self.all_events)} captured events...")
+            events_to_send = self.all_events.copy()
         max_retries = 3
         retry_delay = 2  # seconds
         for attempt in range(max_retries):
@@ -295,15 +307,15 @@ class EventSDK:
             success = self.send_batch_events(events_to_send)
 
             if success:
-                # clear events after successful transmission
-                self.all_events.clear()
+                with self._events_lock:
+                    del self.all_events[:len(events_to_send)]
                 execution_logger.info("Events successfully sent and cleared from buffer")
                 return True
             else:
                 execution_logger.warning(f"Failed to send events (attempt {attempt + 1}/{max_retries})")
 
-        # All retry attempts failed
-        self.all_events.clear()
+        with self._events_lock:
+            del self.all_events[:len(events_to_send)]
         execution_logger.info(f"Failed to send {len(events_to_send)} events after {max_retries} attempts.")
         return False
 

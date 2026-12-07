@@ -1,5 +1,6 @@
 from itertools import combinations
 from typing import Callable, Optional, Dict, Any, List, Literal
+import inspect
 import json
 import os
 import socket
@@ -126,6 +127,10 @@ class CapabilitiesConfig(BaseModel):
     )
     camera_width: Optional[int] = Field(None, gt=0, description="Width the webcam captures at; the largest it gives when unset")
     camera_height: Optional[int] = Field(None, gt=0, description="Height the webcam captures at; the largest it gives when unset")
+    usb_id: Optional[str] = Field(
+        None,
+        description="USB vendor:product ID (e.g. '046d:085c') to pick the camera lens when multiple cameras are connected",
+    )
     rotation: Optional[Literal["clockwise", "counterclockwise"]] = Field(
         None, description="Quarter turn applied after deskewing; out_width and out_height are the screen as the camera sees it, before the turn"
     )
@@ -152,6 +157,16 @@ class CapabilitiesConfig(BaseModel):
         if (self.camera_width is None) != (self.camera_height is None):
             raise ValueError("set both camera_width and camera_height, or neither")
         return self
+
+    @field_validator("usb_id")
+    @classmethod
+    def _valid_usb_id(cls, usb_id: Optional[str]) -> Optional[str]:
+        if usb_id is None:
+            return None
+        cleaned = usb_id.strip().lower()
+        if not camera_lens._USB_ID_RE.match(cleaned):
+            raise ValueError(f"usb_id must be 'vid:pid' in hex (e.g. '046d:085c'), got {usb_id!r}")
+        return cleaned
 
     @field_validator("rotation", mode="before")
     @classmethod
@@ -229,7 +244,15 @@ class CameraScreenshot(ElementSourceInterface):
 
         if self.camera_index is not None:
             self.webcam = open_webcam(self.camera_index, capabilities.camera_width, capabilities.camera_height)
-            self._lens = camera_lens.uvc_lens()
+            self._lens = (
+                camera_lens.uvc_lens(
+                    camera_index=self.camera_index,
+                    webcam=self.webcam,
+                    usb_id=capabilities.usb_id,
+                )
+                if inspect.signature(camera_lens.uvc_lens).parameters
+                else camera_lens.uvc_lens()
+            )
         elif endpoint and urlparse(endpoint).scheme.lower() in HTTP_SCHEMES:
             self.http_url = endpoint
             self._http_token = token

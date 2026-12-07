@@ -23,13 +23,52 @@ var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, MET
 var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
 var ADDED = {bounds: 1, focused: 1, checked: 1};
 // A TV app marks a remote's cursor with data-focused (as TvWebApp reads it), else the DOM's own focus. With nothing
-// focused the body is the active element, which a remote's cursor never is.
-var flagged = document.querySelectorAll('[data-focused]:not([data-focused="false"])');
-var active = null;
-for (var f = flagged.length - 1; !active && f >= 0; f--) {
-  if (flagged[f].getClientRects().length && getComputedStyle(flagged[f]).visibility === 'visible') active = flagged[f];
+// focused the body is the active element, which a remote's cursor never is. Walks open shadow roots and same-origin iframes.
+var roots = [document];
+function collectRoots(doc) {
+  var queue = [doc];
+  while (queue.length) {
+    var root = queue.shift();
+    var els = root.querySelectorAll('*');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.shadowRoot) { roots.push(el.shadowRoot); queue.push(el.shadowRoot); }
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument && el.contentDocument.documentElement) {
+            roots.push(el.contentDocument);
+            queue.push(el.contentDocument);
+          }
+        } catch (e) {}
+      }
+    }
+  }
 }
-if (!active && document.activeElement !== document.body) active = document.activeElement;
+collectRoots(document);
+var active = null, rIdx, f;
+for (rIdx = roots.length - 1; !active && rIdx >= 0; rIdx--) {
+  var flagged = roots[rIdx].querySelectorAll('[data-focused]:not([data-focused="false"])');
+  for (f = flagged.length - 1; !active && f >= 0; f--) {
+    var fl = flagged[f], fWin = fl.ownerDocument.defaultView || window;
+    if (fl.getClientRects().length && fWin.getComputedStyle(fl).visibility === 'visible') active = fl;
+  }
+}
+if (!active && document.activeElement !== document.body) {
+  var cur = document.activeElement;
+  while (cur) {
+    if (cur.shadowRoot && cur.shadowRoot.activeElement) { cur = cur.shadowRoot.activeElement; continue; }
+    if (cur.tagName === 'IFRAME') {
+      try {
+        if (cur.contentDocument && cur.contentDocument.activeElement && cur.contentDocument.activeElement !== cur.contentDocument.body) {
+          cur = cur.contentDocument.activeElement;
+          continue;
+        }
+      } catch (e) {}
+    }
+    break;
+  }
+  active = cur;
+}
 function keeps(el) { return !SKIP[el.tagName] && XML_NAME.test(el.tagName); }
 function attributes(el) {
   var out = {};
@@ -39,21 +78,48 @@ function attributes(el) {
   }
   return out;
 }
-function snap(el, unlaid) {
-  unlaid = unlaid || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
-  var shown = !unlaid && getComputedStyle(el).visibility === 'visible';
+function snap(el, unlaid, ox, oy, clip) {
+  var win = el.ownerDocument.defaultView || window;
+  var style = win.getComputedStyle(el);
+  unlaid = unlaid || !el.getClientRects().length && style.display !== 'contents';
+  var shown = !unlaid && style.visibility === 'visible';
   var content = [], r = shown ? el.getBoundingClientRect() : null;
-  if (r && (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight)) { shown = false; r = null; }
+  var left, top, right, bottom;
+  if (r) {
+    left = r.left + ox; top = r.top + oy; right = r.right + ox; bottom = r.bottom + oy;
+    if (right <= clip[0] || bottom <= clip[1] || left >= clip[2] || top >= clip[3]) { shown = false; r = null; }
+  }
   for (var node = el.firstChild; node; node = node.nextSibling) {
     if (node.nodeType === TEXT && shown) content.push(node.nodeValue.replace(/[ \t\r\n]+/g, ' '));
-    else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
+    else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid, ox, oy, clip));
   }
-  var box = r && r.width && r.height ? [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] : null;
+  if (el.shadowRoot) {
+    for (var sNode = el.shadowRoot.firstChild; sNode; sNode = sNode.nextSibling) {
+      if (sNode.nodeType === TEXT && shown) content.push(sNode.nodeValue.replace(/[ \t\r\n]+/g, ' '));
+      else if (sNode.nodeType === ELEMENT && keeps(sNode)) content.push(snap(sNode, unlaid, ox, oy, clip));
+    }
+  }
+  if (el.tagName === 'IFRAME') {
+    try {
+      var fDoc = el.contentDocument;
+      if (fDoc && fDoc.documentElement) {
+        var ir = el.getBoundingClientRect();
+        var fox = ox + ir.left + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.paddingLeft) || 0);
+        var foy = oy + ir.top + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0);
+        var fRight = ox + ir.right - (parseFloat(style.borderRightWidth) || 0) - (parseFloat(style.paddingRight) || 0);
+        var fBottom = oy + ir.bottom - (parseFloat(style.borderBottomWidth) || 0) - (parseFloat(style.paddingBottom) || 0);
+        var fClip = [Math.max(clip[0], fox), Math.max(clip[1], foy), Math.min(clip[2], fRight), Math.min(clip[3], fBottom)];
+        var fUnlaid = !shown || fClip[2] <= fClip[0] || fClip[3] <= fClip[1];
+        content.push(snap(fDoc.documentElement, fUnlaid, fox, foy, fClip));
+      }
+    } catch (e) {}
+  }
+  var box = r && r.width && r.height ? [Math.round(left), Math.round(top), Math.round(right), Math.round(bottom)] : null;
   var attrs = attributes(el);
   if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) attrs.checked = el.checked ? 'true' : 'false';
   return [el.tagName.toLowerCase(), attrs, box, !!active && el === active, content];
 }
-return JSON.stringify(snap(document.documentElement, false));
+return JSON.stringify(snap(document.documentElement, false, 0, 0, [0, 0, innerWidth, innerHeight]));
 """
 
 FOCUSED = "true"

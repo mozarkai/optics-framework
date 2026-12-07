@@ -1,7 +1,10 @@
+import asyncio
+import base64
 import contextlib
 from contextlib import suppress
 import json
 import re
+import threading
 
 from selenium import webdriver
 from selenium.common.exceptions import (
@@ -12,16 +15,20 @@ from selenium.common.exceptions import (
     WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.bidi import log as bidi_log
+from selenium.webdriver.common.bidi import network as bidi_network
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.edge.options import Options as EdgeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
-from selenium.webdriver.common.actions.action_builder import ActionBuilder
-from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -32,7 +39,74 @@ from optics_framework.common.error import Code, OpticsError, plain
 _DROP_PAUSE_S = 0.3
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
+_BIDI_LEVELS = {"warn": "warning"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
+_SPECIAL_KEYS = {
+    SpecialKey.ENTER: Keys.ENTER,
+    SpecialKey.TAB: Keys.TAB,
+    SpecialKey.BACKSPACE: Keys.BACKSPACE,
+    SpecialKey.SPACE: Keys.SPACE,
+    SpecialKey.ESCAPE: Keys.ESCAPE,
+}
+_FIELD_SELECTOR = (
+    "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button])"
+    ":not([type=submit]):not([type=reset]):not([type=image]):not([type=file]),"
+    " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
+)
+_FIELD_FOR_JS = """
+const el = arguments[0], selector = arguments[1];
+if (!el) return {field: null, reason: null};
+if (el.matches && el.matches(selector)) return {field: el, reason: null};
+const ownLabel = el.closest ? el.closest('label') : null;
+if (ownLabel && ownLabel.control && ownLabel.control.matches(selector)) {
+    return {field: ownLabel.control, reason: null};
+}
+const text = (el.innerText || el.textContent || '').trim();
+if (text) {
+    const lower = text.toLowerCase();
+    const findByLabel = (exact) => {
+        const matches = [], seen = new Set();
+        const add = (node) => {
+            if (node && !seen.has(node) && node.matches && node.matches(selector)) {
+                seen.add(node);
+                matches.push(node);
+            }
+        };
+        const eq = (val) => {
+            const s = (val || '').trim();
+            return exact ? s === text : s.toLowerCase().includes(lower);
+        };
+        for (const lbl of document.querySelectorAll('label')) {
+            if (!eq(lbl.innerText || lbl.textContent)) continue;
+            add(lbl.control || (lbl.htmlFor ? document.getElementById(lbl.htmlFor) : null));
+        }
+        for (const field of document.querySelectorAll(selector)) {
+            if (eq(field.getAttribute('aria-label')) || eq(field.getAttribute('placeholder'))) {
+                add(field);
+                continue;
+            }
+            const by = field.getAttribute('aria-labelledby');
+            if (by) {
+                const labelText = by.split(/\\s+/).map((id) => {
+                    const ref = document.getElementById(id);
+                    return ref ? (ref.innerText || ref.textContent || '').trim() : '';
+                }).join(' ').trim();
+                if (eq(labelText)) add(field);
+            }
+        }
+        return matches;
+    };
+    for (const exact of [true, false]) {
+        const labelled = findByLabel(exact);
+        if (labelled.length === 1) return {field: labelled[0], reason: 'label', text};
+    }
+}
+for (let node = el; node; node = node.parentElement) {
+    const fields = node.querySelectorAll(selector);
+    if (fields.length) return fields.length === 1 ? {field: fields[0], reason: 'nearby', text} : {field: null, reason: null};
+}
+return {field: null, reason: null};
+"""
 # chromedriver puts "<url> <line>:<column> " before a console message, then writes each argument as JSON, or as its
 # description when it has no JSON value, joined by spaces. Only a message that is one whole string is unquoted: the
 # arguments of another cannot be told apart, so it is kept as sent, and Get Logs masks a secret in it as JSON writes it.
@@ -58,6 +132,33 @@ def _browser_record(entry: dict[str, Any]) -> LogRecord:
         _BROWSER_SOURCES.get(source, source), _BROWSER_LEVELS.get(str(entry.get("level")), "debug"), message,
         at / 1000 if isinstance(at, (int, float)) else None,
     )
+
+
+def _bidi_attr(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _bidi_headers(raw_headers: Any) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for entry in raw_headers or ():
+        name = _bidi_attr(entry, "name")
+        value_obj = _bidi_attr(entry, "value")
+        value = _bidi_attr(value_obj, "value", value_obj) if value_obj is not None else ""
+        if name:
+            headers[str(name).lower()] = str(value or "")
+    return headers
+
+
+def _bidi_log_record(entry: Any) -> LogRecord:
+    kind = _bidi_attr(entry, "type_") or _bidi_attr(entry, "type") or "browser"
+    source = "pageerror" if kind == "javascript" else ("console" if kind == "console" else str(kind))
+    raw_level = str(_bidi_attr(entry, "level") or "info").lower()
+    level = _BIDI_LEVELS.get(raw_level, raw_level)
+    text = str(_bidi_attr(entry, "text") or "")
+    ts = _bidi_attr(entry, "timestamp")
+    return log_record(source, level, text, ts / 1000 if isinstance(ts, (int, float)) else None)
 
 
 class SeleniumDriver(DriverInterface):
@@ -110,6 +211,15 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_site: Optional[str] = None
         self.initialized = True
         self._logs = SessionLog()
+        self._network = NetworkCapture()
+        self._bidi_loop: asyncio.AbstractEventLoop | None = None
+        self._bidi_thread: threading.Thread | None = None
+        self._bidi_collector: str | None = None
+        self._bidi_requests: dict[str, RequestStart] = {}
+        self._bidi_log_lock = threading.Lock()
+        self._bidi_log_buffer: list[LogRecord] = []
+        self._bidi_logs_enabled = False
+        self._bidi_network_enabled = False
 
     def start_session(
         self,
@@ -125,19 +235,20 @@ class SeleniumDriver(DriverInterface):
             return self.driver
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
+        self._stop_bidi_capture()
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         options = self._get_browser_options(browser_name_val)
+        if all_caps.get("webSocketUrl") is not False:
+            options.enable_bidi = True
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
 
         try:
-            self.driver = webdriver.Remote(
-                command_executor=self.selenium_server_url,
-                options=options
-            )
+            self.driver = self._create_remote_driver(options, explicit_bidi="webSocketUrl" in all_caps)
+            self._start_bidi_capture()
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -148,6 +259,15 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to start Selenium session: {e}")
             raise
         return self.driver
+
+    def _create_remote_driver(self, options: Any, *, explicit_bidi: bool) -> webdriver.Remote:
+        try:
+            return webdriver.Remote(command_executor=self.selenium_server_url, options=options)
+        except WebDriverException:
+            if explicit_bidi or not getattr(options, "enable_bidi", False):
+                raise
+            options.enable_bidi = False
+            return webdriver.Remote(command_executor=self.selenium_server_url, options=options)
 
     def _get_browser_name(self, all_caps: dict, browser_name: str | None) -> str:
         if browser_name:
@@ -164,9 +284,147 @@ class SeleniumDriver(DriverInterface):
             options.add_experimental_option("excludeSwitches", ["enable-automation"])
         elif browser_name_val == "firefox":
             options = FirefoxOptions()
+        elif browser_name_val in ("edge", "microsoftedge"):
+            options = EdgeOptions()
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
         return options
+
+    def _start_bidi_capture(self) -> None:
+        driver = self.driver
+        if driver is None:
+            return
+        caps = getattr(driver, "capabilities", None) or {}
+        if not caps.get("webSocketUrl") or not hasattr(driver, "network"):
+            return
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _run_loop() -> None:
+            asyncio.set_event_loop(loop)
+            ready.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=_run_loop, name="optics-selenium-bidi", daemon=True)
+        thread.start()
+        ready.wait(timeout=2.0)
+        self._bidi_loop = loop
+        self._bidi_thread = thread
+        self._network.open_scope(self._current_handle() or "default")
+        self._attach_bidi_network(driver)
+        self._attach_bidi_logs(driver)
+
+    def _attach_bidi_network(self, driver: webdriver.Remote) -> None:
+        try:
+            network = driver.network
+            with suppress(WebDriverException):
+                collector = network.add_data_collector(
+                    data_types=[bidi_network.DataType.RESPONSE],
+                    max_encoded_data_size=BODY_LIMIT,
+                )
+                if isinstance(collector, dict):
+                    self._bidi_collector = collector.get("collector")
+            network.add_event_handler("before_request_sent", self._on_bidi_request)
+            network.add_event_handler("response_completed", self._on_bidi_response)
+            network.add_event_handler("fetch_error", self._on_bidi_fetch_error)
+            self._bidi_network_enabled = True
+        except Exception as exc:
+            internal_logger.debug(f"BiDi network capture unavailable: {exc}")
+
+    def _attach_bidi_logs(self, driver: webdriver.Remote) -> None:
+        if getattr(driver, "_websocket_connection", None) is None and hasattr(driver, "_start_bidi"):
+            with suppress(Exception):
+                driver._start_bidi()
+        conn = getattr(driver, "_websocket_connection", None)
+        if conn is None:
+            return
+        try:
+            bidi_log.Log(conn).add_event_handler("entry_added", self._on_bidi_log)
+            self._bidi_logs_enabled = True
+        except Exception as exc:
+            internal_logger.debug(f"BiDi log capture unavailable: {exc}")
+
+    def _stop_bidi_capture(self) -> None:
+        loop, thread = self._bidi_loop, self._bidi_thread
+        self._bidi_loop = None
+        self._bidi_thread = None
+        self._bidi_collector = None
+        self._bidi_requests.clear()
+        self._bidi_network_enabled = False
+        self._bidi_logs_enabled = False
+        with self._bidi_log_lock:
+            self._bidi_log_buffer.clear()
+        self._network.clear()
+        if loop is not None:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(loop.stop)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        if loop is not None and (thread is None or not thread.is_alive()):
+            with suppress(RuntimeError):
+                loop.close()
+
+    def _on_bidi_request(self, event: Any) -> None:
+        req = _bidi_attr(event, "request")
+        req_id = _bidi_attr(req, "request")
+        if not req_id:
+            return
+        scope = _bidi_attr(event, "context") or "default"
+        self._network.open_scope(scope)
+        self._bidi_requests[str(req_id)] = self._network.request_started(scope)
+
+    def _on_bidi_fetch_error(self, event: Any) -> None:
+        req_id = _bidi_attr(_bidi_attr(event, "request"), "request")
+        if req_id:
+            self._bidi_requests.pop(str(req_id), None)
+
+    def _on_bidi_response(self, event: Any) -> None:
+        loop = self._bidi_loop
+        driver = self.driver
+        req = _bidi_attr(event, "request")
+        req_id = _bidi_attr(req, "request")
+        start = self._bidi_requests.pop(str(req_id), None) if req_id else None
+        if start is None or loop is None or driver is None:
+            return
+        resp = _bidi_attr(event, "response")
+        url = str(_bidi_attr(resp, "url") or _bidi_attr(req, "url") or "")
+        method = str(_bidi_attr(req, "method") or "GET").upper()
+        status = int(_bidi_attr(resp, "status") or 0)
+        headers = _bidi_headers(_bidi_attr(resp, "headers"))
+        redirected = bool(_bidi_attr(event, "redirect_count"))
+        collector = self._bidi_collector
+
+        async def describe() -> RawResponse | None:
+            async def read() -> bytes | None:
+                if not collector or not req_id:
+                    return None
+                try:
+                    data = await asyncio.to_thread(
+                        driver.network.get_data,
+                        data_type=bidi_network.DataType.RESPONSE,
+                        collector=collector,
+                        request=req_id,
+                    )
+                except Exception:
+                    return None
+                if not isinstance(data, dict):
+                    return None
+                kind, value = data.get("type"), data.get("value")
+                if value is None:
+                    return None
+                if kind == "base64":
+                    return base64.b64decode(value)
+                return str(value).encode("utf-8")
+
+            return RawResponse(url, method, status, headers, read, redirected)
+
+        with suppress(RuntimeError):
+            asyncio.run_coroutine_threadsafe(self._network.request_finished(start, describe), loop)
+
+    def _on_bidi_log(self, entry: Any) -> None:
+        record = _bidi_log_record(entry)
+        with self._bidi_log_lock:
+            self._bidi_log_buffer.append(record)
 
     def _set_options_capabilities(self, options: Any, final_caps: dict):
         for key, value in final_caps.items():
@@ -190,19 +448,54 @@ class SeleniumDriver(DriverInterface):
         if capability == "read_logs":
             # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
             capabilities = self.capabilities if self.driver is None else self.driver.capabilities
-            return str(capabilities.get("browserName", "")).lower() == "chrome"
+            if str(capabilities.get("browserName", "")).lower() == "chrome":
+                return True
+            return self._bidi_logs_enabled or bool(capabilities.get("webSocketUrl"))
+        if capability == "wait_for_response":
+            if self.driver is None:
+                return self.capabilities.get("webSocketUrl") is not False
+            return self._bidi_network_enabled
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
         return super().supports(capability)
 
+    def _drain_bidi_logs(self) -> list[LogRecord]:
+        with self._bidi_log_lock:
+            entries, self._bidi_log_buffer = self._bidi_log_buffer, []
+        return entries
+
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         driver = self.require_webdriver()
+        if self._browser_name() != "chrome" and self._bidi_logs_enabled:
+            self._logs.drain(self._drain_bidi_logs)
+            return self._logs.read(since_last_call)
         try:
             self._logs.drain(lambda: [_browser_record(e) for e in driver.execute(Command.GET_LOG, {"type": "browser"})["value"]])
         except WebDriverException as e:
             raise_if_session_dead(e)
-            raise OpticsError(Code.E0105, "Browser logs need Chrome through chromedriver; this WebDriver server has no log endpoint", cause=e) from e
+            if self._bidi_logs_enabled:
+                self._logs.drain(self._drain_bidi_logs)
+                return self._logs.read(since_last_call)
+            raise OpticsError(
+                Code.E0105,
+                "Browser logs require Chrome (chromedriver) or a WebDriver BiDi session",
+                cause=e,
+            ) from e
         return self._logs.read(since_last_call)
+
+    def wait_for_response(
+        self, url: str, method: Optional[str], status: Optional[int], timeout_s: float
+    ) -> dict[str, Any]:
+        self.require_webdriver()
+        if not self._bidi_network_enabled or self._bidi_loop is None:
+            raise OpticsError(Code.E0105, "wait_for_response requires a WebDriver BiDi session (webSocketUrl)")
+        scope = self._current_handle() or "default"
+        self._network.open_scope(scope)
+        future = asyncio.run_coroutine_threadsafe(
+            self._network.wait(scope, url, method, status, timeout_s),
+            self._bidi_loop,
+        )
+        return future.result()
 
     def require_webdriver(self) -> webdriver.Remote:
         if self.driver is None:
@@ -237,6 +530,7 @@ class SeleniumDriver(DriverInterface):
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
+                self._stop_bidi_capture()
                 self.driver = None
                 self._clipboard_origins = set()
                 self._clipboard_used = False
@@ -262,6 +556,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to force terminate app {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to force terminate app: {e}")
 
+    @network_action
     def launch_app(
         self,
         app_identifier: str | None = None,
@@ -289,6 +584,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to launch app at {url}: {e}")
             raise
 
+    @network_action
     def launch_other_app(self, app_name: str, event_name):
         try:
             if self.driver is None:
@@ -306,9 +602,11 @@ class SeleniumDriver(DriverInterface):
     def window_titles(self) -> list[str]:
         return [title for _, title in self._titled_windows()]
 
+    @network_action
     def switch_window(self, title: str) -> None:
         self.require_webdriver().switch_to.window(self._handle_titled(title))
 
+    @network_action
     def close_window(self, title: str | None = None) -> None:
         driver = self.require_webdriver()
         current = self._current_handle()
@@ -346,6 +644,7 @@ class SeleniumDriver(DriverInterface):
             raise OpticsError(Code.E0201, f"No window is titled '{title}'")
         return handle
 
+    @network_action
     def select_option(self, element, option: str, event_name: str | None = None) -> bool:
         if element.tag_name.lower() != "select":
             return False
@@ -358,6 +657,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
 
+    @network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
         field = None if isinstance(element, tuple) else self.require_webdriver().execute_script(
             "const el = arguments[0]; return el.type === 'file' ? el : el.control || null;", element,
@@ -375,6 +675,7 @@ class SeleniumDriver(DriverInterface):
             with driver.file_detector_context(UselessFileDetector):
                 field.send_keys("\n".join(paths))
 
+    @network_action
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         """
             Press (click) a located Selenium WebElement a specified number of times.
@@ -402,6 +703,7 @@ class SeleniumDriver(DriverInterface):
     def get_app_version(self) -> str:
         self._unsupported("get_app_version")
 
+    @network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
@@ -424,23 +726,32 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to click at coordinates: {e}")
             raise
 
+    @network_action
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
-        """Click based on screen percentage coordinates."""
+        """Click based on viewport percentage coordinates."""
+        driver = self.require_webdriver()
         try:
-            size = self.driver.get_window_size()
-            abs_x = int(size['width'] * percentage_x / 100)
-            abs_y = int(size['height'] * percentage_y / 100)
-            self.press_coordinates(abs_x, abs_y, event_name=event_name)
+            viewport = driver.execute_script("return {width: window.innerWidth, height: window.innerHeight};")
+            abs_x = int(viewport["width"] * percentage_x / 100)
+            abs_y = int(viewport["height"] * percentage_y / 100)
+            for step in range(repeat):
+                self.press_coordinates(
+                    abs_x,
+                    abs_y,
+                    event_name=event_name if step == repeat - 1 else None,
+                )
         except Exception as e:
             internal_logger.error(f"Failed to click using percentage coordinates: {e}")
             raise
 
+    @network_action
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, target)
         actions.pointer_action.pointer_down().pause(seconds).pointer_up()
         self._perform(actions, "long press", event_name)
 
+    @network_action
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, source)
@@ -473,6 +784,24 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
 
+    def _field_for(self, element: Any) -> Any:
+        """The field a located caption names, so a label or heading locator types into or clears its input."""
+        driver = self.require_webdriver()
+        try:
+            found = driver.execute_script(_FIELD_FOR_JS, element, _FIELD_SELECTOR)
+        except WebDriverException:
+            return element
+        if not isinstance(found, dict) or found.get("field") is None:
+            return element
+        text = found.get("text") or ""
+        reason = found.get("reason")
+        if reason == "label":
+            internal_logger.info(f"'{text}' is not a text field; using the field it labels.")
+        elif reason == "nearby":
+            internal_logger.info(f"'{text}' is not a text field; using the only field next to it.")
+        return found["field"]
+
+    @network_action
     def enter_text(self, text: str, event_name: str | None = None) -> None:
         """Selenium needs a focused element to type into."""
         if self.driver is None:
@@ -494,15 +823,24 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error("No active element to type into.")
             raise RuntimeError("No active element to type into.")
 
-    def enter_text_element(self, element, text: str, event_name: str | None = None) -> None:
-        """Enter text into a specific Selenium WebElement."""
+    @network_action
+    def enter_text_element(self, element, text: str | SpecialKey, event_name: str | None = None) -> None:
+        """Enter text into a specific Selenium WebElement (or the field a caption names)."""
         if self.driver is None:
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
         try:
-            element.clear()  # Clear existing text first
-            timestamp = self.event_sdk.get_current_time_for_events()
-            element.send_keys(strip_sensitive_prefix(text))
+            field = self._field_for(element)
+            if isinstance(text, SpecialKey):
+                mapped = _SPECIAL_KEYS.get(text)
+                if mapped is None:
+                    self._unsupported(f"<{text.value}>")
+                timestamp = self.event_sdk.get_current_time_for_events()
+                field.send_keys(mapped)
+            else:
+                field.clear()  # Clear existing text first
+                timestamp = self.event_sdk.get_current_time_for_events()
+                field.send_keys(strip_sensitive_prefix(text))
             internal_logger.debug(
                 f"Entered text '{text}' into element with event: {event_name}")
             if event_name:
@@ -515,20 +853,16 @@ class SeleniumDriver(DriverInterface):
         """Selenium does not support raw keycodes."""
         self._unsupported("press_keycode")
 
+    @network_action
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
-        key_map = {
-            SpecialKey.ENTER: Keys.ENTER,
-            SpecialKey.TAB: Keys.TAB,
-            SpecialKey.BACKSPACE: Keys.BACKSPACE,
-            SpecialKey.SPACE: Keys.SPACE,
-            SpecialKey.ESCAPE: Keys.ESCAPE,
-        }
-
         try:
             active_element = self.driver.switch_to.active_element
             timestamp = self.event_sdk.get_current_time_for_events()
             if isinstance(text, SpecialKey):
-                active_element.send_keys(key_map[text])
+                mapped = _SPECIAL_KEYS.get(text)
+                if mapped is None:
+                    self._unsupported(f"<{text.value}>")
+                active_element.send_keys(mapped)
             else:
                 active_element.send_keys(strip_sensitive_prefix(text))
             if event_name:
@@ -537,6 +871,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to enter input using keyboard: {e}")
             raise RuntimeError(f"Selenium failed to enter input: {e}")
 
+    @network_action
     def clear_text(self, event_name: str | None = None) -> None:
         """Clear the active element (if possible)."""
         try:
@@ -549,12 +884,13 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to clear active element: {e}")
             raise
 
-
+    @network_action
     def clear_text_element(self, element, event_name: str | None = None) -> None:
         try:
+            field = self._field_for(element)
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            element.clear()
+            field.clear()
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
@@ -570,6 +906,7 @@ class SeleniumDriver(DriverInterface):
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         self._unsupported("swipe_element")
 
+    @network_action
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
             if event_name:
@@ -692,6 +1029,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
 
+    @network_action
     def go_back(self, event_name: Optional[str] = None) -> None:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
@@ -706,6 +1044,7 @@ class SeleniumDriver(DriverInterface):
         """Not applicable for Selenium; report unsupported."""
         self._unsupported("get_driver_session_id")
 
+    @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
         Execute JavaScript in the current browser context.
