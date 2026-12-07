@@ -116,7 +116,7 @@ class Phone:
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
-        self.holds, self.drags = [], []
+        self.holds, self.drags, self.pinches = [], [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -216,6 +216,10 @@ class PhoneDriver(DriverInterface):
     def drag(self, source, target, event_name=None):
         self._name(event_name)
         self.phone.drags.append((_point(source), _point(target)))
+
+    def pinch(self, target, direction, percent, event_name=None):
+        self._name(event_name)
+        self.phone.pinches.append((_point(target), direction, percent))
 
     def enter_text_element(self, element, text, event_name=None):
         self._name(event_name)

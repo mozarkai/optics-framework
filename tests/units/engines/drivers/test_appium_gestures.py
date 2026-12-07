@@ -69,6 +69,7 @@ def test_a_gesture_the_server_refuses_fails_the_step_and_lets_go_of_the_pointer(
 @pytest.mark.parametrize("gesture", [
     pytest.param(lambda driver: driver.long_press((10, 10), 1), id="long press"),
     pytest.param(lambda driver: driver.drag((10, 10), (10, 90)), id="drag"),
+    pytest.param(lambda driver: driver.pinch((10, 10), "out", 50), id="pinch"),
 ])
 def test_a_tv_has_no_pointer_for_a_gesture(monkeypatch, gesture):
     server = AppiumServer()
@@ -76,4 +77,57 @@ def test_a_tv_has_no_pointer_for_a_gesture(monkeypatch, gesture):
     with pytest.raises(OpticsError) as refused:
         gesture(driver)
     assert refused.value.code == Code.E0105
-    assert (driver.supports("long_press"), driver.supports("drag"), server.commands("actions")) == (False, False, [])
+    assert (
+        driver.supports("long_press"),
+        driver.supports("drag"),
+        driver.supports("pinch"),
+        server.commands("actions"),
+    ) == (False, False, False, [])
+
+
+def test_android_pinch_out_uses_pinch_open_gesture(monkeypatch):
+    server = AppiumServer(page=PAGE)
+    driver = started_driver(monkeypatch, server, ANDROID)
+    groceries = row(server, "Groceries")
+
+    driver.pinch(groceries, "out", 75)
+
+    assert server.commands("mobile: pinchOpenGesture") == [
+        ("mobile: pinchOpenGesture", {"percent": 0.75, "elementId": groceries.id})
+    ]
+
+
+def test_android_pinch_in_uses_pinch_close_gesture(monkeypatch):
+    server = AppiumServer(page=PAGE)
+    driver = started_driver(monkeypatch, server, ANDROID)
+
+    driver.pinch((500, 450), "in", 50)
+
+    assert server.commands("mobile: pinchCloseGesture") == [
+        ("mobile: pinchCloseGesture", {"percent": 0.5, "left": 480, "top": 430, "width": 40, "height": 40})
+    ]
+
+
+def test_ios_pinch_out_moves_two_fingers_apart(monkeypatch):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, IOS)
+
+    driver.pinch(row(server, "Groceries"), "out", 50)
+
+    pointers = gestures(server)
+    assert len(pointers) == 2
+    assert {pointer for pointer, _ in pointers} == {"touch"}
+    starts = sorted((actions[0]["x"], actions[0]["y"]) for _, actions in pointers)
+    ends = sorted((actions[3]["x"], actions[3]["y"]) for _, actions in pointers)
+    assert starts[0][0] < ends[0][0] or starts[1][0] < ends[1][0] or abs(ends[1][0] - ends[0][0]) > abs(starts[1][0] - starts[0][0])
+
+
+def test_desktop_refuses_pinch(monkeypatch):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, MAC)
+
+    with pytest.raises(OpticsError) as refused:
+        driver.pinch(row(server, "Groceries"), "out", 50)
+
+    assert refused.value.code == Code.E0105
+    assert not driver.supports("pinch")

@@ -14,6 +14,7 @@ class Element:
 
     def __init__(self, server, node):
         self.server, self.node = server, node
+        self.id = node.get("resource-id") or node.get("name") or node.get("text") or "element-1"
 
     @property
     def text(self):

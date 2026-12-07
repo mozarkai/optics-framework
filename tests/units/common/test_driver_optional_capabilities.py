@@ -67,3 +67,13 @@ def test_set_clipboard_text_raises_e0105_by_default():
     assert "'set_clipboard_text' is not supported by the _BareDriver driver." in str(
         excinfo.value
     )
+
+
+def test_pinch_raises_e0105_by_default():
+    driver = _BareDriver()
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.pinch((10, 10), "out", 50)
+
+    assert excinfo.value.code == Code.E0105
+    assert "'pinch' is not supported by the _BareDriver driver." in str(excinfo.value)

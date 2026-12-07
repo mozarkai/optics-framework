@@ -336,6 +336,7 @@ class ActionKeyword:
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
+            "pinch_element": self.pinch_element,
             "enter_text": self.enter_text,
             "scroll": self.scroll,
             "swipe_by_percentage": self.swipe_by_percentage,
@@ -902,6 +903,40 @@ class ActionKeyword:
 
         self._locate_and_act(
             element, "long_press_element", act, (duration,),
+            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
+        )
+
+    def pinch_element(
+        self, element: str, direction: str = "out", percent: str = "50", index: str = "0",
+        aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100", aoi_height: str = "100",
+        event_name: Optional[str] = None,
+    ) -> None:
+        """
+        Pinch in or out on an element, as a person zooms a map, a photo or a document.
+
+        :param element: The element to pinch (text, xpath or image).
+        :param direction: ``out`` to zoom in (fingers apart), ``in`` to zoom out (fingers together). Default: out.
+        :param percent: How far the fingers travel, from 1 to 100. Default: 50.
+        :param index: Index of the element if multiple matches are found.
+        :param aoi_x: X percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
+        :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
+        :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
+        :param event_name: The event triggering the pinch.
+        """
+        wanted = str(direction).strip().lower()
+        if wanted not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be in or out, got '{str(direction)[:20]}'")
+        scale = _percent(percent, "percent")
+        if scale <= 0:
+            raise OpticsError(Code.E0403, message=f"'percent' must be greater than 0, got '{str(percent)[:20]}'")
+
+        def act(located: Any) -> None:
+            internal_logger.info(f"Pinching {wanted} on '{element}' ({scale}%)")
+            self.driver.pinch(located, wanted, float(scale), event_name=event_name)
+
+        self._locate_and_act(
+            element, "pinch_element", act, (wanted, percent),
             index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height),
         )
 

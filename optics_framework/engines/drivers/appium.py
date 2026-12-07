@@ -2194,6 +2194,81 @@ class Appium(DriverInterface):
         internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
         self._perform_gesture(actions, "drag", event_name)
 
+    _PINCH_MOVE_MS = 500
+    _PINCH_AREA_MIN = 40
+
+    @supported_on(*MOBILE)
+    def pinch(self, target: Any, direction: str, percent: float, event_name: Optional[str] = None) -> None:
+        """Pinch ``in`` (close / zoom out) or ``out`` (open / zoom in) on an element or point."""
+        wanted = str(direction).strip().lower()
+        if wanted not in ("in", "out"):
+            raise OpticsError(Code.E0403, message=f"'direction' must be in or out, got '{str(direction)[:20]}'")
+        frac = max(float(percent), 1.0) / 100.0
+        if self._is_ios():
+            self._pinch_ios(target, wanted, frac, event_name)
+        else:
+            self._pinch_android(target, wanted, frac, event_name)
+
+    def _pinch_android(self, target: Any, direction: str, frac: float, event_name: Optional[str]) -> None:
+        driver = self._require_driver()
+        script = "mobile: pinchCloseGesture" if direction == "in" else "mobile: pinchOpenGesture"
+        payload: dict[str, Any] = {"percent": frac}
+        if isinstance(target, tuple):
+            left, top, width, height = self._pinch_area_around(target)
+            payload.update({"left": left, "top": top, "width": width, "height": height})
+        else:
+            payload["elementId"] = target.id
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            internal_logger.debug("Pinching %s on Android (%s, percent=%s)", direction, script, frac)
+            driver.execute_script(script, payload)
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"The pinch failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    def _pinch_ios(self, target: Any, direction: str, frac: float, event_name: Optional[str]) -> None:
+        """Two-finger W3C pinch: fingers move apart for ``out``, together for ``in``."""
+        cx, cy, half = self._pinch_geometry(target, frac)
+        # Start near the centre for out (then spread), or already apart for in (then meet).
+        if direction == "out":
+            start_offset, end_offset = max(half // 4, 8), half
+        else:
+            start_offset, end_offset = half, max(half // 4, 8)
+        actions = ActionBuilder(self._require_driver(), duration=0)
+        finger1 = actions.add_pointer_input(interaction.POINTER_TOUCH, "finger1")
+        finger2 = actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2")
+        for finger, sign in ((finger1, -1), (finger2, 1)):
+            finger.create_pointer_move(duration=0, x=cx + sign * start_offset, y=cy, origin="viewport")
+            finger.create_pointer_down(button=0)
+            finger.create_pause(0.05)
+            finger.create_pointer_move(
+                duration=self._PINCH_MOVE_MS, x=cx + sign * end_offset, y=cy, origin="viewport"
+            )
+            finger.create_pause(0.05)
+            finger.create_pointer_up(0)
+        internal_logger.debug("Pinching %s on iOS around (%s, %s)", direction, cx, cy)
+        self._perform_gesture(actions, "pinch", event_name)
+
+    def _pinch_geometry(self, located: Any, frac: float) -> tuple[int, int, int]:
+        """Centre and half-travel of a pinch on ``located``."""
+        if isinstance(located, tuple):
+            cx, cy = int(located[0]), int(located[1])
+            half = max(int(self._PINCH_AREA_MIN * frac / 2), 8)
+            return cx, cy, half
+        part = self._visible_part(located)
+        cx = part["x"] + part["width"] // 2
+        cy = part["y"] + part["height"] // 2
+        half = max(int(min(part["width"], part["height"]) * frac / 2), 8)
+        return cx, cy, half
+
+    def _pinch_area_around(self, point: tuple[Any, Any]) -> tuple[int, int, int, int]:
+        """A square area around a point for Android pinch gestures that need bounds."""
+        cx, cy = int(point[0]), int(point[1])
+        half = self._PINCH_AREA_MIN // 2
+        return max(cx - half, 0), max(cy - half, 0), self._PINCH_AREA_MIN, self._PINCH_AREA_MIN
+
     def _gesture_point(self, located: Any) -> tuple[int, int]:
         """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""
         if isinstance(located, tuple):

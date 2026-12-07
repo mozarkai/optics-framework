@@ -368,6 +368,10 @@ class DriverInterface(ABC):
         """Press ``source``, move to ``target`` while pressed and release there; each is a located element or an ``(x, y)`` point."""
         self._unsupported("drag")
 
+    def pinch(self, target: Any, direction: str, percent: float, event_name: Optional[str] = None) -> None:
+        """Pinch ``in`` or ``out`` on ``target`` (element or point); ``percent`` is how far the fingers travel (0–100)."""
+        self._unsupported("pinch")
+
     def window_titles(self) -> list[str]:
         """The titles of the app's windows, or a browser's tabs, the one the session acts on first."""
         self._unsupported("window_titles")
