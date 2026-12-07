@@ -1,5 +1,8 @@
 import asyncio
+import logging
 import signal
+import threading
+import time
 
 import pytest
 import uvicorn
@@ -34,9 +37,33 @@ def test_a_sigterm_drains_until_the_last_session_ends():
 
     assert (state.draining, state.readiness(), _tick(server)) == (True, "draining", False)
     sessions.clear()
+    # the event stream of the ended session is still running, and would otherwise hold the shutdown open
+    server.server_state.tasks.add(object())
     assert _tick(server) is True
-    # an event stream of an ended session would otherwise hold the shutdown open
     assert server.config.timeout_graceful_shutdown == 0
+
+
+def test_a_drain_that_ends_with_nothing_running_stops_at_once_without_an_error():
+    """uvicorn reports a zero graceful timeout as exceeded ("Cancel 0 running task(s)") even with nothing to cancel."""
+    errors = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = errors.append
+    uvicorn_log = logging.getLogger("uvicorn.error")
+    uvicorn_log.addHandler(handler)
+    server = DrainingServer(uvicorn.Config(FastAPI(), port=0, log_config=None), ServerState(lambda: 0, lambda: 0), 60)
+
+    def sigterm_once_started():
+        while not server.started:
+            time.sleep(0.01)
+        server.handle_exit(signal.SIGTERM, None)
+
+    threading.Thread(target=sigterm_once_started, daemon=True).start()
+    began = time.monotonic()
+    try:
+        server.run()
+    finally:
+        uvicorn_log.removeHandler(handler)
+    assert ([record.getMessage() for record in errors], time.monotonic() - began < 3) == ([], True)
 
 
 def test_a_drain_ends_at_its_timeout_with_sessions_still_open():
