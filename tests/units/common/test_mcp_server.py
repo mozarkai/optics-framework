@@ -10,6 +10,7 @@ import uvicorn
 
 pytest.importorskip("fastmcp")
 
+from appium import webdriver as appium_webdriver
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
@@ -21,6 +22,8 @@ from optics_framework.common.logging_config import (
     logging_manager,
 )
 from optics_framework.helper import feedback, mcp_server
+from optics_framework.helper.execute import run_project
+from tests.units.fake_appium import AppiumServer
 
 
 async def _no_screenshot():
@@ -301,6 +304,41 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
+
+
+PHONE = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "in.app", "appActivity": ".Main"}}
+PHONE_CONFIG = f"""\
+driver_sources:
+  - appium: {json.dumps(PHONE | {"enabled": True})}
+elements_sources:
+  - appium_find_element: {{enabled: true}}
+"""
+
+
+@pytest.mark.parametrize(("keyword", "params", "command", "given"), [
+    ("execute_script", {"script_or_json": "return `total $${price}`"}, "page script", "return `total ${price}`"),
+    ("set_clipboard_text", {"text": "total $${price}"}, "set_clipboard_text", "total ${price}"),
+    ("set_clipboard_text", {"text": "total ${price}"}, "set_clipboard_text", "total ${price}"),
+], ids=["an_escape_the_tool_asks_for", "an_escape_in_a_typed_value", "a_typed_value_without_an_escape"])
+def test_a_recorded_step_gives_its_keyword_the_text_the_session_gave_it(monkeypatch, tmp_path, keyword, params, command, given):
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
+    phone = PHONE | {"driver": "appium", "app": "in.app", "elements_sources": ["appium_find_element"]}
+
+    started, _, _ = _calls(
+        ("start_session", phone), ("run_keyword", {"keyword": keyword, "params": params}), ("terminate_session", {}),
+    )
+    steps = _steps_of(_shown(started).split()[1])
+    project = {
+        "config.yaml": PHONE_CONFIG, "test_cases.csv": "test_case,test_step\nReplay,recorded\n",
+        "modules.csv": steps["modules_csv"], "elements.csv": steps["elements_csv"],
+    }
+    for name, text in project.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    assert run_project(str(tmp_path), use_printer=False) is True
+    assert [args[0] for _, *args in server.commands(command)] == [given, given]
 
 
 @pytest.mark.parametrize(("variable", "listed"), [(None, True), ("OPTICS_NO_FEEDBACK", False), ("DO_NOT_TRACK", False)])

@@ -715,10 +715,10 @@ class Recorder:
     def notes(self) -> list[str]:
         return list(dict.fromkeys(note for _, note in self._notes))
 
-    def _literal(self, value: str) -> str:
-        """``value`` with each ``${name}`` that names no element escaped, so a replay types it as written."""
+    def _literal(self, value: str, param: bool = False) -> str:
+        """``value`` with each ``${name}`` that names no element escaped; a ``param``'s ``$${name}`` is escaped already and stays."""
         known = {*self.existing, *self.elements}
-        return substitute_vars(value, lambda ref: ("" if ref.name.strip() in known else "$") + "${" + ref.name + "}")
+        return substitute_vars(value, lambda ref: ("" if ref.name.strip() in known or (param and ref.escaped) else "$") + _var(ref.name))
 
     def _element(self, n: int, row: Row, found: Ladder) -> str:
         for name, values in [*self.existing.items(), *self.elements.items()]:
@@ -748,7 +748,7 @@ class Recorder:
                     )))
                     values[name] = _var(held)
                 else:
-                    values[name] = self._literal(value)
+                    values[name] = self._literal(value, param=True)
             self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
 
     def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
