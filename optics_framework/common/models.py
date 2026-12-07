@@ -301,8 +301,10 @@ class ElementData(BaseModel):
 class RequestDefinition(BaseModel):
     method: str
     headers: Dict[str, str] = Field(default_factory=dict)
+    params: Dict[str, Any] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
+    follow_redirects: bool = True
 
 
 class ExpectedResultDefinition(BaseModel):
