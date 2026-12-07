@@ -257,9 +257,8 @@ def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
     result = dry_run(project)
 
     assert result.returncode == 0, result.stderr
-    report = (project / "execution_output" / "junit_output.xml").read_text()
-    assert "Press Eight" in report
-    assert report.index("Press Seven") < report.index("Press Eight"), "steps run in the order the file writes them"
+    case = ET.parse(project / "execution_output" / "junit_output.xml").find(".//testcase[@name='Add']")  # nosec B314
+    assert [kw.get("name") for kw in case.findall("kw")] == ["Press Seven", "Press Eight"], "every step, in file order"
 
 
 @pytest.mark.parametrize(("name", "content", "problem"), [
