@@ -32,7 +32,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import fallback, locator_routes, test_context
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
@@ -1068,13 +1068,13 @@ async def _try_combos_named(
     session_id: str,
     keyword: str,
     ctx: _NamedParamsContext,
+    method: Callable[..., Any],
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
-    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
+    pools = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists))
 
     async def attempt(combo: tuple) -> Any:
-        if len(element_pool) > 1:
-            fallback.bind_alternatives("element", element_pool)
+        test_context.bind_pools(method, pools)
         args = _combo_to_positional_named(combo, ctx)
         return await engine.execute(_keyword_execution_params(session_id, keyword, args))
 
@@ -1089,17 +1089,12 @@ async def _try_combos_positional(
     method: Callable[..., Any] | None = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
-    first_param = (
-        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
-        if method
-        else None
-    )
-    first_pool = next(iter(normalized_param_lists), ())
-    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
+    names = [name for name in inspect.signature(method).parameters if name != "self"] if method else []
+    pools = dict(zip(names, normalized_param_lists))
 
     async def attempt(combo: tuple) -> Any:
-        if element_pool:
-            fallback.bind_alternatives("element", element_pool)
+        if method is not None:
+            test_context.bind_pools(method, pools)
         return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
@@ -1192,7 +1187,7 @@ async def _execute_keyword_with_fallback(
     if isinstance(params, dict):
         ctx = _build_named_param_context(method, params)
         if ctx.normalized_param_lists:
-            return await _try_combos_named(engine, session_id, keyword, ctx)
+            return await _try_combos_named(engine, session_id, keyword, ctx, method)
         params = []
     fallback.check_arity(method, len(params), keyword)
     return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)

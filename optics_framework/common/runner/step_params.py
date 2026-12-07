@@ -169,7 +169,7 @@ def step_candidates(method: Callable, params: List[Any], elements: ElementData, 
 
 def _bind_combo(
     method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
-) -> Tuple[List[Any], Dict[str, Any], Optional[int]]:
+) -> Tuple[List[Any], Dict[str, Any], Dict[str, int]]:
     def resolve(param: Any) -> Any:
         name = utils.whole_var_name(param)
         if name is None:
@@ -187,34 +187,30 @@ def _bind_combo(
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
     kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}
-    if "element" in named_slots:
-        element_slot: Optional[int] = named_slots["element"]
-    elif pos_slots and sig_params and sig_params[0].name == "element":
-        element_slot = pos_slots[0]
-    else:
-        element_slot = None
-    return args, kwargs, element_slot
+    slots = {**named_slots, **{param.name: slot for param, slot in zip(sig_params, pos_slots)}}
+    return args, kwargs, slots
 
 
 def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
     """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
     combo_list = list(combo)
-    args, kwargs, element_slot = _bind_combo(method, combo_list, elements, undefined)
+    args, kwargs, slots = _bind_combo(method, combo_list, elements, undefined)
     candidates = test_context.fallback_candidates.get()
-    if candidates is not None and element_slot is not None and element_slot < len(candidates):
-        pool = candidates[element_slot]
-        if len(pool) > 1:
-            def resolve_alternatives() -> List[Any]:
-                resolved = []
-                for alt in pool:
-                    alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
-                    alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
-                    resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
-                return resolved
+    signature = readable_signature(method)
+    if candidates is not None and signature is not None:
+        def resolve_pool(name: str, slot: int) -> List[Any]:
+            resolved = []
+            for alt in candidates[slot]:
+                alt_combo = [*combo_list[:slot], alt, *combo_list[slot + 1:]]
+                alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
+                resolved.append(signature.bind(*alt_args, **alt_kwargs).arguments[name])
+            return resolved
 
-            bound = dict(test_context.fallback_alternatives.get() or ())
-            bound["element"] = resolve_alternatives
-            test_context.fallback_alternatives.set(bound)
+        test_context.bind_pools(method, {
+            name: (lambda name=name, slot=slots[name]: resolve_pool(name, slot))
+            for name in test_context.pool_params(method)
+            if name in slots and slots[name] < len(candidates) and len(candidates[slots[name]]) > 1
+        })
     return args, kwargs
 
 

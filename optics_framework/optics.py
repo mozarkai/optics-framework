@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 from optics_framework.common.utils import walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
-from optics_framework.common import fallback
+from optics_framework.common import fallback, test_context
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
     ConfigHandler,
@@ -34,7 +34,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -106,6 +106,8 @@ def _normalize_fallback_values(name: str, val: Any) -> List[str]:
 
 def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
+    method = next((getattr(source, func.__name__) for source in KEYWORD_SOURCES if hasattr(source, func.__name__)), func)
+
     @wraps(func)
     def wrapper(self, *args, **kwargs):
         target = self._target()
@@ -122,11 +124,9 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         }
         fallback_lists = {k: utils.with_known_values(target.session.elements, values) for k, values in fallback_lists.items()}
         keys = list(fallback_lists)
-        element_pool = fallback_lists.get("element")
 
         def attempt(combo: tuple[str, ...]) -> Any:
-            if element_pool and len(element_pool) > 1:
-                fallback.bind_alternatives("element", element_pool)
+            test_context.bind_pools(method, fallback_lists)
             return func(self, **{**call_args, **dict(zip(keys, combo))})
 
         return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
