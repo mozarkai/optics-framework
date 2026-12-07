@@ -5,14 +5,25 @@
   <h1>Hop start page</h1>
   <a id="partner" href="help.html">Go to partner</a>
   <button onclick="history.pushState({step: 2}, '', location.href); showStep()">Next step</button>
+  <button onclick="history.pushState({step: 2}, '', location.href); catchBack = true; showStep()">Guarded step</button>
   <p id="step"></p>
+  <p id="caught"></p>
   <script>
     const partner = document.getElementById("partner");
     partner.href = partner.href.replace("//127.0.0.1:", "//localhost:");
+    let catchBack = false;
     function showStep() {
       document.getElementById("step").textContent = `Step ${history.state?.step ?? 1}`;
     }
-    addEventListener("popstate", showStep);
+    addEventListener("popstate", () => {
+      if (catchBack) {
+        // A page that guards its back writes a new entry at the URL the back reached.
+        catchBack = false;
+        history.pushState(null, "", location.href);
+        document.getElementById("caught").textContent = "Back caught";
+      }
+      showStep();
+    });
     showStep();
   </script>
 </body>

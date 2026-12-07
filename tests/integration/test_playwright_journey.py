@@ -1232,6 +1232,30 @@ def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_the
     assert run_project(project, use_printer=False) is True
 
 
+# The page's popstate handler pushes an entry at the URL the back reached, so the entry index ends where it began.
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_where_the_back_landed(
+        tmp_path, engine, fixture_port):
+    project = _project(tmp_path, [
+        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
+        "Press Element,Open hop tab",
+        "Press Element,Guarded step",
+        "Assert Presence,Step 2",
+        "Go Back",
+        "Assert Presence,Back caught",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
+        "Assert Presence,Step 1",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
+        "Go Back",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Tools""]"',
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_path, engine):
     for name in ("notes.txt", "photo.txt"):

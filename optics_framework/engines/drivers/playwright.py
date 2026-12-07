@@ -1391,16 +1391,24 @@ class Playwright(DriverInterface):
     # =====================================================
 
     # The Navigation API's index of the current entry moves even on a back that keeps the URL and loads
-    # nothing. A page without a current entry (an opaque origin) gets a one-time popstate listener instead:
-    # history.length counts forward entries too, so it cannot tell a back from one that did nothing.
+    # nothing. A page that writes an entry as the back lands (pushState in its popstate handler) puts the
+    # index back where it was, so the traverse itself is also recorded. A page without a current entry (an
+    # opaque origin) gets a one-time popstate listener instead: history.length counts forward entries too,
+    # so it cannot tell a back from one that did nothing.
     _HISTORY_SCRIPT = """() => {
         const entry = window.navigation?.currentEntry;
-        if (entry) return {index: entry.index};
+        if (entry) {
+            window.__opticsTraversed = false;
+            navigation.addEventListener("currententrychange", (event) => {
+                if (event.navigationType === "traverse") window.__opticsTraversed = true;
+            }, {once: true});
+            return {index: entry.index};
+        }
         window.__opticsWentBack = false;
         addEventListener("popstate", () => { window.__opticsWentBack = true; }, {once: true});
         return {index: null, href: location.href};
     }"""
-    _ENTRY_INDEX_SCRIPT = "() => navigation.currentEntry.index"
+    _TRAVERSED_SCRIPT = "index => window.__opticsTraversed || navigation.currentEntry.index < index"
     _CONTEXT_DESTROYED = "Execution context was destroyed"
     _WENT_BACK_SCRIPT = "href => window.__opticsWentBack || location.href !== href"
     WENT_BACK_WAIT_S = 0.5
@@ -1432,7 +1440,7 @@ class Playwright(DriverInterface):
         """Whether a back that loaded nothing and kept the URL still reached an earlier entry of the page."""
         try:
             if before["index"] is not None:
-                return await page.evaluate(self._ENTRY_INDEX_SCRIPT) < before["index"]
+                return await page.evaluate(self._TRAVERSED_SCRIPT, before["index"])
             deadline = time.monotonic() + self.WENT_BACK_WAIT_S
             while not await page.evaluate(self._WENT_BACK_SCRIPT, before["href"]):
                 if time.monotonic() >= deadline:
