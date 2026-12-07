@@ -113,7 +113,7 @@ def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
     else:
         assert "no API key" in payload["message"]
     assert set(expose_api.session_manager.sessions) == before
-    assert len(terminated_drivers) == 1
+    assert terminated_drivers == []
 
 
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],

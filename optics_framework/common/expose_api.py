@@ -40,6 +40,7 @@ from optics_framework.common.runner.data_reader import csv_rows, elements_from_r
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common import utils
+from optics_framework.common.optics_builder import require_self_heal_engine
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
@@ -586,10 +587,6 @@ ENV_LLM_MODEL = "OPTICS_LLM_MODEL"
 ENV_CLIENT_IDLE_S = "OPTICS_SERVE_CLIENT_IDLE_S"
 DEFAULT_CLIENT_IDLE_S = 900.0
 DEFAULT_LLM_PROVIDER = "gemini"
-_SELF_HEAL_ENGINE_HINT = (
-    "Check the provider and model settings, install its optional dependency, "
-    "and configure its credentials."
-)
 
 
 def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
@@ -749,7 +746,7 @@ async def _prepare_self_heal(session_id: str) -> None:
     if session is None:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     for part in [*session.devices.values()] or [session]:
-        await asyncio.to_thread(_prepare_self_heal_engine, part)
+        await asyncio.to_thread(require_self_heal_engine, part.optics)
 
 
 async def _launched(session_id: str) -> Optional[str]:
@@ -768,31 +765,6 @@ async def _open(session_id: str, devices: bool) -> SessionResponse:
         identifier: StartedDevice(session_id=device.session_id, driver_id=await _launched(device.session_id))
         for identifier, device in session.devices.items()
     })
-
-
-def _prepare_self_heal_engine(session: Session) -> None:
-    try:
-        llm = session.optics.get_llm()
-    except OpticsError as e:
-        raise OpticsError(
-            Code.E0603,
-            message=mask_secrets(e.message),
-            hint=_SELF_HEAL_ENGINE_HINT,
-        ) from None
-    except Exception as e:
-        reason = mask_secrets(plain(e))
-        raise OpticsError(
-            Code.E0603,
-            message=f"AI self-heal is enabled, but its LLM engine could not start: {reason}",
-            hint=_SELF_HEAL_ENGINE_HINT,
-        ) from None
-
-    if llm is None or not llm.instances:
-        raise OpticsError(
-            Code.E0603,
-            message="AI self-heal is enabled, but no usable LLM engine is configured.",
-            hint=_SELF_HEAL_ENGINE_HINT,
-        )
 
 
 @app.post(

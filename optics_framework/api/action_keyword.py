@@ -12,7 +12,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     register_marked_secret,
 )
-from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.optics_builder import OpticsBuilder, require_self_heal_engine
 from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
     one_capture_per_source, read_again,
@@ -313,21 +313,9 @@ class ActionKeyword:
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
         self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
-        # AI self-heal (last-resort fallback). Inert unless explicitly toggled on AND an
-        # llm_models entry is enabled. Fetching the LLM is guarded: a misconfiguration
-        # (e.g. the engine's optional extra missing) must disable the feature, not
-        # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
+        # Explicitly requested self-heal must be usable before any keyword acts.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
-        self._llm = None
-        if self.ai_self_heal_enabled:
-            try:
-                self._llm = builder.get_llm()
-            except Exception as e:  # noqa: BLE001 - degrade to inert
-                if isinstance(e, OpticsError) and e.code is Code.E0501:
-                    raise
-                internal_logger.warning(
-                    "AI self-heal enabled but no usable LLM (%s); self-heal disabled.", e
-                )
+        self._llm = require_self_heal_engine(builder) if self.ai_self_heal_enabled else None
         self._ai_healer: Optional[AISelfHealHandler] = None
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
