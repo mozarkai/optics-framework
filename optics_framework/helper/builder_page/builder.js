@@ -13,6 +13,7 @@ const state = {
   session: null,
   parentSession: null,     // the group session returned by a multi-device start
   deviceSessions: {},      // device name -> {session_id, driver_id}
+  deviceSwitching: false,
   stream: null,
   rows: [],
   renderedSig: "",
@@ -178,30 +179,38 @@ async function startSession() {
   const sources = JSON.parse(text);
   const csv = state.project ? {modules_csv: state.project.modules_csv, elements_csv: state.project.elements_csv} : {};
   const reply = await api("POST", "/v1/sessions/start", {...sources, ...csv});
-  state.parentSession = reply.session_id;
-  state.deviceSessions = reply.devices ?? {};
-  const devices = Object.keys(state.deviceSessions);
+  const previous = {
+    parentSession: state.parentSession,
+    deviceSessions: state.deviceSessions,
+    session: state.session,
+    sessionId: $("session-id").value,
+    testDevice: $("test-device").value,
+    picker: pickerState(),
+  };
+  const deviceSessions = reply.devices ?? {};
+  const devices = Object.keys(deviceSessions);
   const picker = $("session-device");
   picker.replaceChildren(...devices.map((name) => Object.assign(document.createElement("option"), {value: name, textContent: name})));
   picker.disabled = devices.length === 0;
   $("session-id").value = reply.session_id;
   if (devices.length) {
-    $("test-device").value = devices[0];
     try {
-      await attach(state.deviceSessions[devices[0]].session_id, devices[0]);
+      await attach(deviceSessions[devices[0]].session_id, devices[0]);
     } catch (error) {
-      await cleanupStartedSession(reply.session_id);
+      await cleanupStartedSession(reply.session_id, deviceSessions, previous, error);
       throw error;
     }
   } else {
-    $("test-device").value = "";
     try {
       await attach(reply.session_id);
+      $("test-device").value = "";
     } catch (error) {
-      await cleanupStartedSession(reply.session_id);
+      await cleanupStartedSession(reply.session_id, deviceSessions, previous, error);
       throw error;
     }
   }
+  state.parentSession = reply.session_id;
+  state.deviceSessions = deviceSessions;
 }
 
 function handleStreamChunk(chunk) {
@@ -271,30 +280,69 @@ function clearDeviceSessions() {
   $("session-device").disabled = true;
 }
 
-async function cleanupStartedSession(sessionId) {
-  await api("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}/stop`).catch(() => {});
-  clearDeviceSessions();
-  $("session-id").value = state.session ?? "";
+function pickerState() {
+  const picker = $("session-device");
+  return {options: [...picker.options].map(({value, textContent}) => ({value, textContent})), value: picker.value, disabled: picker.disabled};
+}
+
+function restorePicker(stateToRestore) {
+  const picker = $("session-device");
+  picker.replaceChildren(...stateToRestore.options.map(({value, textContent}) => Object.assign(document.createElement("option"), {value, textContent})));
+  picker.value = stateToRestore.value;
+  picker.disabled = stateToRestore.disabled;
+}
+
+async function cleanupStartedSession(sessionId, deviceSessions, previous, originalError) {
+  try {
+    await api("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}/stop`);
+  } catch (cleanupError) {
+    state.parentSession = sessionId;
+    state.deviceSessions = deviceSessions;
+    $("session-id").value = sessionId;
+    $("stop").disabled = false;
+    throw new Error(`${originalError.message}; could not stop the failed session: ${cleanupError.message}`);
+  }
+  state.parentSession = previous.parentSession;
+  state.deviceSessions = previous.deviceSessions;
+  state.session = previous.session;
+  $("session-id").value = previous.sessionId;
+  $("test-device").value = previous.testDevice;
+  restorePicker(previous.picker);
 }
 
 async function attachSingleSession() {
-  await attach($("session-id").value.trim());
-  clearDeviceSessions();
+  const id = $("session-id").value.trim();
+  if (id === state.parentSession) {
+    const name = $("session-device").value;
+    const device = state.deviceSessions[name];
+    if (!device) throw new Error("Select a device before attaching its multi-device session.");
+    await attach(device.session_id, name);
+    return;
+  }
+  const selected = Object.entries(state.deviceSessions).find(([, device]) => device.session_id === id);
+  await attach(id, selected?.[0] ?? null);
+  if (!selected) clearDeviceSessions();
 }
 
 async function selectDevice(name) {
   if (!name || !state.deviceSessions[name]) return;
+  if (state.deviceSwitching) return;
   if (name === $("session-device").value && state.session === state.deviceSessions[name].session_id) return;
   const current = Object.entries(state.deviceSessions).find(([, device]) => device.session_id === state.session)?.[0] ?? "";
   if (state.steps.some((step) => !step.saved)) {
     $("session-device").value = current;
     throw new Error("Save or remove the current unsaved steps before switching devices.");
   }
+  state.deviceSwitching = true;
+  $("session-device").disabled = true;
   try {
     await attach(state.deviceSessions[name].session_id, name);
   } catch (error) {
     if (current) $("session-device").value = current;
     throw error;
+  } finally {
+    state.deviceSwitching = false;
+    $("session-device").disabled = Object.keys(state.deviceSessions).length === 0;
   }
 }
 
@@ -604,6 +652,7 @@ function buildStepElement(params, name) {
 }
 
 async function addStep(event) {
+  if (state.deviceSwitching) throw new Error("Wait for the device switch to finish before adding a step.");
   const form = $("step-form");
   if (!form.reportValidity()) return;
   const info = keywordInfo();

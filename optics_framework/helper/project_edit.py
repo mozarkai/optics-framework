@@ -21,7 +21,7 @@ import yaml
 
 from optics_framework.api.keywords import keyword_shapes
 from optics_framework.common.agent_core import keyword_params, runner_params
-from optics_framework.common.config_handler import BASE_KEY, compose_yaml, is_devices_block, parse_yaml
+from optics_framework.common.config_handler import BASE_KEY, compose_yaml, config_from, is_devices_block, parse_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
@@ -735,8 +735,8 @@ SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_de
 
 
 def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
-    """Each project YAML file that parses to a map, in name order."""
-    for name in sorted(filter(_read_by_runner, files)):
+    """Each project YAML file that parses to a map, in the caller's project-scan order."""
+    for name in filter(_read_by_runner, files):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
                 data = parse_yaml(files[name], name)
@@ -746,24 +746,85 @@ def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
                 yield data
 
 
+def _config_data(files: Mapping[str, str]) -> dict | None:
+    """The last config-shaped YAML, matching the runner's last-config-wins scan."""
+    configs = [data for data in _yaml_maps(files) if is_devices_block(data.get("devices")) or (
+        "driver_sources" in data and ("elements_sources" in data or "element_sources" in data)
+    )]
+    return configs[-1] if configs else None
+
+
+def _api_sources(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Dump Config source models in the list shape accepted by SessionConfig."""
+    return [{name: details.model_dump(mode="json", exclude_none=True) if hasattr(details, "model_dump") else details
+             for name, details in source.items()} for source in sources]
+
+
+def _unresolved_device_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.startswith("$") and (value.startswith("${") or bool(_ENV_NAME.match(value[1:])))
+    if isinstance(value, Mapping):
+        return any(_unresolved_device_value(child) for child in value.values())
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return any(_unresolved_device_value(child) for child in value)
+    return False
+
+
+def _device_sources(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    devices = data.get("devices")
+    if BASE_KEY in devices:
+        raise refuse("The builder cannot start a devices block that uses $from; write the device entries into config.yaml first")
+    if any(_unresolved_device_value(entry.get("values", {})) for entry in devices.values()):
+        raise refuse("The builder cannot start a device whose values use $NAME; resolve the values before opening the builder")
+    normalized = dict(data)
+    if "element_source" in normalized and "elements_sources" not in normalized:
+        normalized["elements_sources"] = normalized["element_source"]
+    normalized.pop("element_source", None)
+    normalized["devices"] = {}
+    for identifier, entry in devices.items():
+        normalized_entry = dict(entry)
+        if "element_source" in normalized_entry and "elements_sources" not in normalized_entry:
+            normalized_entry["elements_sources"] = normalized_entry["element_source"]
+        normalized_entry.pop("element_source", None)
+        normalized["devices"][identifier] = normalized_entry
+    try:
+        config = config_from(normalized)
+    except Exception as exc:
+        raise refuse("The project's devices configuration cannot be sent to the builder", cause=exc) from exc
+    result = {}
+    for identifier, entry in config.devices.items():
+        effective = config.for_device(identifier)
+        result[identifier] = {
+            "driver_sources": _api_sources(effective.driver_sources),
+            "elements_sources": _api_sources(effective.elements_sources),
+            "text_detection": _api_sources(effective.text_detection),
+            "image_detection": _api_sources(effective.image_detection),
+            "llm_models": _api_sources(effective.llm_models),
+            "permissions": dict(effective.permissions),
+            "popup_rules": [rule.model_dump(mode="json", exclude_none=True) for rule in effective.popup_rules],
+            "values": dict(entry.values),
+        }
+    return result
+
+
 def config_devices(files: Mapping[str, str]) -> list[str] | None:
     """The devices config.yaml's devices block names, or None when it has none or takes them from ``$from`` at run time."""
-    devices = next((data["devices"] for data in _yaml_maps(files) if is_devices_block(data.get("devices"))), None)
+    data = _config_data(files)
+    devices = data.get("devices") if data and is_devices_block(data.get("devices")) else None
     return None if devices is None or BASE_KEY in devices else [str(identifier) for identifier in devices]
 
 
 def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
     """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
     it is, so ``optics serve`` refuses it as it refuses any caller's."""
-    data = next((data for data in _yaml_maps(files)
-                 if "driver_sources" in data or is_devices_block(data.get("devices"))), None)
+    data = _config_data(files)
     if data is None:
         return {}
     sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
     if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
         sources["elements_sources"] = data["element_sources"]
-    if is_devices_block(data.get("devices")) and BASE_KEY not in data["devices"]:
-        sources["devices"] = data["devices"]
+    if is_devices_block(data.get("devices")):
+        sources["devices"] = _device_sources(data)
     return sources
 
 

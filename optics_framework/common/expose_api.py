@@ -405,7 +405,7 @@ def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:
     }
 
 _SourceList = List[str | Dict[str, Any]]
-SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION)
+SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, "llm_models")
 
 
 class DeviceSources(BaseModel):
@@ -416,6 +416,7 @@ class DeviceSources(BaseModel):
     elements_sources: Optional[_SourceList] = None
     text_detection: Optional[_SourceList] = None
     image_detection: Optional[_SourceList] = None
+    llm_models: Optional[_SourceList] = None
     permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
     popup_rules: Optional[List[Dict[str, Any]]] = None
     values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server

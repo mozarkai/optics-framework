@@ -334,6 +334,32 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     assert only_added(yaml_files["cases.yaml"], yaml_reply.json()["files"]["cases.yaml"]) == ["    - Type: PH2\n"]
 
 
+def test_builder_sources_normalize_device_aliases_and_inherit_shared_config():
+    config = (
+        "permissions:\n  camera: allow\n"
+        "devices:\n  PH1:\n    driver_sources:\n"
+        "      - playwright: {enabled: true}\n"
+        "    element_source:\n      - playwright_find_element: {enabled: true}\n"
+        "    llm_models:\n      - openai: {enabled: true}\n"
+        "    values: {username: alice}\n"
+    )
+    files = {**MODULE_FILES["csv"], "config.yaml": config}
+    reply = edits(files, [])
+    assert reply.status_code == 200, reply.text
+    device = reply.json()["sources"]["devices"]["PH1"]
+    assert "element_source" not in device
+    assert device["elements_sources"][0]["playwright_find_element"]["enabled"] is True
+    assert device["llm_models"][0]["openai"]["enabled"] is True
+    assert device["permissions"] == {"camera": "allow"}
+    assert device["values"] == {"username": "alice"}
+
+    unresolved = {**files, "config.yaml": config.replace("alice", "$RIDER")}
+    assert_refused(edits(unresolved, []), "$NAME")
+
+    from_file = {**files, "config.yaml": "devices:\n  $from: $RUN_DEVICES\n"}
+    assert_refused(edits(from_file, []), "$from")
+
+
 def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypatch):
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
