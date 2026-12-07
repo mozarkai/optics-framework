@@ -946,7 +946,8 @@ class ActionKeyword:
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
+        with changing_screen():
+            self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
@@ -1011,7 +1012,8 @@ class ActionKeyword:
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "press_by_percentage")
-        self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
+        with changing_screen():
+            self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
         """
@@ -1026,7 +1028,8 @@ class ActionKeyword:
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
-        self.driver.press_coordinates(x, y, event_name=event_name)
+        with changing_screen():
+            self.driver.press_coordinates(x, y, event_name=event_name)
 
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
@@ -1229,7 +1232,8 @@ class ActionKeyword:
         previous_hash = self._safe_pagesource_hash()
         start_time = time.time()
         while time.time() - start_time < timeout:
-            self.driver.swipe(center_x, center_y, "up", swipe_length, event_name=event_name)
+            with changing_screen():
+                self.driver.swipe(center_x, center_y, "up", swipe_length, event_name=event_name)
             time.sleep(1)
 
             current_hash = self._safe_pagesource_hash()
@@ -1273,7 +1277,8 @@ class ActionKeyword:
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe(x, y, direction, length, event_name=event_name)
+        with changing_screen():
+            self.driver.swipe(x, y, direction, length, event_name=event_name)
 
     def swipe_by_percentage(self, percent_x: str, percent_y: str, direction: str = 'right', swipe_length: str = "50", event_name: Optional[str] = None) -> None:
         """
@@ -1294,7 +1299,8 @@ class ActionKeyword:
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
+        with changing_screen():
+            self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
 
     def swipe_seekbar_to_right_android(self, element: str, event_name: Optional[str] = None) -> None:
         """
@@ -1311,7 +1317,8 @@ class ActionKeyword:
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
-        self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        with changing_screen():
+            self.driver.swipe_element(element, 'right', 50, event_name=event_name)
 
     def swipe_until_element_appears(self, element: str, direction: str, timeout: str, event_name: Optional[str] = None) -> None:
         """
@@ -1375,7 +1382,8 @@ class ActionKeyword:
         screenshot_np = self._capture_screenshot_safe()
         self._save_screenshot_if_available(screenshot_np, "scroll")
         internal_logger.info(f"Scrolling {direction} with event {event_name}")
-        self.driver.scroll(direction, 1000, event_name=event_name)
+        with changing_screen():
+            self.driver.scroll(direction, 1000, event_name=event_name)
 
     def scroll_until_element_appears(self, element: str, direction: str, timeout: str, event_name: Optional[str] = None) -> None:
         """
@@ -1530,7 +1538,8 @@ class ActionKeyword:
         register_marked_secret(text)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "enter_text_keyboard")
         internal_logger.info("Entering text directly")
-        self.driver.enter_text(text, event_name=event_name)
+        with changing_screen():
+            self.driver.enter_text(text, event_name=event_name)
 
     def enter_text_using_keyboard(self, text_input: str, event_name: Optional[str] = None) -> None:
         """
@@ -1546,7 +1555,8 @@ class ActionKeyword:
         special = utils.parse_special_key(text_input)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "enter_text_using_keyboard")
         internal_logger.info(f"Pressing {special.value} using keyboard" if special else "Entering text using keyboard")
-        self.driver.enter_text_using_keyboard(special or text_input, event_name=event_name)
+        with changing_screen():
+            self.driver.enter_text_using_keyboard(special or text_input, event_name=event_name)
 
     def enter_number(self, element: str, number: str, aoi_x: str = "0", aoi_y: str = "0", aoi_width: str = "100",
                      aoi_height: str = "100", event_name: Optional[str] = None, index: str = "0") -> None:
@@ -1592,13 +1602,15 @@ class ActionKeyword:
         register_marked_secret(keycode)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_keycode")
         internal_logger.info(f"Pressing keycode: {keycode}")
-        self.driver.press_keycode(keycode, event_name=event_name)
+        with changing_screen():
+            self.driver.press_keycode(keycode, event_name=event_name)
 
     def go_back(self, event_name: Optional[str] = None) -> None:
         """Go back one screen: browser history on the web, the back button on a phone."""
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "go_back")
         internal_logger.info(f"Going back one screen with the {type(self.driver).__name__} driver (event: {event_name})")
-        self.driver.go_back(event_name=event_name)
+        with changing_screen():
+            self.driver.go_back(event_name=event_name)
 
     def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
         """
@@ -1614,7 +1626,8 @@ class ActionKeyword:
         if wanted not in _ORIENTATIONS:
             raise OpticsError(Code.E0403, message=f"'orientation' must be portrait or landscape, got '{str(orientation)[:20]}'")
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "rotate_device")
-        self.driver.rotate(wanted, event_name=event_name)
+        with changing_screen():
+            self.driver.rotate(wanted, event_name=event_name)
 
     def send_app_to_background(self, seconds: str = "5", event_name: Optional[str] = None) -> None:
         """
@@ -1628,7 +1641,8 @@ class ActionKeyword:
         """
         duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
-        self.driver.background_app(duration, event_name=event_name)
+        with changing_screen():
+            self.driver.background_app(duration, event_name=event_name)
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.
@@ -1773,7 +1787,8 @@ class ActionKeyword:
         :return: The value of the script.
         """
         refuse_server_read(self._config, "Execute Main Script")
-        return self.driver.execute_main_script(script)
+        with changing_screen():
+            return self.driver.execute_main_script(script)
 
     def execute_script(self, script_or_json: str, event_name: Optional[str] = None) -> Any:
         """
@@ -1794,9 +1809,7 @@ class ActionKeyword:
         script, args = self._parse_script_and_args(script_or_json)
 
         internal_logger.info(f'Executing script: {script[:100]}...')  # Log first 100 chars
-        if args:
+        with changing_screen():
             result = self.driver.execute_script(script, *args, event_name=event_name)
-        else:
-            result = self.driver.execute_script(script, event_name=event_name)
         internal_logger.debug(f'Script execution result: {result}')
         return result

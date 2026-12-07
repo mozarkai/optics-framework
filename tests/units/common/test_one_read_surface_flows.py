@@ -127,6 +127,16 @@ def test_a_popup_guarded_step_reads_a_still_screen_once(phone):
     assert (device.reads(), len(device.commands("click"))) == (1, 1)
 
 
+def test_a_popup_module_looks_again_after_a_coordinate_press(phone):
+    device = Device(RATE_DIALOG, CHECKOUT, SHOP, moved_by=("tap", "click"))
+    close = dict(RATE_US, check="on_failure", action={"type": "module", "target": "Dismiss"})
+    optics = phone(device, popup_rules=[close])
+    optics.add_module("Dismiss", [("Press By Coordinates", ["12", "24"]), ("Press Element", ["Pay"])])
+    optics.press_element("Basket")
+    assert len(device.commands("tap")) == 1
+    assert len(device.commands("click")) == 2
+
+
 def test_a_dismissed_popup_is_never_looked_up_in_again(phone):
     """The guard reads the dialog and presses back; the lookup must not find "Buy" in the read taken before the back."""
     device = Device(RATE_DIALOG, SHOP)
