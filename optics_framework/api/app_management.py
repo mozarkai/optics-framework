@@ -1,4 +1,5 @@
 import time
+import math
 from typing import Optional
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
@@ -153,10 +154,16 @@ class AppManagement:
         every window is already on the screen that the keywords read; the step brings this one to the front.
 
         :param title: The title of the window, or a part of it.
-        :param timeout: The seconds to wait for the window.
+        :param timeout: Finite, non-negative seconds to wait for the window.
         :param event_name: The event triggering the switch, if any.
         """
-        deadline = time.monotonic() + float(timeout)
+        try:
+            duration = float(timeout)
+        except (TypeError, ValueError, OverflowError):
+            duration = -1.0
+        if not math.isfinite(duration) or duration < 0:
+            raise OpticsError(Code.E0403, message="'timeout' must be a finite, non-negative number of seconds.")
+        deadline = time.monotonic() + duration
         while (found := _pick_window(titles := self.driver.window_titles(), title)) is None:
             if time.monotonic() >= deadline:
                 raise _no_window(title, titles)
