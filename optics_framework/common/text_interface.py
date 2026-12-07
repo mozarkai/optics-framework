@@ -71,6 +71,7 @@ class TextInterface(ABC):
 
     # False for an engine that sends each frame to a remote service, so Optics never reads with it speculatively.
     runs_locally = True
+    prefer_confidence = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -82,7 +83,7 @@ class TextInterface(ABC):
     ) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
         """Return ``(True, center, (top_left, bottom_right))`` for the ``index``-th match of ``text``, else None."""
         detected = self.detect_text(input_data)
-        matches = find_text(detected[1] if detected else [], text, strict)
+        matches = find_text(detected[1] if detected else [], text, strict, prefer_confidence=self.prefer_confidence and index is None)
         position = int(index or 0)
         if not 0 <= position < len(matches):
             return None

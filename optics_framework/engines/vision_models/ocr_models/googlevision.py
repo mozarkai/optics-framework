@@ -17,6 +17,7 @@ class GoogleVisionHelper(TextInterface):
     """
 
     runs_locally = False  # each read is a call to a remote service
+    prefer_confidence = True
 
     def __init__(self, config=None):
         """Use ``capabilities.api_key`` or the service account file in ``capabilities.credentials_path``, else Application Default Credentials."""
@@ -51,7 +52,19 @@ class GoogleVisionHelper(TextInterface):
 
         image = vision.Image(content=image_bytes)
 
-        response = self._annotator().text_detection(image=image)
+        response = self._annotator().text_detection(
+            image=image,
+            image_context=vision.ImageContext(text_detection_params=vision.TextDetectionParams(
+                enable_text_detection_confidence_score=True,
+            )),
+        )
+        words = [word for page in response.full_text_annotation.pages for block in page.blocks
+                 for paragraph in block.paragraphs for word in paragraph.words]
+        if words:
+            return None, [
+                ([(v.x, v.y) for v in word.bounding_box.vertices], "".join(symbol.text for symbol in word.symbols), word.confidence)
+                for word in words if len(word.bounding_box.vertices) >= 4
+            ]
         texts = response.text_annotations
 
         results = []
