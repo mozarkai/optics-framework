@@ -9,17 +9,26 @@ import tempfile
 import uuid
 import inspect
 import asyncio
+import concurrent.futures
+import time
 import warnings
 import hashlib
+import math
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple, TypeVar, Coroutine
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
-from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
+from optics_framework.common.session_manager import (
+    SessionManager,
+    Session,
+    SessionLimitReached,
+    SessionConflictError,
+    await_sessions_inflight,
+)
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
@@ -48,21 +57,128 @@ from optics_framework.helper import builder
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
+_T = TypeVar("_T")
 session_manager = SessionManager()
 _launches: set[asyncio.Future] = set()  # app launches still running, which shutdown must outlast
+_stops: set[asyncio.Future] = set()  # DELETE and abort-cleanup tasks still running
+_teardowns: dict[str, set[asyncio.Task[None]]] = {}
+_teardown_groups: dict[str, str] = {}
+_deferred_cleanups: dict[str, set[asyncio.Future[None]]] = {}
+_LIFECYCLE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4,
+    thread_name_prefix="optics-lifecycle",
+)
+ENV_SETTLE_TIMEOUT_S = "OPTICS_SERVE_SETTLE_TIMEOUT_S"
+DEFAULT_SETTLE_TIMEOUT_S = 10.0
+_SESSION_CONFLICT_DETAIL = "Session is closing or still finishing a previous operation"
+
+
+def _settle_timeout_s() -> float:
+    """Seconds DELETE /stop and shutdown wait for active driver work before quarantining."""
+    raw = os.environ.get(ENV_SETTLE_TIMEOUT_S, "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = env_number(ENV_SETTLE_TIMEOUT_S, DEFAULT_SETTLE_TIMEOUT_S)
+        if not math.isfinite(parsed):
+            raise OpticsError(
+                Code.E0501,
+                f"{ENV_SETTLE_TIMEOUT_S} must be a finite number, not {raw!r}",
+            )
+    value = env_number(ENV_SETTLE_TIMEOUT_S, DEFAULT_SETTLE_TIMEOUT_S)
+    if not math.isfinite(value):
+        raise OpticsError(
+            Code.E0501,
+            f"{ENV_SETTLE_TIMEOUT_S} must be a finite number, not {value!r}",
+        )
+    return max(0.0, value)
+
+
+async def _run_lifecycle(call: Callable[..., _T], *args: Any) -> _T:
+    """Run blocking session teardown outside the default thread pool."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_LIFECYCLE_EXECUTOR, call, *args)
+
+
+def _on_launch_done(fut: asyncio.Future) -> None:
+    _launches.discard(fut)
+    if not fut.cancelled():
+        fut.exception()
+
+
+def _retrieve_future_exception(fut: asyncio.Future[Any]) -> None:
+    if not fut.cancelled():
+        fut.exception()
+
+
+def _teardown_timeout_s(deadline: float, settle_s: float) -> float:
+    remaining = max(0.0, deadline - time.monotonic())
+    floor = min(settle_s, 0.1) if settle_s > 0 else 0.05
+    return max(remaining, floor)
+
+
+def _on_stop_done(fut: asyncio.Future[Any]) -> None:
+    _stops.discard(fut)
+    _retrieve_future_exception(fut)
+
+
+def _spawn_cleanup(coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    """Schedule cleanup work and ensure any late exception is always retrieved."""
+    task = asyncio.create_task(coro)
+    task.add_done_callback(_retrieve_future_exception)
+    return task
+
+
+def _spawn_stop(coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    """Schedule stop cleanup tracked by lifespan shutdown."""
+    task = asyncio.create_task(coro)
+    _stops.add(task)
+    task.add_done_callback(_on_stop_done)
+    return task
 
 
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    _settle_timeout_s()
     session_manager.limit = max_sessions()
     try:
         yield
     finally:
-        # a launch keeps running in its thread after its request is cancelled, so its driver opens late
-        await asyncio.gather(*_launches, return_exceptions=True)
-        await asyncio.to_thread(session_manager.terminate_all)
+        settle_s = _settle_timeout_s()
+        deadline = time.monotonic() + settle_s
+        for active in session_manager.sessions.copy().values():
+            active.begin_closing(whole_group=True)
+        pending_launches = [fut for fut in _launches if not fut.done()]
+        if pending_launches:
+            _, still_launching = await asyncio.wait(
+                pending_launches,
+                timeout=max(0.0, deadline - time.monotonic()),
+            )
+            if still_launching:
+                internal_logger.warning("Timed out waiting for app launches during shutdown")
+        targets = [
+            part
+            for active in session_manager.sessions.copy().values()
+            for part in (active, *active.devices.values())
+        ]
+        if targets:
+            for active in targets:
+                active.begin_closing(whole_group=True)
+            settled = await await_sessions_inflight(targets, max(0.0, deadline - time.monotonic()))
+            if not settled:
+                internal_logger.warning("Timed out waiting for in-flight session tasks during shutdown")
+        active_stops = [fut for fut in _stops if not fut.done()]
+        all_task = asyncio.ensure_future(_run_lifecycle(session_manager.terminate_all))
+        all_task.add_done_callback(_retrieve_future_exception)
+        _, still_tearing_down = await asyncio.wait(
+            [*active_stops, all_task],
+            timeout=_teardown_timeout_s(deadline, settle_s),
+        )
+        if still_tearing_down:
+            internal_logger.warning("Timed out waiting for session teardown during shutdown")
 
 
 def _note_client(request: Request) -> None:
@@ -699,13 +815,104 @@ def _caller_session(session_id: str) -> Optional[Session]:
     return session
 
 
+def _has_pending_teardown_locked(session_id: str) -> bool:
+    return any(not task.done() for task in _teardowns.get(session_id, ())) or any(
+        not fut.done() for fut in _deferred_cleanups.get(session_id, ())
+    )
+
+
+def _record_teardown_task(task: asyncio.Task[None], session_id: str, group_id: str) -> None:
+    with _owners_lock:
+        for sid in (session_id, group_id):
+            _teardowns.setdefault(sid, set()).add(task)
+            _teardown_groups[sid] = group_id
+
+
+def _clear_teardown_task_locked(task: asyncio.Task[None], session_id: str, group_id: str) -> None:
+    for sid in (session_id, group_id):
+        tasks = _teardowns.get(sid)
+        if tasks is not None:
+            tasks.discard(task)
+            if not tasks:
+                del _teardowns[sid]
+                _teardown_groups.pop(sid, None)
+
+
+def _record_deferred_cleanup(fut: asyncio.Future[None], session_id: str, group_id: str) -> None:
+    with _owners_lock:
+        for sid in (session_id, group_id):
+            _deferred_cleanups.setdefault(sid, set()).add(fut)
+
+
+def _clear_deferred_cleanup_locked(fut: asyncio.Future[None], session_id: str, group_id: str) -> None:
+    for sid in (session_id, group_id):
+        futs = _deferred_cleanups.get(sid)
+        if futs is not None:
+            futs.discard(fut)
+            if not futs:
+                del _deferred_cleanups[sid]
+
+
+def _finish_deferred_fut(deferred_fut: asyncio.Future[None], session_id: str, started: str) -> None:
+    if not deferred_fut.done():
+        deferred_fut.set_result(None)
+    with _owners_lock:
+        _clear_deferred_cleanup_locked(deferred_fut, session_id, started)
+        if session_manager.get_session(started) is None and not _has_pending_teardown_locked(started):
+            _session_owners.pop(started, None)
+
+
+def _track_deferred_ownership(session: Session, session_id: str, started: str) -> None:
+    if not session.has_pending_cleanup():
+        return
+    loop = asyncio.get_running_loop()
+    deferred_fut: asyncio.Future[None] = loop.create_future()
+    _record_deferred_cleanup(deferred_fut, session_id, started)
+
+    def _on_done() -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(_finish_deferred_fut, deferred_fut, session_id, started)
+        else:
+            with _owners_lock:
+                _clear_deferred_cleanup_locked(deferred_fut, session_id, started)
+                if session_manager.get_session(started) is None and not _has_pending_teardown_locked(started):
+                    _session_owners.pop(started, None)
+
+    session.register_cleanup_callback(_on_done)
+
+
+def _pending_teardown_tasks() -> list[asyncio.Future[Any]]:
+    with _owners_lock:
+        tasks: dict[int, asyncio.Future[Any]] = {}
+        for group_tasks in (*_teardowns.values(), *_deferred_cleanups.values()):
+            for task in group_tasks:
+                if not task.done():
+                    tasks[id(task)] = task
+        return list(tasks.values())
+
+
+def _get_caller_pending_teardown(session_id: str) -> Optional[asyncio.Task[None]]:
+    with _owners_lock:
+        tasks = _teardowns.get(session_id)
+        if not tasks:
+            return None
+        group_id = _teardown_groups.get(session_id, session_id)
+        if _REST_REQUEST.get() and _session_owners.get(group_id) != current_caller():
+            return None
+        return next((task for task in tasks if not task.done()), None)
+
+
 def _reserve_session(caller: Optional[str]) -> Optional[str]:
     """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
     if not _REST_REQUEST.get():
         return None
     limit = _max_sessions_per_caller()
     with _owners_lock:
-        for ended in [sid for sid in _session_owners if session_manager.get_session(sid) is None]:
+        for ended in [
+            sid
+            for sid in _session_owners
+            if session_manager.get_session(sid) is None and not _has_pending_teardown_locked(sid)
+        ]:
             del _session_owners[ended]
         running = sum(1 for owner in _session_owners.values() if owner == caller) + _starting.get(caller, 0)
         if limit is not None and running >= limit:
@@ -731,16 +938,36 @@ async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> Non
     try:
         late = (await asyncio.gather(creating, return_exceptions=True))[0]
         if isinstance(late, str):
-            await asyncio.to_thread(session_manager.terminate_session, late)
+            await _run_lifecycle(session_manager.terminate_session, late)
     finally:
         _settle_session(caller, None)
 
 
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
     """End the session when its launch is over: a launch that a cancelled request left running opens the driver late."""
+    session = session_manager.get_session(session_id)
+    if session is not None:
+        session.begin_closing(whole_group=True)
+    deadline = time.monotonic() + _settle_timeout_s()
+    launch_timed_out = False
     if launch:
-        await asyncio.gather(launch, return_exceptions=True)
-    await asyncio.to_thread(session_manager.terminate_session, session_id)
+        _, pending = await asyncio.wait(
+            {launch},
+            timeout=max(0.0, deadline - time.monotonic()),
+        )
+        launch_timed_out = bool(pending)
+    settled = True
+    started = session.group.session_id if session is not None else session_id
+    if session is not None:
+        settled = await session.await_inflight(max(0.0, deadline - time.monotonic()), include_group=True)
+        if session.is_connect_pending() or (launch_timed_out and not settled and not session.devices):
+            session.taint(whole_group=True)
+    await _run_lifecycle(session_manager.terminate_session, session_id)
+    if session is not None:
+        _track_deferred_ownership(session, session_id, started)
+    with _owners_lock:
+        if session_manager.get_session(started) is None and not _has_pending_teardown_locked(started):
+            _session_owners.pop(started, None)
 
 
 async def _prepare_self_heal(session_id: str) -> None:
@@ -763,7 +990,16 @@ async def _open(session_id: str, devices: bool) -> SessionResponse:
     if not devices:
         return SessionResponse(session_id=session_id, driver_id=await _launched(session_id))
     session = cast(Session, session_manager.get_session(session_id))
-    await asyncio.to_thread(session.connect)
+    devices_to_track = tuple(session.devices.values())
+    session.set_connect_pending(True)
+    try:
+        await session.run_locked(
+            session.keyword_lock,
+            lambda _abort: session.run_on_driver_thread(session.connect),
+            also_track=devices_to_track,
+        )
+    finally:
+        session.set_connect_pending(False)
     return SessionResponse(session_id=session_id, devices={
         identifier: StartedDevice(session_id=device.session_id, driver_id=await _launched(device.session_id))
         for identifier, device in session.devices.items()
@@ -801,6 +1037,7 @@ def _prepare_self_heal_engine(session: Session) -> None:
     responses={
         400: {"description": "Invalid API data in session config"},
         404: {"description": "Session ended before the app launched"},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
         500: {"description": "Session creation or app launch failed"},
         503: {"description": "The server is draining or holds its session limit; retry after Retry-After"},
@@ -884,7 +1121,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             session_id = await asyncio.shield(creating)
         except BaseException:
             # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
-            await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller)))
+            await asyncio.shield(_spawn_stop(_abandon_start(creating, caller)))
             raise
         # Owned before the launch below, which runs as this caller.
         _settle_session(caller, session_id)
@@ -904,11 +1141,11 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
                 await _prepare_self_heal(session_id)
             launch = asyncio.ensure_future(_open(session_id, bool(devices)))
             _launches.add(launch)
-            launch.add_done_callback(_launches.discard)
+            launch.add_done_callback(_on_launch_done)
             return await asyncio.shield(launch)
         except BaseException:
             # The caller never gets this id, so nothing else can end the session.
-            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+            await asyncio.shield(_spawn_stop(_end_after(launch, session_id)))
             raise
     except HTTPException:
         raise
@@ -1068,6 +1305,7 @@ async def _try_combos_named(
     session_id: str,
     keyword: str,
     ctx: _NamedParamsContext,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Any:
     """Try the named-param combos in order; return the first success."""
     element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
@@ -1078,7 +1316,7 @@ async def _try_combos_named(
         args = _combo_to_positional_named(combo, ctx)
         return await engine.execute(_keyword_execution_params(session_id, keyword, args))
 
-    return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
+    return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'", cancelled=cancelled)
 
 
 async def _try_combos_positional(
@@ -1087,6 +1325,7 @@ async def _try_combos_positional(
     keyword: str,
     normalized_param_lists: List[List[str]],
     method: Callable[..., Any] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Any:
     """Try the positional combos in order; return the first success."""
     first_param = (
@@ -1102,7 +1341,7 @@ async def _try_combos_positional(
             fallback.bind_alternatives("element", element_pool)
         return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
 
-    return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
+    return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'", cancelled=cancelled)
 
 
 def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
@@ -1187,15 +1426,23 @@ async def _execute_keyword_with_fallback(
     keyword: str,
     params: _Params,
     method: Callable[..., Any],
+    cancelled: Callable[[], bool] | None = None,
 ) -> Any:
     """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
     if isinstance(params, dict):
         ctx = _build_named_param_context(method, params)
         if ctx.normalized_param_lists:
-            return await _try_combos_named(engine, session_id, keyword, ctx)
+            return await _try_combos_named(engine, session_id, keyword, ctx, cancelled=cancelled)
         params = []
     fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
+    return await _try_combos_positional(
+        engine,
+        session_id,
+        keyword,
+        _build_positional_normalized(params),
+        method,
+        cancelled=cancelled,
+    )
 
 
 async def _setup_request_template_overrides(
@@ -1222,18 +1469,149 @@ async def _setup_request_template_overrides(
     return [temp_dir]
 
 
-async def _handle_execution_failure(
-    e: Exception, session: Session, execution_id: str, keyword: str
+def _emit_execution_event(
+    session: Session,
+    execution_id: str,
+    status_value: str,
+    message: str,
 ) -> None:
-    """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
-        execution_id=execution_id,
-        status=STATUS_FAIL,
-        message=f"{keyword}: {plain(e)}"
-    ).model_dump())
+    session.event_queue.put_nowait(
+        ExecutionEvent(
+            execution_id=execution_id,
+            status=status_value,
+            message=message,
+        ).model_dump()
+    )
+
+
+def _cleanup_request_temp_overrides(session: Session, request_temp_dirs: List[str]) -> None:
+    session.request_template_overrides.clear()
+    for dir_path in request_temp_dirs:
+        try:
+            shutil.rmtree(dir_path, ignore_errors=True)
+        except OSError as e:
+            internal_logger.warning(
+                "Failed to remove request template directory %s: %s", dir_path, e
+            )
+
+
+def _conflict_http_error(e: SessionConflictError) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(e) or _SESSION_CONFLICT_DETAIL)
+
+
+def _execution_http_exception(e: Exception) -> HTTPException:
+    if isinstance(e, HTTPException):
+        return e
     if isinstance(e, OpticsError):
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-    raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
+        return HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True))
+    return HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}")
+
+
+async def _run_keyword_locked(
+    session: Session,
+    session_id: str,
+    request: ExecuteRequest,
+    execution_id: str,
+    terminal_emitted: List[bool],
+    cancel_flag: threading.Event,
+) -> Any:
+    """Run one keyword inside a shielded task owning ``session.request_lock``."""
+    if cancel_flag.is_set() or terminal_emitted[0]:
+        raise asyncio.CancelledError
+    _emit_execution_event(session, execution_id, STATUS_RUNNING, f"Starting keyword: {request.keyword}")
+    request_temp_dirs: List[str] = []
+    try:
+        request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
+        _one_device(session)
+        keywords = build_keywords(session)
+        keywords.action_keyword._start_popup_run()
+
+        keyword_slug = "_".join(request.keyword.split()).lower()
+        method = keywords.keyword_map.get(keyword_slug)
+        if not method:
+            raise keyword_not_found(request.keyword, keywords.keyword_map)
+
+        params, store_as = _split_request_store_as(request.params)
+        params = _with_held_values(session, method, params)
+        _reject_server_env_read(keyword_slug, params)
+
+        engine = ExecutionEngine(session_manager)
+        with observe_keyword(keyword_slug, cancelled=cancel_flag.is_set), holding_logs_for_secret(store_as):
+            result = await _execute_keyword_with_fallback(
+                engine,
+                session_id,
+                request.keyword,
+                params,
+                method,
+                cancelled=cancel_flag.is_set,
+            )
+            if store_as is not None and not cancel_flag.is_set() and not terminal_emitted[0]:
+                utils.store_result(session.elements, store_as, result)
+
+        if not terminal_emitted[0]:
+            terminal_emitted[0] = True
+            _emit_execution_event(
+                session,
+                execution_id,
+                STATUS_SUCCESS,
+                f"Keyword {request.keyword} executed successfully",
+            )
+        return result
+    except Exception as e:
+        if not terminal_emitted[0]:
+            terminal_emitted[0] = True
+            _emit_execution_event(session, execution_id, STATUS_FAIL, f"{request.keyword}: {plain(e)}")
+        raise
+    finally:
+        _cleanup_request_temp_overrides(session, request_temp_dirs)
+
+
+async def _run_keyword_request(
+    session_id: str,
+    request: ExecuteRequest,
+    *,
+    allow_when_closing: bool = False,
+) -> ExecutionResponse:
+    session = _caller_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if request.mode != MODE_KEYWORD or not request.keyword:
+        raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
+    if isinstance(session.elements, ElementData):
+        use_secrets(session.elements.secrets)
+
+    execution_id = str(uuid.uuid4())
+    terminal_emitted = [False]
+
+    def on_cancel() -> None:
+        if not terminal_emitted[0]:
+            terminal_emitted[0] = True
+            _emit_execution_event(
+                session,
+                execution_id,
+                STATUS_CANCELLED,
+                f"Keyword {request.keyword} cancelled by client disconnect",
+            )
+
+    try:
+        result = await session.run_locked(
+            session.request_lock,
+            lambda cancel_flag: _run_keyword_locked(
+                session, session_id, request, execution_id, terminal_emitted, cancel_flag
+            ),
+            allow_when_closing=allow_when_closing,
+            on_cancel=on_cancel,
+        )
+    except SessionConflictError as e:
+        raise _conflict_http_error(e) from e
+    except Exception as e:
+        raise _execution_http_exception(e) from e
+
+    return ExecutionResponse(
+        execution_id=execution_id,
+        status=STATUS_SUCCESS,
+        data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+    )
 
 
 @app.post(
@@ -1241,6 +1619,7 @@ async def _handle_execution_failure(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1252,67 +1631,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-
-    if request.mode != MODE_KEYWORD or not request.keyword:
-        raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
-    if isinstance(session.elements, ElementData):
-        use_secrets(session.elements.secrets)
-
-    engine = ExecutionEngine(session_manager)
-    execution_id = str(uuid.uuid4())
-    request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
-
-    try:
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_RUNNING,
-            message=f"Starting keyword: {request.keyword}"
-        ).model_dump())
-
-        _one_device(session)
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
-
-        keyword_slug = "_".join(request.keyword.split()).lower()
-        method = keywords.keyword_map.get(keyword_slug)
-
-        if not method:
-            raise keyword_not_found(request.keyword, keywords.keyword_map)
-        params, store_as = _split_request_store_as(request.params)
-        async with session.request_lock:  # a request reads the values that the request before it stored
-            params = _with_held_values(session, method, params)
-            _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
-                result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
-                if store_as is not None:
-                    utils.store_result(session.elements, store_as, result)
-
-        await session.event_queue.put(ExecutionEvent(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            message=f"Keyword {request.keyword} executed successfully"
-        ).model_dump())
-
-        return ExecutionResponse(
-            execution_id=execution_id,
-            status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
-        )
-
-    except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
-    finally:
-        session.request_template_overrides.clear()
-        for dir_path in request_temp_dirs:
-            try:
-                shutil.rmtree(dir_path, ignore_errors=True)
-            except OSError as e:
-                internal_logger.warning(
-                    "Failed to remove request template directory %s: %s", dir_path, e
-                )
+    return await _run_keyword_request(session_id, request)
 
 
 @app.post(
@@ -1435,6 +1754,7 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     responses={
         400: {"description": "The session's driver cannot change Appium settings"},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": "The device refused the settings"},
     },
 )
@@ -1447,12 +1767,26 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     _refuse_devices_call(session)
-    driver = session.driver.active_instance if session.driver else None
-    update = getattr(driver, "update_appium_settings", None)
-    if update is None:
-        raise HTTPException(status_code=400, detail="The session's driver cannot change Appium settings.")
+
+    def _apply_settings() -> None:
+        driver = session.driver.active_instance if session.driver else None
+        update = getattr(driver, "update_appium_settings", None)
+        if update is None:
+            raise HTTPException(
+                status_code=400,
+                detail="The session's driver cannot change Appium settings.",
+            )
+        session.on_device(update, body.settings)
+
     try:
-        await asyncio.to_thread(session.on_device, update, body.settings)
+        await session.run_locked(
+            session.keyword_lock,
+            lambda _cancel_flag: session.run_on_driver_thread(_apply_settings),
+        )
+    except HTTPException:
+        raise
+    except SessionConflictError as e:
+        raise _conflict_http_error(e) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not change the Appium settings: {e}") from e
     return {"settings": sorted(body.settings)}
@@ -1506,6 +1840,7 @@ async def run_keyword_endpoint(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1521,6 +1856,7 @@ async def capture_screenshot(session_id: str):
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1541,13 +1877,14 @@ async def get_session_variables(session_id: str):
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     elements = session.elements
-    return {"variables": elements.elements if isinstance(elements, ElementData) else {}}
+    return {"variables": elements.snapshot() if isinstance(elements, ElementData) else {}}
 
 @app.get(
     "/v1/sessions/{session_id}/elements",
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1587,6 +1924,7 @@ async def get_elements(
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1602,6 +1940,7 @@ async def get_pagesource(session_id: str):
     responses={
         400: {"description": MSG_INVALID_KEYWORD_REQUEST},
         404: {"description": SESSION_NOT_FOUND},
+        409: {"description": _SESSION_CONFLICT_DETAIL},
         500: {"description": MSG_KEYWORD_FAILED},
     },
 )
@@ -1676,7 +2015,7 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
 async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
     """Capture pagesource, returning a masked string or empty string on failure."""
     try:
-        source = await asyncio.to_thread(session.on_device, verifier.capture_pagesource)
+        source = await session.run_on_driver_thread(session.on_device, verifier.capture_pagesource)
         page_source = source.get("page_source") if isinstance(source, dict) else source
         if not isinstance(page_source, str) or not page_source:
             return ""
@@ -1684,6 +2023,27 @@ async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
     except Exception as e:
         internal_logger.warning(f"Failed to capture pagesource: {e}")
         return ""
+
+
+async def _capture_workspace_locked(
+    session: Session,
+    verifier: Verifier,
+    include_source: bool,
+    filter_config: Optional[List[str]],
+    cancel_flag: threading.Event,
+) -> tuple[Any, Any, str]:
+    if cancel_flag.is_set():
+        raise asyncio.CancelledError
+    screenshot_np = await session.run_on_driver_thread(session.on_device, verifier._safe_capture_screenshot_np)
+    if cancel_flag.is_set():
+        raise asyncio.CancelledError
+    elements = await session.run_on_driver_thread(
+        session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
+    )
+    if cancel_flag.is_set():
+        raise asyncio.CancelledError
+    source = await _capture_source_safe(session, verifier) if include_source else ""
+    return screenshot_np, elements, source
 
 
 async def _gather_workspace_data(
@@ -1703,9 +2063,11 @@ async def _gather_workspace_data(
         # Capture one frame and derive both the returned image and the element bounds
         # from it, so bounds are scaled to the exact screenshot pixel space the client
         # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
+        screenshot_np, elements, source = await session.run_locked(
+            session.keyword_lock,
+            lambda cancel_flag: _capture_workspace_locked(
+                session, verifier, include_source, filter_config, cancel_flag
+            ),
         )
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
@@ -1719,7 +2081,7 @@ async def _gather_workspace_data(
         }
 
         if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
+            workspace_data[KEY_SOURCE] = source
 
         return workspace_data
     except Exception as e:
@@ -1802,19 +2164,66 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+async def _cancel_tasks(*tasks: asyncio.Task[Any]) -> None:
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _next_session_event(
+    session: Session,
+    closed: asyncio.Event,
+    timeout: float,
+) -> tuple[bool, Any]:
+    """Wait for the next queued event or until ``closed`` fires or ``timeout`` elapses."""
+    if not session.event_queue.empty():
+        return True, session.event_queue.get_nowait()
+    if closed.is_set() or session_manager.get_session(session.session_id) is None:
+        return False, None
+    get_task = asyncio.create_task(session.event_queue.get())
+    closed_task = asyncio.create_task(closed.wait())
+    try:
+        try:
+            async with asyncio.timeout(timeout):
+                _, pending = await asyncio.wait(
+                    {get_task, closed_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+        except TimeoutError:
+            pending = {get_task, closed_task}
+        await _cancel_tasks(*pending)
+        if get_task.done() and not get_task.cancelled():
+            return True, get_task.result()
+        return False, None
+    except BaseException:
+        await _cancel_tasks(get_task, closed_task)
+        raise
+
+
 async def event_generator(session: Session):
     """
     Generator for streaming execution events and heartbeats for a session.
     Yields events as SSE data.
     """
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
-        try:
+    loop = asyncio.get_running_loop()
+    closed = asyncio.Event()
+    add_waiter = getattr(session, "add_close_waiter", None)
+    remove_waiter = getattr(session, "remove_close_waiter", None)
+    if callable(add_waiter):
+        add_waiter(loop, closed)
+    try:
+        while True:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
-                yield {KEY_DATA: json.dumps(event)}
-            except asyncio.TimeoutError:
+                has_event, event = await _next_session_event(session, closed, HEARTBEAT_INTERVAL)
+                if has_event:
+                    internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+                    yield {KEY_DATA: json.dumps(event)}
+                    continue
+                if session_manager.get_session(session.session_id) is None and session.event_queue.empty():
+                    break
                 # Send heartbeat if no event in interval
                 internal_logger.debug(f"Heartbeat for session {session.session_id}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
@@ -1822,38 +2231,81 @@ async def event_generator(session: Session):
                     status=STATUS_HEARTBEAT,
                     message="No new event, sending heartbeat"
                 ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
+            except AttributeError as attr_err:
+                internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_UNKNOWN,
                     status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
+                    message=f"AttributeError: {attr_err}"
                 ).model_dump())}
                 break
-        except AttributeError as attr_err:
-            internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
-            ).model_dump())}
-            break
-        except asyncio.CancelledError as cancel_err:
-            internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_CANCELLED,
-                message=f"Event streaming cancelled: {cancel_err}"
-            ).model_dump())}
-            raise
+            except asyncio.CancelledError as cancel_err:
+                internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
+                yield {KEY_DATA: json.dumps(ExecutionEvent(
+                    execution_id=EXECUTION_ID_UNKNOWN,
+                    status=STATUS_CANCELLED,
+                    message=f"Event streaming cancelled: {cancel_err}"
+                ).model_dump())}
+                raise
+            except Exception as e:
+                internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
+                yield {KEY_DATA: json.dumps(ExecutionEvent(
+                    execution_id=EXECUTION_ID_UNKNOWN,
+                    status=STATUS_ERROR,
+                    message=f"Event streaming failed: {e}"
+                ).model_dump())}
+                break
+    finally:
+        if callable(remove_waiter):
+            remove_waiter(loop, closed)
+
+
+async def _close_settled_apps(targets: List[Session], deadline: float) -> None:
+    """Close apps only on sessions without quarantined or still-running abandoned work within ``deadline``."""
+    kill_request = ExecuteRequest(
+        mode=MODE_KEYWORD,
+        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
+        params=[],
+    )
+    for target in targets:
+        if target.is_quarantined() or target.has_abandoned_work():
+            continue
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining <= 0:
+            internal_logger.warning(
+                "No settle budget left before closing app of session %s; skipping close keyword and terminating directly",
+                target.session_id,
+            )
+            continue
+        try:
+            await asyncio.wait_for(
+                _run_keyword_request(target.session_id, kill_request, allow_when_closing=True),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            target.begin_closing()
+            await target.await_inflight(0.0)
+            internal_logger.warning(
+                "Timed out closing the app of session %s; quarantining and terminating anyway",
+                target.session_id,
+            )
         except Exception as e:
-            internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
-            ).model_dump())}
-            break
+            internal_logger.warning(f"Could not close the app of session {target.session_id}; terminating it anyway: {e}")
+
+
+async def _wait_bounded_stop(task: asyncio.Task[None], timeout_s: float, session_id: str) -> None:
+    done, _ = await asyncio.wait({task}, timeout=max(0.0, timeout_s))
+    if not done:
+        internal_logger.warning(
+            "Timed out waiting for session %s teardown; continuing cleanup in background",
+            session_id,
+        )
+        return
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None:
+            raise exc
+
 
 @app.delete(
     "/v1/sessions/{session_id}/stop",
@@ -1869,23 +2321,57 @@ async def delete_session(session_id: str):
     """
     session = _caller_session(session_id)
     if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    kill_request = ExecuteRequest(
-        mode=MODE_KEYWORD,
-        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
-        params=[]
-    )
-    for ended in [device.session_id for device in session.devices.values()] or [session_id]:
-        try:
-            await execute_keyword(ended, kill_request)
-        except Exception as e:
-            internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
-    await asyncio.to_thread(session_manager.terminate_session, session_id)
+        pending = _get_caller_pending_teardown(session_id)
+        if pending is None:
+            raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+        await _wait_bounded_stop(pending, _settle_timeout_s(), session_id)
+        return TerminationResponse()
+    existing = session.get_closing_task()
+    if existing is not None:
+        await _wait_bounded_stop(existing, _settle_timeout_s(), session_id)
+        return TerminationResponse()
+
+    whole = session is session.group or len(session.group.devices) <= 1
+    prior_tasks = session.active_device_closing_tasks() if whole else []
+    settle_s = _settle_timeout_s()
+    deadline = time.monotonic() + settle_s
     started = session.group.session_id
-    with _owners_lock:
-        if session_manager.get_session(started) is None:
-            _session_owners.pop(started, None)
-    internal_logger.info(f"Terminated session: {session_id}")
+    session.begin_closing(whole_group=whole)
+
+    async def _perform_stop() -> None:
+        try:
+            if prior_tasks:
+                _, pending_prior = await asyncio.wait(
+                    prior_tasks,
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+                if pending_prior:
+                    internal_logger.warning(
+                        "Timed out waiting for prior device stops before closing %s",
+                        session_id,
+                    )
+            targets = list(session.devices.values()) if session.devices else [session]
+            await session.await_inflight(max(0.0, deadline - time.monotonic()), include_group=whole)
+            await _close_settled_apps(targets, deadline)
+            await _run_lifecycle(session_manager.terminate_session, session_id)
+            _track_deferred_ownership(session, session_id, started)
+            if prior_tasks:
+                await asyncio.wait(prior_tasks)
+            internal_logger.info(f"Terminated session: {session_id}")
+        finally:
+            with _owners_lock:
+                _clear_teardown_task_locked(closing_task, session_id, started)
+                if session_manager.get_session(started) is None and not _has_pending_teardown_locked(started):
+                    _session_owners.pop(started, None)
+            session.clear_closing_task(closing_task, whole_group=whole)
+
+    closing_task = asyncio.create_task(_perform_stop())
+    _stops.add(closing_task)
+    closing_task.add_done_callback(_on_stop_done)
+    session.set_closing_task(closing_task, whole_group=whole)
+    _record_teardown_task(closing_task, session_id, started)
+    floor = min(settle_s, 0.1) if settle_s > 0 else 0.05
+    await _wait_bounded_stop(closing_task, max(0.0, deadline - time.monotonic()) + floor, session_id)
     return TerminationResponse()
 
 

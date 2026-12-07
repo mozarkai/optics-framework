@@ -1,9 +1,11 @@
 from uuid import uuid4
+import copy
+import threading
 from enum import Enum
 from collections.abc import Iterator, MutableMapping
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
 from optics_framework.common.logging_config import internal_logger, register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
@@ -158,34 +160,47 @@ class ModuleData(BaseModel):
 class DeviceValues(MutableMapping[str, List[str]]):
     """The shared store as one device reads it: its own values first, and no write to a name that a device's values hold."""
 
-    def __init__(self, own: Dict[str, str], held: Dict[str, str], shared: MutableMapping[str, List[str]]) -> None:
+    def __init__(
+        self,
+        own: Dict[str, str],
+        held: Dict[str, str],
+        shared: MutableMapping[str, List[str]],
+        lock: Optional[threading.RLock] = None,
+    ) -> None:
         self.own = {name: [value] for name, value in own.items()}
         self.held = held
         self.shared = shared
+        self._lock = lock or threading.RLock()
 
     def __getitem__(self, name: str) -> List[str]:
-        return self.own[name] if name in self.own else self.shared[name]
+        with self._lock:
+            return self.own[name] if name in self.own else self.shared[name]
 
     def __setitem__(self, name: str, values: List[str]) -> None:
-        self._refuse_held(name)
-        self.shared[name] = values
+        with self._lock:
+            self._refuse_held(name)
+            self.shared[name] = values
 
     def __delitem__(self, name: str) -> None:
-        self._refuse_held(name)
-        del self.shared[name]
+        with self._lock:
+            self._refuse_held(name)
+            del self.shared[name]
 
     def update(self, other=(), /, **named) -> None:
         """Write every name, or none of them when one is a device's value."""
         values = dict(other, **named)
-        for name in values:
-            self._refuse_held(name)
-        self.shared.update(values)
+        with self._lock:
+            for name in values:
+                self._refuse_held(name)
+            self.shared.update(values)
 
     def __iter__(self) -> Iterator[str]:
-        return iter({**self.shared, **self.own})
+        with self._lock:
+            return iter([*{**self.shared, **self.own}])
 
     def __len__(self) -> int:
-        return len(self.shared.keys() | self.own.keys())
+        with self._lock:
+            return len(self.shared.keys() | self.own.keys())
 
     def _refuse_held(self, name: str) -> None:
         if name in self.held:
@@ -203,8 +218,55 @@ class ElementData(BaseModel):
     """
     elements: Dict[str, List[str]] = Field(default_factory=dict)
     secrets: set[str] = Field(default_factory=set, exclude=True)
+    _lock: threading.RLock = PrivateAttr(default_factory=threading.RLock)
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Re-entrant lock serializing shared mutations and snapshots."""
+        return self._lock
+
+    def model_copy(
+        self,
+        *,
+        update: Optional[Dict[str, Any]] = None,
+        deep: bool = False,
+    ) -> "ElementData":
+        """Copy this store, keeping a shared lock only when shallow copies share elements."""
+        with self._lock:
+            if deep:
+                merged: Dict[str, Any] = {
+                    "secrets": copy.deepcopy(self.secrets),
+                    **(update or {}),
+                }
+                if "elements" not in merged:
+                    merged["elements"] = copy.deepcopy(dict(self.elements))
+                copied = super().model_copy(update=merged, deep=False)
+                copied._lock = threading.RLock()
+            else:
+                copied = super().model_copy(update=update, deep=False)
+                copied._lock = self._lock if copied.elements is self.elements else threading.RLock()
+        return copied
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "ElementData":
+        with self._lock:
+            copied = self.model_copy(
+                update={
+                    "elements": copy.deepcopy(dict(self.elements), memo),
+                    "secrets": copy.deepcopy(self.secrets, memo),
+                },
+                deep=False,
+            )
+        memo[id(self)] = copied
+        return copied
+
+    def snapshot(self) -> Dict[str, List[str]]:
+        """Return a thread-safe shallow snapshot of all stored key/value lists."""
+        with self._lock:
+            return {name: list(vals) for name, vals in self.elements.items()}
+
     def store(self, name: str, value: str) -> None:
-        self.elements[name] = [value]
+        with self._lock:
+            self.elements[name] = [value]
         written = test_context.step_stores.get()
         if written is not None:
             written.add(name)
@@ -217,7 +279,8 @@ class ElementData(BaseModel):
             value: locator or representation string (xpath, image path, text, etc.)
         """
         register_marked_secret(value)
-        self.elements[name] = [*self.elements.get(name, ()), value]
+        with self._lock:
+            self.elements[name] = [*self.elements.get(name, ()), value]
         written = test_context.step_stores.get()
         if written is not None:
             written.add(name)
@@ -229,13 +292,20 @@ class ElementData(BaseModel):
             register_marked_secret(value)
             if (secret := secret_of(name, value)) is not None:
                 # Serve, MCP and the SDK build Config from a dict, so no config-file walk registers these.
-                self.secrets.add(secret)
-        return ElementData.model_construct(elements=DeviceValues(values[device], held, self.elements), secrets=self.secrets)
+                with self._lock:
+                    self.secrets.add(secret)
+        scoped = ElementData.model_construct(
+            elements=DeviceValues(values[device], held, self.elements, lock=self._lock),
+            secrets=self.secrets,
+        )
+        scoped._lock = self._lock
+        return scoped
 
     def remove_element(self, name: str):
         """Remove all values for a key."""
-        if name in self.elements:
-            del self.elements[name]
+        with self._lock:
+            if name in self.elements:
+                del self.elements[name]
 
     def get_element(self, name: str) -> Optional[List[str]]:
         """Return the list of values for a key (alias for get_values).
@@ -243,12 +313,30 @@ class ElementData(BaseModel):
         Note: callers that previously expected a single string should call
         `get_first(name)` to obtain the highest-priority value.
         """
-        return self.elements.get(name)
+        with self._lock:
+            return self.elements.get(name)
 
     def get_first(self, name: str) -> Optional[str]:
         """Return the first (highest-priority) value for a key, or None."""
-        vals = self.elements.get(name)
-        return vals[0] if vals else None
+        with self._lock:
+            vals = self.elements.get(name)
+            return vals[0] if vals else None
+
+    @staticmethod
+    def _try_resolve_value(
+        resolver: Callable[[str], Any],
+        value: str,
+        on_error: Optional[Callable[[Exception, str], None]],
+    ) -> tuple[bool, Any]:
+        try:
+            return True, resolver(value)
+        except Exception as e:
+            if on_error:
+                try:
+                    on_error(e, value)
+                except Exception:
+                    internal_logger.debug("on_error callback raised an exception", exc_info=True)
+            return False, e
 
     def resolve_with_fallback(
         self,
@@ -271,27 +359,21 @@ class ElementData(BaseModel):
         Raises:
             OpticsError(Code.X0201) if no values succeed or OpticsError(Code.E0201) if key missing.
         """
-        values = self.get_element(name)
+        with self._lock:
+            raw = self.get_element(name)
+            values = list(raw) if raw else []
         if not values:
             raise undefined_element(name)
 
-        attempts = 0
         cap = max_attempts if (max_attempts is not None) else len(values)
+        attempts = 0
         last_exc: Optional[Exception] = None
-        for v in values:
-            if attempts >= cap:
-                break
+        for v in values[: max(0, cap)]:
             attempts += 1
-            try:
-                return resolver(v)
-            except Exception as e:
-                last_exc = e
-                if on_error:
-                    try:
-                        on_error(e, v)
-                    except Exception:
-                        internal_logger.debug("on_error callback raised an exception", exc_info=True)
-                # continue to next value
+            ok, outcome = self._try_resolve_value(resolver, v, on_error)
+            if ok:
+                return outcome
+            last_exc = outcome
 
         # exhausted
         last = f": {plain(last_exc)}" if last_exc is not None else ""

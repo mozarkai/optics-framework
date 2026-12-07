@@ -1,4 +1,5 @@
 """Prometheus metrics for ``optics serve`` at ``/metrics``, from the optional ``metrics`` extra."""
+import asyncio
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -41,7 +42,7 @@ class _Instruments:
         )
         self.keywords = Histogram(
             "optics_keyword_duration_seconds",
-            "Time a keyword ran, fallbacks included, by keyword and result (pass, fail or error).",
+            "Time a keyword ran, fallbacks included, by keyword and result (pass, fail, cancelled or error).",
             ["keyword", "result"], buckets=KEYWORD_BUCKETS, registry=self.registry,
         )
         self.located = Counter(
@@ -55,15 +56,21 @@ _instruments: Optional[_Instruments] = None
 
 
 def keyword_result(error: Optional[BaseException], silent: Optional[str] = None) -> str:
-    """``fail`` is an Optics error such as element-not-found; ``error`` is anything the framework did not expect."""
+    """``fail`` is an Optics error such as element-not-found; ``cancelled`` is client abort; ``error`` is unexpected."""
     if error is None:
         # an error logged without a raise fails the keyword, as MCP and live report it (E0401)
         return "fail" if silent else "pass"
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
     return "fail" if isinstance(error, OpticsError) else "error"
 
 
 @contextmanager
-def observe_keyword(keyword: str) -> Iterator[None]:
+def observe_keyword(
+    keyword: str,
+    *,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Iterator[None]:
     """Time one keyword run and count the strategy that found its element; does nothing without the extra.
 
     ``keyword`` must be a registered keyword name, so a caller's typo cannot grow the label set.
@@ -81,7 +88,10 @@ def observe_keyword(keyword: str) -> Iterator[None]:
             raise
         finally:
             if instruments is not None:
-                result = keyword_result(error, outcome.silent if outcome is not None else None)
+                effective_error: Optional[BaseException] = (
+                    asyncio.CancelledError() if (cancelled is not None and cancelled()) else error
+                )
+                result = keyword_result(effective_error, outcome.silent if outcome is not None else None)
                 instruments.keywords.labels(keyword=keyword, result=result).observe(time.perf_counter() - started)
                 if result == "pass" and outcome is not None and outcome.strategy:
                     instruments.located.labels(keyword=keyword, strategy=outcome.strategy).inc()
