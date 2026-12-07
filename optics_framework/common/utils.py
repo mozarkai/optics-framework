@@ -29,7 +29,7 @@ from optics_framework.common.error import OpticsError, Code
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 
 
-class _LazyModule:
+class LazyModule:
     """A module imported on first use, so a command that never touches an image pays nothing for it."""
 
     def __init__(self, name: str) -> None:
@@ -43,7 +43,7 @@ class _LazyModule:
 
 
 # OpenCV costs more than a tenth of a second to import, and the CLI imports this module for every command.
-cv2 = _LazyModule("cv2")
+cv2 = LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
