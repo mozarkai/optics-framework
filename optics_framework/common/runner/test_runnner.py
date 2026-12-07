@@ -55,7 +55,7 @@ from optics_framework.common.events import (
 )
 from optics_framework.common.runner.step_params import (
     bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    step_arguments, step_candidates, written_dry_run_value,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
@@ -1320,7 +1320,8 @@ class PytestRunner(Runner):
                 )
 
     def _execute_keyword_dry_run(self, keyword, func_name, params, keyword_id, module_id):
-        if not self.keyword_map.get(func_name):
+        method = self.keyword_map.get(func_name)
+        if not method:
             self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
         _, store_as = utils.split_store_as(params)
         if store_as is not None:
@@ -1329,6 +1330,11 @@ class PytestRunner(Runner):
                 self.elements.store(store_as, f"<{store_as}>")
             except OpticsError as e:
                 self._handle_keyword_fail(keyword, keyword_id, module_id, e)
+        try:
+            for name in dry_run_names(method, written_dry_run_value(method, params)):
+                self.elements.store(name, dry_run_placeholder(name))
+        except OpticsError as e:
+            self._handle_keyword_fail(keyword, keyword_id, module_id, e)
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,

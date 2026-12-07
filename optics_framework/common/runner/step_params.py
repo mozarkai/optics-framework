@@ -260,9 +260,10 @@ def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]
     return decorator
 
 
-def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def checked_in_dry_run(param: str, defines: Callable[[Any, Any], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
+    For a ``*args`` param the value is the tuple of every value the step gives it, ``()`` for none.
     What it raises fails the step; it returns the names the step defines.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -300,23 +301,35 @@ def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]
 
 def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
     try:
-        return signature.bind(*positional, **keywords).arguments.get(param)
+        arguments = signature.bind(*positional, **keywords).arguments
     except TypeError:
         # Params the keyword cannot take fail the step's own check, after it defines its names.
         return None
+    if param in arguments:
+        return arguments[param]
+    parameter = signature.parameters.get(param)
+    return () if parameter is not None and parameter.kind is inspect.Parameter.VAR_POSITIONAL else None
+
+
+def _texts(value: Any) -> tuple[Any, ...]:
+    """Each value a bound param holds: a ``*args`` param holds a tuple of them."""
+    return value if isinstance(value, tuple) else (value,)
 
 
 def _referenced_names(*values: Any) -> set[str]:
     return {
         ref.name.strip()
-        for text in values
+        for value in values
+        for text in _texts(value)
         if isinstance(text, str)
         for ref in utils.var_refs(text)
         if not ref.escaped
     }
 
 
-def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
+def dry_run_value(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> str | tuple[str, ...] | None:
     """The value of the param a keyword checks in a dry run, read before the step defines its own names.
 
     ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
@@ -327,6 +340,25 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
     return _known_value(method, param, params, elements, project_names)
 
 
+def written_dry_run_value(method: Callable[..., Any] | None, params: list[str]) -> str | tuple[str, ...] | None:
+    """The value of the param a keyword checks, for a dry run that keeps no names the steps define (the pytest runner's).
+
+    The value as written, or ``None`` when a param of the step holds a ``${name}`` that the runner resolves
+    before the keyword gets it, since only the run knows its value then.
+    """
+    param, _ = getattr(method, "_dry_run_defines", (None, None))
+    signature = readable_signature(method) if param is not None else None
+    if signature is None:
+        return None
+    written, _ = utils.split_store_as(params)
+    positional, keywords = split_params_by_signature(method, written)
+    raw = utils.raw_param_indices(method)
+    resolved = [*(value for i, value in enumerate(positional) if i not in raw), *keywords.values()]
+    if any("${" in value for value in resolved):
+        return None
+    return _bound_param(signature, param, positional, keywords)
+
+
 def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
     """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads its value; ``None`` when it runs none or only the run knows which."""
     return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
@@ -334,7 +366,7 @@ def dry_run_module(method: Callable[..., Any] | None, params: list[str], element
 
 def _known_value(
     method: Callable[..., Any] | None, param: str | None, params: list[str], elements: ElementData, project_names: Counter[str],
-) -> str | None:
+) -> Any:
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None
@@ -348,10 +380,11 @@ def _known_value(
     if _referenced_names(raw, candidate) & others.keys():
         return None
     value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
-    return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+    known = all(isinstance(text, str) and not holds_dry_run_placeholder(text, elements) for text in _texts(value))
+    return value if known else None
 
 
-def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
+def dry_run_names(method: Callable[..., Any] | None, value: str | tuple[str, ...] | None) -> list[str]:
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
     return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]

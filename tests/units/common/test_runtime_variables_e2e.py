@@ -1,5 +1,6 @@
 import asyncio
 import xml.etree.ElementTree as ET  # nosec B405
+from contextlib import nullcontext
 
 import pytest
 
@@ -270,3 +271,24 @@ def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_p
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     step = report.find(".//kw[@name='Run Loop']")
     assert step.get("code") == Code.E0403.value
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+@pytest.mark.parametrize("steps, code", [
+    ([("Run Loop", "Body")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "user", "c|d")], Code.E0403.value),
+    ([("Run Loop", "Body", "${}", "a|b")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "${role}")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "a|b", "${role}", "c|d")], None),
+    ([("Evaluate", "${count}", "2"), ("Run Loop", "Body", "${count}")], None),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}")], None),
+], ids=["no count or variables", "a variable twice", "an empty variable", "a variable without values",
+        "variable pairs", "a count only the run knows", "values only the run knows"])
+def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, steps, code):
+    fails_the_pytest_session = runner == "pytest" and code is not None
+    with pytest.raises(OpticsError, match="Pytest execution failed") if fails_the_pytest_session else nullcontext():
+        run({"Body": [("Press Element", "#body")], "Loop": steps}, {"TC": ["Loop"]}, dry=True, runner=runner)
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(".//kw[@name='Run Loop']")
+    assert (step.get("status"), step.get("code")) == ("FAIL" if code else "PASS", code)
