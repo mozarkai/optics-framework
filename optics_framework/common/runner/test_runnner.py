@@ -12,7 +12,7 @@ import sys
 import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NamedTuple, NoReturn, Optional
+from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
@@ -58,7 +58,6 @@ from optics_framework.common.runner.step_params import (
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
-from optics_framework.common.page_reads import one_page_read
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
@@ -356,14 +355,6 @@ def popup_event(popup: dict, extra: dict[str, str], keyword: str, keyword_id: st
     )
 
 
-class _FailedStep(NamedTuple):
-    """A failed step whose screen is not listed yet, with the keyword that lists it on the step's device."""
-    test_case: str
-    step: str
-    device: Optional[str]
-    get_elements: Callable[..., Any]
-
-
 class TestRunner(Runner):
     def __init__(
         self,
@@ -383,7 +374,6 @@ class TestRunner(Runner):
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
         self.keyword_map = keyword_map
         self._failed_steps_elements: List[str] = []
-        self._failed_steps: List[_FailedStep] = []  # steps whose screen the case's capture lists
         self.result_printer = result_printer
         self.config = session.config
         self.event_manager = event_manager
@@ -669,8 +659,6 @@ class TestRunner(Runner):
             if result is not None:
                 return result
 
-            if self.config.halt_duration > 0:
-                self._list_failed_steps_elements()
             await asyncio.sleep(self.config.halt_duration)
             should_retry = await self._process_commands(keyword_node, module_node)
         finally:
@@ -678,7 +666,6 @@ class TestRunner(Runner):
             await self._publish_popup_events(keyword_node, module_node)
 
         if should_retry:
-            self._list_failed_steps_elements()  # the screen the step failed on, before the retry changes it
             return await self._execute_keyword(
                 keyword_node, module_node, test_case_result, extra
             )
@@ -803,30 +790,16 @@ class TestRunner(Runner):
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
-        """Queue the failed step for an element read before a halt or retry, or during case capture."""
+        """Keep the screen's compact element list for failed_steps_elements.json, to fix a failed step's locators."""
         get_elements = self.keyword_map.get("get_interactive_elements")
         if get_elements is None or self._capture_dir(self.screen) is None:
             return
-        self._failed_steps.append(_FailedStep(test_case, step, self._device, get_elements))
-
-    def _list_failed_steps_elements(self) -> None:
-        """The compact element list of the screen each noted failed step ended on, read on that step's device."""
-        failed, self._failed_steps = self._failed_steps, []
-        for noted in failed:
-            try:
-                device = {"device": noted.device} if noted.device else {}
-                with self.session.idle.busy(noted.device):
-                    elements = noted.get_elements(compact=True)
-                record = {"test_case": noted.test_case, **device, "step": noted.step, "elements": elements}
-                self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
-            except Exception as e:
-                internal_logger.warning("Element list for the failed step skipped: %s", e)
-
-    def _capture_failure_artifacts(self, test_case: str) -> None:
-        """Save each device's screenshot and page source, sharing one page read with any pending element lists."""
-        with one_page_read():
-            self._list_failed_steps_elements()
-            super()._capture_failure_artifacts(test_case)
+        try:
+            device = {"device": self._device} if self._device else {}
+            record = {"test_case": test_case, **device, "step": step, "elements": get_elements(compact=True)}
+            self._failed_steps_elements.append(json.dumps(mask_secret_values(record), indent=2, ensure_ascii=False))
+        except Exception as e:
+            internal_logger.warning("Element list for the failed step skipped: %s", e)
 
     def _write_failed_steps_elements(self) -> None:
         """Write the run's failed-step element lists once, as one JSON array."""
@@ -1230,7 +1203,6 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             test_context.popup_run.reset(popup_binding)
-            self._list_failed_steps_elements()  # a failed step whose test case was not captured
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)

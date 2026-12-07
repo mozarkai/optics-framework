@@ -1,9 +1,9 @@
 """How often each flow that reads the screen more than once reads the Appium page source.
 
 Each flow below used to read the same, unchanged screen several times: the popup guard and the lookup after it, the
-two lookups of Drag Element, the strategies of one assertion round and the boxes drawn for its hits, the element list
-and the page source of a failed test case, and the element list and the page source of one serve workspace
-snapshot. On one screen each reads it once; after an action, a dismissed popup or a poll it reads it again.
+two lookups of Drag Element, the strategies of one assertion round and the boxes drawn for its hits, and the element
+list and page source of a serve workspace snapshot. On one screen each reads it once; after an action, a dismissed
+popup or a poll it reads it again.
 """
 import asyncio
 import base64
@@ -20,6 +20,7 @@ from PIL import Image
 from optics_framework.api.app_management import AppManagement
 from optics_framework.common import events, expose_api
 from optics_framework.common.events import CommandType, EventStatus, EventSubscriber
+from optics_framework.common.runner.test_runnner import TestRunner as BatchRunner
 from optics_framework.helper import execute as execute_module
 from optics_framework.optics import Optics
 from tests.units.fake_appium import AppiumServer
@@ -235,7 +236,7 @@ def fake_appium_up(monkeypatch):
     monkeypatch.setattr(execute_module, "_probe_tcp", lambda *_args, **_kwargs: True)
 
 
-def _project(tmp_path, steps, output):
+def _project(tmp_path, steps, output, *, halt_duration=0.1):
     (tmp_path / "test_cases").mkdir(parents=True)
     (tmp_path / "modules").mkdir()
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheckout,Journey\n", encoding="utf-8")
@@ -246,24 +247,32 @@ def _project(tmp_path, steps, output):
         "driver_sources:\n  - appium:\n      enabled: true\n      url: http://appium.test:4723\n      capabilities:\n"
         + "".join(f"        {k}: {v}\n" for k, v in CAPABILITIES.items())
         + "elements_sources:\n  - appium_page_source:\n      enabled: true\n  - appium_screenshot:\n      enabled: true\n"
-        + f"execution_output_path: {output}\n", encoding="utf-8")
+        + f"execution_output_path: {output}\nhalt_duration: {halt_duration}\n", encoding="utf-8")
     return str(tmp_path)
 
 
-def test_a_failed_test_case_lists_and_saves_one_read_of_its_screen(monkeypatch, tmp_path, fake_appium_up):
-    device = Device(SHOP)
+def test_a_failed_step_lists_its_screen_before_processing_commands(monkeypatch, tmp_path, fake_appium_up):
+    device = Device(SHOP, CHECKOUT, moved_by=())
+
+    def failed_tap(_bounds):
+        raise WebDriverException("the tap did not reach the app")
+
+    device.answers["click"] = failed_tap
     monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
+
+    async def screen_changes_while_handling_commands(*_args):
+        device.screens.pop(0)
+        return False
+
+    monkeypatch.setattr(BatchRunner, "_process_commands", screen_changes_while_handling_commands)
     output = tmp_path / "out"
-    project = _project(tmp_path / "project", ["Launch App", "Assert Equality,1,2"], output)
+    project = _project(tmp_path / "project", ["Launch App", "Press Element,Buy"], output, halt_duration=0)
     assert execute_module.run_project(project, use_printer=False) is False
     elements = json.loads((output / "failed_steps_elements.json").read_text(encoding="utf-8"))
     sources = sorted(output.rglob("*failure_Checkout*"))
     saved_source = next(p for p in sources if p.suffix in (".xml", ".txt", ".html")).read_text(encoding="utf-8")
     assert [e["label"] for e in elements[0]["elements"]] == ["Buy", "Basket", "Help"]
-    assert "in.app:id/basket" in saved_source
-    # The failed step reads nothing; then one read for the failed screen's element list and page source, and the
-    # end-of-run read before the suite would tear down.
-    assert device.reads() == 2
+    assert "in.app:id/checkout" in saved_source
 
 
 CHECKOUT = screen(node("Checkout", "[0,0][200,50]", "in.app:id/checkout"), node("Pay", "[0,100][200,150]", "in.app:id/pay"))
