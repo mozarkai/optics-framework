@@ -113,8 +113,10 @@ def test_a_page_source_that_did_not_wait_for_the_page_to_settle_is_not_reused_wh
         _page_ticks(optics, name)
         listed = _ticks_listed(optics)
         later = _tick_in_source(optics)
-    expected = (0, [1], 1) if name == "playwright" else (0, [0], 0)
-    assert (captured, listed, later) == expected
+    expected_tick = 1 if name == "playwright" else 0
+    assert captured == 0
+    assert listed == [expected_tick]
+    assert later == expected_tick
 
 
 def test_a_held_read_lists_and_serialises_the_page_as_a_new_read_does(browser):
