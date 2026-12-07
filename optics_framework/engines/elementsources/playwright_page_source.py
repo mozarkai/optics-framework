@@ -449,8 +449,7 @@ def read_page(driver: Any, page: Any, settle: bool) -> PageRead:
     ``driver.page``) is read on its own. ``settle`` first waits for the page to stop changing; a held read that did not
     wait (the find-element source's) does not serve a caller that asks for it, which reads the settled page itself.
     """
-    held = page_read(page, lambda: _read_page(driver, page, settle))
-    return _read_page(driver, page, settle) if settle and not held.settled else held
+    return page_read(page, lambda: _read_page(driver, page, settle), accepts=lambda held: not settle or held.settled)
 
 
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")

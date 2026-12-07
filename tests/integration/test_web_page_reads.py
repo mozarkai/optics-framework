@@ -112,7 +112,8 @@ def test_a_page_source_that_did_not_wait_for_the_page_to_settle_is_not_reused_wh
         captured = _tick_in_source(optics)
         _page_ticks(optics, name)
         listed = _ticks_listed(optics)
-    assert (captured, listed) == (0, [1] if name == "playwright" else [0])
+        later = _tick_in_source(optics)
+    assert (captured, listed, later) == ((0, [1], 1) if name == "playwright" else (0, [0], 0))
 
 
 def test_a_held_read_lists_and_serialises_the_page_as_a_new_read_does(browser):
@@ -130,9 +131,21 @@ def test_a_held_read_lists_and_serialises_the_page_as_a_new_read_does(browser):
 
 def test_a_tab_that_opens_during_a_look_is_read_on_its_own(browser):
     optics, name = browser
-    if name != "playwright":
-        pytest.skip("Selenium stays on its window until Switch Window, so a new tab is not what it reads")
     driver = _driver(optics)
+    if name == "selenium":
+        webdriver = driver.require_webdriver()
+        first = webdriver.current_window_handle
+        webdriver.switch_to.new_window("tab")
+        webdriver.get(STORE)
+        webdriver.switch_to.window(first)
+        with one_page_read():
+            assert _tick_in_source(optics) == 0
+            _page_ticks(optics, name)
+            optics.switch_window("Optics Store")
+            assert "Optics Store" in optics.capture_pagesource()["page_source"]
+            optics.close_window()
+            assert _tick_in_source(optics) == 1
+        return
     feed = driver.page
     with one_page_read():
         assert "Live feed" in optics.capture_pagesource()["page_source"]

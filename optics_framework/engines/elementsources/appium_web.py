@@ -74,9 +74,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
         if not self._reads_native_screen():
             return []
-        with self.driver.web_context() as driver:
-            # This source is the reader, so a held native tree (the UIHelper's) never answers for the web page.
-            self.tree = page_read(self, lambda: masked_page(driver.page_source)[0])
+        with self.driver.web_page_context() as (driver, target):
+            self.tree = page_read(driver, lambda: masked_page(driver.page_source)[0], context=target)
             return self._web_interactive_elements(filter_config, compact)
 
     def _inspect_nodes(

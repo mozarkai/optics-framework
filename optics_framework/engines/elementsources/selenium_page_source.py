@@ -27,11 +27,8 @@ class PageRead(NamedTuple):
     tree: Any
 
 
-def read_page(driver: Any) -> PageRead:
-    """The page of ``driver`` (the ``SeleniumDriver``), read once per screen for both Selenium sources
-    (``page_reads.page_read``). The WebDriver session is the reader, so a session started again is read on its own."""
-    webdriver = driver.require_webdriver()
-
+def read_page(webdriver: Any) -> PageRead:
+    """Read once per screen for both Selenium sources. A new WebDriver session has its own read."""
     def read() -> PageRead:
         timestamp = utils.get_timestamp()
         tree, source = masked_page(webdriver.page_source)
@@ -85,8 +82,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         Returns:
             Tuple[str, str]: The raw page source and timestamp.
         """
-        self._require_webdriver()
-        read = read_page(self.driver)
+        read = read_page(self._require_webdriver())
         self.tree = self.root = read.tree
         return read.source, read.timestamp
 

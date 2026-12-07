@@ -11,6 +11,7 @@ one would be shared by every thread it was copied into; a ``threading.local`` is
 from __future__ import annotations
 
 import threading
+from collections.abc import Hashable
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
@@ -52,13 +53,22 @@ def fresh_page_reads() -> Iterator[None]:
         _state.acting -= 1
 
 
-def page_read(reader: Any, read: Callable[[], Any]) -> Any:
-    """``read()``, or the result held for ``reader`` inside this thread's ``one_page_read``. A read that raises is not
-    kept, so the next call reads again."""
+def page_read(
+    reader: Any,
+    read: Callable[[], Any],
+    *,
+    context: Hashable = None,
+    accepts: Callable[[Any], bool] | None = None,
+) -> Any:
+    """Reuse a read held for this reader and context if it meets the caller's requirements.
+
+    A successful replacement becomes the held read. A read that raises leaves the hold as it was.
+    """
     held = getattr(_state, "held", None)
     if held is None or getattr(_state, "acting", 0):
         return read()
-    key = id(reader)
-    if key not in held:
+    key = (id(reader), context)
+    previous = held.get(key)
+    if previous is None or (accepts is not None and not accepts(previous[1])):
         held[key] = (reader, read())  # the reader is kept with its read, so its id cannot be reused meanwhile
     return held[key][1]

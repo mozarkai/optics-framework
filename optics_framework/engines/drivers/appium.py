@@ -2245,13 +2245,21 @@ class Appium(DriverInterface):
     @contextmanager
     def web_context(self, queries: Sequence[tuple[str, str]] = ()) -> Iterator[WebDriver]:
         """Run the body in the foreground app's front web page, on iOS the first holding a ``queries`` match; then go native."""
+        with self.web_page_context(queries) as (driver, _):
+            yield driver
+
+    @contextmanager
+    def web_page_context(
+        self, queries: Sequence[tuple[str, str]] = (),
+    ) -> Iterator[tuple[WebDriver, tuple[str, str | None]]]:
+        """Identify the selected WebView and tab using the commands that already select it."""
         driver = self._require_driver()
         try:
             if self._is_ios():
-                self._enter_ios_web_context(driver, queries)
+                target = (self._enter_ios_web_context(driver, queries), None)
             else:
-                self._enter_android_web_context(driver)
-            yield driver
+                target = self._enter_android_web_context(driver)
+            yield driver, target
         finally:
             try:
                 driver.switch_to.context(self.NATIVE_CONTEXT)
@@ -2264,32 +2272,35 @@ class Appium(DriverInterface):
                     cause=e,
                 ) from e
 
-    def _enter_android_web_context(self, driver: WebDriver) -> None:
+    def _enter_android_web_context(self, driver: WebDriver) -> tuple[str, str]:
         package = driver.current_package
-        if not self._reenter_web_context(driver, package):
-            context, page_url, app_webviews = self._foreground_web_context(driver, package)
+        known = self._reenter_web_context(driver, package)
+        if known is not None:
+            return known
+        context, page_url, app_webviews = self._foreground_web_context(driver, package)
+        try:
             try:
-                try:
-                    driver.switch_to.context(context)
-                except NoSuchContextException:
-                    # A browserName session exposes its browser under one fixed context name.
-                    if self.BROWSER_SESSION_CONTEXT not in driver.contexts:
-                        raise
-                    context = self.BROWSER_SESSION_CONTEXT
-                    driver.switch_to.context(context)
-            except WebDriverException as e:
-                # Seen with Samsung Internet, whose DevTools socket chromedriver cannot attach to.
-                reason = e.msg.splitlines()[0] if e.msg else type(e).__name__
-                raise OpticsError(
-                    Code.E0201,
-                    message=f"Cannot read the web page shown by '{package}': {reason}. Web locators work "
-                            "in Chrome and in WebViews with debugging enabled; use text locators or OCR here.",
-                    cause=e,
-                ) from e
-            self._focus_window(driver, page_url)
-            self._known_web_contexts[(driver.session_id, package)] = (context, app_webviews)
+                driver.switch_to.context(context)
+            except NoSuchContextException:
+                # A browserName session exposes its browser under one fixed context name.
+                if self.BROWSER_SESSION_CONTEXT not in driver.contexts:
+                    raise
+                context = self.BROWSER_SESSION_CONTEXT
+                driver.switch_to.context(context)
+        except WebDriverException as e:
+            # Seen with Samsung Internet, whose DevTools socket chromedriver cannot attach to.
+            reason = e.msg.splitlines()[0] if e.msg else type(e).__name__
+            raise OpticsError(
+                Code.E0201,
+                message=f"Cannot read the web page shown by '{package}': {reason}. Web locators work "
+                        "in Chrome and in WebViews with debugging enabled; use text locators or OCR here.",
+                cause=e,
+            ) from e
+        window = self._focus_window(driver, page_url)
+        self._known_web_contexts[(driver.session_id, package)] = (context, app_webviews)
+        return context, window
 
-    def _enter_ios_web_context(self, driver: WebDriver, queries: Sequence[tuple[str, str]] = ()) -> None:
+    def _enter_ios_web_context(self, driver: WebDriver, queries: Sequence[tuple[str, str]] = ()) -> str:
         """Enter the visible page of the app in front: its WKWebView, a Safari sheet (SafariViewService) or Safari."""
         pid = driver.execute_script("mobile: activeAppInfo").get("pid")
         listed = [
@@ -2313,7 +2324,7 @@ class Appium(DriverInterface):
                     continue
                 if context.get("bundleId") in _ONE_PAGE_ON_SCREEN or _page_holds(driver, queries):
                     self._ios_web_context = context["id"]
-                    return
+                    return self._ios_web_context
                 fallback = fallback or context["id"]
             except TimeoutException:
                 # A page left behind by a closed view answers nothing until webviewAtomWaitTimeout; skip it until
@@ -2325,7 +2336,7 @@ class Appium(DriverInterface):
         if fallback is not None:
             driver.switch_to.context(fallback)
             self._ios_web_context = fallback
-            return
+            return fallback
         raise OpticsError(
             Code.E0201,
             message="No visible web content in the app in front. An app's WKWebView is automatable only when the app "
@@ -2333,23 +2344,24 @@ class Appium(DriverInterface):
                     "Settings > Apps > Safari > Advanced.",
         )
 
-    def _reenter_web_context(self, driver: WebDriver, package: str) -> bool:
+    def _reenter_web_context(self, driver: WebDriver, package: str) -> tuple[str, str] | None:
         """Re-enter ``package``'s known web context, skipping ``mobile: getContexts``, which hangs on frozen apps."""
         known = self._known_web_contexts.get((driver.session_id, package))
         if known is None:
-            return False
+            return None
         context, app_webviews = known
         try:
             driver.switch_to.context(context)
             handles = driver.window_handles
             # Once the attached tab closes (NoSuchWindowException), only Chrome's page list says which tab it shows.
-            if driver.current_window_handle not in handles:
-                return False
+            window = driver.current_window_handle
+            if window not in handles:
+                return None
             if len(handles) > 1 and (app_webviews or not self._attached_tab_visible(driver)):
-                return False
+                return None
         except WebDriverException:
-            return False
-        return True
+            return None
+        return context, window
 
     def _foreground_web_context(self, driver: WebDriver, package: str) -> tuple[str, str | None, int]:
         """The foreground package's web context, its front page URL (pages list most recent first), and app WebView count."""
@@ -2368,12 +2380,12 @@ class Appium(DriverInterface):
                     "WebView is automatable only when the app enables WebView debugging.",
         )
 
-    def _focus_window(self, driver: WebDriver, page_url: str | None) -> None:
+    def _focus_window(self, driver: WebDriver, page_url: str | None) -> str:
         """Focus the tab showing the front page, matched by URL in the DevTools target list, which has no tab order."""
         handles = driver.window_handles
         attached = self._attach_open_tab(driver, handles)
         if len(handles) < 2 or not page_url:
-            return
+            return attached
         driver.command_executor.add_command(_CDP_EXECUTE, "POST", "/session/$sessionId/goog/cdp/execute")
         targets = driver.execute(_CDP_EXECUTE, {"cmd": "Target.getTargets", "params": {}})["value"]["targetInfos"]
         matches = [
@@ -2393,6 +2405,7 @@ class Appium(DriverInterface):
         if matches[0] != attached:
             driver.switch_to.window(matches[0])
             self._attached_tabs.append(matches[0])
+        return matches[0]
 
     def _attach_open_tab(self, driver: WebDriver, handles: list[str]) -> str:
         """The attached tab, or once it closed, the most recently attached one still open."""

@@ -43,7 +43,7 @@ class SeleniumFindElement(ElementSourceInterface):
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
-        read = read_page(self.driver)
+        read = read_page(self.driver.require_webdriver())
         return read.source, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):

@@ -166,7 +166,8 @@ class AppManagement:
             if time.monotonic() >= deadline:
                 raise _no_window(title, titles)
             time.sleep(_WINDOW_POLL_S)
-        self.driver.switch_window(found)
+        with changing_screen():
+            self.driver.switch_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
 
@@ -183,7 +184,8 @@ class AppManagement:
             found = _pick_window(titles, title)
             if found is None:
                 raise _no_window(title, titles)
-        self.driver.close_window(found)
+        with changing_screen():
+            self.driver.close_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
 

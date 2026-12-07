@@ -9,6 +9,7 @@ from tests.units.fake_appium import AppiumServer
 APPIUM = {"enabled": True, "url": "http://appium.test:4723", "capabilities": {
     "platformName": "Android", "appium:automationName": "UiAutomator2", "appium:appPackage": "in.app"}}
 NATIVE = "NATIVE_APP"
+WEB = "CHROMIUM"
 SCREEN = ('<hierarchy rotation="0"><android.widget.Button class="android.widget.Button" text="Screen 1" '
           'resource-id="in.app:id/s1" clickable="true" enabled="true" displayed="true" bounds="[0,0][200,50]"/>'
           "</hierarchy>")
@@ -43,9 +44,10 @@ def test_a_held_native_screen_never_answers_for_the_web_page(optics):
 
     server = AppiumServer({
         "page_source": page_source,
+        "page script": (None, None),
         "context": contexts.append,
-        "window_handles": ["tab"], "current_window_handle": "tab", "contexts": [NATIVE, "CHROMIUM"],
-        "mobile: getContexts": [{"webviewName": "CHROMIUM", "pages": [{"url": "https://shop.test"}],
+        "window_handles": ["tab"], "current_window_handle": "tab", "contexts": [NATIVE, WEB],
+        "mobile: getContexts": [{"webviewName": WEB, "pages": [{"url": "https://shop.test"}],
                                  "info": {"Android-Package": "com.android.chrome"}}],
     })
     session = optics(server, ("appium_page_source", "appium_web"))
@@ -55,3 +57,32 @@ def test_a_held_native_screen_never_answers_for_the_web_page(optics):
         for _ in range(2):
             session.get_interactive_elements()
     assert ("Pay now" in native_source, reads) == (False, ["native", "web"])
+
+
+def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics):
+    reads = []
+    tab = "shop"
+
+    def page_source():
+        reads.append(tab)
+        return f'<html><body><button id="pay">{tab}</button></body></html>'
+
+    server = AppiumServer({
+        "page_source": page_source,
+        "page script": (None, None),
+        "window_handles": lambda: [tab],
+        "current_window_handle": lambda: tab,
+        "contexts": [NATIVE, WEB],
+        "mobile: getContexts": [{"webviewName": WEB, "pages": [{"url": "https://shop.test"}],
+                                 "info": {"Android-Package": "com.android.chrome"}}],
+    })
+    session = optics(server, ("appium_web",))
+    server.answers["current_package"] = "com.android.chrome"
+    screen = session.session_manager.get_session(session.session_id)
+    source = screen.optics.get_element_source().instances[0]
+    with one_page_read():
+        source.get_interactive_elements()
+        tab = "checkout"
+        source.get_interactive_elements()
+        source.get_interactive_elements()
+    assert reads == ["shop", "checkout"]
