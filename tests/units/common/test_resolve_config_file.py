@@ -30,13 +30,17 @@ def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
     }
 
 
-@pytest.mark.parametrize("value", ['["secret"]', "secret", '{"udid": "secret", "udid": "secret2"}'],
-                         ids=["list", "text", "key written twice"])
-def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypatch, tmp_path, value):
+@pytest.mark.parametrize("reference, value", [
+    ("$CAPS", '["secret"]'),
+    ("$CAPS", "secret"),
+    ("$CAPS", '{"udid": "secret", "udid": "secret2"}'),
+    ('{"password": "secret", "owner": "$CAPS", "timeout": 1, "timeout": 2}', "qa"),
+], ids=["list", "text", "key written twice", "key written twice beside a reference"])
+def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypatch, tmp_path, reference, value):
     monkeypatch.setenv("CAPS", value)
     folder = str(tmp_path)
     with pytest.raises(OpticsError, match=r"\$from: \$CAPS") as error:
-        resolve_config_file({"capabilities": {"$from": "$CAPS"}}, folder)
+        resolve_config_file({"capabilities": {"$from": reference}}, folder)
     assert "secret" not in error.value.message
 
 
