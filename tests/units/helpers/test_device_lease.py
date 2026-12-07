@@ -133,7 +133,8 @@ def pool(tmp_path):
     """Run four test cases split over ``galaxy``, an entry that leases ``count`` devices from ``cloud``."""
     servers = []
 
-    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1"):
+    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1",
+            driver="appium"):
         server = _server(cloud)
         servers.append(server)
         url = f"http://127.0.0.1:{server.server_port}"
@@ -141,7 +142,7 @@ def pool(tmp_path):
             "devices:\n  galaxy:\n"
             f"    lease: {{provider: browserstack, count: {count}, wait_s: {wait_s}, api: '{url}/api'}}\n"
             "    driver_sources:\n"
-            f"      - appium: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
+            f"      - {driver}: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
             f" 'bstack:options': {{userName: user, accessKey: '{key}', deviceName: '{device}'}}}}}}\n")
         (tmp_path / "test_cases.csv").write_text("test_case,test_step\n" + "".join(f"Case {n},Pause\n" for n in range(cases)))
         (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2\nPause,{step}\n")
@@ -181,6 +182,15 @@ def test_a_device_the_provider_cannot_serve_is_refused_before_any_session(pool, 
     cloud = Cloud(5)
     passed, cases, codes = pool(cloud, 2, device=device, key=key)
     assert (passed, codes, cloud.count) == (False, {code}, 0)
+
+
+def test_a_browserstack_device_with_a_selenium_driver_is_refused_before_any_session(pool):
+    """App Automate's plan counts app sessions, and a browser session counts against another plan, so BrowserStack
+    leases Appium sessions only."""
+    cloud = Cloud(5)
+    with pytest.raises(SystemExit) as exited:
+        pool(cloud, 2, driver="selenium")
+    assert (str(exited.value.__context__)[:5], cloud.count) == ("E0104", 0)
 
 
 @pytest.mark.parametrize(("plan_status", "override", "code"), [
