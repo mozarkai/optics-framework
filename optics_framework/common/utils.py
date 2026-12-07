@@ -20,7 +20,6 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
-from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -620,6 +619,8 @@ def detect_change(frame1, frame2, threshold=0.95):
     """
     if frame1 is None or frame2 is None:
         return True
+    from skimage.metrics import structural_similarity as ssim  # local: imports scipy, slow at startup
+
     gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
     score, _ = ssim(gray1, gray2, full=True)

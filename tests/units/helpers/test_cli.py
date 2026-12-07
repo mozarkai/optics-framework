@@ -43,6 +43,7 @@ else:
     raise AssertionError("help did not exit")
 assert "optics_framework.helper.execute" not in sys.modules
 assert "pandas" not in sys.modules
+assert "skimage" not in sys.modules
 assert "pytest" not in sys.modules
 '''
     ran = subprocess.run(  # nosec B603
