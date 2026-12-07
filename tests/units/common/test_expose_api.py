@@ -3,10 +3,12 @@ import base64
 import json
 import pathlib
 import threading
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 from appium import webdriver as appium_webdriver
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -19,6 +21,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
 from optics_framework.common.models import ElementData
+from optics_framework.common.server_ops import ServerState, probe_endpoints
 from tests.units.fake_appium import AppiumServer
 
 
@@ -405,6 +408,32 @@ def test_a_draining_server_refuses_new_sessions_and_keeps_open_ones(monkeypatch,
     assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
     assert client.get(f"/v1/sessions/{session.session_id}/variables").status_code == 200
     assert client.get("/livez").json() == {"status": "alive"}
+
+
+def _healthcheck_path(service: str) -> str:
+    compose = yaml.safe_load((pathlib.Path(__file__).parents[3] / "Docker" / "docker-compose.yml").read_text())
+    command = compose["services"][service]["healthcheck"]["test"]
+    return urlsplit(next(part for part in command if part.startswith("http"))).path
+
+
+@pytest.mark.parametrize("service", ["app", "dev"])
+def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, client, service):
+    """The healthcheck runs ``curl -f``, which fails on any status of 400 or more."""
+    path = _healthcheck_path(service)
+    healthy = client.get(path).status_code
+    monkeypatch.setattr(expose_api.server_state, "draining", True)
+
+    assert (healthy, client.get(path).status_code >= 400) == (200, True)
+
+
+@pytest.mark.parametrize("service", ["mcp", "mcp-dev"])
+def test_an_mcp_container_turns_unhealthy_while_its_server_drains(service):
+    state = ServerState(in_use=lambda: 0, limit=lambda: 0)
+    probe = probe_endpoints(state)[_healthcheck_path(service)]
+    healthy = probe(None).status_code
+    state.draining = True
+
+    assert (healthy, probe(None).status_code >= 400) == (200, True)
 
 
 def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):

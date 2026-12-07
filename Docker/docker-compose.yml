@@ -14,7 +14,7 @@ services:
       - PYTHONUNBUFFERED=1
       - OPTICS_ALLOWED_HOSTS=localhost
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]
       interval: 45s
       timeout: 10s
       retries: 5
@@ -42,7 +42,7 @@ services:
       - OPTICS_ALLOWED_HOSTS=localhost
     command: ["optics", "serve", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]
       interval: 45s
       timeout: 10s
       retries: 5

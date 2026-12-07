@@ -39,7 +39,15 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost --name op
 
 `OPTICS_ALLOWED_HOSTS` lists the host names the server answers besides loopback names; an entry may be a pattern such as `*.example.com`, but a wildcard must keep a domain after it: `*` or `*.com` is refused at startup. Inside a container the server binds `0.0.0.0`, so without it a web page that rebinds its domain to `127.0.0.1` can reach the API.
 
-To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/` and `/health` stay open, for health checks. To tell callers apart, set `OPTICS_API_TOKENS` instead, one `name:token` pair per caller (`alice:<token>,bob:<token>`): a caller then reaches only the sessions it started, and `OPTICS_MAX_SESSIONS_PER_CALLER` limits how many it runs at once. With neither set, the server asks for no token.
+To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(openssl rand -hex 32)`). Every request then needs `Authorization: Bearer <token>`, or it gets `401`; only `/`, `/health` and the probes `/livez` and `/readyz` stay open, for health checks. To tell callers apart, set `OPTICS_API_TOKENS` instead, one `name:token` pair per caller (`alice:<token>,bob:<token>`): a caller then reaches only the sessions it started, and `OPTICS_MAX_SESSIONS_PER_CALLER` limits how many it runs at once. With neither set, the server asks for no token.
+
+#### Probes, session limit, drain and metrics
+
+- `/livez` answers `200` while the process serves: a liveness probe.
+- `/readyz` answers `200` (`{"status": "ready"}`) while the server takes new sessions, and `503` (`full` or `draining`) when it holds `OPTICS_MAX_SESSIONS` sessions or is shutting down: a readiness probe, so a load balancer sends new sessions elsewhere. The compose healthchecks of `app`, `dev`, `mcp` and `mcp-dev` call it, so a full or draining server shows as `unhealthy`. An orchestrator that replaces unhealthy containers, such as Docker Swarm, should check `/livez` instead.
+- `OPTICS_MAX_SESSIONS` is how many sessions one process holds at once; `0`, the default, is no limit. With `UVICORN_WORKERS` above 1 it applies to each worker.
+- `OPTICS_DRAIN_TIMEOUT_S`: the first SIGTERM refuses new sessions and waits up to this many seconds for the open ones to end; a second SIGTERM stops at once. `0`, the default, stops at once. Docker kills a container 10 s after its SIGTERM, so give it more time than the drain: `docker stop -t <seconds>`, or `stop_grace_period` in compose. The drain applies to a single worker: with `UVICORN_WORKERS` above 1 the workers stop at once.
+- `/metrics` serves Prometheus metrics, behind the token when one is set. It needs the `metrics` extra (`pip install 'optics-framework[metrics]'`) and answers `501` with that command without it. The images install `optics-framework` without the extra, so add `[metrics]` to the Dockerfile's install line to scrape them. With `UVICORN_WORKERS` above 1, each scrape reads one worker.
 
 #### Vision Backend Selection
 The production Dockerfile supports multiple vision backends via the `VISION_BACKEND` build argument (default: `easyocr`). Supported values:
