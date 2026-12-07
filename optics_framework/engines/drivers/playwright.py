@@ -1392,16 +1392,20 @@ class Playwright(DriverInterface):
 
     # The Navigation API's index of the current entry moves even on a back that keeps the URL and loads
     # nothing. A page that writes an entry as the back lands (pushState in its popstate handler) puts the
-    # index back where it was, so the traverse itself is also recorded. A page without a current entry (an
+    # index back where it was, so the traverse itself is also recorded; the listener waits for a traverse, so
+    # an entry the page writes before the back does not remove it. A page without a current entry (an
     # opaque origin) gets a one-time popstate listener instead: history.length counts forward entries too,
     # so it cannot tell a back from one that did nothing.
     _HISTORY_SCRIPT = """() => {
         const entry = window.navigation?.currentEntry;
         if (entry) {
             window.__opticsTraversed = false;
-            navigation.addEventListener("currententrychange", (event) => {
-                if (event.navigationType === "traverse") window.__opticsTraversed = true;
-            }, {once: true});
+            const onChange = (event) => {
+                if (event.navigationType !== "traverse") return;
+                window.__opticsTraversed = true;
+                navigation.removeEventListener("currententrychange", onChange);
+            };
+            navigation.addEventListener("currententrychange", onChange);
             return {index: entry.index};
         }
         window.__opticsWentBack = false;
