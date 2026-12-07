@@ -323,16 +323,23 @@ def _overflow_names(header: list[str], count: int) -> list[str]:
     return names
 
 
-def csv_rows(lines: Iterable[str]) -> list:
-    """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column."""
+def csv_rows(lines: Iterable[str], source: str = "CSV text") -> list:
+    """The rows of CSV text, keyed by lower-cased headers, with a short row's missing cells empty and cells past the header continuing its last column.
+
+    :raises csv.Error: when the text is not valid CSV, for example a cell over the ``csv`` module's
+        field limit; its message names ``source`` and the line the reader had reached.
+    """
     reader = csv.reader(lines)
-    header = [h.strip().lower() for h in next(reader, [])]
     rows = []
-    for cells in reader:
-        if not cells:
-            continue
-        names = header + _overflow_names(header, len(cells) - len(header))
-        rows.append({name: cells[i] if i < len(cells) else "" for i, name in enumerate(names)})
+    try:
+        header = [h.strip().lower() for h in next(reader, [])]
+        for cells in reader:
+            if not cells:
+                continue
+            names = header + _overflow_names(header, len(cells) - len(header))
+            rows.append({name: cells[i] if i < len(cells) else "" for i, name in enumerate(names)})
+    except csv.Error as e:
+        raise csv.Error(f"{source}, line {reader.line_num}: {e}") from e
     return rows
 
 
@@ -475,7 +482,10 @@ class CSVDataReader(DataReader):
         :rtype: list
         """
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            return csv_rows(f)
+            try:
+                return csv_rows(f, file_path)
+            except csv.Error as e:
+                raise OpticsError(Code.E0503, message=str(e)) from e
 
     def read_test_cases(self, file_path: str) -> dict:
         """
