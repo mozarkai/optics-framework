@@ -96,3 +96,40 @@ def test_serve_start_session_returns_400_for_invalid_tn3270_port(monkeypatch, tn
 
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == Code.E0501.value
+
+
+def test_an_unterminated_bracket_in_the_url_is_a_config_error_not_a_crash():
+    with pytest.raises(OpticsError) as exc_info:
+        caller_policy.parse_tn3270_target("tn3270://[::1:3270", {})
+
+    assert exc_info.value.code == Code.E0501
+
+
+@pytest.mark.parametrize(
+    ("url", "allowlist", "resolved_ip"),
+    [
+        ("tn3270://[::ffff:192.0.2.10]:992", "[::ffff:192.0.2.10]:992", "::ffff:192.0.2.10"),
+        ("tn3270://[::ffff:127.0.0.1]:3270", "[::ffff:127.0.0.1]:3270", "::ffff:127.0.0.1"),
+    ],
+)
+def test_a_mapped_address_matches_an_allowlist_written_in_its_own_form(monkeypatch, url, allowlist, resolved_ip):
+    monkeypatch.setenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, allowlist)
+    monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        lambda _host, port, *_a, **_k: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (resolved_ip, port))],
+    )
+
+    assert caller_policy.refuse_tn3270_remote_target(url, {}, resolve_dns=True) == resolved_ip
+
+
+def test_a_disabled_tn3270_source_is_not_checked_against_the_allowlist(monkeypatch):
+    monkeypatch.delenv(caller_policy.ENV_TN3270_ALLOWED_HOSTS, raising=False)
+    target = "tn3270://evil.example.com:23"
+
+    entry = expose_api._make_dependency_entry("tn3270", {"enabled": "false", "url": target})
+
+    assert entry["tn3270"].enabled is False
+    with pytest.raises(OpticsError) as exc_info:
+        expose_api._make_dependency_entry("tn3270", {"enabled": True, "url": target})
+    assert exc_info.value.code == Code.E0501
