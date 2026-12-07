@@ -748,10 +748,10 @@ async function readProjectImage(dir, name, digest) {
   });
 }
 
-async function restoreProjectImages(session, dir, project) {
-  if (!dir || !project) return;
-  // A module can call another module or name an element alias. Use both rendered files to find its possible images.
-  const references = `${project.modules_csv}\n${project.elements_csv}`;
+async function restoreImages(session, dir, project, params, retained) {
+  // A module can call another module or name an element alias. Use both rendered files, including pending aliases.
+  const references = [project?.modules_csv, project?.elements_csv,
+    ...state.params.element.map((param) => params[param])].join("\n");
   const images = new Map(Array.from(references.matchAll(PROJECT_IMAGE), ([name, digest]) => [name, digest]));
   for (const [name, digest] of images) {
     const uploaded = state.uploadedImages.get(session)?.get(name);
@@ -759,7 +759,7 @@ async function restoreProjectImages(session, dir, project) {
       await uploaded;
       continue;
     }
-    const data = await readProjectImage(dir, name, digest);
+    const data = retained.get(name) ?? (dir ? await readProjectImage(dir, name, digest) : null);
     if (data) await uploadImage(session, name, data);
   }
 }
@@ -772,6 +772,7 @@ async function runStep(step) {
   const session = state.session;  // the session in use when Run was clicked; another may be picked while the step waits
   const dir = state.dir;
   if (!session) throw new Error("Start or pick a session first");
+  const retained = new Map(state.steps.flatMap(({template}) => template ? [[template.name, template.data]] : []));
   const params = {...step.params};
   if (step.secret) {
     const typed = state.secrets.get(step.id);
@@ -787,7 +788,7 @@ async function runStep(step) {
       const {name, data} = step.template;
       await uploadImage(session, name, data);
     }
-    await restoreProjectImages(session, dir, project);
+    await restoreImages(session, dir, project, step.params, retained);
     const reply = await api("POST", `/v1/sessions/${encodeURIComponent(session)}/action`, {mode: "keyword", keyword: step.keyword, params});
     step.status = "pass";
     step.message = reply.data?.result !== undefined && reply.data.result !== null ? `Passed: ${JSON.stringify(reply.data.result)}` : "Passed";

@@ -16,6 +16,7 @@ from optics_framework.api import Verifier
 from optics_framework.common import locator_checks
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.image_interface import ImageInterface, ImageMatchNotFound
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import use_secrets
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import Session
@@ -129,7 +130,7 @@ async def check_locked(session: Session, body: LocatorCheck, sharing: list[Sessi
         return await asyncio.to_thread(session.on_device, check, session, body, sharing)
 
 
-def _find_image(engine: ImageInterface, frame: Any, name: str, index: int):
+def _find_image(engine: ImageInterface | InstanceFallback[ImageInterface], frame: Any, name: str, index: int):
     try:
         return engine.find_element(frame, name, index)
     except ImageMatchNotFound:
@@ -142,21 +143,32 @@ def _find_image(engine: ImageInterface, frame: Any, name: str, index: int):
         ) from error
 
 
+def _image_ambiguity(
+    engine: ImageInterface | InstanceFallback[ImageInterface], frame: Any, name: str,
+    first_bounds: tuple[tuple[int, int], tuple[int, int]],
+) -> bool | None:
+    detector = engine.active_instance if isinstance(engine, InstanceFallback) else engine
+    if detector is None:
+        return None
+    second = _find_image(detector, frame, name, 1)
+    if not second or not second[0] or second[2] is None:
+        return False
+    # SIFT returns its best hit for either index, so repeated bounds leave uniqueness unknown.
+    return True if second[2] != first_bounds else None
+
+
 def _image_matches(session: Session, name: str) -> dict[str, Any]:
     manager = session.optics.build(Verifier).strategy_manager
     for strategy in manager.locator_strategies:
         if not isinstance(strategy, ImageDetectionStrategy) or strategy.image_detection is None:
             continue
         frame = screen_of(strategy.element_source)
-        first = _find_image(strategy.image_detection, frame, name, 0)
+        engine = strategy.image_detection
+        first = _find_image(engine, frame, name, 0)
         if first is None or not first[0] or first[2] is None:
             continue
-        second = _find_image(strategy.image_detection, frame, name, 1)
         bounds = [[int(x), int(y)] for x, y in first[2]]
-        ambiguous = False
-        if second and second[0] and second[2] is not None:
-            # SIFT returns its best hit for either index, so repeated bounds leave uniqueness unknown.
-            ambiguous = True if second[2] != first[2] else None
+        ambiguous = _image_ambiguity(engine, frame, name, first[2])
         return {"match": bounds, "ambiguous": ambiguous}
     if not locator_checks.matches_images(manager):
         raise _refused(Code.E0201, "Configure a screenshot source and an image detection engine first.")

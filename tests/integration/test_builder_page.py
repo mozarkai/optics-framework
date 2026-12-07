@@ -432,8 +432,21 @@ def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path,
         assert 110 <= png.width <= 118
         assert 64 <= png.height <= 72
     name = page.locator("#candidates input:checked").input_value()
-    params = {"element": name} if literal else {}
-    add_step(page, "press_element", run=True, **params)
+    if literal:
+        add_step(page, "press_element", run=True, element=name)
+    else:
+        alias = page.input_value("#element-name")
+        add_step(page, "press_element")
+        page.click("#stop")
+        sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+        page.click("#start")
+        sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+        started = page.input_value("#session-id")
+        launch("live")
+        page.fill("#element-name", "another_image")
+        page.locator("#element-name").blur()
+        add_step(page, "press_element", run=True, element=f"${{{alias}}}")
+        page.get_by_role("button", name="Remove step 2").click()
     # A different file at the generated path must abort the whole save. The same step can be saved on retry.
     template_path = f"templates/{name}"
     page.evaluate(WRITE_FILES, {template_path: "existing file"})
