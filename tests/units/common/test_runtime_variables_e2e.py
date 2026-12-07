@@ -230,6 +230,23 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+@pytest.mark.parametrize("modules", [
+    {"Choose": [("Evaluate", "${selected_module}", "'Read'")], "Read": [("Sleep", "0")],
+     "M": [("Condition", "True", "Choose"), ("Execute Module", "${selected_module}")]},
+    {"Read": [("Evaluate", "${delay}", "1")],
+     "M": [("Condition", "True", "Read"), ("Sleep", "${delay}")]},
+    {"M": [("Evaluate", "param1=${total}", "param2=1"), ("Sleep", "${total}")]},
+], ids=["execute module target a condition branch sets", "output of a module a condition runs",
+        "evaluate output named by a bound argument"])
+def test_a_dry_run_accepts_a_name_only_the_run_sets(run, device, runner, modules):
+    results = run(modules, {"TC": ["M"]}, dry=True, runner=runner)
+
+    if runner == "test_runner":
+        assert results["TC"].status == "PASS"
+    assert device.calls == []
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 @pytest.mark.parametrize("prefix", ["", "element="])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
     device._last_heal_info = {"summary": "previous run", "suggested_steps": []}
