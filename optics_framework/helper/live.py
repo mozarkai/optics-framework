@@ -7,7 +7,6 @@ import sys
 import time
 import difflib
 import shlex
-import shutil
 import logging
 import tempfile
 import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
@@ -21,7 +20,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, test_context, trajectory, utils
+from optics_framework.common import fallback, keyword_outcome, safe_fs, test_context, trajectory, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -962,9 +961,12 @@ class LiveController:
         modules_dir = os.path.join(self.folder_path, "modules")
         test_cases_dir = os.path.join(self.folder_path, "test_cases")
         for directory in (modules_dir, test_cases_dir):
-            os.makedirs(directory, exist_ok=True)
+            safe_fs.make_dirs(directory, self.folder_path)
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
+        # A save writes into the project, so a symlink the project brings in must not take it elsewhere.
+        for path in (modules_path, test_cases_path):
+            safe_fs.refuse_symlinks(path, self.folder_path)
 
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
@@ -985,11 +987,8 @@ class LiveController:
 
         artifacts_path: Optional[str] = None
         if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
-            destination = os.path.join(self.folder_path, "execution_output", mod)
-            if os.path.isdir(destination):
-                shutil.rmtree(destination)
-            shutil.copytree(self._artifacts_dir, destination)
-            artifacts_path = destination
+            artifacts_path = str(safe_fs.replace_tree(
+                self._artifacts_dir, os.path.join("execution_output", mod), self.folder_path))
 
         self.recorded = []
         self._unsaved_stores = {}
@@ -1041,7 +1040,7 @@ class LiveController:
     @staticmethod
     def _write_rows(path: str, header: List[str], rows: List[Dict[str, str]]) -> None:
         """Rewrite ``path`` with ``header`` and ``rows``, coercing missing cells to ``""``."""
-        with open(path, "w", encoding="utf-8", newline="") as fh:
+        with safe_fs.open_output(path, "w", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=header, extrasaction="ignore")
             writer.writeheader()
             for row in rows:
@@ -1079,7 +1078,7 @@ class LiveController:
         """Create a header-only ``elements.csv`` if one does not already exist."""
         if os.path.isfile(path):
             return
-        with open(path, "w", encoding="utf-8", newline="") as fh:
+        with safe_fs.open_output(path, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
     def _write_elements(self) -> str:
@@ -1090,7 +1089,7 @@ class LiveController:
             self._append_new_elements(existing)
             return existing
         elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
-        os.makedirs(os.path.dirname(elements_path), exist_ok=True)
+        safe_fs.make_dirs(os.path.dirname(elements_path), self.folder_path)
         self._ensure_elements_stub(elements_path)
         self._append_new_elements(elements_path, only=self._agent_elements)
         return elements_path
@@ -1132,7 +1131,7 @@ class LiveController:
         with open(path, "r", encoding="utf-8", newline="") as fh:
             raw = fh.read()
         terminator = "\r\n" if raw.endswith("\r\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="") as fh:
+        with safe_fs.open_output(path, "a", encoding="utf-8", newline="") as fh:
             if raw and not raw.endswith(("\r", "\n")):
                 fh.write(terminator)
             csv.writer(fh, lineterminator=terminator).writerows(rows)
