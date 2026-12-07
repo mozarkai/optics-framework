@@ -51,9 +51,12 @@ from optics_framework.common.agent_core import (
 )
 from optics_framework.common.screen_snapshot import REDACTED, RefTable, Row, Snapshot, element_name, read_screen
 from optics_framework.common.logging_config import (
+    SENSITIVE_PREFIX,
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
+    is_secret_value,
+    use_secrets,
 )
 from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
@@ -628,6 +631,7 @@ class LiveController:
 
         method = self.keyword_map[func_name]
         call_params, store_as = utils.split_store_as(params)
+        self._use_session_secrets()
 
         try:
             if store_as is not None:
@@ -825,10 +829,14 @@ class LiveController:
         return bound, named, (row, snap or self._screen(), raws)
 
     def _typed_secret(self, func_name: str, typing: Typing) -> str:
-        """The raw value the step types into a secret field, else empty."""
+        """The raw value the step types into a secret field, or a secret the session knows (an API call's token), else empty."""
         bound, _, into = typing
         value = str(bound.get(TYPED_VALUE_PARAMS.get(func_name, ""), ""))
-        return value if into is not None and typed_secret(into, value, self._session_elements().elements) else ""
+        if into is None:
+            return ""
+        # A @: value is how a suite writes a secret inline, so it is saved as typed.
+        known = is_secret_value(value) and not value.startswith(SENSITIVE_PREFIX)
+        return value if known or typed_secret(into, value, self._session_elements().elements) else ""
 
     def _redact_typed_secret(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
@@ -845,6 +853,10 @@ class LiveController:
 
     def _screen(self) -> Snapshot:
         return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])
+
+    def _use_session_secrets(self) -> None:
+        """Mask the session's secrets on this thread, as the SDK does per call: a command can run on another thread than the one that learned them."""
+        use_secrets(self._session_elements().secrets)
 
     def _session_elements(self) -> ElementData:
         self.ensure_elements_loaded()
@@ -1468,6 +1480,7 @@ class LiveController:
         heal = self._action_keyword.ai_self_heal_enabled
         self._action_keyword.ai_self_heal_enabled = False
         self._run_stores = {}
+        self._use_session_secrets()
         kept = False
         try:
             result: AgentResult = agent.run(

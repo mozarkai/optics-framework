@@ -1,13 +1,16 @@
 """optics live on a project with an API file: Invoke API reaches the project's APIs, as a run does."""
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 pytest.importorskip("playwright", reason="optics live needs a driver; the project uses headless playwright")
 
-from optics_framework.helper.live import ActionStatus, LiveController  # noqa: E402
+from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
+from optics_framework.common.llm_interface import LLMInterface  # noqa: E402
+from optics_framework.helper.live import ActionStatus, LiveController, NLRunStatus  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -19,14 +22,25 @@ CONFIG = """driver_sources:
 elements_sources:
   - playwright_find_element:
       enabled: true
+  - playwright_page_source:
+      enabled: true
+  - playwright_screenshot:
+      enabled: true
 """
+ACCESS_TOKEN = "the-live-access-token-9"
+REFRESH_TOKEN = "the-live-refresh-token-7"
+PAGE = b'<html><body><input aria-label="Coupon" id="coupon"><input aria-label="Voucher" id="voucher"></body></html>'
 
 
 class _Backend(BaseHTTPRequestHandler):
     def do_GET(self):
-        payload = json.dumps({"order": {"status": "shipped"}}).encode()
+        if self.path == "/":
+            payload, kind = PAGE, "text/html"
+        else:
+            tokens = {"access_token": ACCESS_TOKEN, "refresh_token": REFRESH_TOKEN}
+            payload, kind = json.dumps({"order": {"status": "shipped"}, **tokens}).encode(), "application/json"
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -35,29 +49,75 @@ class _Backend(BaseHTTPRequestHandler):
         pass
 
 
+class _TypesTheRefreshToken(LLMInterface):
+    """Types the refresh token the GOAL names into the voucher field, then says done."""
+
+    def __init__(self):
+        self.turns = 0
+
+    def generate(self, prompt, images=None, system=None, response_schema=None, *, temperature=None):
+        self.turns += 1
+        if self.turns > 1:
+            return json.dumps({"last_step": "pass", "thought": "Typed.", "action": "done"})
+        voucher = next(line.split()[0] for line in prompt.splitlines() if '"Voucher"' in line)
+        return json.dumps({"last_step": "none", "thought": "Type it.", "action": "type", "target": voucher,
+                           "text": REFRESH_TOKEN})
+
+
 @pytest.fixture
-def controller(tmp_path):
+def server():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Backend)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    (tmp_path / "config.yaml").write_text(CONFIG)
-    (tmp_path / "api.yaml").write_text(
-        "api:\n  collections:\n    shop:\n      name: Shop\n"
-        f"      base_url: http://127.0.0.1:{server.server_port}\n"
-        "      apis:\n        order:\n          name: Read order\n          endpoint: /orders/1\n"
-        "          request:\n            method: GET\n"
-        "          expected_result:\n            extract:\n              order_status: $.order.status\n"
-    )
     try:
-        controller = LiveController(str(tmp_path))
-        try:
-            yield controller
-        finally:
-            controller.teardown()
+        yield f"http://127.0.0.1:{server.server_port}"
     finally:
         server.shutdown()
         server.server_close()
 
 
+@pytest.fixture
+def controller(tmp_path, server):
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nshop_user,asha\n")
+    (tmp_path / "api.yaml").write_text(
+        "api:\n  collections:\n    shop:\n      name: Shop\n"
+        f"      base_url: {server}\n"
+        "      apis:\n        order:\n          name: Read order\n          endpoint: /orders/1\n"
+        "          request:\n            method: GET\n"
+        "          expected_result:\n            extract:\n              order_status: $.order.status\n"
+        "              access_token: $.access_token\n              refresh_token: $.refresh_token\n"
+    )
+    controller = LiveController(str(tmp_path))
+    try:
+        yield controller
+    finally:
+        controller.teardown()
+
+
+def _on_a_new_thread(call, *args):
+    """``call(*args)`` on a thread of its own, as the live TUI may run each command."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(call, *args).result()
+
+
 def test_live_calls_a_project_api_and_keeps_its_extract(controller):
     assert controller.run_keyword("invoke_api shop.order").status is ActionStatus.PASS
     assert controller.session.elements.get_first("order_status") == "shipped"
+
+
+def test_live_never_saves_a_token_an_api_call_returned(controller, server, tmp_path):
+    for command in (f"launch_app {server}/", "invoke_api shop.order", "enter_text css=#coupon ${access_token}",
+                    f"enter_text css=#coupon {ACCESS_TOKEN}", "enter_text css=#voucher @:the-voucher-pin-5"):
+        assert _on_a_new_thread(controller.run_keyword, command).status is ActionStatus.PASS
+    controller.session.optics.get_llm = lambda: InstanceFallback([_TypesTheRefreshToken()])
+    ran = _on_a_new_thread(controller.run_natural_language, f"Type {REFRESH_TOKEN} into Voucher", lambda step: None)
+    assert ran.status is NLRunStatus.UNVERIFIED, ran.message
+
+    controller.save("Order ships", "Check Order")
+    modules = (tmp_path / "modules" / "modules.csv").read_text()
+    saved = modules + (tmp_path / "elements.csv").read_text() + (tmp_path / "test_cases" / "test_cases.csv").read_text()
+    assert [token for token in (ACCESS_TOKEN, REFRESH_TOKEN) if token in saved] == []
+    # A typed reference to an extract stays one, so the replay types the token the API returns then,
+    # and a value marked @: stays as the suite writes an inline secret.
+    for step in ("Invoke Api,shop.order", "Enter Text,css=#coupon,${access_token}", "Enter Text,css=#voucher,@:the-voucher-pin-5"):
+        assert f"Check Order,{step}" in modules, modules
