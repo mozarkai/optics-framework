@@ -1,6 +1,9 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.config_handler import Config
+from optics_framework.common.session_manager import SessionManager
+from optics_framework.common.instance_fallback import InstanceFallback
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 
 LOGIN = (50, 90)
@@ -19,11 +22,20 @@ class TestPressElement:
         phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)).action_keyword.press_element("Sign in")
         assert (phone.swipes, phone.taps) == (["down"], [LOGIN])
 
-    def test_an_llm_that_cannot_be_built_leaves_the_step_to_fail_unhealed(self, tmp_path):
-        keywords = phone_keywords(below_the_fold(), tmp_path, llm=ImportError("the gemini extra is not installed"))
+    @pytest.mark.parametrize("llm", [
+        ImportError("the gemini extra is not installed"),
+        RuntimeError("provider failed at https://alice:swordfish@example.test"),
+        OpticsError(Code.E0501, message="invalid credentials path"),
+        InstanceFallback([]),
+    ], ids=["missing-extra", "provider-failure", "bad-config", "empty-engine"])
+    def test_an_unavailable_self_heal_engine_refuses_to_build_the_keywords(self, tmp_path, llm):
+        phone = below_the_fold()
         with pytest.raises(OpticsError) as caught:
-            keywords.action_keyword.press_element("Sign in")
-        assert caught.value.code == Code.E0201
+            phone_keywords(phone, tmp_path, llm=llm)
+        assert caught.value.code == Code.E0603
+        assert "provider and model settings" in caught.value.hint
+        assert phone.taps == []
+        assert "swordfish" not in caught.value.message
 
 
 class TestLongPressElement:
@@ -32,3 +44,13 @@ class TestLongPressElement:
         action = phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, HOLD_LOGIN)).action_keyword
         action.long_press_element("Sign in", duration="2")
         assert (phone.swipes, phone.holds) == (["down"], [(LOGIN, 2.0)])
+
+
+def test_a_driverless_dry_run_refuses_enabled_self_heal_without_a_model():
+    manager = SessionManager()
+    before = set(manager.sessions)
+    config = Config(ai_self_heal=True)
+    with pytest.raises(OpticsError) as caught:
+        manager.create_session(config, None, None, None, None, open_devices=False)
+    assert caught.value.code == Code.E0603
+    assert set(manager.sessions) == before

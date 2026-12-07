@@ -6,7 +6,8 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
-from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.logging_config import mask_secrets
 from optics_framework.common.factories import (
     DeviceFactory,
     ElementSourceFactory,
@@ -207,3 +208,18 @@ class OpticsBuilder:
         """
         instance: T = cls(self)  # type: ignore
         return instance
+
+
+def require_self_heal_engine(builder: OpticsBuilder) -> InstanceFallback[LLMInterface]:
+    """Build the explicitly requested self-heal engine, or refuse startup with a masked reason."""
+    hint = "Check the provider and model settings, install its optional dependency, and configure its credentials."
+    try:
+        llm = builder.get_llm()
+    except OpticsError as exc:
+        raise OpticsError(Code.E0603, message=mask_secrets(exc.message), hint=hint) from None
+    except Exception as exc:
+        reason = mask_secrets(plain(exc))
+        raise OpticsError(Code.E0603, message=f"AI self-heal is enabled, but its LLM engine could not start: {reason}", hint=hint) from None
+    if llm is None or not llm.instances:
+        raise OpticsError(Code.E0603, message="AI self-heal is enabled, but no usable LLM engine is configured.", hint=hint)
+    return llm

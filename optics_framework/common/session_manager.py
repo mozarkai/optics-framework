@@ -13,7 +13,7 @@ from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_juni
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import DeviceFactory
-from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.optics_builder import OpticsBuilder, require_self_heal_engine
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
 from optics_framework.common.eventSDK import EventSDK
@@ -279,6 +279,8 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
+        if self.config.ai_self_heal:
+            require_self_heal_engine(self.optics)
         if reports:
             _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
