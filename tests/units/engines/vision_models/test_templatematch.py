@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from optics_framework.common.models import TemplateData
+from optics_framework.engines.vision_models.image_models import templatematch
 from optics_framework.engines.vision_models.image_models.templatematch import (
     TemplateMatchingHelper,
 )
@@ -114,3 +115,21 @@ class TestTemplateCache:
         frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
         expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
         assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center
+
+    @pytest.mark.parametrize(("budget", "present", "decodes"), [(5800, True, 2), (7000, True, 1), (7000, False, 2)])
+    def test_lazily_prepared_templates_stay_within_the_byte_budget(self, rng, tmp_path, monkeypatch, mocker, budget, present, decodes):
+        template = noise(rng, 40, 40, 3)
+        path = tmp_path / "button.bmp"
+        cv2.imwrite(str(path), template)
+        helper = make_helper()
+        helper.templates.add_template("button", str(path))
+        monkeypatch.setattr(templatematch, "_TEMPLATE_CACHE_BYTES", budget)
+        loader = mocker.spy(templatematch, "load_template")
+        frame = frame_with(noise(rng, 120, 120, 3), template, [(40, 40)]) if present else np.zeros((120, 120, 3), dtype=np.uint8)
+        for _ in range(2):
+            if present:
+                assert helper.find_element(frame, "button")[1] == (60, 60)
+            else:
+                with pytest.raises(RuntimeError):
+                    helper.find_element(frame, "button")
+        assert loader.call_count == decodes
