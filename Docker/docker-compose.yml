@@ -14,7 +14,9 @@ services:
       - PYTHONUNBUFFERED=1
       - OPTICS_ALLOWED_HOSTS=localhost
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]
+      # The image installs the release its Dockerfile pins, whose server has no /readyz yet: keep /health until the
+      # pin includes the probes, then curl -f http://localhost:8000/readyz as dev does.
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 45s
       timeout: 10s
       retries: 5
