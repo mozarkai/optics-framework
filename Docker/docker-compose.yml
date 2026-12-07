@@ -60,7 +60,9 @@ services:
       - PYTHONUNBUFFERED=1
       - OPTICS_ALLOWED_HOSTS=localhost
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8090/readyz"]
+      # The image installs the release its Dockerfile pins, whose MCP server has no /readyz yet: check the port
+      # until the pin includes the probes, then curl -f http://localhost:8090/readyz as mcp-dev does.
+      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('127.0.0.1',8090),2); s.close()\""]
       interval: 45s
       timeout: 10s
       retries: 5
