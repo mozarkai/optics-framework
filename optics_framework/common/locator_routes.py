@@ -150,7 +150,12 @@ def _image_ambiguity(
     detector = engine.active_instance if isinstance(engine, InstanceFallback) else engine
     if detector is None:
         return None
-    second = _find_image(detector, frame, name, 1)
+    try:
+        second = _find_image(detector, frame, name, 1)
+    except OpticsError as error:
+        if error.code != Code.E0801:
+            raise
+        return None
     if not second or not second[0] or second[2] is None:
         return False
     # SIFT returns its best hit for either index, so repeated bounds leave uniqueness unknown.

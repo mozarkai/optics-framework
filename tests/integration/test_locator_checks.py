@@ -89,8 +89,33 @@ def _found(candidate):
     return [r["found"] for r in candidate["results"]]
 
 
-def test_an_image_locator_reports_a_detector_service_failure(client, site):
-    # The static fixture server serves the page, but refuses POST /detect-image.
+@pytest.fixture
+def detector_service(monkeypatch):
+    def configure(fail_on):
+        requests = []
+
+        def detect(handler):
+            requests.append(handler.path)
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            if len(requests) == fail_on:
+                handler.send_error(503)
+                return
+            result = b'{"results":[{"center":[140,163],"bbox":[[84,129],[198,197]]}]}'
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(result)))
+            handler.end_headers()
+            handler.wfile.write(result)
+
+        monkeypatch.setattr(_Quiet, "do_POST", detect, raising=False)
+        return requests
+
+    return configure
+
+
+@pytest.mark.parametrize("fail_on", [1, 2], ids=["first match", "uniqueness check"])
+def test_an_image_locator_reports_a_detector_service_failure(client, site, detector_service, fail_on):
+    detector_service(fail_on)
     sid = _open(client, f"{site}/locator_checks.html", sources=["playwright_screenshot"],
                 image_detection=[{"remote_oir": {"enabled": True, "url": site}}])
     try:
@@ -102,31 +127,20 @@ def test_an_image_locator_reports_a_detector_service_failure(client, site):
         })
         assert uploaded.status_code == 200, uploaded.text
         checked = client.post(f"{path}/image-locators/target.png")
-        assert checked.status_code == 500, checked.text
-        error = checked.json()["detail"]
-        assert "Image detection failed" in error["message"]
-        assert "image detection service" in error["hint"]
+        if fail_on == 1:
+            assert checked.status_code == 500, checked.text
+            error = checked.json()["detail"]
+            assert "Image detection failed" in error["message"]
+            assert "image detection service" in error["hint"]
+        else:
+            assert checked.status_code == 200, checked.text
+            assert checked.json() == {"match": [[84, 129], [198, 197]], "ambiguous": None}
     finally:
         client.delete(f"/v1/sessions/{sid}/stop")
 
 
-def test_image_uniqueness_uses_the_detector_that_found_the_match(client, site, monkeypatch):
-    requests = []
-
-    def detect(handler):
-        requests.append(handler.path)
-        handler.rfile.read(int(handler.headers["Content-Length"]))
-        if len(requests) == 1:
-            handler.send_error(503)
-            return
-        result = b'{"results":[{"center":[140,163],"bbox":[[84,129],[198,197]]}]}'
-        handler.send_response(200)
-        handler.send_header("Content-Type", "application/json")
-        handler.send_header("Content-Length", str(len(result)))
-        handler.end_headers()
-        handler.wfile.write(result)
-
-    monkeypatch.setattr(_Quiet, "do_POST", detect, raising=False)
+def test_image_uniqueness_uses_the_detector_that_found_the_match(client, site, detector_service):
+    requests = detector_service(fail_on=1)
     sid = _open(client, f"{site}/builder_canvas.html?mode=duplicate", sources=["playwright_screenshot"],
                 image_detection=[{"remote_oir": {"enabled": True, "url": site}}, "templatematch"])
     path = f"/v1/sessions/{sid}"
