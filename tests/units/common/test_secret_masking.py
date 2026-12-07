@@ -63,6 +63,8 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
         ("https://h/#tab=1?token=rawtok", "https://h/#tab=1?token=****"),
         ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
         ("https://h/?%74oken=rawtok&page=1", "https://h/?%74oken=****&page=1"),
+        # OIDC logout carries the whole ID token under a name that ends in a word describing it.
+        ("https://idp/logout?id_token_hint=eyJhbGciOi.eyJzdWIi.c2ln&state=1", "https://idp/logout?id_token_hint=****&state=1"),
         # A plural that also counts or lists ordinary things names no secret on its own, nor one before another word.
         ("https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2", "https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2"),
     ],

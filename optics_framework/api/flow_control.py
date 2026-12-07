@@ -6,7 +6,7 @@ import itertools
 import operator
 import os
 import re
-from urllib.parse import urlparse, parse_qsl, urljoin
+from urllib.parse import urljoin
 import os.path
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
@@ -39,25 +39,6 @@ HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework"
 HAR_TRAILER = b"\n]}}\n"
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 DEFAULT_MEDIA_TYPE = "application/json"
-_SENSITIVE_API_HEADERS = frozenset({
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "set-cookie",
-    "x-api-key",
-    "api-key",
-    "x-auth-token",
-    "x-zosmf-csrf-header",
-})
-
-
-def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    return {
-        k: ("***" if k.lower() in _SENSITIVE_API_HEADERS else v)
-        for k, v in headers.items()
-    }
-
-
 # A leading zero marks an id or a code ("007"), not a number.
 _NUMBER = re.compile(r"[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
 # How Evaluate stores a false result it does not store as a number.
@@ -1232,7 +1213,7 @@ class FlowControl:
         collection, api_def = self._api_named(api_identifier)
 
         try:
-            url, headers, payload = self._prepare_request_details(collection, api_def)
+            url, headers, payload, sent = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
         started = datetime.now(timezone.utc)
@@ -1241,7 +1222,7 @@ class FlowControl:
         body, is_json = self._response_body(response)
         self._remember_secrets(http_secrets.received_secrets(response, body), http_secrets.LEARNED_SECRET_MIN_LENGTH)
         self._remember_extracted_secrets(response.status_code, body if is_json else None, api_def)
-        self._write_api_details(started, elapsed_ms, api_def.request.method, url, headers, payload, response, body)
+        self._write_api_details(started, elapsed_ms, api_def.request.method, url, headers, payload, sent, response, (body, is_json))
         try:
             self._process_response(api_def, response.status_code, body, is_json, elapsed_ms)
         except Exception:
@@ -1297,17 +1278,21 @@ class FlowControl:
             raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, list(collection.apis))}")
         return api_def
 
-    def _prepare_request_details(self, collection, api_def) -> tuple[str, dict[str, str], bytes | None]:
-        """Constructs the full request URL, the headers and the body's bytes as sent."""
+    def _prepare_request_details(self, collection, api_def) -> tuple[str, dict[str, str], bytes | None, tuple[Any, bool]]:
+        """Constructs the full request URL, the headers, the body's bytes as sent, and what they hold and whether it is
+        JSON."""
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
         headers = self._resolve_placeholders(self._merged_headers(collection.global_headers, api_def.request.headers))
-        held, payload = self._request_body(api_def.name, api_def.request.body, headers)
+        held, is_json, payload = self._request_body(api_def.name, api_def.request.body, headers)
         self._remember_secrets(http_secrets.sent_secrets(headers, held), http_secrets.LEARNED_SECRET_MIN_LENGTH)
-        # What the body holds rather than its text, so a secret written with an escape such as \/ is masked here too.
-        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={full_url}, headers={_redact_headers(headers)}, body={held}, method={api_def.request.method}")
-        return full_url, headers, payload
+        body = http_secrets.masked_request_body(headers, payload, held, is_json)
+        internal_logger.debug(
+            f"[INVOKE_API] Prepared request details: url={full_url}, headers={http_secrets.masked_headers(headers)}, body={body}, "
+            f"method={api_def.request.method}"
+        )
+        return full_url, headers, payload, (held, is_json)
 
     @staticmethod
     def _merged_headers(*layers: Mapping[str, str]) -> dict[str, str]:
@@ -1320,9 +1305,9 @@ class FlowControl:
                 merged[name] = value
         return merged
 
-    def _request_body(self, api_name: str, written: Any, headers: dict[str, str]) -> tuple[Any, bytes | None]:
+    def _request_body(self, api_name: str, written: Any, headers: dict[str, str]) -> tuple[Any, bool, bytes | None]:
         """Decides the bytes a request sends and the Content-Type they go under, the one place that does, and
-        returns what they hold (their JSON, else their text).
+        returns what they hold (their JSON, else their text), whether that is JSON, and the bytes.
 
         An omitted body sends no bytes. Bytes sent without a Content-Type, or under a blank one, go as JSON, and the
         Content-Type is written into ``headers``, the caller's dict, to say so. A YAML mapping or list is sent as JSON.
@@ -1331,7 +1316,7 @@ class FlowControl:
         under any other Content-Type is filled and sent as written.
         """
         if written is None:
-            return None, None
+            return None, False, None
         media_type = http_message.media_type(http_message.header(headers, "content-type"))
         if not media_type:
             media_type = DEFAULT_MEDIA_TYPE
@@ -1342,18 +1327,18 @@ class FlowControl:
                 text = json.dumps(self._iso_dates(self._resolve_placeholders(written)), allow_nan=False)
             except (TypeError, ValueError) as e:
                 raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
-            held = json.loads(text)
+            held, is_json = json.loads(text), True
         elif subtype.endswith("json") or subtype in http_message.JSON_SEQUENCE_SUBTYPES:
             text = self._json_body_text(written)
             held, is_json = http_message.json_or_text(text)
             if not is_json and subtype not in http_message.JSON_SEQUENCE_SUBTYPES:
-                held = self._resolve_placeholders(written)
+                held, is_json = self._resolve_placeholders(written), True
                 text = json.dumps(held)
         else:
             text = self._resolve_placeholders(written)
-            held, _ = http_message.json_or_text(text)
+            held, is_json = http_message.json_or_text(text)
         try:
-            return held, text.encode("utf-8")
+            return held, is_json, text.encode("utf-8")
         except UnicodeEncodeError as e:
             raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not UTF-8 text", cause=e)
 
@@ -1454,30 +1439,31 @@ class FlowControl:
 
     def _write_api_details(
         self, started: datetime, elapsed_ms: float, method: str, url: str, headers: Mapping[str, str], payload: bytes | None,
-        response: requests.Response, response_body: Any,
+        sent: tuple[Any, bool], response: requests.Response, received: tuple[Any, bool],
     ) -> None:
-        """Add the call to ``api_details.log`` and ``api_details.har`` in the execution output, when there is one."""
+        """Add the call, masked, to ``api_details.log`` and ``api_details.har`` in the execution output, when there is
+        one; ``sent`` and ``received`` are what the request's and the response's bodies hold and whether it is JSON."""
         api_log_dir = self.config_handler.config.execution_output_path
         if not api_log_dir:
             return
         os.makedirs(api_log_dir, exist_ok=True)
-        body = None if payload is None else payload.decode("utf-8")
-        self._write_api_log(os.path.join(api_log_dir, "api_details.log"), method, url, headers, body, response, elapsed_ms, response_body)
+        call = http_secrets.masked_call(url, headers, payload, sent, response, received)
+        self._write_api_log(os.path.join(api_log_dir, "api_details.log"), method, call, response, elapsed_ms)
         self._write_api_har(
-            os.path.join(api_log_dir, "api_details.har"), started, elapsed_ms, method, url, headers, body, response,
+            os.path.join(api_log_dir, "api_details.har"), started, elapsed_ms, method, call, payload, response,
         )
 
-    def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms, response_body):
+    def _write_api_log(self, log_file_path, method, call: http_secrets.MaskedCall, response, elapsed_ms):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": url,
-            "headers": _redact_headers(headers),
-            "body": body,
+            "url": call.url,
+            "headers": call.request_headers,
+            "body": call.request_body,
             "status_code": response.status_code,
             "elapsed_ms": elapsed_ms,
-            "response_body": response_body,
+            "response_body": call.response_body,
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
@@ -1488,34 +1474,30 @@ class FlowControl:
         start_time,
         time_taken,
         method,
-        url,
-        headers,
-        body,
+        call: http_secrets.MaskedCall,
+        payload,
         response,
     ):
-        """Writes API request/response details to a HAR file, with the body as sent."""
-        parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
-        safe_req_headers = _redact_headers(headers)
-        safe_resp_headers = _redact_headers(response.headers)
+        """Writes API request/response details to a HAR file, masked as ``call`` is, with sizes as sent and received."""
+        query_string = [{"name": k, "value": v} for k, v in call.query]
 
         post_data = None
-        if body is not None:
-            post_data = {"mimeType": http_message.header(headers, "content-type"), "text": body}
+        if call.request_body is not None:
+            post_data = {"mimeType": http_message.header(call.request_headers, "content-type"), "text": call.request_body}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
                 "method": method,
-                "url": url,
+                "url": call.url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
+                "headers": [{"name": k, "value": v} for k, v in call.request_headers.items()],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
-                "bodySize": 0 if body is None else len(body.encode("utf-8")),
+                "bodySize": 0 if payload is None else len(payload),
             },
             "response": {
                 "status": response.status_code,
@@ -1523,14 +1505,14 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
+                    {"name": k, "value": v} for k, v in call.response_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
-                    "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "mimeType": http_message.header(call.response_headers, "content-type"),
+                    "text": call.response_text,
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": http_message.header(call.response_headers, "location"),
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },

@@ -19,6 +19,7 @@ from urllib.parse import quote, quote_plus, unquote
 from pathlib import Path
 
 SENSITIVE_PREFIX = "@:"
+MASK = "****"
 # Stops at quotes and tags so masked page source stays well-formed; a registered value is replaced whole first.
 _INLINE_SECRET = re.compile(re.escape(SENSITIVE_PREFIX) + r"[^\s'\"<>]+")
 
@@ -140,17 +141,54 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _WORD_BOUNDARY = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 
-def is_secret_name(name: str | None) -> bool:
-    if not name:
-        return False
+# Words after a name's last secret word that say its value describes the secret rather than holds it: otp_length,
+# token_expires_in, key_count, auth_time, token_type.
+_DESCRIBING_WORDS = frozenset({
+    "length", "len", "count", "size", "type", "expires", "expiry", "expiration", "ttl", "time", "at", "age",
+})
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_words(name: str) -> tuple[str, ...]:
     # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
-    split = re.sub(_WORD_BOUNDARY, "_", name)
-    words = [word for word in re.split(r"[^a-z0-9]+", split.lower()) if word]
-    if any(word in SECRET_NAME_WORDS for word in words):
-        return True
+    return tuple(filter(None, re.split(r"[^a-z0-9]+", re.sub(_WORD_BOUNDARY, "_", name).lower())))
+
+
+@functools.lru_cache(maxsize=4096)
+def _secret_words(name: str) -> tuple[tuple[int, str], ...]:
+    """Each word of ``name`` that reads as a secret, with its place, and a plural as its singular."""
+    words = _name_words(name)
+    found = [(at, word) for at, word in enumerate(words) if word in SECRET_NAME_WORDS]
     # A plural names a secret only as the last word: before another word it describes that word (credentials_path).
     *_, before, last = ["", "", *words]
-    return last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS)
+    if last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS):
+        found.append((len(words) - 1, last.removesuffix("s")))
+    return tuple(found)
+
+
+def secret_name_words(name: str | None) -> frozenset[str]:
+    """The words of ``name`` that read as a secret, a plural as its singular; none for a name that names no secret."""
+    return frozenset(word for _, word in _secret_words(name)) if name else frozenset()
+
+
+def is_secret_name(name: str | None) -> bool:
+    return bool(name) and bool(_secret_words(name))
+
+
+@functools.lru_cache(maxsize=4096)
+def names_a_secret(name: str | None) -> bool:
+    """Whether a value is a secret by its name alone: ``name`` holds a secret word, and no word after the last one says
+    the value describes the secret (its length, count, type, expiry or time), as in ``otp_length``."""
+    if not name:
+        return False
+    last = max((at for at, _ in _secret_words(name)), default=None)
+    return last is not None and _DESCRIBING_WORDS.isdisjoint(_name_words(name)[last + 1:])
+
+
+def mask_named(name: str | None, value: str) -> str:
+    """``value`` as a query parameter, a form field or a header named ``name`` is written: masked whole when the name
+    makes it a secret (``names_a_secret``)."""
+    return MASK if names_a_secret(name) else value
 
 
 def use_secrets(secrets: set[str]) -> None:
@@ -173,7 +211,7 @@ def redact_secret_values(value: Any, name: str = "") -> Any:
         return {key: redact_secret_values(item, str(key)) for key, item in value.items()}
     if isinstance(value, list):
         return [redact_secret_values(item, name) for item in value]
-    return "****" if is_secret_entry(name, value) else value
+    return MASK if is_secret_entry(name, value) else value
 
 
 def register_secret(secrets: set[str], name: str, value) -> None:
@@ -236,19 +274,35 @@ def is_secret_value(text: str) -> bool:
     )
 
 
-def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
-    known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True)) if known else _process_order
+def _known_secrets() -> set[str]:
+    return {*(_active_secrets.get() or ()), *_process_order}
+
+
+def secrets_in(text: str) -> frozenset[str]:
+    """The known secrets ``text`` holds in a form ``mask_secrets`` masks, or as a JSON string writes such a form: when
+    ``text`` is a JSON text, the secrets its keys and strings hold, so a caller that masks them one by one looks for
+    those alone in each."""
+    return frozenset(secret for secret in _known_secrets() if secret and any(form in text for form in _found_forms(secret)))
+
+
+def mask_secrets(text: str, extra: Collection[str] = (), among: Collection[str] | None = None) -> str:
+    """``text`` with every known secret masked, and ``extra``; with ``among``, only those secrets are looked for."""
+    if among is not None:
+        ordered = tuple(sorted({*among, *filter(None, extra)}, key=len, reverse=True))
+    elif known := {*(_active_secrets.get() or ()), *filter(None, extra)}:
+        ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True))
+    else:
+        ordered = _process_order
     # A line with no escape mark can hold only the forms without one: a form body's ``+`` for a space, and a URL's form
     # of a secret that percent-encodes an unreserved character, which requests decodes.
     plain, forms = _escaped_order(ordered)
     ordered = forms if _has_escape_mark(text) else plain
     for secret in ordered:
-        text = text.replace(secret, "****")
-    text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = mask_secret_url_params(text, _PARAM_VALUE, lambda _value: "****")
+        text = text.replace(secret, MASK)
+    text = _URL_PASSWORD.sub(rf"\1{MASK}@", text)
+    text = mask_secret_url_params(text, _PARAM_VALUE, lambda _value: MASK)
     # A marked value logged before its keyword registers it, or in a process that never does.
-    return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
+    return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}{MASK}", text)
 
 
 def mask_log_secrets(text: str, cut: bool = False) -> str:
@@ -260,7 +314,7 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     masked too: the cut may have run through that secret, which leaves a prefix no exact match finds. Even a short
     such end is masked, since one character of a password is still one.
     """
-    forms = {form for secret in {*(_active_secrets.get() or ()), *_process_order} if secret for form in _written_forms(secret)}
+    forms = {form for secret in _known_secrets() if secret for form in _written_forms(secret)}
     spans = [(start, start + len(form)) for form in forms for start in _occurrences(text, form)]
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
@@ -268,7 +322,7 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     masked, at = [], 0
     for start, stop in sorted(spans):
         if start > at or not masked:
-            masked += [text[at:start], "****"]
+            masked += [text[at:start], MASK]
         at = max(at, stop)
     return mask_secrets("".join([*masked, text[at:]]))
 
@@ -348,6 +402,12 @@ def _written_forms(secret: str) -> frozenset[str]:
     return frozenset(forms)
 
 
+@functools.lru_cache(maxsize=4096)
+def _found_forms(secret: str) -> frozenset[str]:
+    forms = _written_forms(secret)
+    return forms | {_json_escaped(form) for form in forms}
+
+
 def _occurrences(text: str, form: str):
     start = text.find(form)
     while start != -1:
@@ -368,7 +428,7 @@ def escape_control(text: str) -> str:
 def mask_secret_values(value: Any) -> Any:
     """``value`` with every string in it, including those nested in dicts and lists, passed through ``mask_secrets``."""
     if isinstance(value, str):
-        return f"{SENSITIVE_PREFIX}****" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
+        return f"{SENSITIVE_PREFIX}{MASK}" if value.startswith(SENSITIVE_PREFIX) else mask_secrets(value)
     if isinstance(value, dict):
         return {key: mask_secret_values(item) for key, item in value.items()}
     if isinstance(value, list):
