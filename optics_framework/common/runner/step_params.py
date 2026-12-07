@@ -10,7 +10,7 @@ from optics_framework.common.error import Code, OpticsError, undefined_element
 from optics_framework.common.models import ElementData
 
 
-_LOCATOR_PREFIXES = {"text", "css", "xpath"}
+_LOCATOR_PREFIXES = {"text", "css", "xpath", "field", "label", "pos", "region", "value", "key"}
 
 
 def readable_signature(method: Callable) -> Optional[inspect.Signature]:

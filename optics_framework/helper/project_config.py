@@ -7,7 +7,8 @@ the explanatory comments of the ``_STARTER_CONFIG`` template in
 serialised from a model with ``yaml.dump``.
 
 Answers schema (normalised):
-  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-selenium"
+  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-selenium" | "bluetooth" | "mainframe"
+  mainframe:      tn3270_url, tn3270_model, tn3270_codepage, tn3270_lu_name
   android:        device_name, platform_name, app_package, app_activity,
                   appium_url
   ios:            device_name, platform_name, bundle_id, appium_url
@@ -39,6 +40,7 @@ _DRIVER_BY_PLATFORM = {
     "web-selenium": "selenium",
     "web-playwright": "playwright",
     "bluetooth": "ble",
+    "mainframe": "tn3270",
 }
 
 _ELEMENTS_SOURCES_BY_DRIVER = {
@@ -46,6 +48,7 @@ _ELEMENTS_SOURCES_BY_DRIVER = {
     "selenium": ["selenium_find_element", "selenium_page_source", "selenium_screenshot"],
     "playwright": ["playwright_find_element", "playwright_page_source", "playwright_screenshot"],
     "ble": ["camera_screenshot", "usb_screenshot"],
+    "tn3270": ["tn3270_screen"],
 }
 
 _SOURCE_GROUP_TITLES = {
@@ -53,6 +56,7 @@ _SOURCE_GROUP_TITLES = {
     "selenium": "Selenium locators / page source / screenshots:",
     "playwright": "Playwright locators / page source / screenshots:",
     "ble": "A camera over the screen, or USB screenshots of a phone (work with any driver):",
+    "tn3270": "Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):",
 }
 
 _CAPABILITIES_KEY = "      capabilities:"
@@ -63,6 +67,7 @@ _PLATFORMS_BY_DOMAIN = {
     "web": (["web-playwright", "web-selenium"], "web-playwright"),
     "desktop": (["desktop"], "desktop"),
     "bluetooth": (["bluetooth"], "bluetooth"),
+    "mainframe": (["mainframe"], "mainframe"),
 }
 
 _APPIUM_URL = "http://127.0.0.1:4723"
@@ -109,6 +114,17 @@ def _detected_dongle() -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def _ask_mainframe(answers: dict) -> None:
+    answers["tn3270_url"] = _ask("TN3270 host URL (tn3270:// or tn3270s://)", default="tn3270://127.0.0.1:3270")
+    answers["tn3270_model"] = _ask(
+        "Terminal model",
+        choices=["IBM-3278-2-E", "IBM-3278-3-E", "IBM-3278-4-E", "IBM-3278-5-E"],
+        default="IBM-3278-2-E",
+    )
+    answers["tn3270_codepage"] = _ask("EBCDIC codepage", default="cp037")
+    answers["tn3270_lu_name"] = _ask("LU name (optional, blank for pool)", default="")
+
+
 def _ask_bluetooth(answers: dict) -> None:
     answers["ble_platform"] = _ask(
         "Which device does the dongle drive?", choices=_BLE_PLATFORMS, default="ios")
@@ -129,7 +145,7 @@ def prompt_project_config(domain: str | None = None) -> dict:
     When ``domain`` is given (quickstart already knows whether the user picked
     mobile or web), the platform question only offers that domain's platforms —
     so a mobile user can never pick an engine they didn't install.
-    ``domain=None`` (standalone ``optics configure``) offers all four.
+    ``domain=None`` (standalone ``optics configure``) offers all platforms.
 
     Question order (stable — callers' tests rely on it): platform, then only
     that platform's fields, then the shared OCR / log-level questions."""
@@ -170,6 +186,8 @@ def prompt_project_config(domain: str | None = None) -> dict:
             "Selenium/WebDriver server URL", default="http://127.0.0.1:4444/wd/hub")
     elif platform == "bluetooth":
         _ask_bluetooth(answers)
+    elif platform == "mainframe":
+        _ask_mainframe(answers)
     else:  # web-playwright
         answers["browser"] = _ask(
             "Which browser?", choices=["chromium", "firefox", "webkit"],
@@ -288,6 +306,20 @@ def _ble_block(answers: dict, enabled: bool) -> list[str]:
     ]
 
 
+def _tn3270_block(answers: dict, enabled: bool) -> list[str]:
+    lu_name = answers.get("tn3270_lu_name")
+    return [
+        "  # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270",
+        "  - tn3270:",
+        f"      enabled: {_enabled(enabled)}",
+        f"      url: {_quote(answers.get('tn3270_url') or 'tn3270://127.0.0.1:3270')}",
+        _CAPABILITIES_KEY,
+        f"        model: {_quote(answers.get('tn3270_model') or 'IBM-3278-2-E')}",
+        f"        codepage: {_quote(answers.get('tn3270_codepage') or 'cp037')}",
+        *([f"        lu_name: {_quote(lu_name)}"] if lu_name else []),
+    ]
+
+
 def _driver_sources_section(answers: dict, driver: str) -> list[str]:
     lines = [
         "driver_sources:",
@@ -305,6 +337,7 @@ def _driver_sources_section(answers: dict, driver: str) -> list[str]:
         f"        browser: {answers.get('browser') or 'chromium'}",
         f"        headless: {_enabled(bool(answers.get('headless', False)))}",
         *_ble_block(answers, enabled=driver == "ble"),
+        *_tn3270_block(answers, enabled=driver == "tn3270"),
         "",
     ]
     return lines
