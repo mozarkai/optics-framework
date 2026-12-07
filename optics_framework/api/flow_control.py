@@ -74,14 +74,19 @@ def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
 
 # A leading zero marks an id or a code ("007"), not a number.
 _NUMBER = re.compile(r"[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
+# How Evaluate stores a false result it does not store as a number.
+_FALSE_TEXTS = frozenset({"", "False", "None", "[]", "{}", "()"})
 
 
 def _as_number(text: str) -> int | float | None:
-    """A whole number stays an int: a float rounds one past 2**53."""
+    """A whole number stays an int: a float rounds one past 2**53. Past int()'s digit limit it stays text."""
     match = _NUMBER.fullmatch(text)
     if match is None:
         return None
-    return float(text) if match.group(2) or match.group(3) else int(text)
+    try:
+        return float(text) if match.group(2) or match.group(3) else int(text)
+    except ValueError:
+        return None
 
 
 def _names_in(source: str) -> set[str]:
@@ -104,7 +109,7 @@ def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[st
 
 
 class _Stored(str):
-    """A session value in a condition: text, which compares with a number, or with another value that reads as one, as the number it reads as."""
+    """A session value in a condition: text, which compares and computes with a number, or with another value that reads as one, as the number it reads as."""
 
     __hash__ = str.__hash__
     __eq__ = _by_number_with_numbers(operator.eq)
@@ -113,6 +118,16 @@ class _Stored(str):
     __le__ = _by_number_with_numbers(operator.le)
     __gt__ = _by_number_with_numbers(operator.gt)
     __ge__ = _by_number_with_numbers(operator.ge)
+
+    @property
+    def number(self) -> int | float | None:
+        """What the evaluator computes with when the other operand is a number too."""
+        return _as_number(self)
+
+    def __bool__(self) -> bool:
+        """False, None or an empty container, as Evaluate stores them, or a number that is zero, is false, as it is when the value is the whole condition."""
+        number = _as_number(self)
+        return str(self) not in _FALSE_TEXTS if number is None else bool(number)
 
 
 def reads_environment(file_path: Any) -> bool:
