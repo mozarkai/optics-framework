@@ -26,6 +26,7 @@ try:
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
+    from optics_framework.common.error import OpticsError, explain
     from optics_framework.common.logging_config import mask_secrets
 except ImportError as exc:
     _abort_on_import_error(exc)
@@ -753,6 +754,12 @@ def _run(args: argparse.Namespace) -> None:
     except argparse.ArgumentError as e:
         print(mask_secrets(f"Argument error: {e}"), file=sys.stderr)
         sys.exit(2)
+    except OpticsError as e:
+        explanation = explain(e)
+        print(mask_secrets(str(e)), file=sys.stderr)
+        if explanation.hint:
+            print(mask_secrets(f"Hint: {explanation.hint}"), file=sys.stderr)
+        sys.exit(1)
     except ValueError as e:
         print(mask_secrets(f"Error: {e}"), file=sys.stderr)
         sys.exit(3)

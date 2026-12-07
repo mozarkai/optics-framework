@@ -136,7 +136,9 @@ PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
 BASE64_SEPARATOR = ";base64,"
 
-add_http_guards(app)
+# The app is built when the CLI imports it for every command, so the servers validate these values at startup
+# instead (``validate_http_env``), and a malformed server-only variable never stops `optics list`.
+add_http_guards(app, validate=False)
 app.include_router(builder.router)
 add_metrics(app, lambda: len(session_manager.sessions), VERSION)
 server_state = ServerState(session_manager.in_use, lambda: session_manager.limit)

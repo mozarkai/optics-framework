@@ -186,12 +186,31 @@ class TokenGuard:
         return found
 
 
-def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
-    # A bad value stops the server at startup, not at its first request.
+def validate_http_env() -> None:
+    """Refuse a bad value of a server-only variable, before the server accepts a request."""
     allowed_hosts()
     api_callers()
-    origins = cors_origins()
+    cors_origins()
+
+
+def http_guards(
+    open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = (), validate: bool = True,
+) -> list[Middleware]:
+    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app.
+
+    ``validate`` refuses a bad server-only value here; pass False for an app that is built when no server runs
+    (the CLI imports it for every command), and let the server call :func:`validate_http_env` when it starts.
+    """
+    # A bad value stops the server at startup, not at its first request.
+    if validate:
+        validate_http_env()
+    try:
+        origins = cors_origins()
+    except OpticsError:
+        if validate:
+            raise
+        # No CORS until the server refuses the value at startup; a browser origin is then served none.
+        origins = []
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
         expose_headers=expose_headers,
@@ -200,9 +219,9 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
     return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
 
 
-def add_http_guards(app: Any) -> None:
+def add_http_guards(app: Any, validate: bool = True) -> None:
     """Add ``http_guards`` to an app built before them, such as the FastAPI app of ``optics serve``."""
-    for guard in reversed(http_guards()):  # the last one added runs outermost
+    for guard in reversed(http_guards(validate=validate)):  # the last one added runs outermost
         app.add_middleware(guard.cls, *guard.args, **guard.kwargs)
 
 

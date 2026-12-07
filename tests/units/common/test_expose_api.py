@@ -255,6 +255,23 @@ def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(mo
     assert err.value.code == Code.E0501
 
 
+@pytest.mark.parametrize(("variable", "value", "also_set"), [
+    (http_guard.ENV_API_TOKENS, "alice", None),
+    (http_guard.ENV_API_TOKENS, "alice:one", http_guard.ENV_API_TOKEN),
+    (http_guard.ENV_CORS_ORIGINS, "*", None),
+    (http_guard.ENV_ALLOWED_HOSTS, "*.com", None),
+])
+def test_a_bad_server_only_value_stops_only_a_validating_start(monkeypatch, variable, value, also_set):
+    monkeypatch.setenv(variable, value)
+    if also_set:
+        monkeypatch.setenv(also_set, "shared")
+    # The app is built for every CLI command, so building it must not read these; a server validates at startup.
+    http_guard.add_http_guards(FastAPI(), validate=False)
+    with pytest.raises(OpticsError) as err:
+        http_guard.validate_http_env()
+    assert err.value.code == Code.E0501
+
+
 def test_the_rest_guards_expose_no_response_header(monkeypatch):
     monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://app.example.com")
     monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
