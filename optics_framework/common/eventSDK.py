@@ -220,6 +220,11 @@ class EventSDK:
     def print_event(self, event_data):
         try:
             printer = TreeResultPrinter.get_instance()
+        except ValueError:
+            # Only a run that shows the tree has the printer; with any other output the event goes to the log.
+            execution_logger.info(f"Event data: {event_data}")
+            return
+        try:
             printer.print_event_log(event_data)
         except Exception as e:
             internal_logger.error("Unable to print event using printer", exc_info=e)
