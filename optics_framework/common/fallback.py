@@ -1,19 +1,23 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
 import inspect
 import math
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from itertools import islice, product
 from typing import Any
 
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import internal_logger
 
 MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
+# An invalid locator (E0205) or a source that cannot do this (E0202) is not a value that broke.
+_MISSES = frozenset({Code.E0201.value, Code.E0204.value, Code.X0201.value})
 
 Combo = tuple[Any, ...]
 
@@ -106,6 +110,15 @@ def _values(combo: Combo, varying: Sequence[int]) -> str:
     return ", ".join(f"'{value}'" for value in shown)
 
 
+@dataclass(frozen=True)
+class _Miss:
+    """A try that missed, kept until the ladder knows which value passed."""
+    combo: Combo
+    code: str
+    seconds: float
+    locators: tuple[str, ...] | None
+
+
 class _Ladder:
     """The combinations to try, in order and at most ``MAX_ATTEMPTS``, and the failure once they run out."""
 
@@ -119,10 +132,15 @@ class _Ladder:
         self.stopped = False
         self.candidates = candidates
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
+        self._misses: list[_Miss] = []
+        self._started = 0.0
+        # Read now: a nested step (Run Loop, Condition) names its own elements while this one runs.
+        self._names = test_context.element_names.get({})
 
     def __iter__(self) -> Iterator[Combo]:
         for combo in islice(product(*self.candidates), MAX_ATTEMPTS):
             self.tried += 1
+            self._started = time.monotonic()
             yield combo
 
     def failed(self, combo: Combo, exc: Exception) -> None:
@@ -131,6 +149,60 @@ class _Ladder:
             raise exc
         internal_logger.debug("Keyword fallback: tried %s, error: %s", combo, exc)
         self._failures.append((combo, exc))
+        code = getattr(exc.code, "value", exc.code)
+        # A plain ElementNotFound names the value that was missing, even when the try found another element (a drag's
+        # target); any other miss counts only when the try found nothing, which an element found but covered was not.
+        plain = isinstance(exc, ElementNotFound) and exc.specific is None
+        if code in _MISSES and (plain or not keyword_outcome.found()):
+            self._misses.append(_Miss(combo, code, time.monotonic() - self._started, getattr(exc, "locators", None)))
+
+    def passed(self, combo: Combo) -> None:
+        """Record, for each element with more than one value, the value that passed and the values that missed before it.
+
+        Only a value a lookup found counts as passed: Validate Screen, Detect And Press and an assertion with
+        ``fail=false`` end without raising when their last value is missing too."""
+        if not keyword_outcome.found():
+            return
+        varying = [position for position, values in enumerate(self.candidates) if len(values) > 1]
+        for position in varying:
+            keyword_outcome.used(self._use(combo[position], position))
+
+    def _use(self, value: Any, position: int) -> keyword_outcome.LocatorUse:
+        """A miss counts for a value unless the error names only the step's other elements."""
+        values = self.candidates[position]
+        seconds: dict[Any, float] = {}
+        codes: dict[Any, str] = {}
+        for miss in self._misses:
+            other = miss.combo[position]
+            if other != value and not self._elsewhere(miss, position):
+                seconds[other] = seconds.get(other, 0.0) + miss.seconds
+                codes[other] = miss.code
+        locator = self._locator(value)
+        return keyword_outcome.LocatorUse(
+            element=self._names.get(locator),
+            locator=locator,
+            position=list(values).index(value) + 1,
+            of=len(values),
+            missed=tuple(
+                keyword_outcome.Missed(self._locator(other), list(values).index(other) + 1, codes[other], round(spent, 3))
+                for other, spent in seconds.items()
+            ),
+        )
+
+    def _elsewhere(self, miss: _Miss, position: int) -> bool:
+        """Whether the error names only locators of the step's other params, such as a drag's target.
+
+        Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, expanded."""
+        if not miss.locators or self._locator(miss.combo[position]) in miss.locators:
+            return False
+        others = {self._locator(miss.combo[other]) for other in range(len(miss.combo)) if other != position}
+        return all(locator in others for locator in miss.locators)
+
+    def _locator(self, value: Any) -> str:
+        """The locator a value holds: ``key=${name}`` steps pass ``key=<locator>``."""
+        text = str(value)
+        key, _, rest = text.partition("=")
+        return rest if text not in self._names and rest in self._names and key.isidentifier() else text
 
     def exhausted(self) -> FallbackExhausted:
         varying = [i for i, values in enumerate(self.candidates) if len(values) > 1]
@@ -144,7 +216,10 @@ def _step_context(ladder: _Ladder) -> Iterator[None]:
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
     bound_token = test_context.fallback_alternatives.set(None)
     try:
-        yield
+        # A popup module or a Run Loop step runs its own ladder inside this try and must not reset what it found.
+        with keyword_outcome.aside():
+            keyword_outcome.trying()
+            yield
     finally:
         test_context.fallback_alternatives.reset(bound_token)
         test_context.fallback_candidates.reset(candidates_token)
@@ -158,9 +233,12 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     for combo in ladder:
         with _step_context(ladder):
             try:
-                return call(combo)
+                result = call(combo)
             except Exception as exc:
                 ladder.failed(combo, exc)
+            else:
+                ladder.passed(combo)
+                return result
     raise ladder.exhausted()
 
 
@@ -170,7 +248,10 @@ async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Comb
     for combo in ladder:
         with _step_context(ladder):
             try:
-                return await call(combo)
+                result = await call(combo)
             except Exception as exc:
                 ladder.failed(combo, exc)
+            else:
+                ladder.passed(combo)
+                return result
     raise ladder.exhausted()

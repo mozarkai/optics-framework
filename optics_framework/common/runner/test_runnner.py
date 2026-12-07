@@ -59,7 +59,7 @@ from optics_framework.common.runner.step_params import (
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -208,6 +208,9 @@ class Runner:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
             heal = pop_heal(self.keyword_map)
+        if heal and (outcome := keyword_outcome.current()) is not None:
+            # A healed step passed on the heal's steps, not on a value of its own.
+            outcome.locators.clear()
         return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
 
     def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
@@ -379,6 +382,7 @@ class TestRunner(Runner):
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -554,6 +558,7 @@ class TestRunner(Runner):
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
+        rescued: dict[str, str] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -576,6 +581,7 @@ class TestRunner(Runner):
                    else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **(rescued or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **self._failure_extra(status, reason),
             },
@@ -745,6 +751,7 @@ class TestRunner(Runner):
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
+        self.locator_health.add(outcome.locators)
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -757,6 +764,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
+            rescued=locator_health.step_extra(outcome.locators),
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -1204,7 +1212,7 @@ class TestRunner(Runner):
         finally:
             test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
-            for line in self.popup_run.summary_lines():
+            for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
                 execution_logger.info(line)
             if cases is not None:
                 state = self.result_printer.test_state
@@ -1273,6 +1281,7 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        self.locator_health = locator_health.LocatorHealth()
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1391,12 +1400,16 @@ class PytestRunner(Runner):
             failure = exc
             lookups = outcome.lookup_s
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed)
+            self.locator_health.add(outcome.locators)
+            self._queue_keyword_pass_event(
+                keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed,
+                rescued=locator_health.step_extra(outcome.locators),
+            )
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
         self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, healed=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, healed=None, rescued=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1408,6 +1421,7 @@ class PytestRunner(Runner):
                     **self._step_extra(self.session.session_id),
                     **({"stored": json.dumps(stored)} if stored else {}),
                     **(healed or {}),
+                    **(rescued or {}),
                     **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 },
             ),
@@ -1612,6 +1626,7 @@ class PytestRunner(Runner):
         self._guard = SetupGuard()
         self._stop = None
         self.popup_run = PopupRun()
+        self.locator_health = locator_health.LocatorHealth()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
@@ -1660,7 +1675,7 @@ def runner():
                 ]
             )
         shutil.rmtree(temp_dir)
-        for line in self.popup_run.summary_lines():
+        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
             execution_logger.info(line)
         if self._stop is not None:
             raise self._stop
