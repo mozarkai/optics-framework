@@ -534,7 +534,7 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
 
 
 def test_editing_plaintext_notes_preserves_the_neighbouring_title(tmp_path):
-    """Enter, clear, and refill plain-text notes without changing the title."""
+    """Edit the notes and the labelled title without changing the neighbouring field."""
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
         "Enter Text,css=#notes,New note",
@@ -546,6 +546,12 @@ def test_editing_plaintext_notes_preserves_the_neighbouring_title(tmp_path):
         "Enter Text,text=Plain text notes,Refilled note",
         "Assert Text,css=#notes,Refilled note,2",
         "Assert Text,css=#note-title,Keep this title,2",
+        "Enter Text,text=Title,Updated title",
+        "Assert Text,css=#note-title,Updated title,2",
+        "Assert Text,css=#notes,Refilled note,2",
+        "Clear Element Text,text=Title",
+        "Assert Text,css=#note-title,expected=,timeout=2",
+        "Assert Text,css=#notes,Refilled note,2",
     ])
 
     assert run_project(project, use_printer=False) is True
