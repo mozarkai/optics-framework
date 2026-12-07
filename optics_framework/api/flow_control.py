@@ -114,7 +114,7 @@ def reads_environment(file_path: Any) -> bool:
     return isinstance(file_path, str) and file_path.startswith(ENV_SOURCE_PREFIX)
 
 
-def raw_params(*indices):
+def raw_params(*indices: int | slice):
     """Decorator to mark parameter indices that should remain unresolved."""
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -297,7 +297,7 @@ class FlowControl:
 
     @runs_module("target")
     @defines_variables(_loop_variables)
-    @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
+    @raw_params(slice(1, None, 2))
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
 

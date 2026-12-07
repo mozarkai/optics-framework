@@ -103,7 +103,7 @@ def _expandable_named_params(method: Callable) -> set[str]:
     signature = readable_signature(method)
     if signature is None:
         return set()
-    raw = utils.raw_param_indices(method)
+    raw = utils.raw_param_indices(method, len(signature.parameters))
     return {
         p.name
         for i, p in enumerate(signature.parameters.values())
@@ -143,7 +143,7 @@ def name_locators(
 
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
     """Each param's values for the fallback ladder: every value of a whole ``${name}`` or expandable ``key=${name}`` param, else the param itself."""
-    raw = utils.raw_param_indices(method)
+    raw = utils.raw_param_indices(method, len(params))
     valid_named = _expandable_named_params(method)
     candidates = []
     for i, param in enumerate(params):
@@ -181,9 +181,13 @@ def _bind_combo(
 
     params = utils.substitute_inline(method, combo_list, elements)
     positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
-    raw = utils.raw_param_indices(method)
+    raw = utils.raw_param_indices(method, len(combo_list))
     signature = readable_signature(method)
     sig_params = list(signature.parameters.values()) if signature else []
+    # A positional value cannot also bind a named parameter. Report that before resolving it as an element.
+    if named and any(p.name in named and p.kind == p.POSITIONAL_OR_KEYWORD for p in sig_params[:len(positional)]):
+        name = getattr(method, "__name__", type(method).__name__).replace("_", " ").title()
+        bind_params(name, method, positional, named)
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])
     kwargs = {key: value if key in raw_names else resolve(value) for key, value in named.items()}

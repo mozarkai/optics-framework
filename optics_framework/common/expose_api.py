@@ -1122,9 +1122,9 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
 _Params = List[str | List[str]] | Dict[str, str | List[str]]
 
 
-def _raw_places(method: Callable[..., Any]) -> set[int | str]:
+def _raw_places(method: Callable[..., Any], count: int) -> set[int | str]:
     """The params a keyword reads as written: their positions, and their names for a params map."""
-    raw = utils.raw_param_indices(method)
+    raw = utils.raw_param_indices(method, count)
     return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
 
 
@@ -1154,7 +1154,7 @@ def _with_held_values(session: Session, method: Callable[..., Any], params: _Par
     elements = session.elements
     if getattr(method, "_substitutes_own_vars", False):
         return params
-    raw = _raw_places(method)
+    raw = _raw_places(method, len(params))
     if isinstance(params, dict):
         return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
     return [value if place in raw else _held(elements, value) for place, value in enumerate(params)]

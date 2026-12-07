@@ -389,7 +389,7 @@ def _read_in_file(method: str, arg: _Arg, position: int) -> bool:
     parameter = arg.name or (sdk[position] if position < len(sdk) else None)
     if keyword is None or parameter is None or parameter in _fallback_parameters(method)[1]:
         return False
-    return not getattr(keyword, "_substitutes_own_vars", False) and position not in raw_param_indices(keyword)
+    return not getattr(keyword, "_substitutes_own_vars", False) and position not in raw_param_indices(keyword, position + 1)
 
 
 def _resolve_argument(
