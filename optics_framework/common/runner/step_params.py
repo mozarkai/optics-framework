@@ -283,11 +283,30 @@ def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
     )
 
 
+def _bound_params(method: Callable[..., Any] | None, written: list[str]) -> list[str]:
+    """The written params in signature order, so a defined name is read from the argument that binds it, named or not."""
+    signature = readable_signature(method) if method is not None else None
+    if signature is None:
+        return written
+    positional, keywords = split_params_by_signature(method, written)
+    bound: list[str] = []
+    for param in signature.parameters.values():
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            if param.name in keywords:
+                bound.append(keywords[param.name])
+            else:
+                bound.append(positional.pop(0) if positional else "")
+        elif param.kind is inspect.Parameter.VAR_POSITIONAL:
+            bound.extend(positional)
+            positional = []
+    return bound + positional
+
+
 def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
     """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
     written, store_as = utils.split_store_as(params)
     declared = getattr(method, "_defined_variables", None)
-    names = [name for name in declared(written) if name] if declared is not None else []
+    names = [name for name in declared(_bound_params(method, written)) if name] if declared is not None else []
     return [*names, store_as] if store_as else names
 
 
@@ -314,6 +333,23 @@ def _referenced_names(*values: Any) -> set[str]:
         for ref in utils.var_refs(text)
         if not ref.escaped
     }
+
+
+def seed_dry_run_names(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> None:
+    """Give a placeholder to each name a step reads that another step of the project may set.
+
+    Dry run does not walk the modules ``Condition`` runs, so such a name may hold no value yet
+    (a branch sets it, or it names the module only the run knows); resolving it would fail a
+    project a run accepts. A name only this step sets is left alone, so reading it before
+    this step sets it still fails.
+    """
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    written, _ = utils.split_store_as(params)
+    for name in _referenced_names(*written):
+        if name in others and elements.get_first(name) is None:
+            elements.store(name, dry_run_placeholder(name))
 
 
 def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
