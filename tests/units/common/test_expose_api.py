@@ -246,13 +246,30 @@ def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, 
     assert client.get("/health", headers={"Host": host}).status_code == status
 
 
-@pytest.mark.parametrize("allowed", ["*", "*.com", "*com", "api.example.com,*.org"])
-def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
-    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
-    app = FastAPI()
+@pytest.mark.parametrize(("variable", "value"), [
+    (http_guard.ENV_ALLOWED_HOSTS, "*"),
+    (http_guard.ENV_ALLOWED_HOSTS, "*.com"),
+    (http_guard.ENV_ALLOWED_HOSTS, "*com"),
+    (http_guard.ENV_ALLOWED_HOSTS, "api.example.com,*.org"),
+    (http_guard.ENV_CORS_ORIGINS, "*"),
+])
+def test_a_refused_guard_variable_stops_the_server_at_startup(monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(expose_api.app, "middleware_stack", None)  # as in a new process: its first call builds it
+    sent = []
+
+    async def receive():
+        return {"type": "lifespan.startup"}
+
+    async def send(message):
+        sent.append(message["type"])
+
+    startup = expose_api.app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
     with pytest.raises(OpticsError) as err:
-        http_guard.add_http_guards(app)
+        asyncio.run(startup)
     assert err.value.code == Code.E0501
+    # uvicorn stops on this message; on a bare raise it takes the app for one without a lifespan and serves on
+    assert sent == ["lifespan.startup.failed"]
 
 
 def test_the_rest_guards_expose_no_response_header(monkeypatch):

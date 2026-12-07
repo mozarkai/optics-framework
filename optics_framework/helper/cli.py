@@ -1,6 +1,7 @@
 import argparse
 import os
 import sys
+from collections.abc import Callable
 from typing import Literal, NoReturn, Optional
 
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
@@ -26,6 +27,7 @@ try:
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
+    from optics_framework.common.error import OpticsError
     from optics_framework.common.logging_config import mask_secrets
 except ImportError as exc:
     _abort_on_import_error(exc)
@@ -159,6 +161,15 @@ class GenerateCommand(Command):
             on=generate_args.on,
         )
 
+
+def _run_server(run: Callable[..., None], **options: object) -> None:
+    """Run a server; a setting it refuses at startup shows in the start panel, not as an unexpected error."""
+    try:
+        run(**options)
+    except OpticsError as e:
+        abort_with_panel([e.message], e.code.value)
+
+
 class ServerArgs(BaseModel):
     """Arguments for the server command."""
     host: str = "127.0.0.1"
@@ -189,7 +200,8 @@ class ServerCommand(Command):
             port=args.port,
             workers=args.workers
         )
-        run_uvicorn_server(
+        _run_server(
+            run_uvicorn_server,
             host=server_args.host,
             port=server_args.port,
             workers=server_args.workers
@@ -243,7 +255,8 @@ class MCPCommand(Command):
             toolset=args.toolset,
         )
         from optics_framework.helper.mcp_server import run_mcp_server
-        run_mcp_server(
+        _run_server(
+            run_mcp_server,
             transport=mcp_args.transport,
             host=mcp_args.host,
             port=mcp_args.port,
