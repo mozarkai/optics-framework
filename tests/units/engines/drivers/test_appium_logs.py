@@ -14,6 +14,7 @@ IOS = {"platformName": "iOS", "appium:automationName": "XCUITest", "appium:bundl
 TIZEN = {"platformName": "TizenTV", "appium:appPackage": "in.tv.app"}
 WEBOS = {"platformName": "LGTV", "appium:appId": "in.tv.app"}
 MAC = {"platformName": "Mac", "appium:automationName": "Xa11y", "appium:app": "com.apple.TextEdit"}
+MAC2 = {"platformName": "Mac", "appium:automationName": "Mac2", "appium:app": "com.apple.TextEdit"}
 WINDOWS = {"platformName": "Windows", "appium:automationName": "Xa11y", "appium:app": "notepad.exe"}
 LINUX = {"platformName": "Linux", "appium:automationName": "Xa11y", "appium:app": "gedit"}
 EPOCH_MS = 1_796_000_000_000
@@ -39,8 +40,11 @@ class DeviceLogs:
         return {"value": self.pending.pop(params["type"], [])}
 
 
-def session(monkeypatch, tmp_path, capabilities, logs, **extra_config):
-    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"getLog": logs}).remote)
+def session(monkeypatch, tmp_path, capabilities, logs, log_types=None, **extra_config):
+    handlers = {"getLog": logs}
+    if log_types is not None:
+        handlers["getAvailableLogTypes"] = lambda _: {"value": list(log_types)}
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(handlers).remote)
     optics = Optics()
     optics.setup(config={
         "driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": capabilities}}],
@@ -160,6 +164,12 @@ def test_a_log_type_the_server_refuses_is_skipped_while_another_reads(monkeypatc
                  "appium:skipLogcatCapture", id="logcat capture off"),
     pytest.param(IOS, {kind: WebDriverException("Log capture is not started") for kind in ("syslog", "crashlog")},
                  Code.E0105, "appium:skipLogCapture", id="ios capture off"),
+    pytest.param(TIZEN, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
+                 "keeps no device log", id="tizen browser log unsupported"),
+    pytest.param(WEBOS, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
+                 "keeps no device log", id="webos browser log unsupported"),
+    pytest.param(MAC2, {"syslog": WebDriverException("Unsupported log type 'syslog'")}, Code.E0105,
+                 "keeps no device log", id="desktop log unsupported"),
     pytest.param(ANDROID, {"logcat": InvalidSessionIdException("A session is either terminated or not started")},
                  Code.E0106, "session", id="the session ended"),
 ])
@@ -186,47 +196,33 @@ def test_smart_tv_browser_console_logs_and_cursor(monkeypatch, tmp_path, capabil
         ("browser", "info"), ("browser", "warning"), ("browser", "error"), ("browser", "debug"),
     ]
     assert [r["message"] for r in later] == ["Uncaught ReferenceError: playerSdk is not defined"]
-@pytest.mark.parametrize("capabilities", [MAC, WINDOWS, LINUX], ids=["mac", "windows", "linux"])
+@pytest.mark.parametrize("capabilities", [MAC2, WINDOWS, LINUX], ids=["mac2", "windows", "linux"])
 def test_desktop_logs_for_local_caller_and_refused_for_remote(monkeypatch, tmp_path, capabilities):
     logs = DeviceLogs()
-    optics = session(monkeypatch, tmp_path, capabilities, logs)
+    optics = session(monkeypatch, tmp_path, capabilities, logs, log_types=["syslog"])
     logs.arrive("syslog",
                 "Dec  3 12:34:56 host App[401] <Notice>: window opened",
                 "Dec  3 12:34:57 host App[401] <Error>: failed to save document")
     records = optics.get_logs(level="all", since_last_call="true")
     assert [(r["source"], r["level"]) for r in records] == [("syslog", "info"), ("syslog", "error")]
     assert optics.get_logs(level="all", since_last_call="true") == []
-    remote_optics = session(monkeypatch, tmp_path / "remote", capabilities, DeviceLogs(), remote_caller=True)
+    remote_optics = session(monkeypatch, tmp_path / "remote", capabilities, DeviceLogs(), log_types=["syslog"], remote_caller=True)
     with pytest.raises(OpticsError) as caught:
         remote_optics.get_logs()
     assert caught.value.code == Code.E0501
-@pytest.mark.parametrize(("capabilities", "refusals", "code", "says"), [
-    pytest.param(TIZEN, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
-                 "keeps no device log", id="tizen browser log unsupported"),
-    pytest.param(WEBOS, {"browser": WebDriverException("Unsupported log type 'browser'")}, Code.E0105,
-                 "keeps no device log", id="webos browser log unsupported"),
-    pytest.param(MAC, {"syslog": WebDriverException("Unsupported log type 'syslog'")}, Code.E0105,
-                 "keeps no device log", id="desktop log unsupported"),
-])
-def test_tv_and_desktop_refuse_with_e0105_when_server_has_no_logs(monkeypatch, tmp_path, capabilities, refusals, code, says):
-    optics = session(monkeypatch, tmp_path, capabilities, DeviceLogs(**refusals))
-    with pytest.raises(OpticsError) as caught:
-        optics.get_logs()
-    assert caught.value.code == code
-    assert says in str(caught.value)
 @pytest.mark.parametrize(("capabilities", "remote_caller", "supported"), [
     pytest.param(ANDROID, False, True, id="android"),
     pytest.param(IOS, False, True, id="ios"),
     pytest.param(TIZEN, False, True, id="tizentv"),
     pytest.param(WEBOS, False, True, id="lgtv"),
-    pytest.param(MAC, False, True, id="mac-local"),
-    pytest.param(WINDOWS, False, True, id="windows-local"),
-    pytest.param(LINUX, False, True, id="linux-local"),
-    pytest.param(MAC, True, False, id="mac-remote"),
-    pytest.param(WINDOWS, True, False, id="windows-remote"),
-    pytest.param(LINUX, True, False, id="linux-remote"),
+    pytest.param(MAC, False, False, id="mac-xa11y-no-producer"),
+    pytest.param(WINDOWS, False, False, id="windows-xa11y-no-producer"),
+    pytest.param(LINUX, False, False, id="linux-xa11y-no-producer"),
+    pytest.param(MAC2, False, True, id="mac2-local"),
+    pytest.param(MAC2, True, False, id="mac2-remote"),
     pytest.param({"platformName": "UnknownOS"}, False, False, id="unknown"),
 ])
 def test_platform_profiles_advertise_get_logs_support(monkeypatch, capabilities, remote_caller, supported):
-    driver = appium_driver(monkeypatch, AppiumServer(), capabilities, remote_caller=remote_caller)
+    handlers = {"getAvailableLogTypes": lambda _: {"value": ["syslog"]}} if capabilities is MAC2 else {}
+    driver = appium_driver(monkeypatch, AppiumServer(handlers), capabilities, remote_caller=remote_caller)
     assert driver.supports("read_logs") is supported

@@ -93,6 +93,7 @@ class PlatformProfile:
     log_types: tuple[str, ...] = ()  # ordered Appium getLog types supported on this platform
     skip_log_cap: str | None = None  # capability that disables log capture when all log_types fail
     local_logs: bool = False  # logs come from the host machine running Appium (refused to remote callers)
+    require_driver_log_types: bool = False  # advertise read_logs only when the active backend reports matching log_types
 
     def resolve_rc_key(self, keycode: str) -> str:
         key = str(keycode).strip().upper()
@@ -266,4 +267,5 @@ for _name, _label, _select_all in ((MAC, "Mac", "cmd+a"), (WINDOWS, "Windows", "
         app_at_start=True,
         log_types=("syslog",),
         local_logs=True,
+        require_driver_log_types=True,
     ))

@@ -490,10 +490,22 @@ class Appium(DriverInterface):
     def _caller_config(self) -> Any:
         handler = getattr(self.event_sdk, "config_handler", None)
         return getattr(handler, "config", None)
+    def _driver_advertises_log_types(self, expected: tuple[str, ...]) -> bool:
+        driver = self.driver
+        if driver is None:
+            automation = str(self._session_capabilities().get("automationName", "")).strip().lower()
+            return bool(automation) and automation != "xa11y"
+        try:
+            available = set(driver.log_types or ())
+        except Exception:
+            return False
+        return any(kind in available for kind in expected)
     def _can_read_logs(self, profile: PlatformProfile | None) -> bool:
         if profile is None or not profile.log_types:
             return False
         if profile.local_logs and getattr(self._caller_config(), "remote_caller", False) is True:
+            return False
+        if profile.require_driver_log_types and not self._driver_advertises_log_types(profile.log_types):
             return False
         return True
     def supports(self, capability: str) -> bool:
