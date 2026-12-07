@@ -184,15 +184,17 @@ class StepFailed(OpticsError):
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
+    REQUIRES: tuple[str, ...] = ()
+
     def __init__(
         self,
         session: Session,
         keyword_map: dict[str, Callable[..., Any]],
-        device_keywords: frozenset[str] = frozenset(),
+        missing_capability: Optional[Callable[[str], Optional[OpticsError]]] = None,
     ) -> None:
         self.session = session
         self.keyword_map = keyword_map
-        self.device_keywords = device_keywords
+        self._missing_capability = missing_capability
         self.config_handler: ConfigHandler = self.session.config_handler
 
     @property
@@ -265,11 +267,10 @@ class FlowControl:
         nested_def = self._try_get_module_definition(keyword)
         if nested_def is not None:
             return self._execute_nested_module(module_name, keyword)
-        if func_name in self.device_keywords and getattr(self.session, "driver", None) is None:
-            raise OpticsError(
-                Code.E0104,
-                message=f"'{keyword}' needs an enabled driver in config.yaml's driver_sources.",
-            )
+        if self._missing_capability is not None:
+            error = self._missing_capability(keyword)
+            if error is not None:
+                raise error
         raise OpticsError(Code.E0402, message=f"'{keyword}' is not a keyword or a module")
 
     @runs_module("module_name")
@@ -1143,6 +1144,14 @@ class FlowControl:
         # Store in session.elements
         self._get_or_create_session_elements().store(var_name, result)
         return result
+
+    def sleep(self, duration: str) -> None:
+        """
+        Sleep for a specified duration.
+
+        :param duration: The duration of the sleep in seconds.
+        """
+        time.sleep(int(duration))
 
     def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:
         """The collection and the definition ``collection.api_name`` names."""

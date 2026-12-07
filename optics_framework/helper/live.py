@@ -328,6 +328,14 @@ def _undefined_element(name: str) -> OpticsError:
     return OpticsError(Code.E0901, message=f"Named element '{name}' is not defined in this project's elements.")
 
 
+def _load_api_data(api_files: list[str]) -> ApiData:
+    reader = YAMLDataReader()
+    api_data = ApiData()
+    for file_path in api_files:
+        api_data = reader.read_api_data(file_path, existing_api_data=api_data)
+    return api_data
+
+
 class LiveController:
     """Owns the long-lived session and exposes live keyword/recording operations.
 
@@ -368,14 +376,15 @@ class LiveController:
 
         self.templates: TemplateData = discover_templates(self.folder_path)
         self.manager = SessionManager()
-        # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
+        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
+        # No test cases yet; elements are loaded lazily on first use. Modules and APIs are loaded now so Invoke API and popup rules can run.
         devices = list(self.config.devices)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
-            ApiData(),
+            _load_api_data(api_files),
             self.templates,
             devices=devices,
         )
@@ -1272,14 +1281,18 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
+        existing_elements, existing_modules, existing_apis = (
+            self.session.elements,
+            self.session.modules,
+            self.session.apis,
+        )
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
             None,
             existing_modules,
             existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
+            existing_apis if existing_apis is not None else ApiData(),
             self.templates,
         )
         session = self.manager.get_session(self.session_id)

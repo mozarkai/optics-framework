@@ -78,15 +78,18 @@ class TestYamlSectionKeys:
             assert report.count(f'<testcase name="{name}"') == 1
 
 
-class TestPartialConfigIsNamed:
+class TestPartialConfigIsLoaded:
 
-    @pytest.mark.parametrize("config_text, warned", [
-        ("driver_sources:\n  - selenium:\n      enabled: false\n", True),
-        ("elements_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
-        ("element_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
-        (_ALL_DISABLED_CONFIG, False),
+    @pytest.mark.parametrize("config_text", [
+        "name: Empty Driver List Config\ndriver_sources: []\n",
+        "name: Partial Driver Config\ndriver_sources:\n  - selenium:\n      enabled: false\n",
+        "name: Partial Elements Config\nelements_sources:\n  - selenium_find_element:\n      enabled: false\n",
+        "name: Partial Alias Config\nelement_sources:\n  - selenium_find_element:\n      enabled: false\n",
+        f"name: Full Disabled Config\n{_ALL_DISABLED_CONFIG}",
     ])
-    def test_a_skipped_config_is_named_and_an_api_file_is_not(self, tmp_path, monkeypatch, internal_log, config_text, warned):
+    def test_partial_config_is_loaded_without_warning_and_api_file_is_ignored(
+        self, tmp_path, monkeypatch, internal_log, config_text
+    ):
         project = tmp_path / "project"
         project.mkdir()
         _make_project(project, config_text)
@@ -98,10 +101,10 @@ class TestPartialConfigIsNamed:
 
         assert execute_module.run_project(str(project), use_printer=False) is True
         named = [text for level, text in internal_log if level == "WARNING" and "is not read as the config" in text]
-        assert named == ([f"{project / 'config.yaml'} is not read as the config: a config needs driver_sources and "
-                          "elements_sources (or its alias element_sources); add the one that is missing, an empty list works. "
-                          "With no config, the run uses the default settings and writes execution_output/ to the current folder."]
-                         if warned else [])
+        assert named == []
+        report = (project / "execution_output" / "junit_output.xml").read_text()
+        expected_name = yaml.safe_load(config_text)["name"]
+        assert f'name="{expected_name}"' in report
 
 
 _APPIUM_CONFIG = """\
