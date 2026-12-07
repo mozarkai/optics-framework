@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from optics_framework.common.config_handler import DependencyConfig, DeviceEntry, LeaseConfig
+from optics_framework.common.config_handler import WEBDRIVER_DRIVERS, DependencyConfig, DeviceEntry, LeaseConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
@@ -82,11 +82,16 @@ class Provider:
 class WebDriverProvider(Provider):
     """A provider whose lease is a session on its WebDriver hub: ending the session releases the device."""
 
+    # The drivers whose sessions the provider's hub grants and its plan counts.
+    drivers: tuple[str, ...] = WEBDRIVER_DRIVERS
+
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)
-        driver = entry.leased_driver()
+        driver = entry.leased_driver(self.drivers)
         if driver is None or driver.url is None:
-            raise OpticsError(Code.E0104, message="A leased device needs an enabled appium driver with the url of the provider's hub.")
+            raise OpticsError(Code.E0104, message=(
+                f"A device leased from {self.name} needs an enabled {' or '.join(self.drivers)} driver"
+                " with the url of the provider's hub."))
         self.driver: DependencyConfig = driver
         self.hub: str = driver.url.rstrip("/")
 

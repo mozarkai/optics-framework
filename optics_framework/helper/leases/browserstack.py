@@ -25,6 +25,8 @@ _DENIED = (401, 403)
 class BrowserStack(WebDriverProvider):
     name = "browserstack"
     ramp_s = 2.0
+    # App Automate's plan.json counts app sessions; a browser session counts against Automate's plan instead.
+    drivers = ("appium",)
 
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)
