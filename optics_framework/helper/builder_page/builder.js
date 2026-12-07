@@ -16,6 +16,8 @@ const state = {
   renderedSig: "",
   picked: null,         // {row, reply}: the selected element and its measured locators
   measuring: 0,
+  region: null,
+  deferredScreen: null,
   keywords: [],
   params: {element: [], typed_value: {}, hidden: []},
   steps: [],
@@ -216,6 +218,7 @@ async function consumeStream(id, handle, controller) {
   }
   if (!controller.signal.aborted && state.stream === handle) {
     say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
+    resetImageRegion();
     state.session = null;
     $("stop").disabled = true;
   }
@@ -233,6 +236,7 @@ async function attach(id) {
   await api("GET", `/v1/sessions/${encodeURIComponent(id)}/variables`);
   await syncSession(id);
   state.stream?.close();
+  resetImageRegion();
   state.session = id;
   $("stop").disabled = false;
   state.stream = openStream(id);
@@ -242,6 +246,7 @@ async function attach(id) {
 async function stopSession() {
   const id = state.session;
   state.stream?.close();
+  resetImageRegion();
   state.session = null;
   $("stop").disabled = true;
   await api("DELETE", `/v1/sessions/${encodeURIComponent(id)}/stop`);
@@ -249,11 +254,16 @@ async function stopSession() {
 }
 
 function showScreen(data) {
+  if (state.region) {
+    state.deferredScreen = data;
+    return;
+  }
   const shot = $("shot");
   if (data.screenshot) {
     shot.src = `data:image/png;base64,${data.screenshot}`;
     shot.hidden = false;
     $("no-screen").hidden = true;
+    $("image-mode").disabled = false;
   }
   state.rows = data.elements ?? [];
   shot.decode().then(drawRows, drawRows);
@@ -353,6 +363,7 @@ async function pick(index) {
   if (!row) return;
   if (!state.session) throw new Error("Start or pick a session first");
   const payload = pickPayload(row);
+  $("image-preview").hidden = true;
   const ticket = ++state.measuring;
   state.picked = {row, reply: null};
   drawRows();
@@ -368,7 +379,120 @@ async function pick(index) {
 
 // A crop of the screen is a file in the session's own folder, so a saved element cannot name it.
 function sessionOnly(candidate) {
-  return candidate.kind === "image" && !candidate.saved;
+  return candidate.kind === "image" && !candidate.saved && !candidate.portable;
+}
+
+function imageMode() {
+  return $("image-mode").getAttribute("aria-pressed") === "true";
+}
+
+function resetImageRegion() {
+  state.region = state.deferredScreen = null;
+  state.measuring++;
+  $("image-region").hidden = true;
+  $("image-mode").setAttribute("aria-pressed", "false");
+  $("image-mode").disabled = true;
+  $("shot").classList.remove("select-image");
+}
+
+function framePoint(event, shot) {
+  const rect = shot.getBoundingClientRect();
+  const fraction = (offset, length) => Math.max(0, Math.min(1, offset / length));
+  return [
+    fraction(event.clientX - rect.left - shot.clientLeft, shot.clientWidth),
+    fraction(event.clientY - rect.top - shot.clientTop, shot.clientHeight),
+  ];
+}
+
+function beginRegion(event) {
+  const shot = $("shot");
+  if (!imageMode() || !state.session || state.region || event.button !== 0 || !shot.complete || !shot.naturalWidth) return;
+  event.preventDefault();
+  state.measuring++;
+  const frame = Object.assign(document.createElement("canvas"), {width: shot.naturalWidth, height: shot.naturalHeight});
+  frame.getContext("2d").drawImage(shot, 0, 0);
+  state.region = {frame, session: state.session, pointer: event.pointerId, start: framePoint(event, shot)};
+  shot.setPointerCapture(event.pointerId);
+}
+
+function regionBox(event, region) {
+  const [x, y] = framePoint(event, $("shot"));
+  const [sx, sy] = region.start;
+  return [Math.min(x, sx), Math.min(y, sy), Math.max(x, sx), Math.max(y, sy)];
+}
+
+function drawRegion(event) {
+  if (state.region?.pointer !== event.pointerId) return;
+  const [left, top, right, bottom] = regionBox(event, state.region);
+  const outline = $("image-region");
+  Object.assign(outline.style, {
+    left: `${left * 100}%`, top: `${top * 100}%`,
+    width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%`,
+  });
+  outline.hidden = false;
+}
+
+function releaseRegion() {
+  const pending = state.deferredScreen;
+  state.region = state.deferredScreen = null;
+  $("image-region").hidden = true;
+  if (pending) showScreen(pending);
+}
+
+async function sha256(blob) {
+  const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function finishRegion(event) {
+  const region = state.region;
+  if (region?.pointer !== event.pointerId) return;
+  const [left, top, right, bottom] = regionBox(event, region);
+  releaseRegion();
+  const frame = region.frame;
+  const x = Math.floor(left * frame.width);
+  const y = Math.floor(top * frame.height);
+  const width = Math.ceil(right * frame.width) - x;
+  const height = Math.ceil(bottom * frame.height) - y;
+  if (width < 12 || height < 12) throw new Error("Select a region at least 12 × 12 screen pixels.");
+  if (!crypto.subtle) throw new Error("Image locator authoring needs HTTPS or a localhost connection.");
+  const ticket = ++state.measuring;
+  state.picked = null;
+  $("element-name").value = "";
+  $("candidates").hidden = true;
+  renderParams();
+  const crop = Object.assign(document.createElement("canvas"), {width, height});
+  crop.getContext("2d").drawImage(frame, x, y, width, height, 0, 0, width, height);
+  const data = crop.toDataURL("image/png");
+  const blob = new Blob([Uint8Array.from(atob(data.split(",")[1]), (ch) => ch.charCodeAt(0))], {type: "image/png"});
+  const digest = await sha256(blob);
+  if (ticket !== state.measuring || region.session !== state.session) return;
+  const name = `optics-image-${digest}.png`;
+  const preview = $("image-preview");
+  preview.src = data;
+  preview.hidden = false;
+  $("candidates-note").textContent = "Checking the crop against the current screen…";
+  const base = `/v1/sessions/${encodeURIComponent(region.session)}`;
+  await api("POST", `${base}/templates`, {name, image_base64: data});
+  const checked = await api("POST", `${base}/image-locators/${name}`);
+  if (ticket !== state.measuring || region.session !== state.session) return;
+  if (!checked.match || checked.ambiguous) {
+    $("candidates-note").textContent = checked.ambiguous
+      ? "More than one match. Select a region with more distinctive detail."
+      : "No match on the current screen. Choose a fresh region.";
+    return;
+  }
+  const [hitX, hitY] = checked.match[0];
+  const reply = {
+    target: {label: "Screen image"}, order: [0], looks: [],
+    candidates: [{kind: "image", locator: name, portable: true, checked: 1, survived: 1,
+      results: [{look: "Current screen", count: 1, found: "same"}]}],
+  };
+  state.picked = {row: {}, reply, image: {name, digest, data, blob, session: region.session}};
+  renderCandidates(reply);
+  $("candidates-note").textContent = `One match near (${hitX}, ${hitY}). The crop is saved with the project when used in a step.`;
+  $("element-name").value = elementName(reply);
+  renderParams();
 }
 
 function renderCandidates(reply) {
@@ -550,7 +674,9 @@ async function addStep(event) {
   const {params, secret} = stepInputs(form);
   const name = $("element-name").value.trim();
   const element = buildStepElement(params, name);
-  const step = {id: state.nextStep++, keyword: info.keyword, params, secret, saved: false, status: "", message: "", element};
+  const image = state.picked?.image;
+  const template = image && Object.values(params).includes(`\${${name}}`) && chosenLocators().includes(image.name) ? image : null;
+  const step = {id: state.nextStep++, keyword: info.keyword, params, secret, saved: false, status: "", message: "", element, template};
   if (secret) {
     const typed = form.querySelector(`[name="${secret.param}"]`);
     state.secrets.set(step.id, typed.value);
@@ -589,6 +715,10 @@ async function runStep(step) {
   step.message = "";
   renderSteps();
   try {
+    if (step.template && step.template.session !== session) {
+      const {name, data} = step.template;
+      await api("POST", `/v1/sessions/${encodeURIComponent(session)}/templates`, {name, image_base64: data});
+    }
     await syncSession(session);
     const reply = await api("POST", `/v1/sessions/${encodeURIComponent(session)}/action`, {mode: "keyword", keyword: step.keyword, params});
     step.status = "pass";
@@ -645,7 +775,9 @@ function changes() {
   if (!module) throw new Error("Name the module the steps go into");
   if (!unsaved.length) throw new Error("There are no unsaved steps");
   const file = (kind) => $(`file-${kind}`)?.value.trim() || undefined;
-  const list = [...pendingElements()].map(([name, locators]) => ({add: "element", name, locators, file: file("elements")}));
+  const imageOnlyProject = unsaved.some((step) => step.template) && !filesOf("elements").length;
+  const elementFile = imageOnlyProject ? elementsFile() : file("elements");
+  const list = [...pendingElements()].map(([name, locators]) => ({add: "element", name, locators, file: elementFile}));
   list.push({add: "steps", module, file: file("modules"), steps: unsaved.map((step) => ({
     keyword: step.keyword, params: step.params, secrets: step.secret ? {[step.secret.param]: step.secret.env} : {},
   }))});
@@ -669,7 +801,9 @@ async function preview() {
     throw new Error("The steps or the project changed while the preview was made; preview again.");
   }
   const before = new Map(Object.keys(reply.files).map((name) => [name, sent[name] ?? null]));
-  state.preview = {dir, before, files: reply.files, project: reply.project, steps};
+  const images = new Map(steps.filter((step) => step.template)
+    .map(({template}) => [`templates/${template.name}`, template]));
+  state.preview = {dir, before, files: reply.files, images, project: reply.project, steps};
   const out = $("preview-out");
   out.replaceChildren(...Object.entries(reply.files).map(([name, text]) => {
     const block = document.createElement("pre");
@@ -679,8 +813,13 @@ async function preview() {
     }
     return block;
   }));
+  for (const [path, template] of images) {
+    const block = document.createElement("pre");
+    block.textContent = `+ ${path} (${template.blob.size} bytes)`;
+    out.append(block);
+  }
   $("save").disabled = false;
-  say(`${Object.keys(reply.files).length} files would change; only the lines marked + are added. Write them, or change the steps.`);
+  say(`Review ${Object.keys(reply.files).length} project edits and ${images.size} image templates before writing.`);
 }
 
 function addedLines(before, after) {
@@ -707,10 +846,15 @@ async function fileHandle(name, create) {
   return (await folderOf(name, create)).getFileHandle(name.split("/").at(-1), {create});
 }
 
-async function writeText(handle, text) {
+async function writeFile(handle, content) {
   const writable = await handle.createWritable();
-  await writable.write(text);
-  await writable.close();
+  try {
+    await writable.write(content);
+    await writable.close();
+  } catch (error) {
+    await writable.abort().catch(() => {});
+    throw error;
+  }
 }
 
 async function fileChanged(name, expected) {
@@ -726,22 +870,22 @@ async function fileChanged(name, expected) {
 
 async function putBack(planned, name) {
   const known = state.files.get(name);
-  if (known) return writeText(known.handle, planned.before.get(name));
+  if (known) return writeFile(known.handle, planned.before.get(name));
   return (await folderOf(name, false)).removeEntry(name.split("/").at(-1));
 }
 
-async function writeFiles(planned) {
+async function writeFiles(planned, images) {
   // Writes stay in order. When one fails, each file the save wrote or made gets its earlier state back, so a
   // retry does not add the same lines a second time. state.files learns of the new text only when all are written.
   const handles = new Map();
   const changed = [];
   try {
-    await Object.entries(planned.files).reduce(async (previous, [name, text]) => {
+    await [...images, ...Object.entries(planned.files)].reduce(async (previous, [name, content]) => {
       await previous;
       const known = state.files.get(name)?.handle;
       const handle = known ?? await fileHandle(name, true);
       if (!known) changed.push(name);
-      await writeText(handle, text);
+      await writeFile(handle, content);
       if (known) changed.push(name);
       handles.set(name, handle);
     }, Promise.resolve());
@@ -751,7 +895,23 @@ async function writeFiles(planned) {
     if (!kept.length) throw error;
     throw new Error(`${error.message}. These files kept the new lines: ${kept.join(", ")}; open the project again and check them.`);
   }
-  for (const [name, handle] of handles) state.files.set(name, {handle, text: planned.files[name]});
+  for (const name of Object.keys(planned.files)) state.files.set(name, {handle: handles.get(name), text: planned.files[name]});
+}
+
+async function newImages(images) {
+  const writes = new Map();
+  for (const [name, template] of images) {
+    try {
+      const handle = await fileHandle(name, false);
+      if (await sha256(await handle.getFile()) !== template.digest) {
+        throw new Error(`An image with different contents already exists at ${name}. Nothing was written.`);
+      }
+    } catch (error) {
+      if (error.name !== "NotFoundError") throw error;
+      writes.set(name, template.blob);
+    }
+  }
+  return writes;
 }
 
 async function save() {
@@ -770,7 +930,7 @@ async function save() {
       if (stale.length) {
         throw new Error(`Changed on disk since the project was opened: ${stale.join(", ")}. Nothing was written; open the project again and save.`);
       }
-      await writeFiles(planned);
+      await writeFiles(planned, await newImages(planned.images));
     });
   } finally {
     state.saving = false;
@@ -784,7 +944,7 @@ async function save() {
   fillList("test-cases", Object.keys(state.project.test_cases));
   renderFileChoices();
   renderSteps();
-  say(`Wrote ${Object.keys(planned.files).join(", ")}`);
+  say(`Wrote ${[...Object.keys(planned.files), ...planned.images.keys()].join(", ")}`);
 }
 
 // ---- Start -----------------------------------------------------------------------------------------------------
@@ -815,7 +975,19 @@ async function start() {
   $("start").addEventListener("click", guarded(startSession));
   $("attach").addEventListener("click", guarded(() => attach($("session-id").value.trim())));
   $("stop").addEventListener("click", guarded(stopSession));
-  $("shot").addEventListener("click", guarded((event) => pick(rowAt(event))));
+  $("image-mode").addEventListener("click", () => {
+    const select = !imageMode();
+    $("image-mode").setAttribute("aria-pressed", String(select));
+    $("shot").classList.toggle("select-image", select);
+    if (select) say("Drag around the part of the screen the test should find.");
+  });
+  $("shot").addEventListener("pointerdown", beginRegion);
+  $("shot").addEventListener("pointermove", drawRegion);
+  $("shot").addEventListener("pointerup", guarded(finishRegion));
+  $("shot").addEventListener("pointercancel", releaseRegion);
+  $("shot").addEventListener("click", guarded((event) => {
+    if (!imageMode()) return pick(rowAt(event));
+  }));
   $("shot").addEventListener("mousemove", hover);
   $("elements").addEventListener("change", guarded((event) => pick(Number(event.target.value))));
   $("keyword").addEventListener("change", renderParams);

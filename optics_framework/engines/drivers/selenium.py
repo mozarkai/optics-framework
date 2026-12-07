@@ -403,11 +403,13 @@ class SeleniumDriver(DriverInterface):
         self._unsupported("get_app_version")
 
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
-        """Click at specific screen coordinates using JavaScript (limited support)."""
+        """Click at viewport coordinates, using a real pointer event for canvas hit testing."""
         try:
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
             if (!element) return;
+            // A canvas handles hits itself and needs the actual pointer coordinates.
+            if (element.localName === 'canvas') return true;
             // An SVG node has no click(), so it gets the event that click() would send.
             if (element.click) element.click();
             else element.dispatchEvent(new MouseEvent('click', {{
@@ -416,7 +418,12 @@ class SeleniumDriver(DriverInterface):
             }}));
             """
             timestamp = self.event_sdk.get_current_time_for_events()
-            self.driver.execute_script(script)
+            driver = self.require_webdriver()
+            if driver.execute_script(script) is True:
+                actions = ActionBuilder(driver)
+                self._move_to(actions, (coor_x, coor_y))
+                actions.pointer_action.click()
+                actions.perform()
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")

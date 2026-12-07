@@ -38,9 +38,11 @@
 <main>
   <section aria-labelledby="screen-title" class="screen-pane">
     <h2 id="screen-title">Screen</h2>
+    <button id="image-mode" type="button" aria-pressed="false" disabled>Select image region</button>
     <div id="screen" class="screen">
-      <img id="shot" alt="The session's current screen" hidden>
+      <img id="shot" alt="The session's current screen" draggable="false" hidden>
       <div id="boxes" aria-hidden="true"></div>
+      <div id="image-region" aria-hidden="true" hidden></div>
       <p id="no-screen" class="muted">Start or pick a session to see its screen.</p>
     </div>
   </section>
@@ -49,6 +51,7 @@
     <h2 id="elements-title">Elements on the screen</h2>
     <select id="elements" size="8" aria-labelledby="elements-title"></select>
     <h2 id="candidates-title">Locators</h2>
+    <img id="image-preview" alt="Selected locator template" hidden>
     <p id="candidates-note" class="muted">Select an element to measure its locators.</p>
     <table id="candidates" aria-labelledby="candidates-title" hidden>
       <thead><tr><th scope="col">Use</th><th scope="col">Locator</th><th scope="col">Kind</th><th scope="col">Held</th><th scope="col">On each look</th></tr></thead>

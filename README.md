@@ -104,6 +104,8 @@ pip install "optics-framework[appium,easyocr]"
 3. **Describe it.** Press <kbd>Ctrl</kbd>+<kbd>N</kbd> in `optics live` and describe the flow. An AI model (Gemini, Claude, OpenAI or a local model) drives the device one step at a time, then keeps only the steps that mattered.
 4. **Delegate it.** Run `optics mcp install` to register the MCP server with Claude Code, or add `optics mcp` to any MCP client. Your agent looks, taps, types and checks through the tools. When it is done, it gets the steps it ran as a suite.
 
+You can also open `/builder` on a running `optics serve` instance. For a screen with no element tree, configure a screenshot source and an image detector, then choose **Select image region** and draw around the target. The builder checks how the crop matches the current screen. Add a step using the locator and save the project in Chrome or Edge. The PNG under `templates/` travels with the project and `optics execute` can use it in a new session.
+
 ## A test is data
 
 A suite is three kinds of file. Optics finds each file by its CSV header or YAML keys, not by its folder.
