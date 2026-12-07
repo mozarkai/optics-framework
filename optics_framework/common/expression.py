@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
-from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.ext import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -271,10 +271,15 @@ def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, 
     return _Evaluator(expression, names, functions or {}).run()
 
 
+def jsonpath_matches(data: Any, path: str) -> list[Any]:
+    """All values matched by JSONPath ``path`` in ``data``."""
+    return [match.value for match in jsonpath_parse(path).find(data)]
+
+
 def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
     """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
-    matches = jsonpath_parse(path).find(data)
-    return (True, matches[0].value) if matches else (False, None)
+    matches = jsonpath_matches(data, path)
+    return (True, matches[0]) if matches else (False, None)
 
 
 def validate_condition(condition: str) -> None:

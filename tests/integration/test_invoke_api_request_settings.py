@@ -32,7 +32,13 @@ class _Backend(BaseHTTPRequestHandler):
         if self.path == "/v1/slow":
             self.server.release_slow.wait(timeout=5)
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        if self.path == "/v1/orders-list":
+            body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": -5}]}
+        elif self.path == "/v1/orders-valid":
+            body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": 25}]}
+        else:
+            body = {"status": "PENDING"}
+        payload = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -130,3 +136,76 @@ def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backe
     failure = case.find("failure")
     assert failure is not None
     assert failure.get("code") == expected_code
+
+
+def test_jsonpath_filter_expressions_work_in_extract_and_assertions(tmp_path, backend):
+    collection = {
+        "name": "Orders",
+        "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
+        "apis": {
+            "list_orders": {
+                "name": "List orders",
+                "endpoint": "/orders-list",
+                "request": {"method": "GET"},
+                "expected_result": {
+                    "expected_status": 200,
+                    "jsonpath_assertions": [{"path": "$.orders[?(@.id == 'A1')].price", "condition": "$ > 0"}],
+                    "extract": {"picked_id": "$.orders[?(@.price < 0)].id"},
+                },
+            },
+            "get_order": {
+                "name": "Get order",
+                "endpoint": "/orders/${picked_id}",
+                "request": {"method": "GET"},
+                "expected_result": {"expected_status": 200},
+            },
+        },
+    }
+    (tmp_path / "test_cases").mkdir(exist_ok=True)
+    (tmp_path / "modules").mkdir(exist_ok=True)
+    (tmp_path / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\npicked_id,placeholder\n")
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Check,Invoke API,orders.list_orders\n"
+        "Check,Invoke API,orders.get_order\n"
+    )
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Check\n")
+
+    run_project(str(tmp_path), use_printer=False)
+
+    suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    case = suite.find("testcase")
+    assert case is not None
+    assert case.get("status") == "PASS"
+    assert backend.seen_paths == ["/v1/orders-list", "/v1/orders/B2"]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "path", "expected_status", "expected_code"),
+    [
+        ("/orders-valid", "$.orders[*].price", "PASS", None),
+        ("/orders-list", "$.orders[*].price", "FAIL", "E0410"),
+        ("/orders-list", "$.orders[?(@.id == 'MISSING')].price", "FAIL", "E0410"),
+    ],
+    ids=["all matches pass", "later match fails", "filter matches nothing"],
+)
+def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoint, path, expected_status, expected_code):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Check items",
+        "endpoint": endpoint,
+        "request": {"method": "GET"},
+        "expected_result": {
+            "expected_status": 200,
+            "jsonpath_assertions": [{"path": path, "condition": "$ > 0"}],
+        },
+    })
+    assert case.get("status") == expected_status
+    failure = case.find("failure")
+    if expected_code is None:
+        assert failure is None
+    else:
+        assert failure is not None
+        assert failure.get("code") == expected_code
