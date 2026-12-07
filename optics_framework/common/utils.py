@@ -1729,12 +1729,12 @@ def _why_no_value(method: Callable, args: list, kwargs: dict) -> str:
 
 
 _RETURN = re.compile(r"\breturn\b")
-# "mobile: deepLink" and the like name a command for the server; they are not JavaScript.
+# Appium sends scripts such as "mobile: deepLink" to the server as commands.
 _SERVER_COMMAND = re.compile(r"\s*\w+:\s*\w+\s*")
 
 
 def missing_return(script: str, driver: str) -> str | None:
     """Why a WebDriver ``script`` gave no value, when it is JavaScript without a ``return``."""
-    if _RETURN.search(script) or _SERVER_COMMAND.fullmatch(script):
+    if _RETURN.search(script) or (driver == "Appium" and _SERVER_COMMAND.fullmatch(script)):
         return None
     return f"the script returned no value; on {driver}, start it with `return`"

@@ -153,9 +153,10 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
 
 @pytest.mark.parametrize(("step", "reason"), [
     ("Execute Script,document.title", "the script returned no value; on Selenium, start it with `return`"),
+    ("Execute Script,answer: 42", "the script returned no value; on Selenium, start it with `return`"),
     ("Execute Script,return null", "the keyword returned no value"),
     ("Press Element,Sign in", "the keyword returned no value"),
-], ids=["no_return", "returns_null", "other_keyword"])
+], ids=["no_return", "labelled_statement", "returns_null", "other_keyword"])
 def test_storing_no_value_says_when_the_script_lacks_a_return(tmp_path, server_url, step, reason):
     project = _project(tmp_path, server_url, [f"{step},store_as=title"])
 
