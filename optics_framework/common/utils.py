@@ -116,8 +116,15 @@ STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
-def raw_param_indices(method: Any) -> set[int]:
-    return set(getattr(method, "_raw_param_indices", ()))
+def raw_param_indices(method: Any, count: int) -> set[int]:
+    """Expand raw positions, including a variadic keyword's slice, for this call."""
+    raw: set[int] = set()
+    for position in getattr(method, "_raw_param_indices", ()):
+        if isinstance(position, slice):
+            raw.update(range(count)[position])
+        else:
+            raw.add(position)
+    return raw
 
 
 class ElementStore(Protocol):
@@ -132,7 +139,7 @@ class ElementStore(Protocol):
 def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
-    raw = raw_param_indices(method)
+    raw = raw_param_indices(method, len(params))
     names = list(inspect.signature(method).parameters) if raw else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0

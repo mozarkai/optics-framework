@@ -259,6 +259,30 @@ def test_distinct_loop_variables_reach_each_body_iteration(run, device):
     assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
 
 
+@pytest.mark.parametrize("dry", [False, True])
+def test_run_loop_binds_the_ninth_pair(run, device, dry):
+    pairs = [param for i in range(1, 10) for param in (f"${{v{i}}}", "${values}")]
+    results = run(
+        {"Body": [("Press Element", "${v9}")], "Loop": [("Run Loop", "Body", *pairs)]},
+        {"TC": ["Loop"]}, elements={"values": "a|b"}, dry=dry,
+    )
+    assert results["TC"].status == "PASS"
+    assert device.calls == ([] if dry else [("press_element", "a"), ("press_element", "b")])
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_run_loop_named_target_with_pairs_reports_a_binding_error(run, device, tmp_path, dry):
+    results = run(
+        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "target=Body", "${user}", "a|b")]},
+        {"TC": ["Loop"]}, dry=dry,
+    )
+    assert results["TC"].status == "FAIL"
+    assert device.calls == []
+    step = ET.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//kw[@name='Run Loop']")
+    assert step.get("code") == Code.E0403.value
+    assert "multiple values for argument 'target'" in step.get("message")
+
+
 def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_path):
     results = run(
         {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body")]},
