@@ -114,6 +114,33 @@ class TestClassLocators:
                        Code.E0201, f"No configured element source can look for '{self.BUTTON}'")
 
 
+class TestNoEngine:
+    """An image template with no image engine, or text that only a camera without OCR could read, cannot be looked
+    for. Asserting one used to call the missing engine and report the element as not on the screen."""
+
+    NO_SOURCE = "No configured element source can look for '{}'"
+
+    @pytest.mark.parametrize(("locator", "options"), [
+        pytest.param("logo.png", {}, id="an image template with no image engine"),
+        pytest.param("Pay", {"camera": True}, id="text on a camera with no OCR"),
+    ])
+    @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
+    def test_an_assertion_says_it_cannot_look(self, tmp_path, check, locator, options):
+        keywords = phone_keywords(Phone([Node("Pay", SUBMIT)]), tmp_path, **options)
+        expect_failure(lambda: getattr(keywords.verifier, check)(locator, "0"), Code.E0201, self.NO_SOURCE.format(locator))
+
+    def test_another_locator_of_the_rule_any_still_passes(self, verifier):
+        assert verifier(Node("Submit", SUBMIT)).assert_presence("logo.png|Submit", "0") is True
+
+    def test_the_rule_all_says_which_cannot_be_looked_for(self, verifier):
+        expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence("Submit|logo.png", "0", rule="all"),
+                       Code.E0201, self.NO_SOURCE.format("logo.png"))
+
+    def test_a_configured_image_engine_still_looks(self, verifier):
+        expect_failure(lambda: verifier(Node("Submit", SUBMIT), images=True).assert_presence("logo.png", "0"),
+                       Code.E0201, "'logo.png' is not on the screen.")
+
+
 class TestIsElement:
 
     @pytest.mark.parametrize(("locators", "passes"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])

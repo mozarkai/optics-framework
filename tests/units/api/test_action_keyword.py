@@ -66,6 +66,13 @@ class TestScrollUntilElementAppears:
         action.scroll_until_element_appears("Add to cart", "down", "10")
         assert phone.swipes == ["down"] * 4
 
+    def test_an_image_template_with_no_image_engine_fails_without_scrolling(self, keywords):
+        phone, action = keywords(Node("Feed", (50, 50)))
+        with pytest.raises(OpticsError) as refused:
+            action.scroll_until_element_appears("logo.png", "down", "10")
+        assert (refused.value.code, refused.value.message, phone.swipes) == (
+            Code.E0201, "No configured element source can look for 'logo.png'", [])
+
 
 class TestDirections:
     @pytest.mark.parametrize(("method", "args"), [
