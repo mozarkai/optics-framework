@@ -14,6 +14,7 @@ import hashlib
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
@@ -21,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, mo
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
@@ -34,7 +36,7 @@ from optics_framework.common.server_ops import ServerState, add_probes, max_sess
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -57,6 +59,7 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     session_manager.limit = max_sessions()
+    await asyncio.to_thread(validate_default_self_heal)
     try:
         yield
     finally:
@@ -629,6 +632,17 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     return True, llm_models
 
 
+def validate_default_self_heal() -> None:
+    """Refuse an unavailable operator-default engine before either service accepts clients."""
+    enabled, models = _resolve_self_heal_settings(SessionConfig())
+    if not enabled:
+        return
+    # Build only the engine: preflight needs no registered session, driver, reports or device.
+    builder = OpticsBuilder(SimpleNamespace(config=Config(), event_sdk=None))
+    builder.add_llm([{name: details.model_dump() for name, details in entry.items()} for entry in models])
+    _prepare_self_heal_engine(builder)
+
+
 def _warn_on_start(config: SessionConfig) -> None:
     if getattr(session_manager, "sessions", None):
         internal_logger.warning("Session creation attempted while another session is active.")
@@ -749,7 +763,7 @@ async def _prepare_self_heal(session_id: str) -> None:
     if session is None:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     for part in [*session.devices.values()] or [session]:
-        await asyncio.to_thread(_prepare_self_heal_engine, part)
+        await asyncio.to_thread(_prepare_self_heal_engine, part.optics)
 
 
 async def _launched(session_id: str) -> Optional[str]:
@@ -770,9 +784,9 @@ async def _open(session_id: str, devices: bool) -> SessionResponse:
     })
 
 
-def _prepare_self_heal_engine(session: Session) -> None:
+def _prepare_self_heal_engine(builder: OpticsBuilder) -> None:
     try:
-        llm = session.optics.get_llm()
+        llm = builder.get_llm()
     except OpticsError as e:
         raise OpticsError(
             Code.E0603,

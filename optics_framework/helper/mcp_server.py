@@ -1361,6 +1361,7 @@ def _add_resources(mcp: "FastMCP") -> None:
 def build_server(toolset: str | None = None) -> "FastMCP":
     """The FastMCP server with the ``core`` (default) or ``full`` toolset and the state resources."""
     _require_fastmcp()
+    expose_api.validate_default_self_heal()
     toolset = _toolset(toolset)
     mcp = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=VERSION)
 
