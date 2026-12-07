@@ -149,16 +149,23 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
 
 class TestAKeyWrittenTwiceInAProjectYamlFile:
 
-    @pytest.mark.parametrize("file_name, text, key, lines", [
+    @pytest.mark.parametrize("file_name, text, said", [
         ("suite.yaml", "Modules:\n  Add One:\n    - Evaluate ${total} 1\n  Add One:\n    - Evaluate ${total} 2\n",
-         "Add One", (2, 4)),
-        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "start", (2, 3)),
-        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n", "TC One", (2, 4)),
-        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n", "driver_sources", (1, 9)),
-        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n", "start", (2, 2)),
-    ], ids=["module", "element", "test case", "config key", "merge source"])
+         "'Add One' is written on line 2 and again on line 4"),
+        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n",
+         "'TC One' is written on line 2 and again on line 4"),
+        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n",
+         "'driver_sources' is written on line 1 and again on line 9"),
+        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n",
+         "'start' is written on line 2, column 8 and again on line 2, column 20"),
+        ("suite.yaml", "Elements: {start: '1', start: '2'}\n",
+         "'start' is written on line 1, column 12 and again on line 1, column 24"),
+        ("suite.yaml", "Elements:\n  &key start: '1'\n  *key : '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Elements:\n  on: '1'\n  true: '2'\n", "'on' on line 2 and 'true' on line 3 are the same key"),
+    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
-    def test_stops_the_run_naming_the_key_and_both_lines(self, tmp_path, monkeypatch, capsys, entry, file_name, text, key, lines):
+    def test_stops_the_run_naming_the_key_and_where_it_is_written(self, tmp_path, monkeypatch, capsys, entry, file_name, text, said):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / file_name).write_text(text)
@@ -168,7 +175,7 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
         shown = capsys.readouterr().err
         assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
-        assert f"{tmp_path / file_name}: '{key}' is written on line {lines[0]} and again on line {lines[1]}" in shown
+        assert f"{tmp_path / file_name}: {said}; only the last would be read" in shown
 
     @pytest.mark.parametrize("elements", [
         "  <<: {start: '1', other: '5'}\n  start: '2'\n",

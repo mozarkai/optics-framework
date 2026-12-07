@@ -777,23 +777,32 @@ class _ProjectLoader(yaml.SafeLoader):
     def __init__(self, source: Any, name: str) -> None:
         super().__init__(source)
         self.project_name = name
+        self._key_marks: dict[int, list[yaml.Mark]] = {}
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        # Where each key is written: an alias key composes to the node it names, whose mark is the anchor's.
+        mark = self.peek_event().start_mark
+        node = super().compose_node(parent, index)
+        if index is None and isinstance(parent, yaml.MappingNode):
+            self._key_marks.setdefault(id(parent), []).append(mark)
+        return node
 
     def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
         # Checked as each mapping is composed: once per mapping the file writes, merge sources included, and
         # before flatten_mapping adds merged keys to a node, so a mapping may still override a key it merges in.
         node = super().compose_mapping_node(anchor)
-        first_line: dict[Any, int] = {}
-        for key_node, _ in node.value:
+        marks = self._key_marks.pop(id(node), [])
+        first: dict[Any, tuple[yaml.Mark, str]] = {}
+        for (key_node, _), mark in zip(node.value, marks):
             if key_node.tag == "tag:yaml.org,2002:merge" or not isinstance(key_node, yaml.ScalarNode):
                 continue
             key = self._scalar_key(key_node)
-            line = key_node.start_mark.line + 1
-            if key in first_line:
+            if key in first:
                 raise ProjectYamlError(Code.E0501, message=(
-                    f"{self.project_name}: '{key_node.value}' is written on line {first_line[key]} and again on line {line}; "
+                    f"{self.project_name}: {_written_twice(*first[key], mark, key_node.value)}; "
                     "only the last would be read. Rename one, or merge them into one entry."
                 ))
-            first_line[key] = line
+            first[key] = (mark, key_node.value)
         return node
 
     def _scalar_key(self, node: yaml.ScalarNode) -> Any:
@@ -802,3 +811,13 @@ class _ProjectLoader(yaml.SafeLoader):
             return node.value
         construct = self.yaml_constructors.get(node.tag)
         return construct(self, node) if construct else (node.tag, node.value)
+
+
+def _written_twice(first: yaml.Mark, first_text: str, again: yaml.Mark, text: str) -> str:
+    """Where a key is written twice, with each spelling when two spellings make one key (``on`` and ``true``)."""
+    def place(mark: yaml.Mark) -> str:
+        where = f"line {mark.line + 1}"
+        return f"{where}, column {mark.column + 1}" if first.line == again.line else where
+    if first_text == text:
+        return f"'{text}' is written on {place(first)} and again on {place(again)}"
+    return f"'{first_text}' on {place(first)} and '{text}' on {place(again)} are the same key"
