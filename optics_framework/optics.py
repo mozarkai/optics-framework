@@ -27,6 +27,7 @@ from optics_framework.common.config_handler import (
     config_from,
     is_devices_block,
     load_project_yaml,
+    parse_json,
     parse_yaml,
     resolve_config_file,
 )
@@ -292,7 +293,7 @@ class Optics:
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
                 return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
