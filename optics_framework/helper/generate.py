@@ -139,9 +139,15 @@ _ROBOT_CONTROL_WORDS = frozenset(
     {"FOR", "END", "IF", "ELSE", "ELSE IF", "WHILE", "TRY", "EXCEPT", "FINALLY", "BREAK", "CONTINUE", "RETURN", "VAR", "GROUP"}
 )
 # A module becomes a user keyword, which Robot prefers over a library keyword of the same name,
-# so every library call the Robot export writes itself names its library.
+# so every library call the Robot export writes itself names its library. Robot still prefers a
+# user keyword named with that dotted form, so a module may not take any name the export calls.
 _OPTICS = "optics_framework.optics.Optics"
-_ROBOT_OWN_KEYWORDS = ("Setup Optics", "Quit Optics")
+_ROBOT_OWN_KEYWORDS = (
+    "Setup Optics", "Quit Optics", "BuiltIn.Evaluate", "BuiltIn.Catenate", "Collections.Set To Dictionary",
+    *(f"{_OPTICS}.{keyword}" for keyword in (
+        "Setup", "Quit", "Evaluate", "Add Module", "Add Element", "Get Element Value", "Store Element", "Use Device",
+    )),
+)
 
 
 def _robot_name(name: str) -> str:
@@ -662,7 +668,7 @@ class RobotGenerator(TestFrameworkGenerator):
         for module_name in modules:
             if (keyword := own.get(_robot_name(str(module_name)))) is not None:
                 raise ValueError(
-                    f"Cannot generate: the Robot suite defines its own keyword '{keyword}', "
+                    f"Cannot generate: the Robot suite calls its own keyword '{keyword}', "
                     f"so rename the module '{module_name}'."
                 )
         names = _Identifiers()

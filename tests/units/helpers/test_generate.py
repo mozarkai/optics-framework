@@ -160,7 +160,9 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
-    @pytest.mark.parametrize("module", ["Setup Optics", "quit_optics"])
+    @pytest.mark.parametrize("module", [
+        "Setup Optics", "quit_optics", "Collections.Set To Dictionary", "optics_framework.optics.Optics.Quit",
+    ])
     def test_robot_generation_refuses_a_module_named_like_its_own_keywords(self, csv_project, module):
         _write(csv_project, "test_cases.csv", f"test_case,test_step\nLogin Test,{module}\n")
         _write(csv_project, "modules.csv", f"module_name,module_step,param_1\n{module},Launch App,\n")
