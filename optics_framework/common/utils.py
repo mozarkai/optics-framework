@@ -1732,7 +1732,8 @@ NEARBY_FIELD_JS = """(el, selector) => {
 # part), else the only field next to it. Null when none or several fit. A field's labels come from one source,
 # as in get_by_label: its aria-labelledby elements (each on its own), else its aria-label, else its <label>s.
 FIELD_FOR_JS = """(el, selector) => {
-    if (el.matches(selector)) return el;
+    // A direct target can be a control that should never be inferred from a nearby caption.
+    if (el.matches(selector + ', input[type=file], [contenteditable=plaintext-only i]')) return el;
     const label = el.closest('label');
     if (label && label.control) return label.control;
     const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();

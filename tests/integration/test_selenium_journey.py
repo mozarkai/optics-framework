@@ -113,6 +113,18 @@ def test_a_caption_matches_the_exact_field_label_with_hidden_text_present(tmp_pa
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_direct_plaintext_editor_keeps_the_nearby_text_field_intact(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,css=#editor,new text",
+        "Assert Text,css=#editor,new text,2",
+        "Clear Element Text,css=#editor",
+        "Assert Presence,css=#editor:empty,2",
+        "Assert Text,css=#other,keep,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
@@ -210,11 +222,18 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
-def test_clearing_a_file_input_preserves_the_nearby_text_field(tmp_path, server_url):
-    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+@pytest.mark.parametrize("attach_with", ["Upload File", "Enter Text"])
+def test_attaching_and_clearing_a_file_preserves_the_nearby_text_field(tmp_path, server_url, monkeypatch, attach_with):
+    if attach_with == "Enter Text":
+        from selenium.webdriver.remote.file_detector import LocalFileDetector
+
+        # Standalone ChromeDriver reads the path itself and has no Grid upload endpoint.
+        monkeypatch.setattr(LocalFileDetector, "is_local_file", lambda *_: None)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
-        "Upload File,css=#attachment,notes.txt",
+        f"{attach_with},css=#attachment,{notes}",
         "Assert Presence,css=#attachment:valid,2",
         "Clear Element Text,css=#attachment",
         "Assert Presence,css=#attachment:invalid,2",
