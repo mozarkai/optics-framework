@@ -20,17 +20,20 @@ import pytest
 
 from tests.units.common.test_server_metrics import _sample
 
-pytestmark = pytest.mark.black_box
+pytestmark = [
+    pytest.mark.black_box,
+    pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows: uvicorn stops a worker with a console Ctrl-Break, which reaches every process of the "
+               "console, so no drain starts; and a worker can wait in accept() on the shared socket until the next "
+               "connection comes, so a request on its kept-alive connection may get no reply",
+    ),
+]
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WAIT_S = 120  # two workers import the whole framework at start, which takes a while on a slow CI machine
 needs_extra = pytest.mark.skipif(importlib.util.find_spec("prometheus_client") is None,
                                  reason="needs the metrics extra")
-posix_only = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows has no SIGTERM to send: uvicorn stops a worker there with a console Ctrl-Break, which reaches "
-           "every process of the console, so the workers stop at once and no drain starts",
-)
 SESSIONS = "optics_sessions_open"
 
 
@@ -156,13 +159,11 @@ def _serving(tmp_path, backend: _Backend, **env: str):
     environ = {**os.environ, "PYTHONPATH": path, "PROMETHEUS_MULTIPROC_DIR": str(tmp_path),
                "OPTICS_API_ALLOWED_HOSTS": f"127.0.0.1:{backend.server_port}", **env}
     log_path = tmp_path / "serve.log"
-    # Windows: a console of its own, since uvicorn's Ctrl-Break to a worker reaches every process of the console
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     with log_path.open("wb") as log:
         server = subprocess.Popen(
             [sys.executable, "-m", "optics_framework.helper.cli", "serve", "--port", str(port), "--workers", "2"],
-            cwd=tmp_path, env=environ, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
-            start_new_session=sys.platform != "win32",  # a SIGTERM to it reaches the parent alone, as docker stop's does
+            cwd=tmp_path, env=environ, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,  # a SIGTERM to it reaches the parent alone, as docker stop's does
         )
     try:
         _until(lambda: _get(port, "/livez")[0] == 200 or server.poll() is not None)
@@ -171,10 +172,7 @@ def _serving(tmp_path, backend: _Backend, **env: str):
         yield server, port
     finally:
         if server.poll() is None:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(server.pid)], capture_output=True, check=False)
-            else:
-                os.killpg(server.pid, signal.SIGKILL)
+            os.killpg(server.pid, signal.SIGKILL)
         server.wait(WAIT_S)
 
 
@@ -205,14 +203,12 @@ def test_metrics_add_up_every_worker_and_forget_the_sessions_of_one_that_exits(t
         # uvicorn replaces a worker that died: its session is gone, its requests still count
         pids = _worker_pids(tmp_path)
         assert len(pids) == 2
-        # on Windows os.kill ends the process whatever the signal, as SIGKILL does
-        os.kill(pids.pop(), signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+        os.kill(pids.pop(), signal.SIGKILL)
 
         assert _until(lambda: _metric(port, SESSIONS) == 1)
         assert _starts(port) == 3
 
 
-@posix_only
 def test_a_sigterm_lets_a_running_keyword_finish_and_its_session_end_before_the_workers_exit(tmp_path, backend):
     with _serving(tmp_path, backend, OPTICS_DRAIN_TIMEOUT_S="60") as (server, port):
         conn, session_id = _open_session(port, backend)
@@ -233,7 +229,6 @@ def test_a_sigterm_lets_a_running_keyword_finish_and_its_session_end_before_the_
         assert server.wait(WAIT_S) == 0
 
 
-@posix_only
 def test_a_second_sigterm_stops_the_draining_workers_at_once(tmp_path, backend):
     with _serving(tmp_path, backend, OPTICS_DRAIN_TIMEOUT_S="600") as (server, port):
         _open_session(port, backend)
