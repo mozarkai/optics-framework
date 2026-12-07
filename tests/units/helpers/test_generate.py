@@ -167,6 +167,14 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework=framework)
 
+    def test_generation_refuses_a_test_case_listed_twice_in_one_file(self, csv_project):
+        (csv_project / "test_cases.csv").unlink()
+        _write(csv_project, "test_cases.yaml", YAML_TEST_CASES + "  - Login Test:\n      - Verify Module\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Cannot generate: .*test case 'Login Test' is written twice"):
+            generate_test_file(folder, framework="pytest")
+        assert not (csv_project / "generated").exists()
+
     def test_generation_rejects_a_name_with_no_definition(self, csv_project):
         _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
         folder = str(csv_project)
