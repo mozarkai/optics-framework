@@ -372,7 +372,11 @@ def identify_file_content(file_path: str) -> Set[str]:
     :return: Set of content types ('test_cases', 'modules', 'elements').
     """
     if file_path.lower().endswith(".csv"):
-        return _identify_csv_content(read_csv_headers(file_path))
+        header = _read_csv_header(file_path)
+        content_types = _identify_csv_content(set(header))
+        if content_types:
+            _validate_csv_header(header)
+        return content_types
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
     except Exception as e:
@@ -380,20 +384,14 @@ def identify_file_content(file_path: str) -> Set[str]:
         return set()
 
 
-def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """
-    Read and return the headers of a CSV file as a set.
-
-    :param file_path: Path to the CSV file.
-    :return: Set of header names or None if reading fails.
-    """
+def _read_csv_header(file_path: str) -> list[str]:
+    """Read the normalized CSV header in column order, or an empty list if unreadable."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
-            header = next(csv.reader(f), ())
-            return {h.strip().lower() for h in header}
+            return [h.strip().lower() for h in next(csv.reader(f), ())]
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
-        return None
+        return []
 
 
 def validate_required_files(
@@ -1412,3 +1410,18 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def _validate_csv_header(header: list[str]) -> None:
+    """Refuse named columns that row readers would silently overwrite."""
+    columns: dict[str, int] = {}
+    for column, name in enumerate(header, start=1):
+        if not name:
+            continue
+        if name in columns:
+            raise OpticsError(
+                Code.E0503,
+                message=f"Duplicate CSV header '{name}' in columns {columns[name]} and {column}. "
+                        "Use distinct column names (case and spaces around a name do not count).",
+            )
+        columns[name] = column
