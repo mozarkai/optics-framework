@@ -24,7 +24,7 @@ import tempfile
 import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
 import inspect
 import itertools
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
@@ -60,9 +60,6 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.models import ElementData, ApiData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader,
-    YAMLDataReader,
-    DataReader,
     column_key,
     csv_columns,
     csv_rows,
@@ -86,6 +83,7 @@ from optics_framework.helper.execute import (
     discover_templates,
     find_files,
     identify_file_content,
+    load_elements,
     load_modules,
     merge_project_popup_rules,
 )
@@ -435,6 +433,7 @@ class LiveController:
         self.live_log_path: Optional[str] = self._setup_live_logging()
 
         self._elements_loaded = False
+        self._elements_refused = False
         self.recorded: List[Tuple[str, List[str]]] = []
         self.saved = True  # nothing recorded yet -> considered "saved"
         # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
@@ -559,46 +558,43 @@ class LiveController:
 
     # -- Element loading (lazy) ---------------------------------------------------
 
-    def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
-        """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
+    def _iter_element_files(self) -> Iterator[str]:
+        """Every CSV/YAML path under the project."""
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
-                lname = fname.lower()
-                if lname.endswith((".csv", ".yml", ".yaml")):
-                    yield os.path.join(root, fname), lname
+                if fname.lower().endswith((".csv", ".yml", ".yaml")):
+                    yield os.path.join(root, fname)
 
     @staticmethod
-    def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
-        """Merge the elements parsed from ``path`` into ``elements`` (dedup per name)."""
-        for name, values in reader.read_elements(path).items():
+    def _merge_elements(read: Dict[str, List[str]], elements: ElementData) -> None:
+        """Merge the project's elements into ``elements`` (dedup per name)."""
+        for name, values in read.items():
             for value in values:
-                existing = elements.get_element(name) or []
-                if value not in existing:
+                if value not in (elements.get_element(name) or []):
                     elements.add_element(name, value)
 
     def ensure_elements_loaded(self) -> None:
-        """Load named elements from the project on first use (not eagerly at startup)."""
+        """Merge the project's elements into the session store. Until a load succeeds, each call reads every file
+        again and raises what the runner's loader raises, so a refused file adds no name."""
         if self._elements_loaded:
             return
-        csv_reader = CSVDataReader()
-        yaml_reader = YAMLDataReader()
+        self._elements_refused = True
+        paths = [path for path in self._iter_element_files() if "elements" in identify_file_content(path)]
+        project = load_elements(paths)
+        self._elements_refused = False
         # Every device reads the store of the session that holds them, so that is where a project's elements go.
         group = self.session.group
         elements = group.elements if self.session.elements is not None else ElementData()
-        for path, lname in self._iter_element_files():
-            try:
-                if "elements" not in identify_file_content(path):
-                    continue
-                reader = csv_reader if lname.endswith(".csv") else yaml_reader
-                self._merge_elements(reader, path, elements)
-            except Exception as exc:  # pragma: no cover - defensive
-                internal_logger.debug("Failed to load elements from %s: %s", path, exc)
+        self._merge_elements(project.elements, elements)
         group.elements = elements
         self._elements_loaded = True
 
     def element_names(self) -> List[str]:
-        """Names of loaded elements (loads them on first call)."""
-        self.ensure_elements_loaded()
+        """Sorted names the session holds, with the project's once they load. Never raises (autocomplete), and after
+        a refused load leaves reading the files again to the next command."""
+        if not self._elements_refused:
+            with suppress(Exception):
+                self.ensure_elements_loaded()
         if self.session.elements is None:
             return []
         return sorted(self.session.elements.elements.keys())

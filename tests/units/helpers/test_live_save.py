@@ -6,18 +6,18 @@ import pytest
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.common.runner.data_reader import CSVDataReader
-from optics_framework.helper.live import LiveController, SaveConflictError
+from optics_framework.helper.live import ActionStatus, LiveController, SaveConflictError
 
 
 class _Controller(LiveController):
-    def __init__(self, folder: str, session, agent: set[str] | None = None):
+    def __init__(self, folder: str, session, agent: set[str] | None = None, *, loaded: bool = True):
         self.folder_path = folder
         self._artifacts_dir = os.path.join(folder, "no_artifacts")  # absent -> no snapshot
         self.recorded = []
         self.saved = False
-        # save() merges these into the project's tracked elements CSV; the flag
-        # short-circuits ensure_elements_loaded's own project walk.
-        self._elements_loaded = True
+        # loaded=True skips the project walk, for the save tests that seed the store themselves.
+        self._elements_loaded = loaded
+        self._elements_refused = False
         self._agent_elements = agent or set()
         self._secret_names = set()
         self._stored_names = set()
@@ -141,6 +141,26 @@ def test_save_refuses_an_elements_file_before_writing_any_file(tmp_path, driverl
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.csv")) == [path]
     assert seeded.read_text(encoding="utf-8") == before
     assert c.recorded == [("press_element", ["${Field}"])]
+
+
+def test_a_refused_elements_file_stops_live_until_it_is_fixed(tmp_path, driverless_session):
+    (tmp_path / "more.yaml").write_text("elements:\n  Six: //six\n", encoding="utf-8")
+    refused = tmp_path / "elements" / "elements.csv"
+    refused.parent.mkdir()
+    refused.write_text("Element_Name,Element_ID\nSeven,//seven\n,//eight\n", encoding="utf-8")
+    c = _Controller(str(tmp_path), driverless_session(ElementData(elements={"Held": ["//held"]})), loaded=False)
+    c.keyword_map = {"press_element": lambda element: None}
+
+    result = c.run_keyword("Press Element ${Seven}")
+
+    assert result.status is ActionStatus.FAIL
+    assert result.error.code == Code.E0503
+    assert c.recorded == []
+    assert c.element_names() == ["Held"]
+
+    refused.write_text("Element_Name,Element_ID\nSeven,//seven\nEight,//eight\n", encoding="utf-8")
+    c.ensure_elements_loaded()
+    assert c.element_names() == ["Eight", "Held", "Seven", "Six"]
 
 
 def test_save_with_no_elements_leaves_the_elements_file_unread(tmp_path, driverless_session):

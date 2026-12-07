@@ -1033,6 +1033,12 @@ class LiveTUI:
         self._info(f"Active device is now {identifier}")
 
     def _cmd_elements(self, _arg: str) -> None:
+        try:
+            self.controller.ensure_elements_loaded()
+        except Exception as exc:  # noqa: BLE001 - show why the project's elements are missing
+            self.open_popup("Elements", f" {exc} ")
+            get_app().invalidate()
+            return
         names = self.controller.element_names()
         if not names:
             self.open_popup("Elements", " No named elements found in this project. ")
