@@ -118,8 +118,8 @@ def _visible(node) -> bool:
     return isinstance(node, etree._Element) and node.get(_VISIBLE) == "1"
 
 
-class PlaywrightPopupScreen(BlankScreen):
-    """A Playwright DOM snapshot. Tap targets use the existing Playwright locator path."""
+class WebPopupScreen(BlankScreen):
+    """A rendered DOM snapshot. Tap targets use the driver's existing locator path."""
 
     platform = "web"
     visibility_marker = _VISIBLE

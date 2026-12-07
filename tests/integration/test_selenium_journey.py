@@ -84,6 +84,44 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("detect", [
+    {"text_contains": ["Cookie preferences"]},
+    {"resource_id": "consent"},
+    {"xpath": "//dialog[@id='consent']"},
+])
+def test_checkout_continues_after_a_popup_rule_dismisses_the_dialog(tmp_path, server_url, detect):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'checkout-popup.html').as_uri()}",
+        "Assert Presence,css=#pay,1",
+        "Press Element,css=#pay",
+        "Assert Presence,css=#paid,1",
+    ])
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Cookie consent",
+        "detect": detect,
+        "action": {"type": "tap", "target": "css=#consent #dismiss"},
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_an_unknown_popup_reports_its_title_instead_of_trying_to_pay(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'checkout-popup.html').as_uri()}",
+        "Press Element,css=#pay",
+    ])
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Another dialog",
+        "detect": {"resource_id": "another-dialog"},
+        "action": {"type": "tap", "target": "css=#dismiss"},
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "A popup with no rule is on screen" in report
+    assert "Checkout notice Cookie preferences" in report
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",

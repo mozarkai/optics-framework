@@ -27,6 +27,8 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers.web_popup import READ_POPUP_DOM, WebPopupScreen
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -110,6 +112,20 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_site: Optional[str] = None
         self.initialized = True
         self._logs = SessionLog()
+
+    def popup_screen(self, source: str | None) -> PopupScreen:
+        if not source or self.driver is None:
+            return BlankScreen()
+        try:
+            dom = self.driver.execute_script(
+                f"return ({READ_POPUP_DOM})(arguments[0]);", WebPopupScreen.visibility_marker,
+            )
+        except (OpticsError, WebDriverException) as error:
+            if self.is_dead_session_error(error):
+                raise
+            internal_logger.debug("Popup guard: Selenium page could not be read: %s", error)
+            return BlankScreen()
+        return WebPopupScreen(source, *dom) if dom is not None else BlankScreen()
 
     def start_session(
         self,
