@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import yaml
 from optics_framework.common.utils import walk_project
-from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
@@ -34,7 +34,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -70,11 +70,11 @@ except ImportError:
         _ = name
         return decorator
 
-    def library(scope: Optional[str] = None) -> Callable[[T], T]:
+    def library(scope: Optional[str] = None, listener: Any = None) -> Callable[[T], T]:
         def decorator(cls: T) -> T:
             return cls
 
-        _ = scope
+        _ = scope, listener
         return decorator
 
 
@@ -134,6 +134,11 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+def _is_runner_keyword(method_name: str) -> bool:
+    """Whether a CSV/YAML step can name this method: a public method of a keyword class, never an SDK-only one."""
+    return not method_name.startswith("_") and any(callable(getattr(source, method_name, None)) for source in KEYWORD_SOURCES)
+
+
 class _Target(NamedTuple):
     """What a keyword acts on: one device of a devices block, or the one session of a config without one (``device`` None)."""
     device: Optional[str]
@@ -162,7 +167,31 @@ class _OnDevice:
         return call
 
 
-@library(scope="GLOBAL")
+class _MaskSecretsInRobot:
+    """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
+
+    Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value: each
+    is a log message, masked here. So are each test's message and the status of Optics' own keywords. The status of
+    another library's keyword, such as BuiltIn's Fatal Error, is not: Robot writes it to output.xml as the keyword ends,
+    and a listener that changed it would turn a fatal or continuable failure into a plain one."""
+
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def log_message(self, message: Any) -> None:
+        message.message = mask_secrets(message.message)
+
+    def end_library_keyword(self, _data: Any, implementation: Any, result: Any) -> None:
+        # Robot rebuilds a failure whose message a listener changed from that message alone, dropping a fatal or
+        # continuable flag, so only Optics' own keywords, whose failures carry neither, are masked here; their masked
+        # message reaches the keywords and the test above them as it is.
+        if getattr(implementation.owner, "code", None) is Optics:
+            result.message = mask_secrets(result.message)
+
+    def end_test(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+
+@library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
     A lightweight interface to interact with the Optics Framework.
@@ -488,6 +517,19 @@ class Optics:
             return value
         utils.store_result(self._shared_store(), name, value)
         return value
+
+    @keyword("Run And Store")
+    def run_and_store(self, keyword_name: str, /, *args: Any, store_as: str, **kwargs: Any) -> None:
+        """Run a keyword and keep its result under ``store_as``: Store Element with the call, for a Robot suite.
+
+        The keyword's log lines are held back until the result is registered as a secret, and nothing is returned, so
+        Robot never logs the stored value as a ``${var}=`` assignment does.
+        """
+        method_name = "_".join(keyword_name.lower().split())
+        method = getattr(self, method_name, None) if _is_runner_keyword(method_name) else None
+        if method is None:
+            raise OpticsError(Code.E0402, message=f"'{keyword_name}' is not a keyword this SDK runs.")
+        self.store_element(store_as, lambda: method(*args, **kwargs))
 
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:

@@ -728,16 +728,16 @@ class RobotGenerator(TestFrameworkGenerator):
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
-        runtime_names: set[str] | None = None, lines: list[str] | None = None,
+        runtime_names: set[str] | None = None, lines: list[str] | None = None, free_named: bool = False,
     ) -> list[str]:
         return [
-            self._render_parameter(arg, keys, i, lines)
+            self._render_parameter(arg, keys, i, lines, free_named)
             for i, arg in enumerate(self._arguments(params, keys, method_name, runtime_names))
         ]
 
-    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None) -> str:
+    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None, free_named: bool) -> str:
         if lines is None or not (arg.runtime or arg.inline):
-            return self._render(arg, keys)
+            return self._render(arg, keys, free_named)
         if arg.runtime:
             variable = f"${{optics_runtime_{index}}}"
             lines.append(f"    {variable}=    Get Element Value    {_robot_cell(arg.value)}")
@@ -761,14 +761,17 @@ class RobotGenerator(TestFrameworkGenerator):
         return value
 
     @staticmethod
-    def _render(arg: _Arg, keys: dict[str, str]) -> str:
+    def _render(arg: _Arg, keys: dict[str, str], free_named: bool = False) -> str:
         if arg.element:
             element = f"${{ELEMENTS}}[{keys[arg.value]}]"
             return f"{arg.name}={element}" if arg.name else element
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)
-        # The name part is an identifier, so the first "=" is the one Robot would split on.
+        # The name part is an identifier, so the first "=" is the one Robot would split on. A keyword that takes free
+        # named arguments, as Run And Store does, splits on the first "=" left unescaped, so there every one is escaped.
+        if free_named:
+            return cell.replace("=", "\\=")
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
@@ -795,12 +798,16 @@ class RobotGenerator(TestFrameworkGenerator):
                     # Robot also has a built-in Evaluate with a different signature.
                     name = "optics_framework.optics.Optics.Evaluate"
                 clean_params, store_as = split_store_as(params)
-                cells = [_robot_cell(name), *self._resolve_params(clean_params, keys, method, runtime_names, lines)]
+                args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
                 if store_as:
-                    lines.append("    ${_stored}=    " + "    ".join(cells))
-                    lines.append(f"    Store Element    {_robot_cell(store_as)}    ${{_stored}}")
+                    # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
+                    # stored as a secret; Run And Store stores it first and returns nothing. Qualified, as Evaluate is,
+                    # since a project module named Run And Store would otherwise take the call.
+                    cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
+                             f"store_as={_robot_cell(store_as)}"]
                 else:
-                    lines.append("    " + "    ".join(cells))
+                    cells = [_robot_cell(name), *args]
+                lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
 

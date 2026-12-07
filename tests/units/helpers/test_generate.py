@@ -173,6 +173,18 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
+    def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
+        # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
+        # unescaped "=".
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Get Text,css=input[name=email],store_as=label\n"
+               "Verify Module,Validate Element,${login_button},\n"
+               "Run And Store,Sleep,1,\n")
+        generate_test_file(str(csv_project), framework="robot")
+        suite = (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.robot").read_text()
+        assert ("optics_framework.optics.Optics.Run And Store    Get Text    css\\=input[name\\=email]    store_as=label"
+                in suite)
+
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
     def test_redacts_literal_secrets_and_preserves_env_refs(self, tmp_path, caplog, framework):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
