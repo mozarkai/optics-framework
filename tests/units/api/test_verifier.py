@@ -407,3 +407,14 @@ class TestALocatorTheSourceRefuses:
         for locator in ("region=1,2,3", "Login"):
             keywords.flow_control.session.elements.add_element("login", locator)
         assert done(keywords.flow_control.execute_module("check"), phone)
+
+
+class TestCapturePagesource:
+    def test_a_stored_secret_is_masked_in_the_returned_and_saved_source(self, tmp_path):
+        keywords = phone_keywords(Phone([Node("tok_LEAK_4455zz", SUBMIT), Node("Balance", (30, 40))]), tmp_path)
+        keywords.flow_control.evaluate("${api_token}", "'tok_LEAK_4455zz'")
+        captured = keywords.verifier.capture_pagesource()
+        saved = "".join(path.read_text(encoding="utf-8") for path in tmp_path.rglob("page_sources_log*"))
+        assert "Balance" in captured["page_source"]
+        assert "Balance" in saved
+        assert "tok_LEAK_4455zz" not in captured["page_source"] + saved

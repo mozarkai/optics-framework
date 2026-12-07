@@ -86,6 +86,17 @@ class TestPressElement:
         event, = run.drain()
         assert all(os.path.exists(tmp_path / name) for name in (*event["screenshots"], event["page_source"]))
 
+    def test_popup_evidence_masks_a_secret_the_popup_shows(self, keywords, run, tmp_path):
+        code = Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Code tok_LEAK_4455zz", (60, 60))])
+        session = keywords(Phone(app(), code), NOT_COVERED)
+        session.flow_control.evaluate("${api_token}", "'tok_LEAK_4455zz'")
+        with pytest.raises(OpticsError):
+            session.action_keyword.press_element("Balance card")
+        event, = run.drain()
+        saved = (tmp_path / event["page_source"]).read_text(encoding="utf-8")
+        assert "tok_LEAK_4455zz" not in saved
+        assert "****" in saved
+
     def test_a_rule_that_checks_before_each_step(self, keywords, run):
         phone = Phone(app(), rate_us())
         keywords(phone, rule(check="before_every_step")).action_keyword.press_element("Balance card")

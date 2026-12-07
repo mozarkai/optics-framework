@@ -476,6 +476,7 @@ class Verifier:
         result = self.strategy_manager.capture_pagesource()
         if result is not None:
             page_source, timestamp = result
+            page_source = mask_secrets(page_source)
             internal_logger.debug(f"Page source captured at timestamp: {timestamp}")
             utils.save_page_source(page_source, timestamp, self.capture_output_dir)
             if event_name:

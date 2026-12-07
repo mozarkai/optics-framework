@@ -150,6 +150,23 @@ def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
     assert "bob@example.com" not in _logs(tmp_path)
 
 
+@pytest.mark.parametrize(("steps", "values"), [
+    pytest.param([("Run Loop", "Login", "${user_password}", '["Hunter2LoopPw", "Other99LoopPw"]')],
+                 ["Hunter2LoopPw", "Other99LoopPw"], id="Run Loop"),
+    pytest.param([("Evaluate", "${session_token}", "'evtok' + '_77QWERTYzz'"), ("Validate Element", "${session_token}")],
+                 ["evtok_77QWERTYzz"], id="Evaluate"),
+    pytest.param([("Date Evaluate", "${otp_code}", "01/02/2031", "+0 days", "%d%m%Y%H"), ("Validate Element", "${otp_code}")],
+                 ["0102203100"], id="Date Evaluate"),
+])
+def test_a_secret_named_variable_a_keyword_sets_is_masked_in_the_report_and_logs(run, tmp_path, steps, values):
+    results = run({"Login": [("Validate Element", "${user_password}")], "M": steps}, {"TC": ["M"]})
+
+    assert results["TC"].status == "FAIL"
+    written = _logs(tmp_path) + (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "****" in written
+    assert [value for value in values if value in written] == []
+
+
 def test_an_elements_file_value_is_not_masked_whatever_its_name(run, tmp_path):
     run({"M": [("Get Text", "${pin_tab}"), ("Sleep", "${otp_length}")]}, {"TC": ["M"]},
         elements={"pin_tab": "#title", "otp_length": "6"})
