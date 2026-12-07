@@ -16,7 +16,6 @@ from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
@@ -350,15 +349,16 @@ class SeleniumDriver(DriverInterface):
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
         # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same.
-        index = self.require_webdriver().execute_script(
-            "return Array.from(arguments[0].options).findIndex(o => o.label === arguments[1]);", element, option,
+        # The matched option itself is clicked, so a page that adds or removes options meanwhile cannot shift the choice.
+        match = self.require_webdriver().execute_script(
+            "return Array.from(arguments[0].options).find(o => o.label === arguments[1]);", element, option,
         )
-        if index < 0:
+        if match is None:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
-        try:
-            Select(element).select_by_index(index)
-        except NotImplementedError as exc:  # Selenium's refusal of a disabled option or dropdown
-            raise OpticsError(Code.E0201, f"Could not select option {option!r}: it is disabled") from exc
+        if not match.is_enabled():  # a disabled option, or any option of a disabled dropdown
+            raise OpticsError(Code.E0201, f"Could not select option {option!r}: it is disabled")
+        if not match.is_selected():
+            match.click()
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
