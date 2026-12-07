@@ -284,8 +284,15 @@ _ERRORS = "error_code,match_string,description,severity\n"
                   "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,high\n"},
                  id="one row in each of two files"),
 ])
-def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(run, device, monkeypatch, tmp_path, files):
-    monkeypatch.setitem(SCREEN, "#toast", "Payment failed, try again")
+@pytest.mark.parametrize("shown, found", [
+    pytest.param("Payment failed, try again", ["payment failed | Payment failed"], id="first definition"),
+    pytest.param("Card declined", ["card declined | Card was declined"], id="later definition"),
+    pytest.param("Payment failed: card declined",
+                 ["payment failed | Payment failed", "card declined | Card was declined"], id="both definitions"),
+])
+def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
+        run, device, monkeypatch, tmp_path, files, shown, found):
+    monkeypatch.setitem(SCREEN, "#toast", shown)
     monkeypatch.setattr(OpticsBuilder, "get_element_source", lambda self: InstanceFallback([device]))
     monkeypatch.setattr(OpticsBuilder, "get_driver", lambda self: InstanceFallback([device]))
     for name, text in files.items():
@@ -294,5 +301,5 @@ def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(run, devic
     run({"Ok": [("Press Element", "${title_label}")]}, {"TC": ["Ok"]})
 
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
-    failure = report.find(".//testcase[@name='on-screen-error-detection']/failure")
-    assert "PAY_FAIL | high | payment failed | Payment failed" in failure.get("message")
+    failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
+    assert failures == [f"PAY_FAIL | high | {match}" for match in found]
