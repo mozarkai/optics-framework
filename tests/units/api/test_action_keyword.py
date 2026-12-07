@@ -1,7 +1,7 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
 import pytest
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, explain
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
 
@@ -104,6 +104,20 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+class TestGetText:
+    @pytest.mark.parametrize(("node", "element", "options"), [
+        pytest.param(Node("Total", (50, 50), ocr=True), "Total", {"ocr": True}, id="a text only OCR reads"),
+        pytest.param(Node("Total", (50, 50)), "Total", {"ocr": True, "camera": True}, id="a camera project"),
+        pytest.param(Node("Total", (50, 50), image="total.png"), "total.png", {"images": True}, id="an image template"),
+    ])
+    def test_a_match_that_carries_no_text_fails_instead_of_reading_nothing(self, keywords, node, element, options):
+        _, action = keywords(node, **options)
+        with pytest.raises(OpticsError) as refused:
+            action.get_text(element)
+        assert (refused.value.code, explain(refused.value).hint) == (
+            Code.X0201, "Give the element a locator that a page source finds, such as an XPath, an id or a CSS selector.")
 
 
 class TestDragElement:

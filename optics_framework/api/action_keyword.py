@@ -741,7 +741,8 @@ class ActionKeyword:
             Code.X0201,
             message=f"{element_label(element)} is on the screen, but {_keyword_name(func_name)} failed on it",
             cause=error,
-            hint="Make sure that no other element covers it and that it is enabled.",
+            # An act that names its own next step (Get Text on an OCR match) knows better than this general guess.
+            hint=None if getattr(error, "own_hint", None) else "Make sure that no other element covers it and that it is enabled.",
         )
 
     def _start_popup_run(self) -> None:
@@ -1689,16 +1690,17 @@ class ActionKeyword:
         :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
         :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
         :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
-        :return: The text from the element or None for an OCR or image match.
+        :return: The text from the element. An OCR or image match carries no text, so it fails like a miss and the
+            element's next locator is tried.
         """
         def act(located: Any) -> Optional[str]:
-            if located is None:
-                internal_logger.error('get_text: located is None, element could not be found.')
-                return None
             if isinstance(located, tuple):
                 text = getattr(located, "text", None)
                 if text is None:
-                    internal_logger.error('Get Text is not supported for coordinate-based (vision) results.')
+                    raise NotActed(
+                        f"Get Text cannot read text from where OCR or an image match found {element_label(element)}",
+                        hint="Give the element a locator that a page source finds, such as an XPath, an id or a CSS selector.",
+                    )
                 return text
             return self.driver.get_text_element(located)
 
