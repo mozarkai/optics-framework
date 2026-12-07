@@ -1519,7 +1519,7 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press"):
+        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty"):
             self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
@@ -1590,8 +1590,13 @@ class _Shop(BaseHTTPRequestHandler):
             self._send_events()
         elif route == "/api/named":
             self._send_named_event()
+        elif route == "/api/chatty":
+            self._send_chatty_events()
         elif route == "/api/press":
             self.server.pressed.set()
+            if "late" in parse_qs(urlsplit(self.path).query):
+                # The response finishes only after the stream has sent every event.
+                self.server.sent.wait(10)
             self._send_json(200, {})
         else:
             self._send(200, "text/html", (FIXTURE / route.lstrip("/")).read_bytes())
@@ -1616,6 +1621,19 @@ class _Shop(BaseHTTPRequestHandler):
             head = f"event: {name}\n" if name else ""
             self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
+        self.server.sent.set()
+        self.server.release.wait(10)
+
+    def _send_chatty_events(self):
+        # More events than a buffer holds, sent at once.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write("".join(f"data: {json.dumps({'n': n})}\n\n" for n in range(1, 251)).encode())
+        self.wfile.flush()
         self.server.release.wait(10)
 
     def _send_named_event(self):
@@ -1657,6 +1675,7 @@ def shop():
     server.held = threading.Event()
     server.release = threading.Event()
     server.pressed = threading.Event()
+    server.sent = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -1848,14 +1867,14 @@ def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, sh
         f"Launch App,{shop}/events.html",
         "Assert Presence,Stream ready,5",
         "Press Element,Send updates",
-        # URL-only waits: the hello event arrived before the press, so the first claim is n=1.
-        "Wait For Response,/api/events,store_as=first",
+        # The hello event arrived before the press, so the first claim is n=1.
+        "Wait For Response,/api/events,method=EVENT,store_as=first",
         """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
         "Assert Equality,${first_ok},True",
-        "Wait For Response,/api/events,store_as=second",
+        "Wait For Response,/api/events,method=EVENT,store_as=second",
         """Evaluate,${second_ok},'"n": 2' in '${second}'""",
         "Assert Equality,${second_ok},True",
-        "Wait For Response,/api/events,path=$.kind,condition=$ == 'done'",
+        "Wait For Response,/api/events,method=EVENT,path=$.kind,condition=$ == 'done'",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
@@ -1873,7 +1892,7 @@ def test_a_server_event_named_open_or_error_is_claimed(tmp_path, shop, engine, n
         _step("Launch App", f"{shop}/named-events.html?" + urlencode({"name": name, "data": data})),
         "Press Element,Connect",
         f"Assert Presence,Got {name} with data,5",
-        "Wait For Response,/api/named,store_as=named",
+        "Wait For Response,/api/named,method=EVENT,store_as=named",
         _step("Evaluate", "${named_ok}", f"'{stored}' in '${{named}}'"),
         "Assert Equality,${named_ok},True",
     ], config=_browser_config(engine))
@@ -1887,10 +1906,44 @@ def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
         f"Launch App,{shop}/named-events.html?name=error",
         "Press Element,Connect",
         "Assert Presence,Got error,5",
-        "Wait For Response,/api/named,timeout=2",
+        "Wait For Response,/api/named,method=EVENT,timeout=2",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is False
-    assert "No response to '/api/named' came within 2s" in _failure(project)
+    assert "No event to '/api/named' came within 2s" in _failure(project)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_url_wait_claims_the_press_response_not_an_event_of_a_stream_under_its_glob(tmp_path, shop, engine):
+    # Every event arrives before the press's response finishes, yet the plain wait claims the response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send late updates",
+        "Assert Presence,All updates in,5",
+        "Wait For Response,**/api/**,store_as=claimed",
+        """Evaluate,${claimed_ok},'/api/press?late=1' in '${claimed}' and '"event"' not in '${claimed}'""",
+        "Assert Equality,${claimed_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_busy_stream_does_not_push_an_earlier_response_out(tmp_path, shop, engine):
+    # 250 events arrive after the tab response: more than the 200 entries a buffer keeps. The stream opens
+    # a second after the response, so the response is queued before every event.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", (
+            "async () => { await fetch('/api/tab?busy'); await new Promise((later) => setTimeout(later, 1000));"
+            " const stream = new EventSource('/api/chatty'); await new Promise((done) => { let seen = 0;"
+            " stream.onmessage = () => { if (++seen === 250) { stream.close(); done(); } }; }); }"
+        )),
+        "Sleep,1",
+        "Wait For Response,/api/tab,path=$.tab,condition=$ == 'busy'",
+        # Events keep their own newest 200, so the oldest one left is the 51st.
+        "Wait For Response,/api/chatty,method=EVENT,path=$.n,condition=$ == 51",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
 
 
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):

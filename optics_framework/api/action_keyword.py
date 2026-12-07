@@ -6,7 +6,7 @@ import json
 import pathlib
 from functools import partial
 from typing import Callable, Optional, Any, Tuple, List, Dict
-from optics_framework.common.network_capture import check_response_body, prepare_response_assertion
+from optics_framework.common.network_capture import EVENT, check_response_body, prepare_response_assertion
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
@@ -963,20 +963,21 @@ class ActionKeyword:
 
         The request must start after the latest action, including Enter Text, Scroll, Execute Script
         and Execute Main Script. Consecutive waits consume one response each in completion order.
-        Each server-sent event an EventSource receives is delivered on its own, as ``url``, ``event``,
-        ``data`` (JSON when it parses) and ``id``; it counts from when it arrives, and ``path`` and
-        ``condition`` check its ``data``. Only messages and the named events the page listens for are
-        seen. A page open before Optics attached is recorded from its next navigation. A wait with
-        ``method`` or ``status`` never claims an event. Other streaming responses, including streams
-        read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
+        With ``method=EVENT`` the wait claims a server-sent event instead: each event an EventSource
+        receives is delivered on its own, as ``url``, ``event``, ``data`` (JSON when it parses) and
+        ``id``; it counts from when it arrives, and ``path`` and ``condition`` check its ``data``. Only
+        messages and the named events the page listens for are seen. A page open before Optics attached
+        is recorded from its next navigation. Any other wait never claims an event, and events are kept
+        apart from responses, so a busy stream does not push responses out. Other streaming responses,
+        including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
         ``body=None`` and a ``reason``.
 
         :param url: A substring if it has no asterisk (e.g. /api/orders also finds /api/orders/123).
             With an asterisk, match the whole URL including its query. ``*`` stops at ``/`` and ``**`` can cross it.
-        :param method: The request's method; any when left out.
-        :param status: The response's status; any when left out.
+        :param method: The request's method; any when left out. ``EVENT`` waits for a server-sent event.
+        :param status: The response's status; any when left out. An event has none.
         :param path: A JSONPath that the response body must match.
         :param condition: What the first value at ``path`` must meet, such as ``len($) > 0``.
         :param timeout: Seconds to wait.
@@ -988,8 +989,11 @@ class ActionKeyword:
             raise OpticsError(Code.E0403, message="condition needs a path: the JSONPath of the value it checks")
         parsed = prepare_response_assertion(path, condition) if path is not None else None
         code = _bounded(status, "status", 100, 599) if status is not None and str(status).strip() else None
+        method = (method or "").strip() or None
+        if code is not None and method is not None and method.upper() == EVENT:
+            raise OpticsError(Code.E0403, message=f"A server-sent event has no status; leave status out with method={EVENT}")
         response = self.driver.wait_for_response(
-            url, (method or "").strip() or None, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
+            url, method, code, _bounded(timeout, "timeout", 0, _MAX_WAIT_S, float),
         )
         if parsed is not None:
             check_response_body(response, path, condition, parsed)
