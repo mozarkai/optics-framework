@@ -295,8 +295,25 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    def _loop_variable_names(self, args: Tuple[str, ...] | None) -> List[str]:
+        """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs.
+
+        A dry run passes ``None`` when only the run knows the args, and that checks nothing.
+        """
+        if args is None or len(args) == 1:
+            return []
+        if not args:
+            raise OpticsError(
+                Code.E0403,
+                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
+            )
+        if len(args) % 2 != 0:
+            raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
+        return self._parse_variable_names(args[0::2])
+
     @runs_module("target")
     @defines_variables(_loop_variables)
+    @checked_in_dry_run("args", _loop_variable_names)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
@@ -310,16 +327,12 @@ class FlowControl:
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
-        if len(args) == 0:
-            raise OpticsError(
-                Code.E0403,
-                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
-            )
+        var_names = self._loop_variable_names(args)
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
         internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args}")
-        return self._loop_with_variables(target, args)
+        return self._loop_with_variables(target, var_names, args)
 
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
         """Runs a loop a specified number of times."""
@@ -342,17 +355,13 @@ class FlowControl:
         internal_logger.debug(f"[_LOOP_BY_COUNT] Completed {iterations} iterations for target '{target}'")
         return results
 
-    def _loop_with_variables(self, target: str, args: Tuple[str, ...]) -> List[Any]:
+    def _loop_with_variables(self, target: str, var_names: List[str], args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
-        if len(args) % 2 != 0:
-            internal_logger.error(f"[_LOOP_WITH_VARIABLES] Uneven number of arguments for variable-iterable pairs: {args}")
-            raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
-
         variables = args[0::2]
         iterables = args[1::2]
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
-        var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
+        parsed_iterables = self._parse_iterables(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
         if self.session is None:
@@ -372,14 +381,6 @@ class FlowControl:
             results.append(result)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {min_length} iterations for target '{target}'")
         return results
-
-    def _parse_variable_iterable_pairs(
-        self, variables: Tuple[str, ...], iterables: Tuple[str, ...]
-    ) -> Tuple[List[str], List[List[Any]]]:
-        """Parses variable names and their corresponding iterables."""
-        var_names = self._parse_variable_names(variables)
-        parsed_iterables = self._parse_iterables(variables, iterables)
-        return var_names, parsed_iterables
 
     def _parse_variable_names(self, variables: Tuple[str, ...]) -> List[str]:
         """Extracts and cleans variable names from the input tuple."""
