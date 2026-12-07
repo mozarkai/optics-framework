@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.helper.live import LiveController, NLRunStatus
 from tests.integration.desktop.support import driver_config, junit, run_optics, write_project

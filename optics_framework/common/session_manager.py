@@ -110,6 +110,7 @@ def _end(session: "Session") -> None:
     except Exception as e:
         internal_logger.warning("Failed to flush session events: %s", e)
     session.inline_templates.clear()
+    session.optics.drop_engines()
     _release(session.session_id, session._session_dir)
 
 

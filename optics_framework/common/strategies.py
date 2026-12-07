@@ -881,6 +881,11 @@ class StrategyManager:
         self.screenshot_strategies = self._build_screenshot_strategies()
         self.pagesource_strategies = self._build_pagesource_strategies()
         self.screen_element_supplements = self._build_screen_element_supplements()
+        self.element_source.when_ended(self._release)
+
+    def _release(self) -> None:
+        self.locator_strategies, self.screen_element_supplements = [], []
+        self.screenshot_strategies, self.pagesource_strategies = set(), set()
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
@@ -1011,6 +1016,8 @@ class StrategyManager:
         return bool(self.element_source.instances)
 
     def require_screen(self) -> None:
+        if self.element_source.session_ended:
+            raise OpticsError(Code.E0106, message="The session that held the element sources has ended.")
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 

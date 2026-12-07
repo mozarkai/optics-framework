@@ -11,7 +11,7 @@ import urllib3
 from fastapi.testclient import TestClient
 
 from optics_framework.common import expose_api
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.error import Code
 from optics_framework.common.optics_builder import OpticsBuilder
 from tests.units.fakes import Phone, PhoneDriver
