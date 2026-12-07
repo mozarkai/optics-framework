@@ -155,7 +155,8 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
         ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "start", (2, 3)),
         ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n", "TC One", (2, 4)),
         ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n", "driver_sources", (1, 9)),
-    ], ids=["module", "element", "test case", "config key"])
+        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n", "start", (2, 2)),
+    ], ids=["module", "element", "test case", "config key", "merge source"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_stops_the_run_naming_the_key_and_both_lines(self, tmp_path, monkeypatch, capsys, entry, file_name, text, key, lines):
         monkeypatch.setenv("COLUMNS", "400")
@@ -169,7 +170,12 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
         assert "Cannot start: E0501" in shown
         assert f"{tmp_path / file_name}: '{key}' is written on line {lines[0]} and again on line {lines[1]}" in shown
 
-    def test_a_key_that_overrides_a_merged_one_still_runs(self, tmp_path):
+    @pytest.mark.parametrize("elements", [
+        "  <<: {start: '1', other: '5'}\n  start: '2'\n",
+        "  <<: &base\n    <<: {start: '1'}\n    start: '2'\n  copied: *base\n",
+        "  =: 'equals'\n  start: '2'\n",
+    ], ids=["override of a merged key", "merge source reused by an alias", "plain = key"])
+    def test_a_mapping_that_writes_each_key_once_still_runs(self, tmp_path, elements):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Add One\n")
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
@@ -177,7 +183,7 @@ class TestAKeyWrittenTwiceInAProjectYamlFile:
             "Modules:\n"
             "  Add One:\n    - Evaluate ${total} \"${start} + 1\"\n    - Condition \"${total} != 3\" Broken\n"
             "  Broken:\n    - Evaluate ${never} \"1 / 0\"\n"
-            "Elements:\n  <<: {start: '1', other: '5'}\n  start: '2'\n"
+            "Elements:\n" + elements
         )
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
 

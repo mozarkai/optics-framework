@@ -123,3 +123,11 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+def test_setup_refuses_a_yaml_config_string_that_writes_a_key_twice():
+    optics = Optics()
+    with pytest.raises(OpticsError) as caught:
+        optics.setup(config="elements_sources: []\nelements_sources: []\n")
+    assert caught.value.code == Code.E0501
+    assert "the config string: 'elements_sources' is written on line 1 and again on line 2" in caught.value.message

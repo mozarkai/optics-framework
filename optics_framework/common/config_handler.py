@@ -778,14 +778,15 @@ class _ProjectLoader(yaml.SafeLoader):
         super().__init__(source)
         self.project_name = name
 
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
-        # Checked before flatten_mapping, which puts the keys a merge (<<) brings in among the mapping's own:
-        # a mapping may override a merged key, as YAML allows.
+    def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
+        # Checked as each mapping is composed: once per mapping the file writes, merge sources included, and
+        # before flatten_mapping adds merged keys to a node, so a mapping may still override a key it merges in.
+        node = super().compose_mapping_node(anchor)
         first_line: dict[Any, int] = {}
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge" or not isinstance(key_node, yaml.ScalarNode):
                 continue
-            key = self.construct_object(key_node)
+            key = self._scalar_key(key_node)
             line = key_node.start_mark.line + 1
             if key in first_line:
                 raise ProjectYamlError(Code.E0501, message=(
@@ -793,4 +794,11 @@ class _ProjectLoader(yaml.SafeLoader):
                     "only the last would be read. Rename one, or merge them into one entry."
                 ))
             first_line[key] = line
-        return super().construct_mapping(node, deep)
+        return node
+
+    def _scalar_key(self, node: yaml.ScalarNode) -> Any:
+        # flatten_mapping reads a plain "=" (the value tag, which has no constructor) as the text "=".
+        if node.tag == "tag:yaml.org,2002:value":
+            return node.value
+        construct = self.yaml_constructors.get(node.tag)
+        return construct(self, node) if construct else (node.tag, node.value)
