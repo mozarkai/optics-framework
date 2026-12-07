@@ -9,11 +9,15 @@ from typing import Any
 
 import pandas as pd
 from jsonpath_ng import Fields as JsonPathFields, This as JsonPathThis, parse as _base_jsonpath_parse
-import jsonpath_ng._ply.lex as _jp_lex
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from jsonpath_ng.ext.arithmetic import Operation as JsonPathOperation
-from jsonpath_ng.ext.filter import Filter as JsonPathFilter
+from jsonpath_ng.ext.filter import Expression as JsonPathFilterExpression, Filter as JsonPathFilter
 from jsonpath_ng.ext.parser import ExtendedJsonPathLexer, ExtendedJsonPathParser
+
+try:
+    from jsonpath_ng._ply import lex as _jp_lex
+except ImportError:  # jsonpath-ng 1.7.x depends on external ply
+    from ply import lex as _jp_lex  # type: ignore[import-not-found,no-redef]
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -302,18 +306,30 @@ class _CJKExtendedLexer(ExtendedJsonPathLexer):
         return t
 
 
-_EXT_PARSER: ExtendedJsonPathParser | None = None
+class _BareAt(JsonPathThis):
+    """Marks bare ``@`` outside singular filter queries so ``$.@`` keeps field semantics."""
 
 
-def _ext_jsonpath_parser() -> ExtendedJsonPathParser:
+class _OpticsExtendedParser(ExtendedJsonPathParser):
+    """Extended parser preserving bare ``@`` vs explicit ``this`` / ``sorted`` distinction."""
+
+    def p_jsonpath_this(self, p: Any) -> None:
+        "jsonpath : '@'"
+        p[0] = _BareAt()
+
+
+_EXT_PARSER: _OpticsExtendedParser | None = None
+
+
+def _ext_jsonpath_parser() -> _OpticsExtendedParser:
     global _EXT_PARSER
     if _EXT_PARSER is None:
-        _EXT_PARSER = ExtendedJsonPathParser(lexer_class=_CJKExtendedLexer)
+        _EXT_PARSER = _OpticsExtendedParser(lexer_class=_CJKExtendedLexer)
     return _EXT_PARSER
 
 
 def _assert_safe_jsonpath(node: Any, path: str) -> None:
-    """Refuse arithmetic operations in extended JSONPath ASTs before ``.find()`` runs."""
+    """Refuse arithmetic operations and regex filters in extended JSONPath ASTs before ``.find()`` runs."""
     pending = [node]
     seen: set[int] = set()
     while pending:
@@ -323,6 +339,8 @@ def _assert_safe_jsonpath(node: Any, path: str) -> None:
         seen.add(id(current))
         if isinstance(current, JsonPathOperation):
             raise _refuse(path, "arithmetic in JSONPath is not allowed")
+        if isinstance(current, JsonPathFilterExpression) and current.op == "=~":
+            raise _refuse(path, "regex filters in JSONPath are not allowed")
         if isinstance(current, (list, tuple)):
             pending.extend(current)
         elif hasattr(current, "__dict__"):
@@ -330,8 +348,8 @@ def _assert_safe_jsonpath(node: Any, path: str) -> None:
 
 
 def _rewrite_this_outside_filter(node: Any) -> Any:
-    """Keep ``@`` as the literal ``'@'`` field outside filter expressions."""
-    if isinstance(node, JsonPathThis):
+    """Keep bare ``@`` as the literal ``'@'`` field outside filter expressions."""
+    if isinstance(node, _BareAt):
         return JsonPathFields("@")
     if isinstance(node, JsonPathFilter):
         return node

@@ -229,16 +229,22 @@ def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoi
         ("$.订单", "$ == 7", "PASS", None),
         ("$.nested.@[?(@.id == 'B2')].price", "$ == 15", "PASS", None),
         ("$.nested.订单[?(@.id == 'B2')].price", "$ == 20", "PASS", None),
+        ("$.orders[?(@.value == 'x')].`this`.id", "$ == 'A1'", "PASS", None),
+        ("$.orders[/id][?(@.value == 'x')].id", "$ == 'A1'", "PASS", None),
         ("$.value * 1000000000", "$ == 'x'", "FAIL", "E0406"),
         ("$.orders[?(@.value * 1000000000 == 'x')].id", "$ == 'A1'", "FAIL", "E0406"),
+        ("$.orders[?(@.id =~ '^(A+)+$')].id", "$ == 'A1'", "FAIL", "E0406"),
     ],
     ids=[
         "literal at field",
         "cjk unquoted field",
         "literal at field with filter",
         "cjk field with filter",
+        "explicit this preserved after filter",
+        "sorted this preserved after filter",
         "unbounded arithmetic rejected",
         "arithmetic inside filter rejected",
+        "regex filter rejected",
     ],
 )
 def test_jsonpath_preserves_literal_at_cjk_fields_and_blocks_arithmetic(
