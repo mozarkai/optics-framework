@@ -431,9 +431,10 @@ def _params_of_cells(step: str, cells: List[str]) -> List[str]:
     method = _keyword_method(step)
     if method is None:
         return filled
-    if getattr(method.func, "_keeps_empty_cells", False):
-        return cells[: max(i for i, cell in enumerate(cells) if cell) + 1]
     store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
+    if getattr(method.func, "_keeps_empty_cells", False):
+        values = [cell for cell in cells if cell not in store_as]
+        return values[: max((i for i, cell in enumerate(values) if cell), default=-1) + 1] + store_as
     positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
     names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
     params = _place_cells(positional, names, named)
