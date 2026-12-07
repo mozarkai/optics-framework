@@ -1676,7 +1676,9 @@ async def _gather_workspace_data(
                 src = _read_source_safe(verifier) if include_source else None
                 return shot, elems, src
 
-        screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
+        # A keyword reads the same element sources, whose tree is that of their last read, so it waits for the snapshot.
+        async with session.keyword_lock:
+            screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""
