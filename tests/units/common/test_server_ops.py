@@ -1,5 +1,8 @@
 import asyncio
+import json
 import signal
+import subprocess
+import sys
 
 import pytest
 import uvicorn
@@ -115,3 +118,22 @@ def test_a_failed_lifespan_startup_exits_nonzero(monkeypatch):
     with pytest.raises(SystemExit) as err:
         serve._serve_one_process({"host": "127.0.0.1", "port": 0, "log_level": "error", "access_log": False})
     assert err.value.code == 3
+
+
+def test_a_worker_of_a_multi_worker_serve_writes_each_uvicorn_line_once(monkeypatch):
+    """A worker is a new process that applies only the log_config serve gives uvicorn, so that config alone must keep
+    a uvicorn line from reaching the console again through the loggers above it."""
+    given = {}
+    monkeypatch.setattr(serve, "_apply_optics_logging_to_uvicorn", lambda: None)
+    monkeypatch.setattr(serve.updates, "refresh_in_background", lambda *_, **__: None)
+    monkeypatch.setattr(serve.uvicorn, "run", lambda app, **options: given.update(options))
+    serve.run_uvicorn_server(workers=2)
+    worker = (
+        "import json, logging, sys, uvicorn\n"
+        "uvicorn.Config('app:app', log_level='debug', log_config=json.loads(sys.argv[1]))\n"
+        "logging.getLogger('uvicorn.error').info('Started server process [7]')\n"
+        "logging.getLogger('uvicorn.access').info('GET /health 200')\n"
+    )
+    out = subprocess.run([sys.executable, "-c", worker, json.dumps(given["log_config"])],
+                         capture_output=True, text=True, check=True).stdout
+    assert (out.count("Started server process [7]"), out.count("GET /health 200")) == (1, 1)
