@@ -14,6 +14,7 @@ from optics_framework.common.models import (
     ExpectedResultDefinition,
     RequestDefinition,
 )
+from optics_framework.helper.execute import run_project
 
 _MODULE_CONDITION_BUG = (
     "Module-condition truth is decided by exception-presence, not bool(result) "
@@ -300,3 +301,21 @@ def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, mon
     monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
     assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
     assert flow_control.session.elements.get_first("secret_pw") == secret_value
+
+
+@pytest.mark.parametrize(("expression", "rule", "kept"), [
+    ("'A1'", "${ticket}: exactly 1", True),
+    ("'A1\\\\t'", "${ticket}: exactly 1", True),
+    ("'Seat 4\\\\nRow B'", "${ticket}: exactly 1", True),
+    ("'A1\\\\t'", "B2: exactly 1", False),
+])
+def test_check_across_devices_outside_a_pool_judges_the_value_as_the_screen_gave_it(tmp_path, expression, rule, kept):
+    (tmp_path / "config.yaml").write_text("driver_sources: []\nelements_sources: []\n")
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nticket,none\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nOwn Ticket,Take\n")
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\n"
+        f"Take,Evaluate,${{ticket}},{expression}\n"
+        f"Take,Check Across Devices,${{ticket}},{rule}\n"
+    )
+    assert run_project(str(tmp_path), use_printer=False) is kept
