@@ -53,13 +53,17 @@ class Lens(Protocol):
 def sharpest(lens: Lens, sharpness: Callable[[], float], near: int | None = None) -> int | None:
     """Hold the lens where ``sharpness`` peaks, looking ``near`` a value first; ``None``, with autofocus back on, when no value stands out of the blur."""
     span = lens.span
-    if near is not None:
+    if not span:
+        return None
+    if near is not None and near in span:
         if _holds(lens, sharpness, near):
             return near
         reach = NEAR_STEPS * _coarse(span)
-        found = _peak(lens, sharpness, range(max(span.start, near - reach), min(span.stop, near + reach + 1), span.step))
-        if found is not None:
-            return found
+        near_span = range(max(span.start, near - reach), min(span.stop, near + reach + 1), span.step)
+        if near_span:
+            found = _peak(lens, sharpness, near_span)
+            if found is not None:
+                return found
     found = _peak(lens, sharpness, span)
     if found is None:
         internal_logger.warning("No focus value stands out of the blur; the camera keeps its autofocus")
@@ -119,7 +123,12 @@ def _coarse(span: range) -> int:
 
 
 def _peak(lens: Lens, sharpness: Callable[[], float], span: range) -> int | None:
+    if not span:
+        return None
     step = _coarse(span)
+    candidates = range(span.start, span.stop, step)
+    if not candidates:
+        return None
     seen: dict[int, float] = {}
 
     def look(value: int) -> float:
@@ -128,7 +137,7 @@ def _peak(lens: Lens, sharpness: Callable[[], float], span: range) -> int | None
             seen[value] = sharpness()
         return seen[value]
 
-    best = max(range(span.start, span.stop, step), key=look)
+    best = max(candidates, key=look)
     while step > span.step:
         step = max(span.step, step // 2 // span.step * span.step)
         best = max((value for value in (best - step, best, best + step) if value in span), key=look)
@@ -190,12 +199,16 @@ def _sysfs_usb_id(device_index: int) -> str | None:
 
 
 def _linux_video_indices(usb_id: str | None, camera_index: int | None) -> list[int]:
-    """Candidate ``/dev/videoN`` indices on Linux, honoring ``usb_id`` when given."""
-    if usb_id is None:
-        return [camera_index] if camera_index is not None else []
-    wanted = usb_id.lower()
-    if camera_index is not None and _sysfs_usb_id(camera_index) == wanted:
+    """Candidate ``/dev/videoN`` indices on Linux, bound to ``camera_index`` when provided."""
+    if camera_index is not None:
+        if usb_id is not None:
+            actual = _sysfs_usb_id(camera_index)
+            if actual is not None and actual != usb_id.lower():
+                return []
         return [camera_index]
+    if usb_id is None:
+        return []
+    wanted = usb_id.lower()
     matches: list[int] = []
     for path in sorted(glob.glob("/sys/class/video4linux/video*")):
         suffix = os.path.basename(path).removeprefix("video")
@@ -207,9 +220,12 @@ def _linux_video_indices(usb_id: str | None, camera_index: int | None) -> list[i
 
 
 def _run_v4l2(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # nosec B603 B607 - runs v4l2-ctl with fixed device and control flags
-        ["v4l2-ctl", *args], capture_output=True, text=True, check=False, timeout=5
-    )
+    try:
+        return subprocess.run(  # nosec B603 B607 - runs v4l2-ctl with fixed device and control flags
+            ["v4l2-ctl", *args], capture_output=True, text=True, check=False, timeout=5
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError(f"v4l2-ctl timed out: {' '.join(args)}") from exc
 
 
 def _parse_v4l2_controls(output: str) -> tuple[range | None, str | None, int | None]:
@@ -250,7 +266,11 @@ class _V4l2Lens:
             device = f"/dev/video{idx}"
             if not os.path.exists(device):
                 continue
-            done = _run_v4l2(["-d", device, "--list-ctrls"])
+            try:
+                done = _run_v4l2(["-d", device, "--list-ctrls"])
+            except OSError as exc:
+                internal_logger.info(f"Skipping {device}: {exc}")
+                continue
             if done.returncode != 0:
                 continue
             span, auto_ctrl, auto_val = _parse_v4l2_controls(done.stdout)
@@ -287,6 +307,8 @@ class _OpenCvLens:
     """Manual focus via OpenCV ``CAP_PROP_FOCUS`` (Windows / cross-platform fallback)."""
 
     def __init__(self, cap: Any, key: str, span: range = range(0, _OPENCV_FOCUS_MAX + 1, _OPENCV_FOCUS_STEP)) -> None:
+        if not span or span.step <= 0:
+            raise ValueError(f"Focus span must be non-empty with positive step, got {span}")
         self._cap = cap
         self.key = key
         self.span = span
@@ -297,21 +319,28 @@ class _OpenCvLens:
         if cap is None or not getattr(cap, "isOpened", lambda: False)():
             return None
         current = cap.get(cv2.CAP_PROP_FOCUS)
-        if current is None or current < 0:
+        if current is None or current < 0 or current > _OPENCV_FOCUS_MAX:
             return None
+        prior_auto = cap.get(cv2.CAP_PROP_AUTOFOCUS)
         if not cap.set(cv2.CAP_PROP_AUTOFOCUS, 0):
             return None
-        ok = cap.set(cv2.CAP_PROP_FOCUS, current)
-        cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+        ok = False
+        try:
+            ok = bool(cap.set(cv2.CAP_PROP_FOCUS, current))
+        finally:
+            restore = prior_auto if prior_auto is not None and prior_auto >= 0 else 1
+            cap.set(cv2.CAP_PROP_AUTOFOCUS, restore)
         return cls(cap, key) if ok else None
 
     def focus(self, value: int | None) -> None:
         if value is None:
-            self._cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+            if not self._cap.set(cv2.CAP_PROP_AUTOFOCUS, 1):
+                raise OSError("OpenCV camera could not enable autofocus")
             self._manual = False
             return
         if not self._manual:
-            self._cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+            if not self._cap.set(cv2.CAP_PROP_AUTOFOCUS, 0):
+                raise OSError("OpenCV camera could not disable autofocus")
             self._manual = True
         if not self._cap.set(cv2.CAP_PROP_FOCUS, float(value)):
             raise OSError(f"OpenCV camera could not set focus to {value}")
@@ -339,9 +368,6 @@ def uvc_lens(
         return _select_by_usb_id(lenses, usb_id)
 
     if sys.platform.startswith("linux"):
-        lens = _V4l2Lens.find(camera_index=camera_index, usb_id=usb_id)
-        if lens is not None:
-            return lens
         if usb_id is not None and camera_index is not None:
             actual = _sysfs_usb_id(camera_index)
             if actual is not None and actual != usb_id.lower():
@@ -349,6 +375,9 @@ def uvc_lens(
                     f"Camera {camera_index} has usb_id '{actual}', not '{usb_id.lower()}'; keeping autofocus"
                 )
                 return None
+        lens = _V4l2Lens.find(camera_index=camera_index, usb_id=usb_id)
+        if lens is not None:
+            return lens
 
     cap = getattr(webcam, "cap", None)
     key = (usb_id.lower() if usb_id else None) or f"opencv:{camera_index if camera_index is not None else 0}"

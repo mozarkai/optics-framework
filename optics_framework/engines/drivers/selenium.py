@@ -1,5 +1,7 @@
 import asyncio
 import base64
+from collections import deque
+import concurrent.futures
 import contextlib
 from contextlib import suppress
 import json
@@ -16,21 +18,29 @@ from selenium.common.exceptions import (
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
-from selenium.webdriver.common.bidi import log as bidi_log
-from selenium.webdriver.common.bidi import network as bidi_network
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.edge.options import Options as EdgeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.support.ui import Select
+
+try:
+    from selenium.webdriver.common.bidi import browsing_context as bidi_context
+    from selenium.webdriver.common.bidi import log as bidi_log
+    from selenium.webdriver.common.bidi import network as bidi_network
+except ImportError:  # Selenium <4.25 without full BiDi modules
+    bidi_context = None  # type: ignore[assignment]
+    bidi_log = None  # type: ignore[assignment]
+    bidi_network = None  # type: ignore[assignment]
+
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
-from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
+from optics_framework.common.session_logs import KEPT_RECORDS, LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
@@ -215,9 +225,13 @@ class SeleniumDriver(DriverInterface):
         self._bidi_loop: asyncio.AbstractEventLoop | None = None
         self._bidi_thread: threading.Thread | None = None
         self._bidi_collector: str | None = None
+        self._bidi_req_lock = threading.Lock()
         self._bidi_requests: dict[str, RequestStart] = {}
+        self._bidi_pending_responses: dict[str, Any] = {}
+        self._bidi_context_roots: dict[str, str] = {}
+        self._bidi_futures: set[concurrent.futures.Future[Any]] = set()
         self._bidi_log_lock = threading.Lock()
-        self._bidi_log_buffer: list[LogRecord] = []
+        self._bidi_log_buffer: deque[LogRecord] = deque(maxlen=KEPT_RECORDS)
         self._bidi_logs_enabled = False
         self._bidi_network_enabled = False
 
@@ -240,7 +254,7 @@ class SeleniumDriver(DriverInterface):
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         options = self._get_browser_options(browser_name_val)
-        if all_caps.get("webSocketUrl") is not False:
+        if all_caps.get("webSocketUrl") is not False and hasattr(options, "enable_bidi"):
             options.enable_bidi = True
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
@@ -297,6 +311,7 @@ class SeleniumDriver(DriverInterface):
         caps = getattr(driver, "capabilities", None) or {}
         if not caps.get("webSocketUrl") or not hasattr(driver, "network"):
             return
+        self._network = NetworkCapture()
         loop = asyncio.new_event_loop()
         ready = threading.Event()
 
@@ -315,6 +330,8 @@ class SeleniumDriver(DriverInterface):
         self._attach_bidi_logs(driver)
 
     def _attach_bidi_network(self, driver: webdriver.Remote) -> None:
+        if bidi_network is None:
+            return
         try:
             network = driver.network
             with suppress(WebDriverException):
@@ -332,6 +349,8 @@ class SeleniumDriver(DriverInterface):
             internal_logger.debug(f"BiDi network capture unavailable: {exc}")
 
     def _attach_bidi_logs(self, driver: webdriver.Remote) -> None:
+        if bidi_log is None:
+            return
         if getattr(driver, "_websocket_connection", None) is None and hasattr(driver, "_start_bidi"):
             with suppress(Exception):
                 driver._start_bidi()
@@ -349,12 +368,22 @@ class SeleniumDriver(DriverInterface):
         self._bidi_loop = None
         self._bidi_thread = None
         self._bidi_collector = None
-        self._bidi_requests.clear()
         self._bidi_network_enabled = False
         self._bidi_logs_enabled = False
+        with self._bidi_req_lock:
+            self._bidi_requests.clear()
+            self._bidi_pending_responses.clear()
+            self._bidi_context_roots.clear()
+            pending = list(self._bidi_futures)
+            self._bidi_futures.clear()
         with self._bidi_log_lock:
             self._bidi_log_buffer.clear()
+        for future in pending:
+            future.cancel()
+        if pending:
+            concurrent.futures.wait(pending, timeout=1.0)
         self._network.clear()
+        self._network = NetworkCapture()
         if loop is not None:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(loop.stop)
@@ -364,34 +393,91 @@ class SeleniumDriver(DriverInterface):
             with suppress(RuntimeError):
                 loop.close()
 
+    def _resolve_bidi_scope(self, context: Any) -> str:
+        if not context:
+            return self._current_handle() or "default"
+        ctx = str(context)
+        with self._bidi_req_lock:
+            mapped = self._bidi_context_roots.get(ctx)
+        if mapped:
+            return mapped
+        driver = self.driver
+        if driver is not None:
+            with suppress(Exception):
+                if ctx in driver.window_handles:
+                    with self._bidi_req_lock:
+                        self._bidi_context_roots[ctx] = ctx
+                    return ctx
+            conn = getattr(driver, "_websocket_connection", None)
+            if bidi_context is not None and conn is not None:
+                with suppress(Exception):
+                    tree = bidi_context.BrowsingContext(conn).get_tree()
+                    roots: dict[str, str] = {}
+                    stack = [(info, str(info.context)) for info in tree if info.context]
+                    while stack:
+                        node, root_id = stack.pop()
+                        if node.context:
+                            roots[str(node.context)] = root_id
+                        for child in node.children or ():
+                            stack.append((child, root_id))
+                    with self._bidi_req_lock:
+                        self._bidi_context_roots.update(roots)
+                    if ctx in roots:
+                        return roots[ctx]
+        return ctx
+
     def _on_bidi_request(self, event: Any) -> None:
         req = _bidi_attr(event, "request")
         req_id = _bidi_attr(req, "request")
         if not req_id:
             return
-        scope = _bidi_attr(event, "context") or "default"
+        req_key = str(req_id)
+        scope = self._resolve_bidi_scope(_bidi_attr(event, "context"))
         self._network.open_scope(scope)
-        self._bidi_requests[str(req_id)] = self._network.request_started(scope)
+        start = self._network.request_started(scope)
+        with self._bidi_req_lock:
+            pending = self._bidi_pending_responses.pop(req_key, None)
+            if pending is None:
+                self._bidi_requests[req_key] = start
+        if pending is not None:
+            self._dispatch_bidi_response(start, req_key, pending)
 
     def _on_bidi_fetch_error(self, event: Any) -> None:
         req_id = _bidi_attr(_bidi_attr(event, "request"), "request")
         if req_id:
-            self._bidi_requests.pop(str(req_id), None)
+            req_key = str(req_id)
+            with self._bidi_req_lock:
+                self._bidi_requests.pop(req_key, None)
+                self._bidi_pending_responses.pop(req_key, None)
 
     def _on_bidi_response(self, event: Any) -> None:
-        loop = self._bidi_loop
-        driver = self.driver
         req = _bidi_attr(event, "request")
         req_id = _bidi_attr(req, "request")
-        start = self._bidi_requests.pop(str(req_id), None) if req_id else None
-        if start is None or loop is None or driver is None:
+        if not req_id:
             return
+        req_key = str(req_id)
+        with self._bidi_req_lock:
+            start = self._bidi_requests.pop(req_key, None)
+            if start is None:
+                if self._bidi_loop is not None:
+                    if len(self._bidi_pending_responses) >= 500:
+                        self._bidi_pending_responses.pop(next(iter(self._bidi_pending_responses)))
+                    self._bidi_pending_responses[req_key] = event
+                return
+        self._dispatch_bidi_response(start, req_key, event)
+
+    def _dispatch_bidi_response(self, start: RequestStart, req_id: str, event: Any) -> None:
+        loop = self._bidi_loop
+        driver = self.driver
+        if loop is None or driver is None or bidi_network is None:
+            return
+        req = _bidi_attr(event, "request")
         resp = _bidi_attr(event, "response")
         url = str(_bidi_attr(resp, "url") or _bidi_attr(req, "url") or "")
         method = str(_bidi_attr(req, "method") or "GET").upper()
         status = int(_bidi_attr(resp, "status") or 0)
         headers = _bidi_headers(_bidi_attr(resp, "headers"))
-        redirected = bool(_bidi_attr(event, "redirect_count"))
+        redirected = 300 <= status < 400
         collector = self._bidi_collector
 
         async def describe() -> RawResponse | None:
@@ -409,17 +495,32 @@ class SeleniumDriver(DriverInterface):
                     return None
                 if not isinstance(data, dict):
                     return None
-                kind, value = data.get("type"), data.get("value")
+                envelope = data.get("bytes")
+                if not isinstance(envelope, dict):
+                    return None
+                kind, value = envelope.get("type"), envelope.get("value")
                 if value is None:
                     return None
                 if kind == "base64":
-                    return base64.b64decode(value)
-                return str(value).encode("utf-8")
+                    try:
+                        return base64.b64decode(value)
+                    except (ValueError, TypeError):
+                        return None
+                if kind == "string":
+                    return str(value).encode("utf-8")
+                return None
 
             return RawResponse(url, method, status, headers, read, redirected)
 
         with suppress(RuntimeError):
-            asyncio.run_coroutine_threadsafe(self._network.request_finished(start, describe), loop)
+            future = asyncio.run_coroutine_threadsafe(self._network.request_finished(start, describe), loop)
+            with self._bidi_req_lock:
+                self._bidi_futures.add(future)
+            future.add_done_callback(self._discard_bidi_future)
+
+    def _discard_bidi_future(self, future: concurrent.futures.Future[Any]) -> None:
+        with self._bidi_req_lock:
+            self._bidi_futures.discard(future)
 
     def _on_bidi_log(self, entry: Any) -> None:
         record = _bidi_log_record(entry)
@@ -447,13 +548,16 @@ class SeleniumDriver(DriverInterface):
     def supports(self, capability: str) -> bool:
         if capability == "read_logs":
             # The running session's browser, which start_session(browser_name=...) may have changed from the configured one.
-            capabilities = self.capabilities if self.driver is None else self.driver.capabilities
-            if str(capabilities.get("browserName", "")).lower() == "chrome":
+            if self.driver is None:
+                if str(self.capabilities.get("browserName", "")).lower() == "chrome":
+                    return True
+                return bool(self.capabilities.get("webSocketUrl")) and bidi_log is not None
+            if self._browser_name() == "chrome":
                 return True
-            return self._bidi_logs_enabled or bool(capabilities.get("webSocketUrl"))
+            return self._bidi_logs_enabled
         if capability == "wait_for_response":
             if self.driver is None:
-                return self.capabilities.get("webSocketUrl") is not False
+                return self.capabilities.get("webSocketUrl") is not False and bidi_network is not None
             return self._bidi_network_enabled
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
@@ -461,7 +565,8 @@ class SeleniumDriver(DriverInterface):
 
     def _drain_bidi_logs(self) -> list[LogRecord]:
         with self._bidi_log_lock:
-            entries, self._bidi_log_buffer = self._bidi_log_buffer, []
+            entries = list(self._bidi_log_buffer)
+            self._bidi_log_buffer.clear()
         return entries
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
@@ -706,6 +811,9 @@ class SeleniumDriver(DriverInterface):
     @network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
+        self._press_coordinates_once(coor_x, coor_y, event_name=event_name)
+
+    def _press_coordinates_once(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         try:
             script = f"""
             var element = document.elementFromPoint({coor_x}, {coor_y});
@@ -735,7 +843,7 @@ class SeleniumDriver(DriverInterface):
             abs_x = int(viewport["width"] * percentage_x / 100)
             abs_y = int(viewport["height"] * percentage_y / 100)
             for step in range(repeat):
-                self.press_coordinates(
+                self._press_coordinates_once(
                     abs_x,
                     abs_y,
                     event_name=event_name if step == repeat - 1 else None,

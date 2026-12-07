@@ -1,5 +1,6 @@
 """Tests for zero-config EventSDK local capture and thread-safe event buffering."""
 
+from collections import Counter
 import threading
 
 import pytest
@@ -29,7 +30,14 @@ def test_concurrent_capture_and_realtime_flush_is_thread_safe(monkeypatch):
     sdk = EventSDK(ConfigHandler(Config()))
     monkeypatch.setattr(sdk, "print_event", lambda _ev: None)
     sent_batches: list[list[dict]] = []
-    monkeypatch.setattr(sdk, "send_batch_events", lambda batch: sent_batches.append(list(batch)) or True)
+    batch_lock = threading.Lock()
+
+    def record_batch(batch):
+        with batch_lock:
+            sent_batches.append(list(batch))
+        return True
+
+    monkeypatch.setattr(sdk, "send_batch_events", record_batch)
 
     class _ImmediateTimer:
         def __init__(self, _interval, fn, args=()):
@@ -54,5 +62,29 @@ def test_concurrent_capture_and_realtime_flush_is_thread_safe(monkeypatch):
         t.join()
     sdk.send_real_time_events(0)
 
+    actual_names = [ev["eventName"] for batch in sent_batches for ev in batch] + [
+        ev["eventName"] for ev in sdk.all_events
+    ]
+    expected_names = [f"ev_{idx}_{step}" for idx in range(4) for step in range(25)]
     total = sum(len(batch) for batch in sent_batches) + len(sdk.all_events)
     assert total == 100
+    assert Counter(actual_names) == Counter(expected_names)
+
+
+def test_realtime_timer_start_failure_restores_detached_batch(monkeypatch):
+    sdk = EventSDK(ConfigHandler(Config()))
+    monkeypatch.setattr(sdk, "print_event", lambda _ev: None)
+
+    class _BrokenTimer:
+        def __init__(self, _interval, _fn, args=()):
+            pass
+
+        def start(self):
+            raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr("optics_framework.common.eventSDK.threading.Timer", _BrokenTimer)
+    sdk.capture_event("first_event")
+    sdk.send_real_time_events(0)
+    sdk.capture_event("second_event")
+
+    assert [ev["eventName"] for ev in sdk.all_events] == ["first_event", "second_event"]

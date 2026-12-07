@@ -1,5 +1,7 @@
 """Tests for TvWebApp Shift/Caps keyboard toggling and shadow DOM / iframe traversal."""
 
+from types import SimpleNamespace
+
 import pytest
 from lxml import etree
 
@@ -8,6 +10,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_tv import TvWebApp, _FOCUS_JS, _KEY_JS
 from optics_framework.engines.drivers.tv_page_source import page_source
+from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 
 pytestmark = pytest.mark.white_box
 
@@ -70,15 +73,60 @@ def test_tv_webapp_toggles_shift_for_mixed_case_keyboard():
 
 
 def test_tv_webapp_raises_e0201_when_character_missing_after_layers():
+    field = SimpleNamespace(tag_name="div")
+    presses: list[str] = []
+
     def script(js, *args):
+        if "FIELDS" in js:
+            return field
+        if "e.tagName === 'INPUT'" in js:
+            return ""
+        if "markers" in js:
+            return {
+                "focused": [0, 0, 10, 10],
+                "how": "data-focused",
+                "markers": [],
+                "text": "",
+                "on_target": False,
+                "target": [0, 0, 10, 10],
+                "centre": [50, 50, 1, 1],
+            }
         if "names = arguments[1]" in js:
             return [None, True]
         return None
 
-    tv = TvWebApp(script, lambda _k: None, EventSDK(ConfigHandler(Config())))
+    tv = TvWebApp(script, presses.append, EventSDK(ConfigHandler(Config())))
     with pytest.raises(OpticsError) as exc:
-        tv._key_for("~")
+        tv.enter_text_element(field, "~")
     assert exc.value.code == Code.E0201
+    assert presses == []
+
+
+def test_appium_page_source_resolves_snapshot_shadow_and_iframe_paths():
+    calls: list[tuple[str, tuple]] = []
+    shadow_btn = object()
+
+    class _RawDriver:
+        def find_element(self, by, value):
+            calls.append(("find_element", (by, value)))
+            return "native-or-dom-element"
+
+        def execute_script(self, js, *args):
+            calls.append(("execute_script", args))
+            return shadow_btn
+
+    wrapper = SimpleNamespace(
+        driver=_RawDriver(),
+        is_web_ui=lambda: True,
+        ui_helper=SimpleNamespace(find_xpath=lambda xp, strict=False: (xp, "ts")),
+    )
+    source = AppiumPageSource(driver=wrapper)
+
+    assert source._locate_by_xpath(wrapper.driver, "/html/body/tv-shell/template/div/button", "XPath") is shadow_btn
+    assert calls[-1] == ("execute_script", ("/html/body/tv-shell/template/div/button",))
+
+    assert source._locate_by_xpath(wrapper.driver, "//button[@id='ok']", "XPath") == "native-or-dom-element"
+    assert calls[-1][0] == "find_element"
 
 
 def test_tv_shadow_dom_and_iframe_traversal_in_browser():
@@ -114,7 +162,7 @@ def test_tv_shadow_dom_and_iframe_traversal_in_browser():
             assert play.text == "Play"
             assert play.get("focused") == "true"
             assert play.get("bounds") == "[100,200][180,230]"
-            assert root.find(".//tv-shell/div/button[@aria-label='Shift']") is not None
+            assert root.find(".//tv-shell/template[@shadowrootmode='open']/div/button[@aria-label='Shift']") is not None
 
             focus_state = page.evaluate("([js, args]) => new Function(js).apply(null, args)", [_FOCUS_JS, [None, []]])
             assert focus_state["how"] == "data-focused"

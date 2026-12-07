@@ -13,6 +13,38 @@ from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
+# ES5 walk for TV web snapshots whose path crosses <template shadowrootmode="open"> or <iframe>/<html>.
+_RESOLVE_SNAPSHOT_XPATH_JS = r"""
+var xp = arguments[0];
+var steps = xp.replace(/^\/+/, '').split('/');
+var node = document;
+for (var i = 0; i < steps.length; i++) {
+  var m = /^([^[\]]+)(?:\[(\d+)\])?$/.exec(steps[i]);
+  if (!m || !node) return null;
+  var tag = m[1].toLowerCase(), nth = Number(m[2] || 1) - 1;
+  if (tag === 'template') {
+    if (nth !== 0 || !node.shadowRoot) return null;
+    node = node.shadowRoot;
+    continue;
+  }
+  if (node.tagName === 'IFRAME' && tag === 'html') {
+    try {
+      var doc = node.contentDocument;
+      if (!doc || !doc.documentElement || nth !== 0) return null;
+      node = doc.documentElement;
+      continue;
+    } catch (e) { return null; }
+  }
+  var kids = node === document ? [document.documentElement] : node.children;
+  var matches = [];
+  for (var k = 0; k < (kids ? kids.length : 0); k++) {
+    if (kids[k].tagName && kids[k].tagName.toLowerCase() === tag) matches.push(kids[k]);
+  }
+  node = matches[nth] || null;
+}
+return node && node.nodeType === 1 ? node : null;
+"""
+
 class AppiumPageSource(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
     """
@@ -104,6 +136,15 @@ class AppiumPageSource(ElementSourceInterface):
         except AttributeError:
             return False
 
+    def _find_element_by_xpath(self, driver: WebDriver, xpath: str) -> Any:
+        is_web_ui = bool(self.driver is not None and getattr(self.driver, "is_web_ui", lambda: False)())
+        if is_web_ui and xpath.startswith("/") and ("/template" in xpath or "/iframe" in xpath):
+            found = driver.execute_script(_RESOLVE_SNAPSHOT_XPATH_JS, xpath)
+            if found is None:
+                raise NoSuchElementException(f"No element for snapshot path {xpath}")
+            return found
+        return driver.find_element(AppiumBy.XPATH, xpath)
+
     def _locate_by_text(self, driver: WebDriver, element: str, _element_type: str, index: Optional[int] = None) -> Any:
         locator = utils.without_prefix(element, "text=")
         strict = self._strict_element_match()
@@ -115,7 +156,7 @@ class AppiumPageSource(ElementSourceInterface):
             raise ElementNotFound(element)
         try:
             execution_logger.debug(f"Finding element by text: {locator} with xpath: {xpath}")
-            element_obj = driver.find_element(AppiumBy.XPATH, xpath)
+            element_obj = self._find_element_by_xpath(driver, xpath)
             return element_obj
         except NoSuchElementException as e:
             raise ElementNotFound(element, cause=e) from e
@@ -129,7 +170,7 @@ class AppiumPageSource(ElementSourceInterface):
             if not xpath:
                 raise ElementNotFound(element)
             try:
-                element_obj = driver.find_element(AppiumBy.XPATH, xpath)
+                element_obj = self._find_element_by_xpath(driver, xpath)
                 return element_obj
             except NoSuchElementException as e:
                 raise ElementNotFound(element, cause=e) from e
@@ -219,7 +260,7 @@ class AppiumPageSource(ElementSourceInterface):
                 locator = locators['locator']
                 xpath = self.driver.ui_helper.get_view_locator(strategy=strategy, locator=locator)
                 try:
-                    element_obj = self._require_webdriver().find_element(AppiumBy.XPATH, xpath)
+                    element_obj = self._find_element_by_xpath(self._require_webdriver(), xpath)
                 except NoSuchElementException:
                     return None
                 except Exception as e:

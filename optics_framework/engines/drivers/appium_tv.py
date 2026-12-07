@@ -62,14 +62,25 @@ function rect(el) {
   }
   return null;
 }
+function visibleRect(el) {
+  var box = rect(el), clip = el.__opticsClip || [0, 0, window.innerWidth, window.innerHeight];
+  if (!box) return null;
+  if (box[0] + box[2] <= clip[0] || box[1] + box[3] <= clip[1] || box[0] >= clip[2] || box[1] >= clip[3]) return null;
+  return box;
+}
+function rootOf(el) {
+  return el.__opticsRoot || (el.getRootNode ? el.getRootNode() : el.ownerDocument);
+}
 var all = [], roots = [document];
-function walk(root, ox, oy) {
+function walk(root, ox, oy, clip) {
   var list = root.querySelectorAll ? root.querySelectorAll('*') : [];
   for (var k = 0; k < list.length; k++) {
     var node = list[k];
     node.__opticsOff = [ox, oy];
+    node.__opticsClip = clip;
+    node.__opticsRoot = root;
     all.push(node);
-    if (node.shadowRoot) { roots.push(node.shadowRoot); walk(node.shadowRoot, ox, oy); }
+    if (node.shadowRoot) { roots.push(node.shadowRoot); walk(node.shadowRoot, ox, oy, clip); }
     if (node.tagName === 'IFRAME') {
       try {
         var doc = node.contentDocument;
@@ -77,14 +88,17 @@ function walk(root, ox, oy) {
           var ir = node.getBoundingClientRect(), cs = (node.ownerDocument.defaultView || window).getComputedStyle(node);
           var fox = ox + ir.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
           var foy = oy + ir.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+          var fRight = ox + ir.right - (parseFloat(cs.borderRightWidth) || 0) - (parseFloat(cs.paddingRight) || 0);
+          var fBottom = oy + ir.bottom - (parseFloat(cs.borderBottomWidth) || 0) - (parseFloat(cs.paddingBottom) || 0);
+          var fClip = [Math.max(clip[0], fox), Math.max(clip[1], foy), Math.min(clip[2], fRight), Math.min(clip[3], fBottom)];
           roots.push(doc);
-          walk(doc, fox, foy);
+          walk(doc, fox, foy, fClip);
         }
       } catch (e) {}
     }
   }
 }
-walk(document, 0, 0);
+walk(document, 0, 0, [0, 0, window.innerWidth, window.innerHeight]);
 var gained = [], lost = [], i, j;
 for (i = 0; i < all.length; i++) {
   var el = all[i], now = cls(el), before = el.__opticsClass;
@@ -95,28 +109,36 @@ for (i = 0; i < all.length; i++) {
   if (l.length) lost.push([el, l]);
 }
 function within(a, b) { return a.every(function (t) { return b.indexOf(t) >= 0; }); }
-// Focus is on one element at a time, so a focus marker is on one element only; an unfocused style moves too, but is on many.
-function unique(m) {
+// Focus is on one element at a time per root, so a focus marker is unique within its own root without colliding across iframes.
+function unique(m, scopeRoot) {
   if (!m.length) return false;
   var hits = 0;
-  for (var k = 0; k < all.length; k++) if (within(m, classTokens(cls(all[k])))) hits++;
+  for (var k = 0; k < all.length; k++) {
+    if (scopeRoot && rootOf(all[k]) !== scopeRoot) continue;
+    if (within(m, classTokens(cls(all[k])))) hits++;
+  }
   return hits === 1;
 }
 var moved = [];
 for (i = 0; i < gained.length; i++) for (j = 0; j < lost.length; j++) {
   if (gained[i][0] === lost[j][0] || gained[i][0].tagName !== lost[j][0].tagName) continue;
+  if (rootOf(gained[i][0]) !== rootOf(lost[j][0])) continue;
   var common = gained[i][1].filter(function (t) { return lost[j][1].indexOf(t) >= 0; });
-  if (common.length > moved.length && unique(common)) moved = common;
+  if (common.length > moved.length && unique(common, rootOf(gained[i][0]))) moved = common;
 }
 // Components can style focus differently: when one element only lost names, the one that gained most has the focus.
 function unpaired(a, b) { return a.filter(function (x) { return !b.some(function (y) { return y[0] === x[0]; }); }); }
 var gainers = unpaired(gained, lost), losers = unpaired(lost, gained);
 if (!moved.length && losers.length === 1) {
-  for (i = 0; i < gainers.length; i++) if (gainers[i][1].length > moved.length && unique(gainers[i][1])) moved = gainers[i][1];
+  for (i = 0; i < gainers.length; i++) {
+    if (gainers[i][1].length > moved.length && unique(gainers[i][1], rootOf(gainers[i][0]))) moved = gainers[i][1];
+  }
 }
 // markers[0] is the focus marker: the one an element gained last. One that stays put (the selected page) never leads.
 for (j = 0; !moved.length && j < markers.length; j++)
-  for (i = 0; i < gained.length; i++) if (within(markers[j], gained[i][1]) && unique(markers[j])) { moved = markers[j]; break; }
+  for (i = 0; i < gained.length; i++) {
+    if (within(markers[j], gained[i][1]) && unique(markers[j], rootOf(gained[i][0]))) { moved = markers[j]; break; }
+  }
 if (moved.length) {
   var key = moved.join(' ');
   markers = [moved].concat(markers.filter(function (m) { return m.join(' ') !== key; }));
@@ -131,10 +153,10 @@ function holds(outer, inner) {
 var focused = null, how = '';
 for (var rIdx = roots.length - 1; !focused && rIdx >= 0; rIdx--) {
   var flagged = roots[rIdx].querySelectorAll('[data-focused]:not([data-focused="false"])');
-  for (i = flagged.length - 1; !focused && i >= 0; i--) if (rect(flagged[i])) { focused = flagged[i]; how = 'data-focused'; }
+  for (i = flagged.length - 1; !focused && i >= 0; i--) if (visibleRect(flagged[i])) { focused = flagged[i]; how = 'data-focused'; }
 }
 for (i = 0; !focused && markers.length && i < all.length; i++)
-  if (hasMarker(all[i], markers[0]) && rect(all[i])) { focused = all[i]; how = 'class'; }
+  if (hasMarker(all[i], markers[0]) && visibleRect(all[i])) { focused = all[i]; how = 'class'; }
 var active = document.activeElement;
 if (!focused && active && active !== document.body && active !== document.documentElement) {
   while (active) {
@@ -176,21 +198,21 @@ function up(el) {
   var root = el.getRootNode ? el.getRootNode() : null;
   return root && root.host ? root.host : null;
 }
-function collect(root, ox, oy, out) {
+function collectDoc(root, ox, oy, out, childDocs) {
   var list = root.querySelectorAll ? root.querySelectorAll('*') : [];
   for (var k = 0; k < list.length; k++) {
     var node = list[k];
     node.__opticsKeyOff = [ox, oy];
     out.push(node);
-    if (node.shadowRoot) collect(node.shadowRoot, ox, oy, out);
-    if (node.tagName === 'IFRAME') {
+    if (node.shadowRoot) collectDoc(node.shadowRoot, ox, oy, out, childDocs);
+    if (node.tagName === 'IFRAME' && childDocs) {
       try {
         var doc = node.contentDocument;
         if (doc && doc.documentElement) {
           var ir = node.getBoundingClientRect(), cs = (node.ownerDocument.defaultView || window).getComputedStyle(node);
           var fox = ox + ir.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
           var foy = oy + ir.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
-          collect(doc, fox, foy, out);
+          childDocs.push({root: doc, ox: fox, oy: foy});
         }
       } catch (e) {}
     }
@@ -202,9 +224,9 @@ function shown(el) {
   var off = el.__opticsKeyOff || [0, 0];
   return {left: r.left + off[0], top: r.top + off[1], width: r.width, height: r.height};
 }
-function keyboard() {
+function boardIn(docRoot, ox, oy, childDocs) {
   var all = [], keys = [], seen = [], counts = [], i;
-  collect(document, 0, 0, all);
+  collectDoc(docRoot, ox, oy, all, childDocs);
   for (i = 0; i < all.length; i++) if (own(all[i]).length === 1 && shown(all[i])) keys.push(all[i]);
   if (keys.length < 6) return null;
   for (i = 0; i < keys.length; i++) for (var a = up(keys[i]); a; a = up(a)) {
@@ -219,6 +241,16 @@ function keyboard() {
     if (d > depth) { depth = d; best = seen[i]; }
   }
   return best;
+}
+function keyboard() {
+  var queue = [{root: document, ox: 0, oy: 0}];
+  while (queue.length) {
+    var item = queue.shift(), childDocs = [];
+    var found = boardIn(item.root, item.ox, item.oy, childDocs);
+    if (found) return found;
+    for (var k = 0; k < childDocs.length; k++) queue.push(childDocs[k]);
+  }
+  return null;
 }
 function label(el) {
   return [own(el), el.getAttribute('aria-label'), el.getAttribute('title'), el.id].filter(function (v) { return v; });
@@ -237,10 +269,14 @@ function matches(el) {
   }
   return false;
 }
-function nearest(scope) {
-  var best = null, bestD = Infinity, all = [], baseOff = scope.__opticsKeyOff || [0, 0];
-  collect(scope, baseOff[0], baseOff[1], all);
-  if (scope.shadowRoot) collect(scope.shadowRoot, baseOff[0], baseOff[1], all);
+function nearest(scope, recurseFrames) {
+  var best = null, bestD = Infinity, all = [], baseOff = scope.__opticsKeyOff || [0, 0], childDocs = recurseFrames ? [] : null;
+  collectDoc(scope, baseOff[0], baseOff[1], all, childDocs);
+  if (scope.shadowRoot) collectDoc(scope.shadowRoot, baseOff[0], baseOff[1], all, childDocs);
+  while (childDocs && childDocs.length) {
+    var child = childDocs.shift();
+    collectDoc(child.root, child.ox, child.oy, all, childDocs);
+  }
   for (var i = 0; i < all.length; i++) {
     var el = all[i], r;
     if (!matches(el) || !(r = shown(el))) continue;
@@ -250,9 +286,9 @@ function nearest(scope) {
   }
   return best;
 }
-var board = keyboard(), scope = board || document, best = nearest(scope);
+var board = keyboard(), scope = board || document, best = nearest(scope, !board);
 // A row of wide keys (space, 123) can sit beside the grid of letters, so look a little further out too.
-for (var upStep = 0; board && !best && upStep < 2 && up(scope); upStep++) { scope = up(scope); best = nearest(scope); }
+for (var upStep = 0; board && !best && upStep < 2 && up(scope); upStep++) { scope = up(scope); best = nearest(scope, false); }
 return [best, !!board];
 """
 

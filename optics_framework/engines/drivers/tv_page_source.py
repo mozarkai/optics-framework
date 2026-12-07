@@ -24,33 +24,50 @@ var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
 var ADDED = {bounds: 1, focused: 1, checked: 1};
 // A TV app marks a remote's cursor with data-focused (as TvWebApp reads it), else the DOM's own focus. With nothing
 // focused the body is the active element, which a remote's cursor never is. Walks open shadow roots and same-origin iframes.
-var roots = [document];
-function collectRoots(doc) {
-  var queue = [doc];
+var rootInfos = [{root: document, ox: 0, oy: 0, clip: [0, 0, innerWidth, innerHeight]}];
+function collectRoots() {
+  var queue = [rootInfos[0]];
   while (queue.length) {
-    var root = queue.shift();
-    var els = root.querySelectorAll('*');
+    var item = queue.shift(), els = item.root.querySelectorAll('*');
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
-      if (el.shadowRoot) { roots.push(el.shadowRoot); queue.push(el.shadowRoot); }
+      if (el.shadowRoot) {
+        var srInfo = {root: el.shadowRoot, ox: item.ox, oy: item.oy, clip: item.clip};
+        rootInfos.push(srInfo);
+        queue.push(srInfo);
+      }
       if (el.tagName === 'IFRAME') {
         try {
-          if (el.contentDocument && el.contentDocument.documentElement) {
-            roots.push(el.contentDocument);
-            queue.push(el.contentDocument);
+          var fDoc = el.contentDocument;
+          if (fDoc && fDoc.documentElement) {
+            var win = el.ownerDocument.defaultView || window, st = win.getComputedStyle(el), ir = el.getBoundingClientRect();
+            var fox = item.ox + ir.left + (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
+            var foy = item.oy + ir.top + (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
+            var fRight = item.ox + ir.right - (parseFloat(st.borderRightWidth) || 0) - (parseFloat(st.paddingRight) || 0);
+            var fBottom = item.oy + ir.bottom - (parseFloat(st.borderBottomWidth) || 0) - (parseFloat(st.paddingBottom) || 0);
+            var fClip = [Math.max(item.clip[0], fox), Math.max(item.clip[1], foy), Math.min(item.clip[2], fRight), Math.min(item.clip[3], fBottom)];
+            var fInfo = {root: fDoc, ox: fox, oy: foy, clip: fClip};
+            rootInfos.push(fInfo);
+            queue.push(fInfo);
           }
         } catch (e) {}
       }
     }
   }
 }
-collectRoots(document);
+collectRoots();
+function inView(el, info) {
+  var fWin = el.ownerDocument.defaultView || window;
+  if (!el.getClientRects().length || fWin.getComputedStyle(el).visibility !== 'visible') return false;
+  var r = el.getBoundingClientRect(), c = info.clip;
+  var left = r.left + info.ox, top = r.top + info.oy, right = r.right + info.ox, bottom = r.bottom + info.oy;
+  return right > c[0] && bottom > c[1] && left < c[2] && top < c[3];
+}
 var active = null, rIdx, f;
-for (rIdx = roots.length - 1; !active && rIdx >= 0; rIdx--) {
-  var flagged = roots[rIdx].querySelectorAll('[data-focused]:not([data-focused="false"])');
+for (rIdx = rootInfos.length - 1; !active && rIdx >= 0; rIdx--) {
+  var info = rootInfos[rIdx], flagged = info.root.querySelectorAll('[data-focused]:not([data-focused="false"])');
   for (f = flagged.length - 1; !active && f >= 0; f--) {
-    var fl = flagged[f], fWin = fl.ownerDocument.defaultView || window;
-    if (fl.getClientRects().length && fWin.getComputedStyle(fl).visibility === 'visible') active = fl;
+    if (inView(flagged[f], info)) active = flagged[f];
   }
 }
 if (!active && document.activeElement !== document.body) {
@@ -94,10 +111,12 @@ function snap(el, unlaid, ox, oy, clip) {
     else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid, ox, oy, clip));
   }
   if (el.shadowRoot) {
+    var shadowContent = [];
     for (var sNode = el.shadowRoot.firstChild; sNode; sNode = sNode.nextSibling) {
-      if (sNode.nodeType === TEXT && shown) content.push(sNode.nodeValue.replace(/[ \t\r\n]+/g, ' '));
-      else if (sNode.nodeType === ELEMENT && keeps(sNode)) content.push(snap(sNode, unlaid, ox, oy, clip));
+      if (sNode.nodeType === TEXT && shown) shadowContent.push(sNode.nodeValue.replace(/[ \t\r\n]+/g, ' '));
+      else if (sNode.nodeType === ELEMENT && keeps(sNode)) shadowContent.push(snap(sNode, unlaid, ox, oy, clip));
     }
+    content.push(['template', {shadowrootmode: 'open'}, null, false, shadowContent]);
   }
   if (el.tagName === 'IFRAME') {
     try {

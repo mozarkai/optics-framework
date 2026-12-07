@@ -131,7 +131,13 @@ class EventSDK:
                 batch = self.all_events[:]
                 self.all_events.clear()
             if batch:
-                threading.Timer(interval, self.send_batch_events, args=(batch,)).start()
+                timer = threading.Timer(interval, self.send_batch_events, args=(batch,))
+                try:
+                    timer.start()
+                except Exception:
+                    with self._events_lock:
+                        self.all_events = batch + self.all_events
+                    raise
         except Exception as e:
             internal_logger.error("Unable to send real-time events", exc_info=e)
 
