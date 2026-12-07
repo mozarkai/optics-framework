@@ -1,7 +1,10 @@
 """Prometheus metrics for ``optics serve`` and HTTP ``optics mcp`` at ``/metrics``, from the optional ``metrics`` extra."""
+import os
+import shutil
+import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, Request, Response, status
@@ -13,10 +16,13 @@ from optics_framework.common.error import OpticsError
 try:
     from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
     from prometheus_client import ProcessCollector
+    from prometheus_client.multiprocess import MultiProcessCollector, mark_process_dead
 except ImportError:  # the extra is optional; /metrics then says how to install it
     CollectorRegistry = None  # type: ignore[assignment,misc]
 
 METRICS_PATH = "/metrics"
+# prometheus_client's own variable: with it set, each process writes its samples to files in that folder
+ENV_MULTIPROC_DIR = "PROMETHEUS_MULTIPROC_DIR"
 INSTALL_HINT = "Prometheus metrics need the metrics extra: pip install 'optics-framework[metrics]'"
 UNMATCHED_ROUTE = "unmatched"
 OTHER_METHOD = "other"
@@ -30,26 +36,38 @@ HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 class _Instruments:
     def __init__(self, open_sessions: Callable[[], int], version: str) -> None:
         self.registry = CollectorRegistry()
-        ProcessCollector(registry=self.registry)
+        # Under ``optics serve --workers``, /metrics adds up the files of every worker instead of its own samples, and
+        # leaves out the process figures, which would be those of whichever worker answers.
+        shared = bool(os.environ.get(ENV_MULTIPROC_DIR))
+        own = None if shared else self.registry
+        if shared:
+            MultiProcessCollector(self.registry)
+        else:
+            ProcessCollector(registry=self.registry)
         Gauge("optics_build_info", "The running optics-framework version.", ["version"],
-              registry=self.registry).labels(version=version).set(1)
-        Gauge("optics_sessions_open", "Sessions this process holds now.",
-              registry=self.registry).set_function(open_sessions)
+              registry=own, multiprocess_mode="max").labels(version=version).set(1)
+        self._open_sessions = open_sessions
+        self._sessions = Gauge("optics_sessions_open", "Sessions open now, in every live worker under --workers.",
+                               registry=own, multiprocess_mode="livesum")
         self.http_requests = Histogram(
             "optics_http_request_duration_seconds",
             "Time from a request to the start of its response, by route template, method and status code.",
-            ["route", "method", "status"], buckets=HTTP_BUCKETS, registry=self.registry,
+            ["route", "method", "status"], buckets=HTTP_BUCKETS, registry=own,
         )
         self.keywords = Histogram(
             "optics_keyword_duration_seconds",
             "Time a keyword ran, fallbacks included, by keyword and result (pass, fail or error).",
-            ["keyword", "result"], buckets=KEYWORD_BUCKETS, registry=self.registry,
+            ["keyword", "result"], buckets=KEYWORD_BUCKETS, registry=own,
         )
         self.located = Counter(
             "optics_keyword_located_total",
             "Keywords that found their element, by the locate strategy that found it (XPath, Text, OCR, Image).",
-            ["keyword", "strategy"], registry=self.registry,
+            ["keyword", "strategy"], registry=own,
         )
+
+    def count_sessions(self) -> None:
+        """Record the sessions this process holds, where a scrape of another worker reads them too."""
+        self._sessions.set(self._open_sessions())
 
 
 _instruments: Optional[_Instruments] = None
@@ -110,6 +128,8 @@ class _RequestTimer:
             if message["type"] == "http.response.start":
                 responded = True
                 observe(message["status"])
+                # a start or a stop has changed the sessions by now, before its client hears back
+                instruments.count_sessions()
             await send(message)
 
         try:
@@ -141,6 +161,7 @@ def serve_metrics(_request: Request) -> Response:
     """The ``/metrics`` endpoint; with the extra missing it answers 501 with the install command."""
     if _instruments is None:
         return Response(INSTALL_HINT, status_code=status.HTTP_501_NOT_IMPLEMENTED, media_type="text/plain")
+    _instruments.count_sessions()
     return Response(generate_latest(_instruments.registry), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -151,3 +172,33 @@ def add_metrics(app: FastAPI, open_sessions: Callable[[], int], version: str) ->
         _instruments = _Instruments(open_sessions, version)
     app.add_middleware(_RequestTimer)
     app.get(METRICS_PATH, include_in_schema=False)(serve_metrics)
+
+
+def shared_by_workers() -> AbstractContextManager[Optional[str]]:
+    """A new folder for the samples of ``optics serve``'s workers, which they find in ``PROMETHEUS_MULTIPROC_DIR``.
+
+    It is made inside a ``PROMETHEUS_MULTIPROC_DIR`` already set, never that folder itself, since files an earlier run
+    left there would add to the counts, and it is removed when the workers have ended. Without the extra, every worker
+    answers /metrics with the install command, so no folder is made.
+    """
+    return nullcontext(None) if CollectorRegistry is None else _new_folder()
+
+
+@contextmanager
+def _new_folder() -> Iterator[str]:
+    outer = os.environ.get(ENV_MULTIPROC_DIR)
+    folder = tempfile.mkdtemp(prefix="optics-metrics-", dir=outer or None)
+    os.environ[ENV_MULTIPROC_DIR] = folder
+    try:
+        yield folder
+    finally:
+        if outer is None:
+            os.environ.pop(ENV_MULTIPROC_DIR, None)
+        else:
+            os.environ[ENV_MULTIPROC_DIR] = outer
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def worker_exited(folder: str, pid: int) -> None:
+    """Stop counting the sessions of a worker that has exited; its requests and keywords still count."""
+    mark_process_dead(pid, folder)
