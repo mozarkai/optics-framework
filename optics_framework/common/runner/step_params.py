@@ -339,16 +339,21 @@ def _known_value(
     if signature is None:
         return None
     written, _ = utils.split_store_as(params)
-    raw = _bound_param(signature, param, *split_params_by_signature(method, written))
+    raw = _single(_bound_param(signature, param, *split_params_by_signature(method, written)))
     if raw is None:
         return None
     expanded = [candidates[0] for candidates in step_candidates(method, written, elements)]
-    candidate = _bound_param(signature, param, *split_params_by_signature(method, expanded))
+    candidate = _single(_bound_param(signature, param, *split_params_by_signature(method, expanded)))
     others = project_names - Counter(names_a_step_may_define(method, params))
     if _referenced_names(raw, candidate) & others.keys():
         return None
-    value = _bound_param(signature, param, *step_arguments(method, expanded, elements))
+    value = _single(_bound_param(signature, param, *step_arguments(method, expanded, elements)))
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
+
+
+def _single(bound: Any) -> Any:
+    """The one value written for a ``*args`` param; any other count is not one value to check."""
+    return bound[0] if isinstance(bound, tuple) and len(bound) == 1 else bound
 
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:

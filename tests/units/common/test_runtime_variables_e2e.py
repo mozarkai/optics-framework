@@ -182,7 +182,13 @@ READ = [("Get Text", "${price_label}", "store_as=price")]
     ({"Self": [("Run Loop", "Self", "1")], "M": [("Execute Module", "Self")]}, "FAIL", "'Self' runs itself"),
     ({"Read": [("Get Txt", "#price")], "M": [("Execute Module", "Read")]}, "FAIL", "Get Txt"),
     ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
-], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module"])
+    ({"Read": READ, "M": [("Run Loop", "Read", "abc")]}, "FAIL", "Expected an integer for loop count, got 'abc'"),
+    ({"Read": READ, "M": [("Run Loop", "Read", "0")]}, "FAIL", "Iteration count must be at least 1"),
+    ({"Read": READ, "M": [("Run Loop", "Read", "-2")]}, "FAIL", "Iteration count must be at least 1"),
+    ({"Read": READ, "M": [("Evaluate", "${n}", "3"), ("Run Loop", "Read", "${n}")]}, "PASS", None),
+    ({"Read": READ, "M": [("Run Loop", "Read", "${who}", "a|b")]}, "PASS", None),
+], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module",
+        "loop count that is not a number", "loop count of zero", "negative loop count", "loop count a step stores", "loop over values"])
 def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
     results = run(modules, {"TC": ["M"]}, dry=True)
 

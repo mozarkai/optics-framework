@@ -148,6 +148,28 @@ def _loop_variables(params: list[str]) -> list[str]:
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
+def _loop_iterations(count: str) -> int:
+    """The number of runs a ``Run Loop`` count asks for.
+
+    :raises OpticsError: E0403 when ``count`` is not a whole number of at least 1.
+    """
+    try:
+        iterations = int(count)
+    except ValueError:
+        internal_logger.error(f"[_LOOP_BY_COUNT] Invalid count_str: {count}")
+        raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count}'.") from None
+    if iterations < 1:
+        raise OpticsError(Code.E0403, message="Iteration count must be at least 1.")
+    return iterations
+
+
+def _check_loop_count(_flow: Any, count: str | None) -> list[str]:
+    """A dry run refuses a count a run would refuse; a count that holds a ``${name}`` is left to the run."""
+    if count is not None and "${" not in count:
+        _loop_iterations(count)
+    return []
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -296,6 +318,7 @@ class FlowControl:
         return results
 
     @runs_module("target")
+    @checked_in_dry_run("args", _check_loop_count)
     @defines_variables(_loop_variables)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
@@ -324,15 +347,7 @@ class FlowControl:
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
         """Runs a loop a specified number of times."""
         internal_logger.debug(f"[_LOOP_BY_COUNT] target={target}, count_str={count_str}")
-        try:
-            iterations = int(count_str)
-            if iterations < 1:
-                raise OpticsError(Code.E0403, message="Iteration count must be at least 1.")
-        except ValueError as e:
-            if str(e) == "Iteration count must be at least 1.":
-                raise
-            internal_logger.error(f"[_LOOP_BY_COUNT] Invalid count_str: {count_str}")
-            raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count_str}'.")
+        iterations = _loop_iterations(count_str)
 
         results = []
         for i in range(iterations):
