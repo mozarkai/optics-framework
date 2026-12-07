@@ -1895,3 +1895,42 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+# What Assert Visibility shows on pinned.html; the element lists mark the rest off-screen.
+PINNED_SHOWN = {
+    "Fixed banner": True,
+    "Escaped menu": True,
+    "Clipped menu": False,
+    "Clipped by transform": False,
+    "Clipped by content visibility": False,
+    "Clipped by will change contain": False,
+}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_them_clips(tmp_path, engine):
+    sdk = Optics()
+    sdk.setup(config=_browser_config(engine), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app((FIXTURE / "pinned.html").as_uri())
+        rows = {row["text"]: row for row in sdk.get_interactive_elements()}
+    finally:
+        sdk.quit()
+    assert {label: not rows[label].get("offscreen") for label in PINNED_SHOWN} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+async def test_mcp_observe_marks_off_screen_only_what_an_ancestor_that_contains_it_clips(engine):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "pinned.html", browser=engine)
+        try:
+            seen = await client.call_tool("observe", {})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    lines = seen.content[0].text.splitlines()
+    rows = {label: next(line for line in lines if f'"{label}"' in line) for label in PINNED_SHOWN}
+    assert {label: "(off-screen)" not in row for label, row in rows.items()} == PINNED_SHOWN
