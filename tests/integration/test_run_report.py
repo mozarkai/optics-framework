@@ -1,3 +1,4 @@
+import io
 import os
 import signal
 import socket
@@ -8,7 +9,10 @@ import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from rich.console import Console
 
+from optics_framework.common.runner import printers
+from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import run_project
 
 _CONFIG = """\
@@ -239,6 +243,38 @@ def test_a_piped_run_prints_a_step_while_the_step_runs(tmp_path, slow_api, runne
             run.wait(60)
         finally:
             run.kill()
+
+
+def test_a_live_tree_shows_the_running_step_while_it_waits_for_http(tmp_path, slow_api, monkeypatch):
+    shown = threading.Event()
+    observed = threading.Event()
+
+    class Terminal(io.StringIO):
+        def write(self, text):
+            if any("Invoke API" in line and "RUNNING" in line for line in text.splitlines()):
+                shown.set()
+            return super().write(text)
+
+    def release_when_visible():
+        try:
+            if slow_api.called.wait(15) and shown.wait(10):
+                observed.set()
+        finally:
+            slow_api.release.set()
+
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "120")
+    console = Console(file=Terminal(), width=120, height=20, force_terminal=True, force_interactive=True,
+                      legacy_windows=False)
+    monkeypatch.setattr(printers, "get_console", lambda: console)
+    watcher = threading.Thread(target=release_when_visible, daemon=True)
+    watcher.start()
+    try:
+        run_project(str(tmp_path), output=OutputMode.TREE)
+        assert observed.is_set(), "the live tree must show the running keyword before the API is released"
+    finally:
+        slow_api.release.set()
+        watcher.join(timeout=30)
 
 
 def _unreachable_appium(tmp_path) -> None:
