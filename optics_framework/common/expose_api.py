@@ -1701,10 +1701,13 @@ async def _gather_workspace_data(
         # Capture one frame and derive both the returned image and the element bounds
         # from it, so bounds are scaled to the exact screenshot pixel space the client
         # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
-        )
+        # The element sources keep the tree of their last read, so no keyword or other subscriber reads in between.
+        async with session.keyword_lock:
+            screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
+            elements = await asyncio.to_thread(
+                session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
+            )
+            source = await _capture_source_safe(session, verifier) if include_source else ""
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""
@@ -1717,7 +1720,7 @@ async def _gather_workspace_data(
         }
 
         if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
+            workspace_data[KEY_SOURCE] = source
 
         return workspace_data
     except Exception as e:
@@ -1803,13 +1806,23 @@ async def workspace_generator(
 async def event_generator(session: Session):
     """
     Generator for streaming execution events and heartbeats for a session.
-    Yields events as SSE data.
+    Yields events as SSE data. Each subscriber reads its own queue, so every subscriber gets every event.
     """
+    events = session.event_queue.subscribe()
+    try:
+        async for item in _events_and_heartbeats(session, events):
+            yield item
+    finally:
+        session.event_queue.leave(events)
+
+
+async def _events_and_heartbeats(session: Session, events: asyncio.Queue[Dict[str, Any]]):
+    """One subscriber's ``events`` as SSE data, and a heartbeat when none comes."""
     HEARTBEAT_INTERVAL = 15  # seconds
     while True:
         try:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                event = await asyncio.wait_for(events.get(), timeout=HEARTBEAT_INTERVAL)
                 internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                 yield {KEY_DATA: json.dumps(event)}
             except asyncio.TimeoutError:
