@@ -1235,10 +1235,15 @@ class FlowControl:
             url, headers, payload = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
+        started = datetime.now(timezone.utc)
         response, elapsed_ms = self._execute_request(url, headers, payload, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
+        body, is_json = self._response_body(response)
+        self._remember_secrets(http_secrets.received_secrets(response, body), http_secrets.LEARNED_SECRET_MIN_LENGTH)
+        self._remember_extracted_secrets(response.status_code, body if is_json else None, api_def)
+        self._write_api_details(started, elapsed_ms, api_def.request.method, url, headers, payload, response, body)
         try:
-            self._process_response(response, api_def, elapsed_ms)
+            self._process_response(api_def, response.status_code, body, is_json, elapsed_ms)
         except Exception:
             self._forget_extracts(api_def)
             raise
@@ -1246,7 +1251,7 @@ class FlowControl:
         return {
             "status_code": response.status_code,
             "headers": dict(response.headers),
-            "body": self._response_body(response),
+            "body": body,
             "elapsed_ms": elapsed_ms,
         }
 
@@ -1257,12 +1262,13 @@ class FlowControl:
             for name in api_def.expected_result.extract:
                 elements.remove_element(name)
 
-    def _response_body(self, response: requests.Response) -> Any:
-        """Parsed JSON body, or the raw text when the response is not JSON."""
+    @staticmethod
+    def _response_body(response: requests.Response) -> tuple[Any, bool]:
+        """The response's JSON and True, or its text and False when it is not JSON."""
         try:
-            return response.json()
+            return response.json(), True
         except ValueError:
-            return response.text
+            return response.text, False
 
     def _parse_api_identifier(self, identifier: str) -> Tuple[str, str]:
         """Parses 'collection.api' into a tuple."""
@@ -1418,42 +1424,13 @@ class FlowControl:
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
-            config_handler = self.config_handler
-            execution_output_path = config_handler.config.execution_output_path
-            api_log_dir = execution_output_path
-
-            api_log_file_path = None
-            api_har_file_path = None
-            if api_log_dir:
-                os.makedirs(api_log_dir, exist_ok=True)
-                api_log_file_path = os.path.join(api_log_dir, "api_details.log")
-                api_har_file_path = os.path.join(api_log_dir, "api_details.har")
-
-            start_time = datetime.now(timezone.utc)
             response = _send_api_request(
-                config_handler.config, method, url, headers, payload, 30 if timeout is None else timeout
+                self.config_handler.config, method, url, headers, payload, 30 if timeout is None else timeout
             )
-            time_taken = _answer_ms(response)
-            self._remember_secrets(http_secrets.received_secrets(response, self._response_body(response)), http_secrets.LEARNED_SECRET_MIN_LENGTH)
-
-            if api_log_dir and api_log_file_path is not None:
-                body = None if payload is None else payload.decode("utf-8")
-                self._write_api_log(api_log_file_path, method, url, headers, body, response, time_taken)
-                self._write_api_har(
-                    api_har_file_path,
-                    start_time,
-                    time_taken,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    response,
-                )
-
-            return response, time_taken
         except requests.RequestException as e:
             internal_logger.error(f"API request to {url} failed: {e}")
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
+        return response, _answer_ms(response)
 
     def _remember_secrets(self, values: set[str], min_length: int) -> None:
         """Mask each value in later logs."""
@@ -1461,7 +1438,36 @@ class FlowControl:
         elements.secrets.update(value for value in values if len(value) >= min_length)
         use_secrets(elements.secrets)
 
-    def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms):
+    def _remember_extracted_secrets(self, status_code: int, body: Any, api_def: ApiDefinition) -> None:
+        """Mask what each secret-named extract reads before the call is written or any extract logs it, as an earlier
+        extract may hold a later one's value and a token may sit under a key that names no secret.
+
+        ``body`` is the response's JSON, or None when it is not JSON, as no extract reads it then.
+        """
+        expected = api_def.expected_result
+        if not (expected and expected.extract):
+            return
+        accepted = expected.expected_status in (None, status_code)
+        for name, path in expected.extract.items():
+            if is_secret_name(name):
+                self._remember_secrets(http_secrets.extracted_texts(_extract_matches_quietly(body, path), accepted), MIN_SECRET_LENGTH)
+
+    def _write_api_details(
+        self, started: datetime, elapsed_ms: float, method: str, url: str, headers: Mapping[str, str], payload: bytes | None,
+        response: requests.Response, response_body: Any,
+    ) -> None:
+        """Add the call to ``api_details.log`` and ``api_details.har`` in the execution output, when there is one."""
+        api_log_dir = self.config_handler.config.execution_output_path
+        if not api_log_dir:
+            return
+        os.makedirs(api_log_dir, exist_ok=True)
+        body = None if payload is None else payload.decode("utf-8")
+        self._write_api_log(os.path.join(api_log_dir, "api_details.log"), method, url, headers, body, response, elapsed_ms, response_body)
+        self._write_api_har(
+            os.path.join(api_log_dir, "api_details.har"), started, elapsed_ms, method, url, headers, body, response,
+        )
+
+    def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms, response_body):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
@@ -1471,7 +1477,7 @@ class FlowControl:
             "body": body,
             "status_code": response.status_code,
             "elapsed_ms": elapsed_ms,
-            "response_body": self._response_body(response),
+            "response_body": response_body,
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
@@ -1538,17 +1544,18 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
-        """Checks the response against its definition, then saves what it extracts to session elements."""
+    def _process_response(self, api_def: ApiDefinition, status_code: int, body: Any, is_json: bool, elapsed_ms: float) -> None:
+        """Checks the response's status and ``elapsed_ms`` against its definition, then extracts from its JSON ``body``
+        into session elements and asserts on it."""
         if not api_def.expected_result:
             internal_logger.debug("No expected_result defined in API definition.")
             return
 
         expected_status = api_def.expected_result.expected_status
-        if expected_status is not None and response.status_code != expected_status:
+        if expected_status is not None and status_code != expected_status:
             raise OpticsError(
                 Code.E0410,
-                message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
+                message=f"API '{api_def.name}' returned status {status_code}, expected {expected_status}.",
             )
         max_ms = api_def.expected_result.max_ms
         if max_ms is not None and elapsed_ms > max_ms:
@@ -1561,29 +1568,20 @@ class FlowControl:
             raise ValueError(NO_SESSION_PRESENT)
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
-        response_data = self._parse_response_json(response)
-        if response_data is None:
+        if not is_json:
+            raise OpticsError(Code.E0403, message="API response is not valid JSON.")
+        if body is None:
             return
 
         self._log_extraction_attempt(api_def.expected_result.extract)
 
         if api_def.expected_result.extract:
-            self._extract_values_from_response(response_data, api_def.expected_result.extract)
+            self._extract_values_from_response(body, api_def.expected_result.extract)
 
         if api_def.expected_result.jsonpath_assertions:
             self._evaluate_jsonpath_assertions(
-                response_data, api_def.expected_result.jsonpath_assertions
+                body, api_def.expected_result.jsonpath_assertions
             )
-
-    def _parse_response_json(self, response: requests.Response):
-        """Parses the JSON response or raises OpticsError if it is invalid."""
-        try:
-            return response.json()
-        except json.JSONDecodeError as e:
-            internal_logger.warning(
-                f"API response is not valid JSON; cannot extract values. Error: {e}"
-            )
-            raise OpticsError(Code.E0403, message=f"API response is not valid JSON: {plain(e)}", cause=e)
 
     def _log_extraction_attempt(self, extract_paths):
         """Logs the extraction attempt based on available paths."""
@@ -1596,10 +1594,6 @@ class FlowControl:
 
     def _extract_values_from_response(self, response_data, extract_paths):
         """Extracts values from response data using specified paths."""
-        # Before any extract logs what it read, as an earlier one may hold a later one's value.
-        for name, path in extract_paths.items():
-            if is_secret_name(name):
-                self._remember_secrets(http_secrets.named_texts(_extract_matches_quietly(response_data, path)), MIN_SECRET_LENGTH)
         for element_name, path in extract_paths.items():
             self._extract_and_store_single_value(response_data, element_name, path)
 

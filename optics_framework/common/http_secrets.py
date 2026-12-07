@@ -86,6 +86,24 @@ def named_texts(value: Any) -> set[str]:
     return set() if text is None else {text}
 
 
+def _texts_under_secret_keys(value: Any) -> set[str]:
+    """What the secret-looking keys in ``value``, or in each of its items, hold, judged as ``named_texts`` judges them,
+    and nothing of an object that names no secret."""
+    if isinstance(value, list):
+        return {text for item in value for text in _texts_under_secret_keys(item)}
+    return {text for item in _under_secret_keys(value) for text in named_texts(item)}
+
+
+def extracted_texts(matches: list[Any], accepted: bool) -> set[str]:
+    """What a secret-named extract's ``matches`` hold that is to be masked: every text and number when the response has
+    the status the definition expects (``accepted``). Any other status fails the step, and api_details.log is where its
+    body is read, so a match that is an object or a list gives only what its secret-looking keys hold, while a text or
+    a number the extract matches exactly is still masked."""
+    if accepted:
+        return named_texts(matches)
+    return {text for match in matches for text in (named_texts if scalar_text(match) is not None else _texts_under_secret_keys)(match)}
+
+
 def sent_secrets(headers: dict, body: Any) -> set[str]:
     """What a request sends under a secret-looking key, and its cookies; ``body`` is what the request's body holds."""
     found = {*secret_texts(headers), *secret_texts(_form_view(body, headers))}
