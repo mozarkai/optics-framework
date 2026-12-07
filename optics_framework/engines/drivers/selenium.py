@@ -333,11 +333,17 @@ class SeleniumDriver(DriverInterface):
         titled = []
         try:
             for handle in [*([current] if current else []), *(h for h in driver.window_handles if h != current)]:
-                driver.switch_to.window(handle)
-                titled.append((handle, driver.title))
+                try:
+                    driver.switch_to.window(handle)
+                    titled.append((handle, driver.title))
+                except NoSuchWindowException:
+                    continue  # A tab can close after the handles snapshot or while its title is read.
         finally:
             if current:
-                driver.switch_to.window(current)
+                try:
+                    driver.switch_to.window(current)
+                except NoSuchWindowException:
+                    pass  # The original tab disappeared; keep the surviving results and current selection.
         return titled
 
     def _handle_titled(self, title: str) -> str:
