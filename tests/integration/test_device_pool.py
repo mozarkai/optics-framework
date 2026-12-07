@@ -161,6 +161,20 @@ def test_a_device_that_cannot_start_leaves_its_share_to_the_others_when_they_spl
     assert (result.returncode, NAMED in result.stdout, suites["PH3"], ran) == (0, True, [], ["Store Is Open"])
 
 
+HUB_KEY = "hub-key-9f3a"
+BEHIND_A_HUB = ("devices:\n  PH1:\n    driver_sources:\n      - appium: {enabled: true, "
+                f"url: 'https://ci:{HUB_KEY}@hub.invalid/wd/hub', capabilities: {{platformName: Android}}}}\n")
+
+
+def test_a_device_that_cannot_start_is_named_without_the_password_of_its_hub(tmp_path, cli):
+    pytest.importorskip("appium.webdriver")
+    folder = _project(tmp_path, BEHIND_A_HUB, [("Store Is Open", "Pause")])
+    result = cli("execute", str(folder), "--on", "PH1", "--output", "plain")
+    report = (folder / "execution_output" / "report.html").read_text()
+    named = "https://ci:****@hub.invalid/wd/hub" in result.stdout
+    assert (result.returncode, named, HUB_KEY in result.stdout + result.stderr, HUB_KEY in report) == (1, True, False, False)
+
+
 def _chrome_binary():
     windows = [os.path.join(os.environ[root], "Google", "Chrome", "Application", "chrome.exe")
                for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if root in os.environ]
