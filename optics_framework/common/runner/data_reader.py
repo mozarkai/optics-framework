@@ -796,7 +796,7 @@ def _named_once(entries: list[tuple[str, object]], section: str, file_path: str)
         name = str(name).strip()
         if name in seen:
             kind = section.removesuffix("s").replace("_", " ")
-            raise OpticsError(Code.E0503, message=(
+            raise OpticsError(Code.E0501, message=(
                 f"{file_path}: {kind} '{name}' is written twice; only the last would be read. "
                 "Rename one, or merge them into one entry."
             ))

@@ -98,8 +98,9 @@ class TestANameWrittenTwiceInOneYamlFile:
             entry(folder, use_printer=False)
         shown = capsys.readouterr().err
         assert stopped.value.code == 1
-        assert "Cannot start: E0503" in shown
+        assert "Cannot start: E0501" in shown
         assert f"{tmp_path / 'suite.yaml'}: {kind} '{name}' is written twice" in shown
+        assert "Fix that file, then re-run." in shown
 
 
 class TestPartialConfigIsNamed:

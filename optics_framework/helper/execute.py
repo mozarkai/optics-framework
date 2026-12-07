@@ -986,10 +986,7 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
-        try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
-        except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+        self.test_cases_data: Dict[str, Any] = _loaded_or_stop(load_test_cases, test_case_files)
 
     def _load_modules(self, module_files):
         self.modules_data: ModuleData = _loaded_or_stop(load_modules, module_files)
@@ -1419,4 +1416,4 @@ def _loaded_or_stop(load: Callable[[List[str]], Any], files: List[str]) -> Any:
     try:
         return load(files)
     except OpticsError as e:
-        abort_with_panel([e.message], e.code.value)
+        abort_with_panel([e.message, "", "Fix that file, then re-run."], e.code.value)
