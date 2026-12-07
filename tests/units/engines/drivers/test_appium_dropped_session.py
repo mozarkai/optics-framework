@@ -184,7 +184,8 @@ def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, repl
     assert step_on_hub(STEPS["press element"], reply)[:3] == (False, "FAIL", 1)
 
 
-def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_locator(tmp_path, monkeypatch):
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_locator(tmp_path, monkeypatch, runner, capsys):
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     miss = _json_wire(7, None, "An element could not be located on the page")
 
@@ -200,7 +201,7 @@ def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_lo
     with ThreadingHTTPServer(("127.0.0.1", 0), _FallbackHub) as server:
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         (tmp_path / "config.yaml").write_text(
-            "save_captures: false\n"
+            "save_captures: false\nfile_log: true\n"
             "elements_sources:\n  - appium_find_element: {enabled: true}\n"
             "devices:\n  PH1:\n    driver_sources:\n"
             f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
@@ -210,10 +211,21 @@ def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_lo
         (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nStep,Press Element,${search}\n")
         (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nsearch,//missing,id:search\n")
         try:
-            passed = run_project(str(tmp_path), use_printer=False)
+            passed = run_project(str(tmp_path), use_printer=False, runner=runner, output="plain")
         finally:
             server.shutdown()
     assert (passed, _FallbackHub.lookups) == (True, 2)
+    keyword = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//kw[@name='Press Element']")
+    assert keyword.get("fallback") == "true"
+    rescue = keyword.find("fallback")
+    assert rescue.attrib == {"element": "search", "locator": "id:search", "position": "2", "of": "2"}
+    missed, = rescue.findall("missed")
+    assert (missed.get("locator"), missed.get("position"), missed.get("code")) == ("//missing", "1", "E0201")
+    assert float(missed.get("time")) >= 0
+    captured = capsys.readouterr()
+    assert "${search} passed on locator 2 of 2" in captured.out + captured.err
+    logs = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "execution_output").glob("*.log"))
+    assert "Locator health: ${search} needed a later locator in 1 step(s)" in logs
 
 
 @pytest.mark.parametrize(

@@ -109,7 +109,11 @@ class EventStreamPrinter(EventSubscriber):
         if event.elapsed is not None and event.status is not EventStatus.RUNNING:
             line += f" ({event.elapsed:.1f}s)"
         if healed and event.extra.get("heal_summary"):
-            return line + ": " + event.extra["heal_summary"]
+            line += ": " + event.extra["heal_summary"]
+        if "fallback" in event.extra:
+            data = json.loads(event.extra["fallback"])
+            misses = ", ".join(f"{m['locator']!r} missed ({m['time']:.1f}s)" for m in data["missed"])
+            line += f": ${{{data['element']}}} passed on locator {data['position']} of {data['of']}, {misses}"
         if event.status in _PROBLEMS:
             line += self._reason(event)
         return line

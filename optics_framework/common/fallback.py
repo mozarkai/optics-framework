@@ -6,9 +6,10 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import islice, product
+from time import perf_counter
 from typing import Any
 
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import internal_logger
 
@@ -118,10 +119,30 @@ class _Ladder:
         self.tried = 0
         self.stopped = False
         self.candidates = candidates
+        self.outcome = keyword_outcome.current() if _active_ladder.get() is None else None
+        self.element: tuple[str, str, int, int] | None = None
+        self.missed: list[keyword_outcome.LocatorMiss] = []
+        self.started = 0.0
+        self.previous_lookups = 0
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
+
+    def track_element(self, slot: int, locator: str) -> None:
+        """Only the argument bound to element can identify a missed locator."""
+        if not isinstance(locator, str):
+            return
+        name = test_context.element_names.get({}).get(locator)
+        pool = self.candidates[slot]
+        if name and len(pool) > 1:
+            # itertools.product advances the rightmost pool first.
+            stride = math.prod(len(values) for values in self.candidates[slot + 1:])
+            position = (self.tried - 1) // stride % len(pool) + 1
+            self.element = (name, locator, position, len(pool))
+            self.started = perf_counter()
+            self.previous_lookups = self.outcome.successful_lookups
 
     def __iter__(self) -> Iterator[Combo]:
         for combo in islice(product(*self.candidates), MAX_ATTEMPTS):
+            self.element = None
             self.tried += 1
             yield combo
 
@@ -131,6 +152,19 @@ class _Ladder:
             raise exc
         internal_logger.debug("Keyword fallback: tried %s, error: %s", combo, exc)
         self._failures.append((combo, exc))
+        if self.element and exc.code in (Code.E0201, Code.E0204, Code.X0201):
+            _, locator, position, count = self.element
+            # When several arguments vary, only a failure identifying this locator is evidence against it.
+            if count == self.total or (isinstance(exc, ElementNotFound) and locator in exc.locators):
+                self.missed.append(keyword_outcome.LocatorMiss(locator, position, exc.code.value, perf_counter() - self.started))
+
+    def passed(self) -> None:
+        # Optional actions can return normally after the last locator also misses.
+        if self.outcome and self.element and self.missed and self.outcome.successful_lookups > self.previous_lookups:
+            name, locator, position, count = self.element
+            earlier = [miss for miss in self.missed if miss.position < position]
+            if earlier:
+                self.outcome.fallback = keyword_outcome.LocatorFallback(name, locator, position, count, earlier)
 
     def exhausted(self) -> FallbackExhausted:
         varying = [i for i, values in enumerate(self.candidates) if len(values) > 1]
@@ -143,9 +177,11 @@ def _step_context(ladder: _Ladder) -> Iterator[None]:
     ladder_token = _active_ladder.set(ladder)
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
     bound_token = test_context.fallback_alternatives.set(None)
+    observer = test_context.locator_observer.set(ladder.track_element if ladder.outcome else None)
     try:
         yield
     finally:
+        test_context.locator_observer.reset(observer)
         test_context.fallback_alternatives.reset(bound_token)
         test_context.fallback_candidates.reset(candidates_token)
         _active_ladder.reset(ladder_token)
@@ -158,9 +194,12 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     for combo in ladder:
         with _step_context(ladder):
             try:
-                return call(combo)
+                result = call(combo)
             except Exception as exc:
                 ladder.failed(combo, exc)
+            else:
+                ladder.passed()
+                return result
     raise ladder.exhausted()
 
 
@@ -170,7 +209,10 @@ async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Comb
     for combo in ladder:
         with _step_context(ladder):
             try:
-                return await call(combo)
+                result = await call(combo)
             except Exception as exc:
                 ladder.failed(combo, exc)
+            else:
+                ladder.passed()
+                return result
     raise ladder.exhausted()

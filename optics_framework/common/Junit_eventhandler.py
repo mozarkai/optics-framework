@@ -206,6 +206,17 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
+def _add_fallback(element: ET.Element, event: Event) -> None:
+    if "fallback" not in event.extra:
+        return
+    data = json.loads(event.extra["fallback"])
+    element.set("fallback", "true")
+    fallback = ET.SubElement(element, "fallback", {key: str(data[key]) for key in ("element", "locator", "position", "of")})
+    for miss in data["missed"]:
+        ET.SubElement(fallback, "missed", locator=miss["locator"], position=str(miss["position"]),
+                      code=miss["code"], time=f"{miss['time']:.3f}")
+
+
 def _add_lookups(element: ET.Element, event: Event) -> None:
     """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
     if not event.extra or "lookup_times" not in event.extra:
@@ -359,6 +370,7 @@ class JUnitEventHandler(EventSubscriber):
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
         _add_lookups(kw_element, event)
+        _add_fallback(kw_element, event)
 
         if event.args:
             args_element = ET.SubElement(kw_element, "arguments")

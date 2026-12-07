@@ -1,9 +1,11 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
 current_test_case: ContextVar[str] = ContextVar("current_test_case", default=None)
+# The active fallback attempt can observe the bound element without changing how params resolve.
+locator_observer: ContextVar[Callable[[int, str], None] | None] = ContextVar("locator_observer", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)

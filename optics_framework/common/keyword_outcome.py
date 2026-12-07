@@ -11,11 +11,30 @@ _NOT_LOOKUPS = frozenset({"ScreenshotStrategy", "PagesourceStrategy"})
 
 
 @dataclass
+class LocatorMiss:
+    locator: str
+    position: int
+    code: str
+    time: float
+
+
+@dataclass
+class LocatorFallback:
+    element: str
+    locator: str
+    position: int
+    of: int
+    missed: list[LocatorMiss]
+
+
+@dataclass
 class Outcome:
     strategy: str | None = None
     acted: bool = False
     errors: list[str] = field(default_factory=list)
     lookup_s: dict[str, float] = field(default_factory=dict)
+    successful_lookups: int = 0
+    fallback: LocatorFallback | None = None
 
     @property
     def silent(self) -> str | None:
@@ -50,8 +69,10 @@ def looked(strategy: object, ok: bool) -> None:
     if o is None or o.acted or type(strategy).__name__ in _NOT_LOOKUPS:
         return
     o.errors.clear()
-    if ok and o.strategy is None:
-        o.strategy = _label(strategy)
+    if ok:
+        o.successful_lookups += 1
+        if o.strategy is None:
+            o.strategy = _label(strategy)
 
 
 def timed(strategy: object, seconds: float) -> None:
@@ -71,6 +92,7 @@ def act_failed() -> None:
 def acted(strategy: object) -> None:
     o = _outcome.get()
     if o is not None:
+        o.successful_lookups += 1
         o.acted = True
         o.strategy = _label(strategy)
 

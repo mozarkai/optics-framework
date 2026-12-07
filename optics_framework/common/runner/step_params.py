@@ -201,20 +201,25 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
     combo_list = list(combo)
     args, kwargs, element_slot = _bind_combo(method, combo_list, elements, undefined)
     candidates = test_context.fallback_candidates.get()
-    if candidates is not None and element_slot is not None and element_slot < len(candidates):
-        pool = candidates[element_slot]
-        if len(pool) > 1:
-            def resolve_alternatives() -> List[Any]:
-                resolved = []
-                for alt in pool:
-                    alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
-                    alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
-                    resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
-                return resolved
+    if candidates is None or element_slot is None or element_slot >= len(candidates):
+        return args, kwargs
+    if len(candidates[element_slot]) < 2:
+        return args, kwargs
+    pool = candidates[element_slot]
+    if observe := test_context.locator_observer.get():
+        observe(element_slot, kwargs["element"] if "element" in kwargs else args[0])
 
-            bound = dict(test_context.fallback_alternatives.get() or ())
-            bound["element"] = resolve_alternatives
-            test_context.fallback_alternatives.set(bound)
+    def resolve_alternatives() -> List[Any]:
+        resolved = []
+        for alt in pool:
+            alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
+            alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
+            resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
+        return resolved
+
+    bound = dict(test_context.fallback_alternatives.get() or ())
+    bound["element"] = resolve_alternatives
+    test_context.fallback_alternatives.set(bound)
     return args, kwargs
 
 
@@ -222,7 +227,7 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     """
     Resolve a `${name}` reference from `session.elements`, returning its first value as a string.
 
-    Only resolves when the *entire* param is exactly one `${name}` reference (anchored match) —
+    Only resolves when the *entire* param is exactly one `${name}` reference (anchored match) â€”
     a param that embeds `${var}` inside a larger expression (e.g. `${a} + ${b}`) is left
     untouched, since that's for the keyword itself to substitute (see `Evaluate`/`Condition`).
     Non-matching input is returned unchanged (stripped).

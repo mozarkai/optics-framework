@@ -57,6 +57,7 @@ from optics_framework.common.runner.step_params import (
     bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
     step_arguments, step_candidates,
 )
+from optics_framework.common.runner.locator_report import LocatorReport
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -208,7 +209,11 @@ class Runner:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
             heal = pop_heal(self.keyword_map)
-        return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
+        extra = heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
+        outcome = keyword_outcome.current()
+        if outcome and outcome.fallback:
+            extra["fallback"] = self.locator_report.record(outcome.fallback)
+        return stored, extra
 
     def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
         """Restore suite element references in positional and named arguments of the suggested steps."""
@@ -379,6 +384,7 @@ class TestRunner(Runner):
         self.event_manager = event_manager
         self._clear_failure()
         self.popup_run = PopupRun()
+        self.locator_report = LocatorReport()
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -873,7 +879,7 @@ class TestRunner(Runner):
                 return
             for m in matched:
                 execution_logger.warning(
-                    "ON-SCREEN ERROR DETECTED%s — code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
+                    "ON-SCREEN ERROR DETECTED%s â€” code: %s | matched_on: %s | match_string: '%s' | severity: %s | %s",
                     f" on {m['device']}" if m.get("device") else "",
                     m["error_code"], m["matched_on"], m.get("match_string", ""),
                     m.get("severity", ""), m.get("description", ""),
@@ -1204,7 +1210,7 @@ class TestRunner(Runner):
         finally:
             test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
-            for line in self.popup_run.summary_lines():
+            for line in (*self.popup_run.summary_lines(), *self.locator_report.summary_lines()):
                 execution_logger.info(line)
             if cases is not None:
                 state = self.result_printer.test_state
@@ -1273,6 +1279,7 @@ class PytestRunner(Runner):
         self._clear_failure()
         self._stop: Optional[BaseException] = None
         self.popup_run = PopupRun()
+        self.locator_report = LocatorReport()
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1612,6 +1619,7 @@ class PytestRunner(Runner):
         self._guard = SetupGuard()
         self._stop = None
         self.popup_run = PopupRun()
+        self.locator_report = LocatorReport()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
@@ -1660,7 +1668,7 @@ def runner():
                 ]
             )
         shutil.rmtree(temp_dir)
-        for line in self.popup_run.summary_lines():
+        for line in (*self.popup_run.summary_lines(), *self.locator_report.summary_lines()):
             execution_logger.info(line)
         if self._stop is not None:
             raise self._stop

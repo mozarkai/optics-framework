@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -68,6 +69,9 @@ def redact_event(event: Event) -> Event:
     """``event`` with the current context's secrets masked; the event task and subscribers run without them."""
     # lookup_times holds only strategy names and numbers. Masking inside its JSON would break it.
     extra = {key: value if key == "lookup_times" else mask_secret_values(value) for key, value in event.extra.items()}
+    if "fallback" in extra:
+        # Redact structured locator values without changing JSON keys or numeric positions.
+        extra["fallback"] = json.dumps(mask_secret_values(json.loads(event.extra["fallback"])))
     return event.model_copy(update={
         "extra": extra,
         **{field: mask_secret_values(getattr(event, field)) for field in ("message", "args", "logs")},
