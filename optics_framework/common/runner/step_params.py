@@ -266,7 +266,7 @@ def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str
     What it raises fails the step; it returns the names the step defines.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        func._dry_run_defines = (*getattr(func, "_dry_run_defines", ()), (param, defines))  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
@@ -293,14 +293,18 @@ def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> l
 
 def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
     """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
-    _, defines = getattr(method, "_dry_run_defines", (None, None))
-    unknown = defines(method.__self__, None) if defines is not None else []  # type: ignore[union-attr]
+    unknown = [
+        name for _, defines in getattr(method, "_dry_run_defines", ())
+        for name in defines(method.__self__, None)  # type: ignore[union-attr]
+    ]
     return [*defined_variables(method, params), *unknown]
 
 
 def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
     try:
-        return signature.bind(*positional, **keywords).arguments.get(param)
+        bound = signature.bind(*positional, **keywords)
+        bound.apply_defaults()
+        return bound.arguments.get(param)
     except TypeError:
         # Params the keyword cannot take fail the step's own check, after it defines its names.
         return None
@@ -316,19 +320,18 @@ def _referenced_names(*values: Any) -> set[str]:
     }
 
 
-def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
-    """The value of the param a keyword checks in a dry run, read before the step defines its own names.
+def dry_run_values(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> tuple[str | None, ...]:
+    """The values of the params a keyword checks in a dry run, read before the step defines its own names.
 
-    ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
+    An empty tuple when the keyword checks nothing; an entry is ``None`` when only the run knows its value: it names a variable that
     another step of the project may define (``project_names`` counts what every step may define), or it
     holds a dry run's placeholder.
     """
-    param, _ = getattr(method, "_dry_run_defines", (None, None))
-    return _known_value(method, param, params, elements, project_names)
+    return tuple(_known_value(method, param, params, elements, project_names) for param, _ in getattr(method, "_dry_run_defines", ()))
 
 
 def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
-    """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads its value; ``None`` when it runs none or only the run knows which."""
+    """The module a ``runs_module`` step runs, read as ``dry_run_values`` reads its values; ``None`` when it runs none or only the run knows which."""
     return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
 
 
@@ -351,7 +354,9 @@ def _known_value(
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
 
 
-def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
+def dry_run_names(method: Callable[..., Any] | None, values: tuple[str | None, ...]) -> list[str]:
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
-    _, defines = getattr(method, "_dry_run_defines", (None, None))
-    return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
+    return [
+        name for (_, defines), value in zip(getattr(method, "_dry_run_defines", ()), values, strict=True)
+        for name in defines(method.__self__, value)  # type: ignore[union-attr]
+    ]
