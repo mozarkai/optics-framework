@@ -2,8 +2,9 @@ import copy
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Optional, Any, Tuple, List, Dict, NamedTuple
+from typing import Optional, Any, Tuple, List, Dict
 from lxml import etree  # type: ignore
 
 from optics_framework.common.logging_config import internal_logger
@@ -420,13 +421,33 @@ def html_with_frames(page: Any, tree: Any, frames: List[Tuple[Any, Any]]) -> str
     return etree.tostring(documents[page.main_frame], method="html", encoding="unicode")
 
 
-class PageRead(NamedTuple):
-    """One read of a tab: its HTML with each shown frame inside, when it was read, and what it was parsed into."""
+WebInspection = tuple[bool, tuple[str, ...]]
+
+
+def web_inspection(filter_config: Optional[List[str]], compact: bool) -> WebInspection:
+    return compact, () if compact else tuple(filter_config or ())
+
+
+@dataclass
+class PageRead:
+    """A web document and, if collected, the element rows measured from that read."""
     html: str
     timestamp: str
     tree: Any
-    frames: List[Tuple[Any, Any]]
-    settled: bool
+    frames: List[Tuple[Any, Any]] = field(default_factory=list)
+    settled: bool = False
+    inspection: WebInspection | None = None
+    rows: list[dict] = field(default_factory=list)
+
+    def has_rows(self, inspection: WebInspection | None) -> bool:
+        return inspection is None or self.inspection == inspection
+
+    def element_rows(self, inspection: WebInspection, collect: Callable[[], list[dict]]) -> list[dict]:
+        """Keep labels, locators and bounds together when reusing an inspection."""
+        if self.inspection != inspection:
+            self.rows = collect()
+            self.inspection = inspection
+        return copy.deepcopy(self.rows)
 
 
 def _read_page(driver: Any, page: Any, settle: bool) -> PageRead:
@@ -442,14 +463,18 @@ def _read_page(driver: Any, page: Any, settle: bool) -> PageRead:
     return PageRead(html_with_frames(page, tree, frames) if frames else html, str(timestamp), tree, frames, settle)
 
 
-def read_page(driver: Any, page: Any, settle: bool) -> PageRead:
+def read_page(driver: Any, page: Any, settle: bool, *, inspection: WebInspection | None = None) -> PageRead:
     """``page``'s HTML and frames, read once per screen for both Playwright sources (``page_reads.page_read``).
 
     The tab is the reader, so a tab that opens while a read is held (``Playwright._follow_pages`` makes it
     ``driver.page``) is read on its own. ``settle`` first waits for the page to stop changing; a held read that did not
-    wait (the find-element source's) does not serve a caller that asks for it, which reads the settled page itself.
+    wait is unsuitable for a caller that asks for settling. An element listing reuses complete rows or reads afresh
+    before measuring bounds.
     """
-    return page_read(page, lambda: _read_page(driver, page, settle), accepts=lambda held: not settle or held.settled)
+    return page_read(
+        page, lambda: _read_page(driver, page, settle),
+        accepts=lambda held: (not settle or held.settled) and held.has_rows(inspection),
+    )
 
 
 _WEB_UNIQUE_ATTRIBUTES = ("id", "data-testid", "data-test", "data-qa", "data-cy", "data-automation", "name")
@@ -1296,10 +1321,14 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         Returns:
             Tuple[str, str]: (page_source, timestamp)
         """
-        read = read_page(self.driver, self._require_page(), settle=True)
+        read = self._load_page()
+        return read.html, read.timestamp
+
+    def _load_page(self, inspection: WebInspection | None = None) -> PageRead:
+        read = read_page(self.driver, self._require_page(), settle=True, inspection=inspection)
         self.tree = self.root = read.tree
         self._frames = read.frames
-        return read.html, read.timestamp
+        return read
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """
@@ -1323,9 +1352,11 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             List of dictionaries with keys: text, bounds, xpath, extra. In compact
             mode each dict carries ``act`` instead of ``xpath``.
         """
-        # Ensure page source is fetched and parsed
-        self.get_page_source()  # Returns (html, timestamp); updates self.tree
+        inspection = web_inspection(filter_config, compact)
+        read = self._load_page(inspection)
+        return read.element_rows(inspection, lambda: self._collect_elements(filter_config, compact))
 
+    def _collect_elements(self, filter_config: Optional[List[str]], compact: bool) -> List[Dict]:
         if self.tree is None:
             internal_logger.error("[PlaywrightPageSource] Tree is None, cannot extract elements")
             return []

@@ -68,7 +68,10 @@ def _driver(optics):
 
 def _page_ticks(optics, name):
     """The page's own script moves the tick on; Optics takes no action."""
-    script = "document.getElementById('tick').textContent = 'Tick 1'"
+    _evaluate(optics, name, "document.getElementById('tick').textContent = 'Tick 1'")
+
+
+def _evaluate(optics, name, script):
     driver = _driver(optics)
     if name == "playwright":
         driver.run(driver.page.evaluate(script))
@@ -104,19 +107,17 @@ def test_the_page_source_of_a_look_shows_the_moment_its_element_list_read(browse
     assert seen == ([0], captured)
 
 
-def test_a_page_source_that_did_not_wait_for_the_page_to_settle_is_not_reused_where_settling_is_needed(browser):
-    """Playwright's page-source source waits for the page to settle and its find-element source does not, so a capture
-    by the find-element source is read again for the element list; Selenium's two sources read alike and share it."""
+def test_an_element_listing_refreshes_source_that_has_no_measured_rows(browser):
+    """Source-only capture cannot provide a label paired with the replacement button's current bounds."""
     optics, name = browser
     with one_page_read():
         captured = _tick_in_source(optics)
         _page_ticks(optics, name)
         listed = _ticks_listed(optics)
         later = _tick_in_source(optics)
-    expected_tick = 1 if name == "playwright" else 0
     assert captured == 0
-    assert listed == [expected_tick]
-    assert later == expected_tick
+    assert listed == [1]
+    assert later == 1
 
 
 def test_a_held_read_lists_and_serialises_the_page_as_a_new_read_does(browser):
@@ -130,6 +131,29 @@ def test_a_held_read_lists_and_serialises_the_page_as_a_new_read_does(browser):
     if name == "playwright":
         assert {"Shadow pay", "Accept terms"} <= texts
         assert "<optics-frame>" in held[1]
+
+
+def test_a_held_element_list_keeps_the_bounds_that_go_with_its_labels(browser):
+    optics, name = browser
+
+    def tick_row():
+        return next(row for row in optics.get_interactive_elements() if TICK.fullmatch(row.get("text") or ""))
+
+    with one_page_read():
+        initial = tick_row()
+        _evaluate(optics, name, """(() => {
+            const old = document.querySelector('#tick');
+            const replacement = old.cloneNode();
+            replacement.textContent = 'Tick 1';
+            replacement.style.marginLeft = '100px';
+            old.replaceWith(replacement);
+        })()""")
+        again = tick_row()
+
+    latest = tick_row()
+    assert again == initial
+    assert latest["text"] == "Tick 1"
+    assert latest["bounds"]["x1"] > again["bounds"]["x1"]
 
 
 def test_a_tab_that_opens_during_a_look_is_read_on_its_own(browser):

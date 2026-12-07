@@ -1,4 +1,4 @@
-from typing import Optional, Any, Tuple, List, Dict, NamedTuple
+from typing import Optional, Any, Tuple, List, Dict
 from lxml import etree  # type: ignore
 from selenium.common.exceptions import WebDriverException
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -10,8 +10,11 @@ from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
+    PageRead,
     SUGGEST_LOCATORS_JS,
     WebDomInspector,
+    WebInspection,
+    web_inspection,
 )
 
 _INNER_TEXT_JS = (
@@ -20,14 +23,7 @@ _INNER_TEXT_JS = (
 )
 
 
-class PageRead(NamedTuple):
-    """One read of the WebDriver's page: its source, when it was read, and what it was parsed into."""
-    source: str
-    timestamp: str
-    tree: Any
-
-
-def read_page(webdriver: Any) -> PageRead:
+def read_page(webdriver: Any, *, inspection: WebInspection | None = None) -> PageRead:
     """Read once per screen for both Selenium sources. A new WebDriver session has its own read."""
     def read() -> PageRead:
         timestamp = utils.get_timestamp()
@@ -35,7 +31,7 @@ def read_page(webdriver: Any) -> PageRead:
         internal_logger.debug('Page source fetched at: %s', timestamp)
         return PageRead(str(source), str(timestamp), tree)
 
-    return page_read(webdriver, read)
+    return page_read(webdriver, read, accepts=lambda held: held.has_rows(inspection))
 
 
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
@@ -84,12 +80,14 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         """
         read = read_page(self._require_webdriver())
         self.tree = self.root = read.tree
-        return read.source, read.timestamp
+        return read.html, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
         """The page's elements as Optics screen elements; see ``PlaywrightPageSource.get_interactive_elements``."""
-        self.get_page_source()
-        return self._web_interactive_elements(filter_config, compact)
+        inspection = web_inspection(filter_config, compact)
+        read = read_page(self._require_webdriver(), inspection=inspection)
+        self.tree = self.root = read.tree
+        return read.element_rows(inspection, lambda: self._web_interactive_elements(filter_config, compact))
 
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]

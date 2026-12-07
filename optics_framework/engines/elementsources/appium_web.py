@@ -1,4 +1,5 @@
 import time
+from copy import deepcopy
 from typing import Any
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
@@ -10,7 +11,12 @@ from optics_framework.common.page_reads import page_read
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import drop_held_frames, view_held
 from optics_framework.common.page_masking import masked_page
-from optics_framework.engines.elementsources.playwright_page_source import BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector
+from optics_framework.engines.elementsources.playwright_page_source import (
+    BOUNDS_JS,
+    SUGGEST_LOCATORS_JS,
+    WebDomInspector,
+    web_inspection,
+)
 
 _SCROLL_INTO_VIEW_JS = "arguments[0].scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
 # Whether the scroll moved the element, and so everything a screen held before it shows.
@@ -75,8 +81,15 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if not self._reads_native_screen():
             return []
         with self.driver.web_page_context() as (driver, target):
-            self.tree = page_read(driver, lambda: masked_page(driver.page_source)[0], context=target)
-            return self._web_interactive_elements(filter_config, compact)
+            rows = page_read(
+                driver, lambda: self._read_web_elements(driver, filter_config, compact),
+                context=(target, web_inspection(filter_config, compact)),
+            )
+            return deepcopy(rows)
+
+    def _read_web_elements(self, driver: Any, filter_config: list[str] | None, compact: bool) -> list:
+        self.tree = masked_page(driver.page_source)[0]
+        return self._web_interactive_elements(filter_config, compact)
 
     def _inspect_nodes(
         self, xpaths: list[str | None], locate: list[str | None]

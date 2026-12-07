@@ -44,7 +44,7 @@ class SeleniumFindElement(ElementSourceInterface):
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)
         read = read_page(self.driver.require_webdriver())
-        return read.source, read.timestamp
+        return read.html, read.timestamp
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
         msg = "Getting interactive elements is not yet supported using Selenium Find Element."
