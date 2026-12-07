@@ -60,8 +60,8 @@ def load_project_yaml(path: str) -> Any:
 
 
 def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
-    loader = yaml.SafeLoader(source)
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``, refusing a repeated key; ``name`` labels errors."""
+    loader = _ProjectLoader(source, name)
     try:
         node = _checked_node(loader, name)
         return None if node is None else loader.construct_document(node)
@@ -769,3 +769,28 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+class _ProjectLoader(yaml.SafeLoader):
+    """A ``SafeLoader`` that refuses a key written twice in one mapping, naming the file and both lines."""
+
+    def __init__(self, source: Any, name: str) -> None:
+        super().__init__(source)
+        self.project_name = name
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        # Checked before flatten_mapping, which puts the keys a merge (<<) brings in among the mapping's own:
+        # a mapping may override a merged key, as YAML allows.
+        first_line: dict[Any, int] = {}
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge" or not isinstance(key_node, yaml.ScalarNode):
+                continue
+            key = self.construct_object(key_node)
+            line = key_node.start_mark.line + 1
+            if key in first_line:
+                raise ProjectYamlError(Code.E0501, message=(
+                    f"{self.project_name}: '{key_node.value}' is written on line {first_line[key]} and again on line {line}; "
+                    "only the last would be read. Rename one, or merge them into one entry."
+                ))
+            first_line[key] = line
+        return super().construct_mapping(node, deep)

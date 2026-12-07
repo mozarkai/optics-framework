@@ -147,6 +147,41 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
+class TestAKeyWrittenTwiceInAProjectYamlFile:
+
+    @pytest.mark.parametrize("file_name, text, key, lines", [
+        ("suite.yaml", "Modules:\n  Add One:\n    - Evaluate ${total} 1\n  Add One:\n    - Evaluate ${total} 2\n",
+         "Add One", (2, 4)),
+        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "start", (2, 3)),
+        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n", "TC One", (2, 4)),
+        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n", "driver_sources", (1, 9)),
+    ], ids=["module", "element", "test case", "config key"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_the_key_and_both_lines(self, tmp_path, monkeypatch, capsys, entry, file_name, text, key, lines):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / file_name).write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / file_name}: '{key}' is written on line {lines[0]} and again on line {lines[1]}" in shown
+
+    def test_a_key_that_overrides_a_merged_one_still_runs(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(
+            "Modules:\n"
+            "  Add One:\n    - Evaluate ${total} \"${start} + 1\"\n    - Condition \"${total} != 3\" Broken\n"
+            "  Broken:\n    - Evaluate ${never} \"1 / 0\"\n"
+            "Elements:\n  <<: {start: '1', other: '5'}\n  start: '2'\n"
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
