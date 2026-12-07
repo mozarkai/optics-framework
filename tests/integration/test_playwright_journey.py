@@ -1932,3 +1932,31 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("device", [None, "Pixel 7"])
+def test_rotating_a_browser_keeps_form_state_and_swaps_the_viewport(tmp_path, device):
+    page = tmp_path / "rotation.html"
+    page.write_text('<meta name="viewport" content="width=device-width, initial-scale=1"><input id="name">', encoding="utf-8")
+    capabilities = {"headless": True, "action_timeout_ms": 60000}
+    if device:
+        capabilities["device"] = device
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": capabilities}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"), "save_captures": False,
+    })
+    try:
+        optics.launch_app(page.as_uri())
+        optics.enter_text("#name", "Ada")
+        before = optics.execute_script("return [innerWidth, innerHeight]")
+        optics.rotate_device("landscape")
+        assert optics.execute_script("return [innerWidth, innerHeight]") == sorted(before, reverse=True)
+        optics.rotate_device("landscape")
+        assert optics.execute_script("return [innerWidth, innerHeight]") == sorted(before, reverse=True)
+        optics.rotate_device("portrait")
+        assert optics.execute_script("return [innerWidth, innerHeight]") == sorted(before)
+        assert optics.execute_script("return document.querySelector('#name').value") == "Ada"
+    finally:
+        optics.quit()

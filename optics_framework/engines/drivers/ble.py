@@ -296,6 +296,8 @@ class BLEDriver(DriverInterface):
     def supports(self, capability: str) -> bool:
         if capability == "point_at":
             return not self.platform.finger
+        if capability == "background_app":
+            return self.platform.last_app_card is not None
         opens_apps = bool(self.capabilities.launch_methods)
         if capability in ("launch_app", "launch_other_app"):
             return opens_apps
@@ -487,13 +489,7 @@ class BLEDriver(DriverInterface):
         card = self.platform.last_app_card
         with _mapped():
             self._go_home()
-            if self.platform.switcher:
-                self._dongle.key(self.platform.switcher)
-            else:
-                self._dongle.media("home")
-                time.sleep(HOME_TWICE_S)
-                self._dongle.media("home")
-            time.sleep(SWITCHER_OPEN_S)
+            self._open_switcher()
         start, end = self.platform.card_flick
         self._drag((card, start), (card, end), FLICK_MS)
         with _mapped():
@@ -770,6 +766,29 @@ class BLEDriver(DriverInterface):
             self.apply_brightness()
         if event_name:
             self.event_sdk.capture_event(event_name)
+
+
+    def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
+        """Leave a phone's app through Home, then resume its most recent app-switcher card."""
+        self._require("background_app")
+        self._begin_action(event_name)
+        with _mapped():
+            started = time.monotonic()
+            self._go_home()
+            time.sleep(max(0.0, seconds - (time.monotonic() - started)))
+            self._open_switcher()
+            self._dongle.tap(self.platform.last_app_card, 0.5)
+            self._park()
+            time.sleep(APP_OPEN_S)
+
+    def _open_switcher(self) -> None:
+        if self.platform.switcher:
+            self._dongle.key(self.platform.switcher)
+        else:
+            self._dongle.media("home")
+            time.sleep(HOME_TWICE_S)
+            self._dongle.media("home")
+        time.sleep(SWITCHER_OPEN_S)
 
 
 @contextmanager

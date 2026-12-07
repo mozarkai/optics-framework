@@ -1255,6 +1255,8 @@ class Playwright(DriverInterface):
 
     def supports(self, capability: str) -> bool:
         """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
+        if capability == "rotate" and self.page is not None and self.page.viewport_size is None:
+            return False
         if capability in ("long_press", "drag") and self._has_touch():
             return False
         if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
@@ -1849,3 +1851,17 @@ class Playwright(DriverInterface):
             internal_logger.debug("Popup guard: Playwright page could not be read: %s", error)
             return BlankScreen()
         return PlaywrightPopupScreen(source, *dom) if dom is not None else BlankScreen()
+
+    @network_action
+    def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
+        """Emulate rotation by swapping the page's explicitly configured viewport dimensions."""
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        viewport = self.page.viewport_size
+        if viewport is None:
+            raise OpticsError(Code.E0105, message="This page has no emulated viewport to rotate.")
+        short, long = sorted((viewport["width"], viewport["height"]))
+        width, height = (short, long) if orientation == "portrait" else (long, short)
+        self.run(self.page.set_viewport_size({"width": width, "height": height}))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
