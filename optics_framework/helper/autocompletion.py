@@ -73,6 +73,7 @@ _optics_completions() {
           _arguments \
             '*:project_folder:_files -/' \
             '--check[Exit non-zero if any check fails]' \
+            '--json[Print the result as one JSON document]' \
             '--help[-h]'
           ;;
 
@@ -233,7 +234,7 @@ _optics_completions() {
 
     doctor)
       if [[ $cur == -* ]]; then
-        _optics_words "--check -h --help"
+        _optics_words "--check --json -h --help"
       else
         _optics_paths -d
       fi

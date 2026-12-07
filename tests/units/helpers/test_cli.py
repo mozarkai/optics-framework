@@ -77,3 +77,16 @@ class TestServerOnlyVariables:
         assert result.returncode == (1 if refused else 0)
         assert ("E0501" in result.stderr and "OPTICS_API_TOKENS entry 1" in result.stderr) is refused
         assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    (["doctor"], {"folder": None, "check": False, "as_json": False}),
+    (["doctor", "demo", "--check", "--json"], {"folder": "demo", "check": True, "as_json": True}),
+])
+def test_doctor_hands_its_flags_to_run_doctor(argv, expected):
+    with patch("optics_framework.helper.doctor.run_doctor", return_value=0) as run_doctor:
+        with pytest.raises(SystemExit) as stop:
+            _run(argv)
+
+    assert stop.value.code == 0
+    run_doctor.assert_called_once_with(**expected)
