@@ -56,11 +56,19 @@ class WebDriver:
         self.quit_called = True
 
 
-def session(browser="chrome", url="https://shop.example/invite", reply=None, args=("--headless=new",)):
-    driver = SeleniumDriver(
-        {"capabilities": {"browserName": browser, "goog:chromeOptions": {"args": list(args)}}}, event_sdk=Events()
-    )
+def session(browser="chrome", url="https://shop.example/invite", reply=None, args=None):
+    if args is None:
+        args = ("-headless",) if browser == "firefox" else ("--headless=new",)
+    caps: dict = {"browserName": browser}
+    if browser == "firefox":
+        caps["moz:firefoxOptions"] = {"args": list(args)}
+    else:
+        caps["goog:chromeOptions"] = {"args": list(args)}
+    driver = SeleniumDriver({"capabilities": caps}, event_sdk=Events())
     driver.driver = WebDriver(browser, url, reply)
+    # Mirror start_session classification so keyword paths match a real launch.
+    driver._session_browser = browser
+    driver._session_uses_host_clipboard = driver._host_clipboard_from_capabilities(browser, caps)
     return driver
 
 
@@ -83,12 +91,71 @@ def test_firefox_uses_the_clipboard_without_set_permissions():
     assert driver.driver.writes == ["WELCOME2026"]
 
 
-def test_firefox_session_options_include_clipboard_testing_prefs():
-    driver = SeleniumDriver({"capabilities": {"browserName": "firefox"}}, event_sdk=Events())
-    options = driver._get_browser_options("firefox")
+def test_firefox_start_session_keeps_clipboard_prefs_caller_prefs_and_headless_arg(monkeypatch):
+    """start_session must serialize prefs and -headless together; set_capability alone drops args."""
+    captured: dict = {}
 
-    assert options.preferences["dom.events.testing.asyncClipboard"] is True
-    assert options.preferences["dom.events.asyncClipboard.readText"] is True
+    class Remote:
+        def __init__(self, command_executor=None, options=None):
+            captured["options"] = options
+            self.capabilities = {"browserName": "firefox"}
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", Remote)
+    driver = SeleniumDriver(
+        {
+            "url": "http://localhost:4444/wd/hub",
+            "capabilities": {
+                "browserName": "firefox",
+                "moz:firefoxOptions": {
+                    "args": ["-headless"],
+                    "prefs": {"toolkit.telemetry.enabled": False},
+                },
+            },
+        },
+        event_sdk=Events(),
+    )
+
+    driver.start_session()
+
+    serialized = captured["options"].to_capabilities().get("moz:firefoxOptions") or {}
+    prefs = serialized.get("prefs") or {}
+    assert "-headless" in serialized.get("args", [])
+    assert prefs.get("dom.events.testing.asyncClipboard") is True
+    assert prefs.get("dom.events.asyncClipboard.readText") is True
+    assert prefs.get("toolkit.telemetry.enabled") is False
+    assert driver.uses_host_clipboard() is False
+
+
+def test_uses_host_clipboard_follows_browser_name_override_not_configured_chrome_args():
+    driver = SeleniumDriver(
+        {
+            "capabilities": {
+                "browserName": "chrome",
+                "goog:chromeOptions": {"args": ["--headless=new"]},
+            }
+        },
+        event_sdk=Events(),
+    )
+    # Configured Chrome is headless, but start_session(browser_name="firefox") would launch headed Firefox.
+    options = driver._get_browser_options("firefox")
+    driver._session_browser = "firefox"
+    driver._session_uses_host_clipboard = driver._host_clipboard_from_options("firefox", options)
+
+    assert driver.uses_host_clipboard() is True
+    assert driver.supports("get_clipboard_text") is False
+
+
+def test_headed_firefox_refuses_the_clipboard_with_e0105():
+    driver = session("firefox", args=())
+
+    assert driver.supports("get_clipboard_text") is False
+    with pytest.raises(OpticsError) as refused:
+        driver.get_clipboard_text()
+    assert refused.value.code == Code.E0105
+    assert "headless" in str(refused.value).lower()
 
 
 def test_a_site_is_granted_the_clipboard_once():

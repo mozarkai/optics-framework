@@ -545,7 +545,10 @@ class Playwright(DriverInterface):
         options = {"timeout": self._connect_timeout_ms(), **({"channel": channel} if channel else {})}
         browser = self._setting("browser", "chromium")
         if browser == "firefox":
-            # Clipboard keywords need the testing prefs; grant_permissions has no clipboard names in Firefox.
+            # Testing prefs bypass Firefox clipboard checks for every page in the profile. Only a
+            # headless browser Optics launches (no shared host clipboard) may use them.
+            if self.uses_host_clipboard():
+                return options
             return options | {"firefox_user_prefs": dict(self._FIREFOX_CLIPBOARD_PREFS)}
         if browser != "chromium":
             return options
@@ -1293,8 +1296,13 @@ class Playwright(DriverInterface):
         """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
         if capability in ("long_press", "drag") and self._has_touch():
             return False
-        if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
-            return False
+        if capability in self._CLIPBOARD_METHODS:
+            browser = self._setting("browser", "chromium")
+            if browser not in self._CLIPBOARD_PERMISSIONS:
+                return False
+            # Firefox needs launch prefs that would let any page read the host clipboard when headed.
+            if browser == "firefox" and self.uses_host_clipboard():
+                return False
         return super().supports(capability)
 
     def _has_touch(self) -> bool:
@@ -1590,6 +1598,12 @@ class Playwright(DriverInterface):
         if permissions is None:
             raise OpticsError(
                 Code.E0105, f"The clipboard is not supported in {browser}; use chromium, webkit, or firefox."
+            )
+        if browser == "firefox" and self.uses_host_clipboard():
+            raise OpticsError(
+                Code.E0105,
+                "Firefox clipboard needs a headless browser Optics launches; a headed or connected "
+                "browser shares the host clipboard and cannot use the testing preferences safely.",
             )
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)

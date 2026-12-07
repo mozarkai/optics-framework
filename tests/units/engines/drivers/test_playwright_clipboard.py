@@ -92,8 +92,17 @@ class Browser:
         self.closed = True
 
 
-def session(browser="chromium", url="https://shop.example/invite", reply=None, grant_error=None, hang=False, refuse=False):
-    driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": 400}})
+def session(
+    browser="chromium",
+    url="https://shop.example/invite",
+    reply=None,
+    grant_error=None,
+    hang=False,
+    refuse=False,
+    headless=True,
+):
+    # Firefox clipboard needs headless (testing prefs are unsafe on a shared host clipboard).
+    driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": 400, "headless": headless}})
     clipboard = []
     driver.page = Page(clipboard, url=url, reply=reply)
     driver._context = Context(clipboard, grant_error, hang, refuse, browser)
@@ -123,10 +132,80 @@ def test_firefox_uses_the_clipboard_without_grant_permissions(use):
     assert driver._clipboard_used is True
 
 
-def test_firefox_launch_options_include_clipboard_testing_prefs():
-    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+def test_firefox_launch_app_passes_clipboard_prefs_at_the_browser_boundary(monkeypatch):
+    """Inspect launch kwargs (not _FIREFOX_CLIPBOARD_PREFS) so a missing key fails the test."""
+    from optics_framework.engines.drivers import playwright as pw_driver
 
-    assert driver._launch_options()["firefox_user_prefs"] == Playwright._FIREFOX_CLIPBOARD_PREFS
+    launched: dict = {}
+
+    class Process:
+        async def start(self):
+            return self
+
+        async def stop(self):
+            pass
+
+        @property
+        def devices(self):
+            return {}
+
+        def __getattr__(self, browser_type):
+            class Browser:
+                async def new_context(self, **kwargs):
+                    return Context()
+
+                async def close(self):
+                    pass
+
+            class Context:
+                pages = []
+
+                def set_default_timeout(self, timeout):
+                    pass
+
+                def on(self, *args, **kwargs):
+                    pass
+
+                async def new_page(self):
+                    return Page([])
+
+                async def grant_permissions(self, *args, **kwargs):
+                    pass
+
+                async def tracing(self):
+                    return None
+
+            class BrowserType:
+                async def launch(self, **options):
+                    launched.update(options)
+                    return Browser()
+
+            return BrowserType()
+
+    monkeypatch.setattr(pw_driver, "async_playwright", lambda: Process())
+    monkeypatch.setattr(Playwright, "_start_failure_trace", lambda self: asyncio.sleep(0))
+
+    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+    driver.launch_app(None)
+
+    prefs = launched.get("firefox_user_prefs") or {}
+    assert prefs.get("dom.events.testing.asyncClipboard") is True
+    assert prefs.get("dom.events.asyncClipboard.readText") is True
+
+    headed = Playwright({"capabilities": {"browser": "firefox", "headless": False}})
+    assert "firefox_user_prefs" not in headed._launch_options()
+
+
+def test_headed_or_remote_firefox_refuses_the_clipboard_with_e0105():
+    headed, _ = session("firefox", headless=False)
+    remote = Playwright({"url": "ws://browser.example:3000", "capabilities": {"browser": "firefox", "headless": True}})
+
+    assert headed.supports("get_clipboard_text") is False
+    assert remote.supports("get_clipboard_text") is False
+    with pytest.raises(OpticsError) as refused:
+        headed.get_clipboard_text()
+    assert refused.value.code == Code.E0105
+    assert "headless" in str(refused.value).lower()
 
 
 @pytest.mark.parametrize(("url", "reply", "grant_error", "says"), [
