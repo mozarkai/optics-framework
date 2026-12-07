@@ -6,9 +6,11 @@ import sys
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from optics_framework.common.error import OpticsError
 from optics_framework.helper.execute import run_project
 
 _CONFIG = """\
@@ -56,6 +58,23 @@ def run_with(tmp_path, cli):
         passed = cli("execute", str(tmp_path), "--runner", runner, "--output", "none").returncode == 0
         return passed, *_report(tmp_path)
     return run
+
+
+def test_pytest_removes_generated_files_when_execution_raises(tmp_path, monkeypatch):
+    _project(tmp_path, "TC One,Pass\n")
+    generated_dirs = []
+
+    def crash(args):
+        generated_dirs.append(Path(args[0]))
+        raise RuntimeError("pytest crashed")
+
+    monkeypatch.setattr(pytest, "main", crash)
+    project_path = str(tmp_path)
+    with pytest.raises(OpticsError, match="pytest crashed"):
+        run_project(project_path, runner="pytest", use_printer=False)
+
+    assert len(generated_dirs) == 1
+    assert not generated_dirs[0].exists()
 
 
 _RUNNERS = pytest.mark.parametrize("runner", ["test_runner", "pytest"])
