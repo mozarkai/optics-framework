@@ -234,6 +234,7 @@ def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoi
         ("$.value * 1000000000", "$ == 'x'", "FAIL", "E0406"),
         ("$.orders[?(@.value * 1000000000 == 'x')].id", "$ == 'A1'", "FAIL", "E0406"),
         ("$.orders[?(@.id =~ '^(A+)+$')].id", "$ == 'A1'", "FAIL", "E0406"),
+        ("$.value.`sub(/^(a+)+$/, x)`", "$ == 'x'", "FAIL", "E0406"),
     ],
     ids=[
         "literal at field",
@@ -245,6 +246,7 @@ def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoi
         "unbounded arithmetic rejected",
         "arithmetic inside filter rejected",
         "regex filter rejected",
+        "regex sub rejected",
     ],
 )
 def test_jsonpath_preserves_literal_at_cjk_fields_and_blocks_arithmetic(

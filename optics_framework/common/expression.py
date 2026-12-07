@@ -13,6 +13,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from jsonpath_ng.ext.arithmetic import Operation as JsonPathOperation
 from jsonpath_ng.ext.filter import Expression as JsonPathFilterExpression, Filter as JsonPathFilter
 from jsonpath_ng.ext.parser import ExtendedJsonPathLexer, ExtendedJsonPathParser
+from jsonpath_ng.ext.string import Sub as JsonPathSub
 
 try:
     from jsonpath_ng._ply import lex as _jp_lex
@@ -339,6 +340,8 @@ def _assert_safe_jsonpath(node: Any, path: str) -> None:
         seen.add(id(current))
         if isinstance(current, JsonPathOperation):
             raise _refuse(path, "arithmetic in JSONPath is not allowed")
+        if isinstance(current, JsonPathSub):
+            raise _refuse(path, "regex substitution in JSONPath is not allowed")
         if isinstance(current, JsonPathFilterExpression) and current.op == "=~":
             raise _refuse(path, "regex filters in JSONPath are not allowed")
         if isinstance(current, (list, tuple)):
