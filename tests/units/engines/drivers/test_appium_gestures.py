@@ -146,9 +146,10 @@ def test_ios_pinch_keeps_fingers_inside_the_window_near_an_edge(monkeypatch):
 def test_desktop_refuses_pinch(monkeypatch):
     server = AppiumServer(WINDOWS, page=PAGE)
     driver = started_driver(monkeypatch, server, MAC)
+    groceries = row(server, "Groceries")
 
     with pytest.raises(OpticsError) as refused:
-        driver.pinch(row(server, "Groceries"), "out", 50)
+        driver.pinch(groceries, "out", 50)
 
     assert refused.value.code == Code.E0105
     assert not driver.supports("pinch")
