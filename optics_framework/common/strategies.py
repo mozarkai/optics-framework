@@ -501,9 +501,17 @@ def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
 
 
+def _is_unconfigured_image(strategy: LocatorStrategy) -> bool:
+    return isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None
+
+
+def _is_unconfigured_vision(strategy: LocatorStrategy) -> bool:
+    return _is_unconfigured_ocr(strategy) or _is_unconfigured_image(strategy)
+
+
 def _timed(strategy: LocatorStrategy, started: float) -> None:
     """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
-    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+    if _is_unconfigured_vision(strategy):
         return
     keyword_outcome.timed(strategy, time.monotonic() - started)
 
@@ -594,6 +602,7 @@ class ImageDetectionStrategy(LocatorStrategy):
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
+        self._require_engine()
         hits = []
         annotated_frame = None
         for element in elements:
@@ -1116,6 +1125,8 @@ class StrategyManager:
             s for s in self._assertion_strategies(element_type, method_name, text_only)
             if any(s.can_assert(e) for e in effective_elements)
         ]
+        ocr_skipped = not text_only and any(_is_unconfigured_ocr(s) for s in strategies)
+        strategies = [s for s in strategies if not _is_unconfigured_vision(s)]
         covered = [e for e in effective_elements if any(s.can_assert(e) for s in strategies)]
         if not covered or (rule == "all" and len(covered) < len(effective_elements)):
             raise NoLocatorSource(
@@ -1123,11 +1134,6 @@ class StrategyManager:
                 message=f"No configured element source can look for {_quoted(elements)}",
                 hint="Add an element source, or OCR or image detection, to config.yaml that reads this kind of locator.",
             )
-        native = [s for s in strategies if not _is_unconfigured_ocr(s)]
-        ocr_skipped = not text_only and 0 < len(native) < len(strategies)
-        if ocr_skipped:
-            # OCR with no engine fails at once, and its error would hide the native lookups' miss.
-            strategies = native
 
         state = _AssertState(
             elements, dict.fromkeys(effective_elements, False), strategies,

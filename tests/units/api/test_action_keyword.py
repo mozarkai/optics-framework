@@ -2,6 +2,7 @@
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import NoLocatorSource
 from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 GROCERIES, DONE = (50, 20), (50, 80)
 
@@ -61,6 +62,12 @@ class TestEnterText:
 
 
 class TestScrollUntilElementAppears:
+    def test_image_without_image_detection_stops_before_scrolling(self, keywords):
+        phone, action = keywords(Node("Feed", (50, 50)), scrolls=True)
+        with pytest.raises(NoLocatorSource, match="No configured element source"):
+            action.scroll_until_element_appears("logo.png", "down", "2")
+        assert phone.swipes == []
+
     def test_an_element_several_scrolls_down(self, keywords):
         phone, action = keywords(Node("Feed", (50, 50)), below=[Node("Add to cart", (50, 60))], far=3, camera=True, ocr=True)
         action.scroll_until_element_appears("Add to cart", "down", "10")

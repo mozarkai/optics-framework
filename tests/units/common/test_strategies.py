@@ -5,8 +5,9 @@ from selenium.common.exceptions import InvalidSessionIdException, StaleElementRe
 from optics_framework.common import keyword_outcome
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import NoLocatorSource
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
-from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
+from tests.units.fakes import Node, Phone, PhoneCamera, PhoneDriver, PhoneSource, phone_screen
 
 import optics_framework.engines.drivers.appium  # noqa: F401
 
@@ -26,6 +27,18 @@ class TestLocate:
 
 
 class TestAssertPresence:
+
+    def test_image_without_image_detection_reports_no_locator_source(self):
+        screen = phone_screen(Phone([]))
+        with pytest.raises(NoLocatorSource, match="No configured element source"):
+            screen.assert_presence(["logo.png"], "Image", timeout=0, rule="any")
+
+    def test_camera_text_without_ocr_reports_no_locator_source(self):
+        phone = Phone([])
+        camera = PhoneCamera(phone, PhoneDriver(phone))
+        screen = phone_screen(phone, sources=[camera])
+        with pytest.raises(NoLocatorSource, match="No configured element source"):
+            screen.assert_presence(["Search"], "Text", timeout=0, rule="any")
 
     def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
         screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
