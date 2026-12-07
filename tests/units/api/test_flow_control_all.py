@@ -124,12 +124,12 @@ class TestReadData:
 _ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
 
 
-@pytest.mark.parametrize("source, label", [
-    ("file", "people.json"),
-    ("env", "ENV:PEOPLE_JSON"),
-    ("loop", "the values of '${row}'"),
+@pytest.mark.parametrize("source, label, code", [
+    ("file", "people.json", Code.E0501),
+    ("env", "ENV:PEOPLE_JSON", Code.E0501),
+    ("loop", "the values of '${row}'", Code.E0403),
 ], ids=["Read Data file", "Read Data ENV", "Run Loop values"])
-def test_a_key_written_twice_in_json_fails_the_step_naming_it(tmp_path, flow_control, monkeypatch, source, label):
+def test_a_key_written_twice_in_json_fails_the_step_naming_it(tmp_path, flow_control, monkeypatch, source, label, code):
     (tmp_path / "people.json").write_text(_ROW_TWICE)
     monkeypatch.setenv("PEOPLE_JSON", _ROW_TWICE)
     flow_control.session.config_handler.config.project_path = str(tmp_path)
@@ -142,7 +142,7 @@ def test_a_key_written_twice_in_json_fails_the_step_naming_it(tmp_path, flow_con
     }[source]
     with pytest.raises(OpticsError) as caught:
         step()
-    assert caught.value.code == Code.E0501
+    assert caught.value.code == code
     assert f"{label}: 'pin' is written twice in one object" in caught.value.message
     assert run.calls == []
 
