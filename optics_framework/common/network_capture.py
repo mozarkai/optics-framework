@@ -282,17 +282,17 @@ class NetworkCapture:
     ) -> None:
         """Queue one server-sent event for a wait with method EVENT; it counts from when it arrives, not when its stream opened."""
         start = self.request_started(scope)
-        async with self._completion_lock:
-            if scope not in self._scopes:
-                return
-            raw = data.encode("utf-8", errors="replace")
-            result: dict[str, Any] = {"url": url, "event": event, "data": None, "id": event_id}
-            if len(raw) > BODY_LIMIT:
-                result["reason"] = _TOO_LARGE
-                self._events.keep(_CapturedResponse(start, result, 0))
-                return
-            result["data"] = _decode(raw, "application/json")
-            self._events.keep(_CapturedResponse(start, result, len(raw)))
+        # No completion lock: events keep a buffer of their own, so one never waits behind a response's body read.
+        if scope not in self._scopes:
+            return
+        raw = data.encode("utf-8", errors="replace")
+        result: dict[str, Any] = {"url": url, "event": event, "data": None, "id": event_id}
+        if len(raw) > BODY_LIMIT:
+            result["reason"] = _TOO_LARGE
+            self._events.keep(_CapturedResponse(start, result, 0))
+            return
+        result["data"] = _decode(raw, "application/json")
+        self._events.keep(_CapturedResponse(start, result, len(raw)))
 
     async def wait(
         self,
