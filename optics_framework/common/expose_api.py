@@ -1236,6 +1236,11 @@ async def _handle_execution_failure(
     raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
 
 
+def _returned(result: Any) -> Any:
+    """What the keyword itself returned: a healed run comes back from the engine as its heal report around that value."""
+    return result[KEY_RESULT] if isinstance(result, dict) and result.get("healed") is True else result
+
+
 @app.post(
     "/v1/sessions/{session_id}/action",
     responses={
@@ -1288,7 +1293,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
                 if store_as is not None:
-                    utils.store_result(session.elements, store_as, result)
+                    utils.store_result(session.elements, store_as, _returned(result))
 
         await session.event_queue.put(ExecutionEvent(
             execution_id=execution_id,
