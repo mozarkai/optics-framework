@@ -28,6 +28,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+from optics_framework.common import test_context
 from optics_framework.common.caller_policy import (
     refuse_local_resource,
     refuse_private_driver_url,
@@ -221,6 +222,9 @@ class SeleniumDriver(DriverInterface):
                 command_executor=command_executor,
                 options=options
             )
+            opened = test_context.driver_session_opened.get()
+            if opened is not None:
+                opened(self.driver.session_id)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
