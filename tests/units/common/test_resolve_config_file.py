@@ -30,7 +30,8 @@ def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
     }
 
 
-@pytest.mark.parametrize("value", ['["secret"]', "secret"])
+@pytest.mark.parametrize("value", ['["secret"]', "secret", '{"udid": "secret", "udid": "secret2"}'],
+                         ids=["list", "text", "key written twice"])
 def test_from_needs_a_json_object_and_keeps_its_value_out_of_the_error(monkeypatch, tmp_path, value):
     monkeypatch.setenv("CAPS", value)
     folder = str(tmp_path)

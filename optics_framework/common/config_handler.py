@@ -222,7 +222,7 @@ class _Resolver:
 def _base_map(reference: Any) -> dict:
     """The JSON object a ``$from`` value names; the keys beside ``$from`` override it."""
     try:
-        base = json.loads(expand_env(reference))
+        base = parse_json(expand_env(reference), f"$from: {_named(reference)}")
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
@@ -779,15 +779,15 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     return prefix + "".join(parts)
 
 
-def parse_json(text: str, name: str, **options: Any) -> Any:
-    """Parse JSON a test author wrote, refusing a key written twice in one object; ``name`` labels the error.
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
 
     ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``options`` go to it."""
     def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj: dict[str, Any] = {}
         for key, value in pairs:
             if key in obj:
-                raise OpticsError(Code.E0501, message=(
+                raise OpticsError(code, message=(
                     f"{name}: '{key}' is written twice in one object; only the last would be read. "
                     "Rename one, or merge them into one entry."
                 ))
