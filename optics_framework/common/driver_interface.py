@@ -340,6 +340,16 @@ class DriverInterface(ABC):
         """Put the app in the background for ``seconds``, then bring it back to the front."""
         self._unsupported("background_app")
 
+    def enroll_biometric(self, enrolled: bool = True, event_name: Optional[str] = None) -> None:
+        """Enroll or unenroll biometrics on a simulator (iOS)."""
+        self._unsupported("enroll_biometric")
+
+    def answer_biometric(
+        self, match: bool = True, kind: Optional[str] = None, event_name: Optional[str] = None
+    ) -> None:
+        """Pass or fail the biometric prompt on an emulator or simulator."""
+        self._unsupported("answer_biometric")
+
     def get_clipboard_text(self) -> str:
         """Return the plaintext text on the device clipboard."""
         self._unsupported("get_clipboard_text")

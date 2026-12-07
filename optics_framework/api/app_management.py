@@ -202,3 +202,40 @@ class AppManagement:
         # Refused before the read, which moves the since_last_call cursor past lines this call would not return.
         check_log_options(level, max_lines)
         return select_logs(self.driver.read_logs(since), level, contains, max_lines, since)
+
+    def enroll_biometrics(self, enrolled: str = "true", event_name: Optional[str] = None) -> None:
+        """
+        Enroll or unenroll biometrics on an iOS simulator so Answer Biometric Prompt can run.
+
+        On Android this keyword raises E0105: enroll a fingerprint once in the emulator Settings
+        (needs a screen lock) and keep that state in the AVD snapshot. Real devices also raise E0105.
+
+        :param enrolled: true to enroll, false to unenroll. Default: true.
+        :param event_name: The event triggering the enrollment, if any.
+        """
+        self.driver.enroll_biometric(enrolled=utils.to_bool(enrolled, True), event_name=event_name)
+
+    def answer_biometric_prompt(
+        self, result: str = "match", kind: Optional[str] = None, event_name: Optional[str] = None
+    ) -> None:
+        """
+        Pass or fail the open fingerprint / Face ID / Touch ID prompt on an emulator or simulator.
+
+        ``result`` is ``match`` or ``no_match``. ``kind`` is iOS only: ``face`` or ``touch`` (Face ID or Touch ID).
+        On Android, fingerprint id 1 is treated as enrolled and a never-enrolled id models failure.
+        Real devices raise E0105.
+
+        :param result: match or no_match. Default: match.
+        :param kind: face or touch on iOS; omit on Android.
+        :param event_name: The event triggering the answer, if any.
+        """
+        wanted = str(result).strip().lower()
+        if wanted not in ("match", "no_match"):
+            raise OpticsError(
+                Code.E0403, message=f"'result' must be match or no_match, got '{str(result)[:20]}'"
+            )
+        self.driver.answer_biometric(
+            match=(wanted == "match"),
+            kind=None if kind is None or str(kind).strip() == "" else str(kind).strip(),
+            event_name=event_name,
+        )

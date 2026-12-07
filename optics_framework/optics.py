@@ -758,6 +758,35 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.app_management.get_logs(level=level, since_last_call=since_last_call, contains=contains, max_lines=max_lines)
 
+    @keyword("Enroll Biometrics")
+    @fallback_params
+    def enroll_biometrics(
+        self, enrolled: fallback_str = "true", event_name: Optional[fallback_str] = None
+    ) -> None:
+        """Enroll or unenroll biometrics on an iOS simulator."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.enroll_biometrics(
+            enrolled=cast(str, enrolled), event_name=cast(Optional[str], event_name)
+        )
+
+    @keyword("Answer Biometric Prompt")
+    @fallback_params
+    def answer_biometric_prompt(
+        self,
+        result: fallback_str = "match",
+        kind: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> None:
+        """Pass or fail the open biometric prompt on an emulator or simulator."""
+        if not self.app_management:
+            raise ValueError(INVALID_SETUP)
+        self.app_management.answer_biometric_prompt(
+            result=cast(str, result),
+            kind=cast(Optional[str], kind),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Switch Window")
     @fallback_params
     def switch_window(

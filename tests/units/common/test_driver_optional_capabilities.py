@@ -67,3 +67,23 @@ def test_set_clipboard_text_raises_e0105_by_default():
     assert "'set_clipboard_text' is not supported by the _BareDriver driver." in str(
         excinfo.value
     )
+
+
+def test_enroll_biometric_raises_e0105_by_default():
+    driver = _BareDriver()
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.enroll_biometric(True)
+
+    assert excinfo.value.code == Code.E0105
+    assert "'enroll_biometric' is not supported by the _BareDriver driver." in str(excinfo.value)
+
+
+def test_answer_biometric_raises_e0105_by_default():
+    driver = _BareDriver()
+
+    with pytest.raises(OpticsError) as excinfo:
+        driver.answer_biometric(True)
+
+    assert excinfo.value.code == Code.E0105
+    assert "'answer_biometric' is not supported by the _BareDriver driver." in str(excinfo.value)

@@ -2063,6 +2063,84 @@ class Appium(DriverInterface):
                 Code.E0401, message=f"Could not set the clipboard: {plain(e)}", cause=e
             ) from e
 
+    # Android fingerprint ids: 1 is the finger enrolled in emulator Settings; 999 is never enrolled.
+    _ANDROID_MATCH_FINGER = 1
+    _ANDROID_NO_MATCH_FINGER = 999
+    _BIOMETRIC_KINDS = {"face": "faceId", "touch": "touchId", "faceid": "faceId", "touchid": "touchId"}
+    _BIOMETRIC_REAL_DEVICE_MARKERS = (
+        "only supported on simulator",
+        "only supported on simulators",
+        "only supported on emulator",
+        "only supported on emulators",
+        "can only be done on simulator",
+        "can only be used on emulator",
+        "not supported on a real device",
+        "real device",
+    )
+
+    @supported_on(IOS)
+    def enroll_biometric(self, enrolled: bool = True, event_name: Optional[str] = None) -> None:
+        """Enroll or unenroll Face ID / Touch ID on an iOS simulator (``mobile: enrollBiometric``)."""
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        try:
+            driver.execute_script("mobile: enrollBiometric", {"isEnabled": bool(enrolled)})
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise self._biometric_error("enroll biometrics", e) from e
+
+    @supported_on(*MOBILE)
+    def answer_biometric(
+        self, match: bool = True, kind: Optional[str] = None, event_name: Optional[str] = None
+    ) -> None:
+        """Pass or fail the open biometric prompt on an Android emulator or iOS simulator."""
+        driver = self._require_driver()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        try:
+            if self._is_ios():
+                driver.execute_script(
+                    "mobile: sendBiometricMatch",
+                    {"type": self._ios_biometric_kind(kind), "match": bool(match)},
+                )
+            else:
+                if kind is not None and str(kind).strip() != "":
+                    raise OpticsError(
+                        Code.E0403,
+                        message="Answer Biometric Prompt 'kind' is iOS only (face or touch); omit it on Android",
+                    )
+                finger = self._ANDROID_MATCH_FINGER if match else self._ANDROID_NO_MATCH_FINGER
+                driver.execute_script("mobile: fingerprint", {"fingerprintId": finger})
+        except OpticsError:
+            raise
+        except Exception as e:
+            raise_if_session_dead(e)
+            raise self._biometric_error("answer the biometric prompt", e) from e
+
+    def _ios_biometric_kind(self, kind: Optional[str]) -> str:
+        if kind is None or str(kind).strip() == "":
+            return "touchId"
+        key = str(kind).strip().lower()
+        mapped = self._BIOMETRIC_KINDS.get(key)
+        if mapped is None:
+            raise OpticsError(
+                Code.E0403,
+                message=f"'kind' must be face or touch, got '{str(kind)[:20]}'",
+            )
+        return mapped
+
+    def _biometric_error(self, action: str, exc: BaseException) -> OpticsError:
+        """Map a real-device refusal to E0105; other driver failures stay E0401."""
+        text = plain(exc).lower()
+        if any(marker in text for marker in self._BIOMETRIC_REAL_DEVICE_MARKERS):
+            return OpticsError(
+                Code.E0105,
+                message=f"Could not {action}: biometrics keywords work on emulators and simulators only",
+                cause=exc,
+            )
+        return OpticsError(Code.E0401, message=f"Could not {action}: {plain(exc)}", cause=exc)
+
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
