@@ -173,6 +173,56 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
+    @pytest.mark.parametrize(("framework", "tests", "modules"), [
+        (framework, "T,Reader", "Spare,Evaluate,${late},1")
+        for framework in ("pytest", "robot")
+    ] + [
+        (framework, "T,Reader", f"Reader,{setter}")
+        for framework in ("pytest", "robot")
+        for setter in ("Evaluate,${late},1", "Get Text,${login_button},store_as=late")
+    ] + [
+        ("pytest", "T,Reader", "Noop,Sleep,1\nReader,Run Loop,Noop,${count}\nSpare,Evaluate,${late},1"),
+        ("robot", "Store,Setter\nRead,Reader", "Setter,Evaluate,${late},1"),
+        ("robot", "Store,Setter\nStore,Reader\nRead,Reader", "Setter,Evaluate,${late},1"),
+    ], ids=["no test runs it-pytest", "no test runs it-robot", "set after the read-pytest", "stored after the read-pytest",
+            "set after the read-robot", "stored after the read-robot", "run loop's count is no module",
+            "an earlier robot test sets it", "one robot test of two sets it"])
+    def test_generation_rejects_a_name_no_step_has_set_when_the_read_runs(self, csv_project, framework, tests, modules):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "count,2\n")
+        _write(csv_project, "test_cases.csv", f"test_case,test_step\n{tests}\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"Reader,Enter Text,${{username_field}},${{late}}\n{modules}\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Element 'late' not found in elements"):
+            generate_test_file(folder, framework=framework)
+
+    @pytest.mark.parametrize(("framework", "tests", "modules", "popup"), [
+        (framework, tests, modules, popup)
+        for framework in ("pytest", "robot")
+        for tests, modules, popup in [
+            ("T,Reader", "Reader,Run Loop,Setter,1", False),
+            ("T,Reader", "Reader,Condition,1 == 1,Setter", False),
+            ("T,Reader", "Reader,Evaluate,${target},'Setter'\nReader,Run Loop,${target},1", False),
+            ("T,Reader", "Outer,Setter,", True),
+            # The session starts with elements' late=0, so it holds a value whichever test runs.
+            ("Store,Setter\nStore,Reader\nRead,Reader", "", False),
+        ]
+    ] + [("pytest", "Store,Setter\nRead,Reader", "", False)],
+        ids=[f"{row}-{framework}" for framework in ("pytest", "robot")
+             for row in ("run loop", "condition", "run loop of a module a variable names", "popup rule", "seeded")]
+        + ["an earlier test in one pytest session"])
+    def test_a_name_set_before_the_read_on_its_paths_is_read_at_run_time(self, csv_project, framework, tests, modules, popup):
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "late,0\n")
+        if popup:
+            _write(csv_project, "config.yaml", CONFIG_YAML + "popup_rules:\n  - name: Rate us\n"
+                   "    detect: {text_contains: [Rate us]}\n    action: {type: module, target: Outer}\n")
+        _write(csv_project, "test_cases.csv", f"test_case,test_step\n{tests}\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"{modules}\nReader,Enter Text,${{username_field}},${{late}}\nSetter,Evaluate,${{late}},1\n")
+        generate_test_file(str(csv_project), framework=framework)
+        read = "optics.get_element_value('late')" if framework == "pytest" else "Get Element Value    late"
+        assert read in _generated_output(csv_project, framework)
+
     def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
         # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
         # unescaped "=".
