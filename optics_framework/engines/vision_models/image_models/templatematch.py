@@ -299,17 +299,21 @@ class TemplateMatchingHelper(ImageInterface):
         pass runs on contrast-equalised images, which keeps the many trial
         scales from lifting look-alike icons over the bar.
         """
+        # OpenCV's float32 correlation can round an exact copy a few ULPs below one.
+        perfect = confidence_level == 1.0
+        if perfect:
+            confidence_level = 1.0 - 8 * np.finfo(np.float32).eps
         th, tw = template.shape[:2]
         if th == 0 or tw == 0:
             return None
         frame_gray = _gray(frame)
         prepared = prepared or _PreparedTemplate(bgr=template)
         found = self._search(
-            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), prepared.get_coarse_factor()
+            frame_gray, prepared.get_gray(), confidence_level, index, (1.0,), 1.0 if perfect else prepared.get_coarse_factor()
         )
         if found is None:
             found = self._search(
-                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, prepared.get_eq_coarse_factor()
+                _equalize(frame_gray), prepared.get_equalized(), confidence_level, index, self._scales, 1.0 if perfect else prepared.get_eq_coarse_factor()
             )
         return found
 

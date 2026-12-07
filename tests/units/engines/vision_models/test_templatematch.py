@@ -40,6 +40,18 @@ def helper() -> TemplateMatchingHelper:
 
 
 class TestElementExist:
+    @pytest.mark.parametrize(("height", "width", "seed"), [(5, 7, 0), (12, 13, 1), (25, 31, 0)])
+    def test_an_exact_copy_matches_at_perfect_confidence(self, helper, height, width, seed):
+        rng = np.random.default_rng(seed)
+        template = noise(rng, height, width, 3)
+        frame = frame_with(noise(rng, height * 4, width * 4, 3), template, [(height, width)])
+
+        found, center, bounds = helper.element_exist(frame, template, confidence_level=1.0)
+
+        assert found is True
+        assert center == (width + width // 2, height + height // 2)
+        assert bounds == [(width, height), (2 * width, 2 * height)]
+
     def test_offset_applied_to_fast_path_center(self, rng, helper):
         template = noise(rng, 16, 24, 3)
         frame = noise(rng, 120, 150, 3)
