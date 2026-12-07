@@ -474,6 +474,13 @@ def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
     )
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 class DryRunArgs(BaseModel):
     """Arguments for the dry_run command."""
     folder_path: str
@@ -482,6 +489,7 @@ class DryRunArgs(BaseModel):
     include: list[str] | None = None
     exclude: list[str] | None = None
     on: list[str] | None = None
+    jobs: int = 1
 
 
 class DryRunCommand(Command):
@@ -501,7 +509,12 @@ class DryRunCommand(Command):
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
         _add_on_argument(parser, "Check the suite for these devices of the devices block in config.yaml; none is opened or leased.")
+        parser.add_argument(
+            "--jobs", type=_positive_int, default=1, metavar="N",
+            help="Check up to N test cases at once, when no step can define a variable a later case reads (default: 1).",
+        )
         parser.set_defaults(func=self.execute)
+        self.parser = parser
 
     def execute(self, args):
         dry_run_args = DryRunArgs(
@@ -511,7 +524,10 @@ class DryRunCommand(Command):
             include=args.include,
             exclude=args.exclude,
             on=args.on,
+            jobs=args.jobs,
         )
+        if dry_run_args.on and dry_run_args.jobs != 1:
+            self.parser.error("--jobs is for one device's suite; with --on each device runs in its own process.")
         if dry_run_args.on:
             from optics_framework.helper.device_pool import dry_run_pool_main
 
@@ -532,6 +548,7 @@ class DryRunCommand(Command):
             output=dry_run_args.output,
             include=dry_run_args.include,
             exclude=dry_run_args.exclude,
+            jobs=dry_run_args.jobs,
         )
 
 
