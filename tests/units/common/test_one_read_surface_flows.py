@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import re
+from contextlib import aclosing
 
 import numpy as np
 import pytest
@@ -347,6 +348,11 @@ async def _serve_session(device):
     return session
 
 
+async def _workspace_event(session):
+    async with aclosing(expose_api.workspace_generator(session, interval_seconds=0, include_source=True)) as stream:
+        return json.loads((await anext(stream))["data"])
+
+
 def test_a_workspace_snapshot_reads_the_screen_once(monkeypatch):
     device = Device(SHOP)
     monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
@@ -354,7 +360,7 @@ def test_a_workspace_snapshot_reads_the_screen_once(monkeypatch):
     async def snapshot():
         session = await _serve_session(device)
         try:
-            return await expose_api._gather_workspace_data(session, include_source=True)
+            return await _workspace_event(session)
         finally:
             expose_api.session_manager.terminate_session(session.session_id)
     data = asyncio.run(snapshot())
@@ -378,7 +384,7 @@ def test_two_callers_snapshotting_at_once_each_get_one_screen_whole(monkeypatch)
     async def two_at_once():
         session = await _serve_session(device)
         try:
-            return await asyncio.gather(*(expose_api._gather_workspace_data(session, include_source=True) for _ in range(2)))
+            return await asyncio.gather(_workspace_event(session), _workspace_event(session))
         finally:
             expose_api.session_manager.terminate_session(session.session_id)
     snapshots = asyncio.run(two_at_once())

@@ -3,6 +3,7 @@ from appium import webdriver as appium_webdriver
 import pytest
 
 from optics_framework.common.page_reads import one_page_read
+from optics_framework.engines.drivers.appium import Appium
 from optics_framework.optics import Optics
 from tests.units.fake_appium import AppiumServer
 
@@ -59,7 +60,7 @@ def test_a_held_native_screen_never_answers_for_the_web_page(optics):
     assert ("Pay now" in native_source, reads) == (False, ["native", "web"])
 
 
-def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics):
+def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics, monkeypatch):
     reads = []
     tab = "shop"
 
@@ -67,9 +68,10 @@ def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics):
         reads.append(tab)
         return f'<html><body><button id="pay">{tab}</button></body></html>'
 
+    monkeypatch.setattr(Appium, "web_rects_to_screen", lambda _, rects: rects)
     server = AppiumServer({
         "page_source": page_source,
-        "page script": (None, None),
+        "page script": ([{"x": 10, "y": 10, "width": 50, "height": 20}], ["css=#pay"]),
         "window_handles": lambda: [tab],
         "current_window_handle": lambda: tab,
         "contexts": [NATIVE, WEB],
@@ -78,11 +80,10 @@ def test_a_second_tab_in_the_same_webview_gets_its_own_read(optics):
     })
     session = optics(server, ("appium_web",))
     server.answers["current_package"] = "com.android.chrome"
-    screen = session.session_manager.get_session(session.session_id)
-    source = screen.optics.get_element_source().instances[0]
     with one_page_read():
-        source.get_interactive_elements()
+        shop = session.get_interactive_elements()
         tab = "checkout"
-        source.get_interactive_elements()
-        source.get_interactive_elements()
+        checkout = session.get_interactive_elements()
+        again = session.get_interactive_elements()
+    assert [[row["text"] for row in rows] for rows in (shop, checkout, again)] == [["shop"], ["checkout"], ["checkout"]]
     assert reads == ["shop", "checkout"]

@@ -1,7 +1,7 @@
 """One look at a web page reads it once for both of a driver's element sources, in a real browser.
 
-Between the two reads of a look the test changes the page itself, as an app's own script would, without an Optics
-action: a held read still shows the page as it was, and a new read shows the change.
+The page can change on its own or in response to an Optics action. A held read keeps its snapshot until an action
+invalidates it or the hold ends.
 """
 import asyncio
 import os
@@ -12,7 +12,6 @@ import time
 import pytest
 
 from optics_framework.common.page_reads import one_page_read
-from optics_framework.common.strategies import changing_screen
 from optics_framework.optics import Optics
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
@@ -79,11 +78,6 @@ def _evaluate(optics, name, script):
         driver.require_webdriver().execute_script(script)
 
 
-def _an_action():
-    with changing_screen():
-        pass
-
-
 @pytest.mark.parametrize(("held", "action", "captured"), [
     pytest.param(True, False, 0, id="one look keeps one moment"),
     pytest.param(True, True, 1, id="an action inside the look reads again"),
@@ -94,9 +88,10 @@ def test_the_page_source_of_a_look_shows_the_moment_its_element_list_read(browse
 
     def look():
         listed = _ticks_listed(optics)
-        _page_ticks(optics, name)
         if action:
-            _an_action()
+            optics.press_element("css=#tick")
+        else:
+            _page_ticks(optics, name)
         return listed, _tick_in_source(optics)
 
     if held:
