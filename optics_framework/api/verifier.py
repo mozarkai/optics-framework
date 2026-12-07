@@ -10,7 +10,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
+from optics_framework.common.strategies import LocateResult, NoLocatorSource, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -383,7 +383,8 @@ class Verifier:
                 break
 
         if misses and not any(result_parts):
-            raise misses[0]
+            # A group that could not look must not hide another group's miss: Scroll Until keeps moving on a miss.
+            raise next((miss for miss in misses if not isinstance(miss, NoLocatorSource)), misses[0])
         return result_parts, timestamps
 
     def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
