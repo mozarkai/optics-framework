@@ -9,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.engines.elementsources.appium_find_element import appium_element_bbox
 from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
@@ -131,16 +132,13 @@ class AppiumPageSource(ElementSourceInterface):
             except Exception:
                 return None
 
-        return utils.bboxes_from_webelements(locate_safe, elements)
+        return utils.bboxes_from_webelements(locate_safe, elements, bbox_fn=self.get_bbox_for_element)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Bounding box for an Appium WebElement, falling back to Android ``bounds`` or iOS ``rect``."""
-        bbox = utils.bbox_from_webelement_like(element)
-        if bbox is not None:
-            return bbox
-        return utils.bbox_from_appium_attribute_fallback(element)
+        """Bounding box in screen points, converting DOM rects on mobile web sessions."""
+        return appium_element_bbox(self.driver, element)
 
     def assert_elements(self, elements, timeout=30, rule='any'):
         """Wait up to ``timeout`` seconds for ``elements`` under ``rule`` (``"any"`` or ``"all"``); returns ``(True, timestamp)`` or raises ``TimeoutError``."""
