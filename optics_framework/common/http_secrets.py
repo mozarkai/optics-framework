@@ -1,11 +1,12 @@
 """Which values of an HTTP exchange are credentials: one set of rules for every caller that reads a request or a response."""
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, Optional
 from urllib.parse import unquote_plus
 
 import requests
 
+from optics_framework.common import http_message
 from optics_framework.common.logging_config import is_secret_name
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
@@ -13,7 +14,23 @@ LEARNED_SECRET_MIN_LENGTH = 8
 AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
 # A word or phrase under a secret-looking key ("key": "environment") names a thing; a credential mixes in digits, symbols or case.
 PLAIN_WORDS = re.compile(r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:[ ._-](?:[A-Z]?[a-z]+|[A-Z]+))*")
-FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
+_FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
+
+
+def _form_fields(text: str) -> Iterator[tuple[str, str, str]]:
+    """Each field of a form body as written: its name, its ``=`` (empty for a bare name) and its value."""
+    return (field.partition("=") for field in text.split("&"))
+
+
+def _form_view(body: Any, headers: Mapping[str, str]) -> Any:
+    """A form body's fields, each value as written and decoded, since a report keeps the encoded text; any other body
+    as it is."""
+    if not isinstance(body, str) or http_message.media_type(http_message.header(headers, "content-type")) != _FORM_MEDIA_TYPE:
+        return body
+    fields: dict[str, list[str]] = {}
+    for name, _, value in _form_fields(body):
+        fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
+    return fields
 
 
 def scalar_text(value: Any) -> Optional[str]:
@@ -69,24 +86,11 @@ def named_texts(value: Any) -> set[str]:
     return set() if text is None else {text}
 
 
-def secret_view(body: Any, headers: Mapping[str, str]) -> Any:
-    """A form body's fields, each value as sent and decoded, since the body keeps the encoded text; any other body as it is."""
-    content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
-    if not isinstance(body, str) or content_type.split(";", 1)[0].strip().lower() != FORM_MEDIA_TYPE:
-        return body
-    fields: dict[str, list[str]] = {}
-    for name, _, value in (pair.partition("=") for pair in body.split("&")):
-        fields.setdefault(unquote_plus(name), []).extend({value, unquote_plus(value)})
-    return fields
-
-
 def sent_secrets(headers: dict, body: Any) -> set[str]:
     """What a request sends under a secret-looking key, and its cookies; ``body`` is what the request's body holds."""
-    found = {*secret_texts(headers), *secret_texts(secret_view(body, headers))}
-    for name, value in headers.items():
-        if name.lower() == "cookie":
-            for pair in str(value).split(";"):
-                found |= cookie_value(pair)
+    found = {*secret_texts(headers), *secret_texts(_form_view(body, headers))}
+    for pair in http_message.header(headers, "cookie").split(";"):
+        found |= cookie_value(pair)
     return found
 
 
@@ -98,7 +102,7 @@ def cookie_value(pair: str) -> set[str]:
 
 def received_secrets(response: requests.Response, body: Any) -> set[str]:
     """What a response holds under a secret-looking key, and each cookie it sets; ``body`` is the response's JSON or text."""
-    found = {*secret_texts(dict(response.headers)), *secret_texts(secret_view(body, response.headers))}
+    found = {*secret_texts(dict(response.headers)), *secret_texts(_form_view(body, response.headers))}
     # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
     for answer in (*getattr(response, "history", ()), response):
         raw = getattr(getattr(answer, "raw", None), "headers", None)
