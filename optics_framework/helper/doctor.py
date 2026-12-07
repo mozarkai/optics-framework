@@ -45,6 +45,7 @@ from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
 from optics_framework.helper import updates
+from optics_framework.helper.execute import _is_config_file
 from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME, EngineBackend
 
 if TYPE_CHECKING:
@@ -417,6 +418,12 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     if not is_devices_block(data.get("devices")):
         ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
                          "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
+        if _is_config_file(data):
+            try:
+                config_from(data)
+            except OpticsError as exc:
+                return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml."),
+                            *(ignored if "devices" in data else [])]
         return {"": data}, ignored if "devices" in data else []
     try:
         config = config_from(data)

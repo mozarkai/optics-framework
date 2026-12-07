@@ -72,3 +72,33 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+
+@pytest.mark.parametrize("field", ["name: []", "halt_duration: abc", "include: smoke", "save_captures: []", "log_level: []"])
+def test_an_invalid_value_for_a_known_field_is_a_failed_row(tmp_path, field):
+    raw = f"""\
+{field}
+
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities: {{browser: chromium}}
+
+elements_sources:
+  - playwright_find_element: {{enabled: true}}
+"""
+    rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
+
+    key = field.split(":")[0]
+    assert rows["config: file"].status == "fail"
+    assert key in rows["config: file"].detail
+    assert "config: project" not in rows
+
+
+def test_an_invalid_value_is_checked_only_once_optics_would_read_the_config(tmp_path):
+    raw = "name: []\n"
+    rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
+
+    failed = {name for name, shown in rows.items() if shown.status == "fail"}
+    assert "config: file" not in failed
+    assert "config: driver" in failed  # no driver enabled
