@@ -267,7 +267,7 @@ class _RowFilter(_Evaluator):
             raise OpticsError(Code.E0403, message=(
                 f"Invalid query expression: {self.expression}. "
                 "Use 'column in [values]', 'value in column' or 'column in other_column'."))
-        return column.isin(values)
+        return column.isin(values).astype(bool)
 
 
 def _numeric(value: Any) -> bool:

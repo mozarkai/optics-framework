@@ -6,30 +6,35 @@ from optics_framework.common.expression import filter_rows
 
 pytestmark = pytest.mark.white_box
 
-
-@pytest.fixture
-def people():
-    return pd.DataFrame({"user": ["asha", "ravi", "meera"], "referrer": ["ravi", "asha", "asha"]})
+_PEOPLE = pd.DataFrame({"user": ["asha", "ravi", "meera"], "referrer": ["ravi", "asha", "asha"]})
+_NULLABLE = pd.DataFrame({
+    "amount": pd.array([1, 2, None], dtype="Int64"),
+    "other": pd.array([2, 5, 1], dtype="Int64"),
+})
 
 
 @pytest.mark.parametrize(
-    "condition",
+    "frame, condition",
     [
-        "user in ['asha', 'ravi']",
-        "user not in ['asha']",
-        "['asha', 'meera'] in user",
-        "('asha',) not in user",
-        "'ravi' in user",
-        "'ravi' not in user",
-        "user in referrer",
-        "user not in referrer",
-        "referrer in user and user != 'ravi'",
+        (_PEOPLE, "user in ['asha', 'ravi']"),
+        (_PEOPLE, "user not in ['asha']"),
+        (_PEOPLE, "['asha', 'meera'] in user"),
+        (_PEOPLE, "('asha',) not in user"),
+        (_PEOPLE, "'ravi' in user"),
+        (_PEOPLE, "'ravi' not in user"),
+        (_PEOPLE, "user in referrer"),
+        (_PEOPLE, "user not in referrer"),
+        (_PEOPLE, "referrer in user and user != 'ravi'"),
+        (_NULLABLE, "amount in [1]"),
+        (_NULLABLE, "amount not in [1]"),
+        (_NULLABLE, "amount in other"),
+        (_NULLABLE, "[2, 5] in other"),
     ],
 )
-def test_a_membership_filter_keeps_the_rows_pandas_query_keeps(people, condition):
-    assert filter_rows(people, condition).index.tolist() == people.query(condition).index.tolist()
+def test_a_membership_filter_keeps_the_rows_pandas_query_keeps(frame, condition):
+    assert filter_rows(frame, condition).index.tolist() == frame.query(condition).index.tolist()
 
 
-def test_a_membership_filter_against_a_bare_text_is_refused(people):
+def test_a_membership_filter_against_a_bare_text_is_refused():
     with pytest.raises(OpticsError, match="'value in column'"):
-        filter_rows(people, "user in 'asha'")
+        filter_rows(_PEOPLE, "user in 'asha'")
