@@ -31,10 +31,14 @@ class TestDeprecatedPressAliases:
         getattr(keywords, method)("Agree", index="2", event_name="agreed")
         assert (phone.taps, phone.named) == ([(50, 80)], ["agreed"])
 
-    def test_an_area_of_interest_limits_the_match(self, action, method, title):
-        phone, keywords = action(*BOXES)
-        getattr(keywords, method)("Agree", aoi_x="10", index="1")
-        assert phone.taps == [(50, 20)]
+    def test_the_area_of_interest_reaches_press_element(self, action, method, title, monkeypatch):
+        # The fake phone has no screen area to crop, so check what the alias hands to Press Element.
+        _, keywords = action(*BOXES)
+        calls = []
+        monkeypatch.setattr(keywords, "press_element", lambda element, **kwargs: calls.append((element, kwargs)))
+        getattr(keywords, method)("Agree", aoi_x="10", aoi_y="20", aoi_width="30", aoi_height="40", index="1")
+        assert calls == [("Agree", {"aoi_x": "10", "aoi_y": "20", "aoi_width": "30", "aoi_height": "40",
+                                    "event_name": None, "index": "1"})]
 
     def test_it_says_which_keyword_replaces_it(self, action, method, title, monkeypatch):
         warnings = []
