@@ -20,6 +20,7 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
+from functools import lru_cache
 from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
@@ -120,6 +121,35 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+@lru_cache(maxsize=1024)
+def _read_signature(function: Callable) -> Optional[inspect.Signature]:
+    try:
+        return inspect.signature(function)
+    except (TypeError, ValueError):
+        return None
+
+
+def cached_signature(method: Callable) -> Optional[inspect.Signature]:
+    """``inspect.signature(method)``, remembered per function.
+
+    Reading a signature walks the function and every wrapper, and one step asks for the same
+    keyword's signature several times, so a suite of thousands of steps repeats that walk.
+    A bound method is cached by its function, never by itself: it holds its instance, and a
+    cache entry keyed on it would keep a whole session alive after it ended.
+    """
+    function = getattr(method, "__func__", None) or method
+    try:
+        hash(function)
+    except TypeError:  # an unhashable callable is read as it is
+        return _read_signature.__wrapped__(function)
+    signature = _read_signature(function)
+    if signature is None or getattr(method, "__self__", None) is None:
+        return signature
+    # What inspect reads for a bound method: the function's signature without the first parameter.
+    parameters = list(signature.parameters.values())
+    return signature.replace(parameters=parameters[1:]) if parameters else signature
+
+
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]
@@ -133,7 +163,8 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    names = list(inspect.signature(method).parameters) if raw else []
+    signature = cached_signature(method) if raw else None
+    names = list(signature.parameters) if signature else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0
     for param in params:
