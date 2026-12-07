@@ -30,7 +30,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
-from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
+from optics_framework.helper.execute import identify_file_content, is_config_data, load_elements, load_modules, load_test_cases, pick_config_entry
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
 MODULES, ELEMENTS, TEST_CASES = "modules", "elements", "test_cases"
@@ -734,8 +734,8 @@ def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, l
 SOURCE_KEYS = ("driver_sources", "elements_sources", "text_detection", "image_detection")
 
 
-def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
-    """Each project YAML file that parses to a map, in name order."""
+def _named_yaml_maps(files: Mapping[str, str]) -> Iterator[tuple[str, dict]]:
+    """Each project YAML ``(name, map)`` pair that parses to a map, in name order."""
     for name in sorted(filter(_read_by_runner, files)):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
@@ -743,25 +743,55 @@ def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
             except yaml.YAMLError:
                 continue
             if isinstance(data, dict):
-                yield data
+                yield name, data
 
 
-def config_devices(files: Mapping[str, str]) -> list[str] | None:
-    """The devices config.yaml's devices block names, or None when it has none or takes them from ``$from`` at run time."""
-    devices = next((data["devices"] for data in _yaml_maps(files) if is_devices_block(data.get("devices"))), None)
-    return None if devices is None or BASE_KEY in devices else [str(identifier) for identifier in devices]
+def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
+    """Each project YAML file that parses to a map, in name order."""
+    for _name, data in _named_yaml_maps(files):
+        yield data
 
 
-def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
-    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
-    it is, so ``optics serve`` refuses it as it refuses any caller's."""
-    data = next((data for data in _yaml_maps(files) if "driver_sources" in data), None)
+def _select_config(files: Mapping[str, str], *, warn: bool = True) -> dict[str, Any] | None:
+    configs = [(name, data) for name, data in _named_yaml_maps(files) if is_config_data(data)]
+    if warn:
+        return pick_config_entry(configs)[1]
+    return configs[-1][1] if configs else None
+
+
+def _devices_from_config(data: dict[str, Any] | None) -> list[str] | None:
     if data is None:
+        return None
+    devices = data.get("devices")
+    if not isinstance(devices, Mapping) or not is_devices_block(devices) or BASE_KEY in devices:
+        return None
+    return [str(identifier) for identifier in devices]
+
+
+def _sources_from_config(data: dict[str, Any] | None) -> dict[str, Any]:
+    if data is None or "driver_sources" not in data:
         return {}
     sources = {key: data[key] for key in SOURCE_KEYS if isinstance(data.get(key), list)}
     if "elements_sources" not in sources and isinstance(data.get("element_sources"), list):
         sources["elements_sources"] = data["element_sources"]
     return sources
+
+
+def config_details(files: Mapping[str, str], *, warn: bool = True) -> tuple[dict[str, Any], list[str] | None]:
+    """Return ``(sources, devices)`` from the project's config YAML, warning when multiple configs exist."""
+    data = _select_config(files, warn=warn)
+    return _sources_from_config(data), _devices_from_config(data)
+
+
+def config_devices(files: Mapping[str, str]) -> list[str] | None:
+    """The devices config.yaml's devices block names, or None when it has none or takes them from ``$from`` at run time."""
+    return _devices_from_config(_select_config(files))
+
+
+def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
+    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
+    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+    return _sources_from_config(_select_config(files))
 
 
 def session_csv(project: Project) -> tuple[str, str]:

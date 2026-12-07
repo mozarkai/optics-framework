@@ -12,7 +12,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1712,3 +1712,8 @@ def walk_project(folder_path: str):
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
         yield root, dirs, files
+
+
+def sort_project_paths(paths: Iterable[str], folder_path: str) -> list[str]:
+    """Sort native file paths using POSIX-slash relative paths under ``folder_path``."""
+    return sorted(paths, key=lambda path: os.path.relpath(path, folder_path).replace(os.sep, "/"))

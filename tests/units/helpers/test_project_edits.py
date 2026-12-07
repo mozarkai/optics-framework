@@ -4,6 +4,10 @@ The files a reply returns are written to a folder and run through the runner's o
 reads them, so each row checks what a saved suite would do, not what the edit function says about itself.
 """
 import difflib
+import json
+import pathlib
+import shutil
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +16,7 @@ from optics_framework.api.keywords import keyword_shapes
 from optics_framework.common import expose_api
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.helper.execute import find_files, load_elements, load_modules, load_test_cases
+from optics_framework.helper.project_edit import config_devices, config_sources
 
 pytestmark = pytest.mark.black_box
 
@@ -347,3 +352,124 @@ def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypat
         headers = {"Authorization": "Bearer top-secret-token"}
         assert client.get("/v1/keywords", headers=headers).status_code == 200
         assert client.post("/v1/project/edits", json={"files": {}, "changes": []}, headers=headers).status_code == 200
+
+
+def test_project_edit_warns_with_both_paths_when_multiple_configs_exist(internal_log):
+    two_source_configs = {
+        **MODULE_FILES["csv"],
+        "a_config.yaml": "driver_sources:\n  - appium: {enabled: true, url: http://first:4723}\nelements_sources: []\n",
+        "b_config.yaml": "driver_sources:\n  - playwright: {enabled: true}\nelements_sources: []\n",
+        "venv/config.yaml": "driver_sources:\n  - selenium: {enabled: true}\nelements_sources: []\n",
+    }
+    sources = config_sources(two_source_configs)
+    assert sources["driver_sources"] == [{"playwright": {"enabled": True}}]
+    source_warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+    assert len(source_warnings) == 1
+    assert "a_config.yaml" in source_warnings[0]
+    assert "b_config.yaml" in source_warnings[0]
+    assert "venv" not in source_warnings[0]
+
+    internal_log.clear()
+    two_device_configs = {
+        **MODULE_FILES["csv"],
+        "a_config.yaml": "devices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true}\n",
+        "b_config.yaml": "devices:\n  PH2:\n    driver_sources:\n      - playwright: {enabled: true}\n",
+    }
+    assert config_devices(two_device_configs) == ["PH2"]
+    device_warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+    assert len(device_warnings) == 1
+    assert "a_config.yaml" in device_warnings[0]
+    assert "b_config.yaml" in device_warnings[0]
+
+    internal_log.clear()
+    reply = edits(two_source_configs, [])
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["sources"]["driver_sources"] == [{"playwright": {"enabled": True}}]
+    endpoint_warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+    assert len(endpoint_warnings) == 1
+    assert "a_config.yaml" in endpoint_warnings[0]
+    assert "b_config.yaml" in endpoint_warnings[0]
+
+
+def test_builder_read_tree_skips_skip_scan_dirs_and_hidden_entries():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to execute builder.js readTree directly")
+
+    builder_js = (
+        pathlib.Path(__file__).resolve().parents[3]
+        / "optics_framework"
+        / "helper"
+        / "builder_page"
+        / "builder.js"
+    )
+    script = """
+import fs from "node:fs";
+import vm from "node:vm";
+
+const source = fs.readFileSync(process.argv[1], "utf8");
+const noop = () => {};
+const fakeElement = () => ({
+  disabled: false, hidden: true, textContent: "", value: "",
+  classList: { toggle: noop }, addEventListener: noop, replaceChildren: noop,
+});
+const sandbox = {
+  TextDecoder, Map, Set, Object, Error, Promise,
+  document: { getElementById: fakeElement, createElement: fakeElement },
+  window: { showDirectoryPicker: async () => null, addEventListener: noop },
+  fetch: async () => ({ ok: true, text: async () => "[]" }),
+};
+vm.createContext(sandbox);
+const { readTree } = await vm.runInContext(
+  `(async () => {\\n${source}\\nreturn { readTree };\\n})()`,
+  sandbox,
+);
+const file = (text) => ({
+  kind: "file",
+  async getFile() { return { async arrayBuffer() { return Buffer.from(text, "utf8"); } }; },
+});
+const dir = (children) => ({
+  kind: "directory",
+  async *entries() { for (const pair of Object.entries(children)) yield pair; },
+});
+const root = dir({
+  "config.yaml": file("driver_sources: []\\n"),
+  modules: dir({ "modules.csv": file("module_name,module_step\\n") }),
+  venv: dir({ lib: dir({ "config.yaml": file("ignored\\n") }) }),
+  env: dir({ "config.yaml": file("ignored\\n") }),
+  generated: dir({ "suite.yaml": file("ignored\\n") }),
+  execution_output: dir({ "config.yaml": file("ignored\\n") }),
+  __pycache__: dir({ "cached.yaml": file("ignored\\n") }),
+  ".venv": dir({ "config.yaml": file("ignored\\n") }),
+  nested: dir({
+    venv: dir({ "config.yaml": file("ignored\\n") }),
+    "elements.csv": file("Element_Name,Element_ID\\n"),
+  }),
+});
+const files = new Map();
+const skipped = [];
+await readTree(root, "", files, skipped);
+console.log(JSON.stringify({ files: [...files.keys()], skipped }));
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script, str(builder_js)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == {
+        "files": ["config.yaml", "modules/modules.csv", "nested/elements.csv"],
+        "skipped": [],
+    }
+
+
+def test_project_edit_ignores_incomplete_driver_sources_yaml(internal_log):
+    files = {
+        **MODULE_FILES["csv"],
+        "config.yaml": "driver_sources:\n  - playwright: {enabled: true}\nelements_sources: []\n",
+        "z_data.yaml": "driver_sources: []\n",
+    }
+    assert config_sources(files)["driver_sources"] == [{"playwright": {"enabled": True}}]
+    warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+    assert warnings == []

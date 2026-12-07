@@ -10,7 +10,7 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Iterable, Optional, Tuple, List, Dict, Set, TypeVar, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -50,7 +50,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
-from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, sort_project_paths, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -162,19 +162,19 @@ def _find_files_with_config_path(
     config_obj: Config | None = None
     config_path: str | None = None
 
-    for root, _dirs, files in walk_project(folder_path):
-        for fname in files:
-            file_path = os.path.join(root, fname)
-            lname = fname.lower()
+    for file_path in sort_project_paths(
+        (os.path.join(root, f) for root, _d, fs in walk_project(folder_path) for f in fs), folder_path
+    ):
+        lname = os.path.basename(file_path).lower()
 
-            # Only consider common file extensions
-            if lname.endswith((".yml", ".yaml")):
-                loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
-                if loaded is not config_obj:
-                    _warn_replaced_config(file_path, config_path)
-                    config_obj, config_path = loaded, file_path
-            elif lname.endswith(".csv"):
-                _process_csv_file(file_path, file_collections)
+        # Only consider common file extensions
+        if lname.endswith((".yml", ".yaml")):
+            loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
+            if loaded is not config_obj:
+                _warn_replaced_config(file_path, config_path)
+                config_obj, config_path = loaded, file_path
+        elif lname.endswith(".csv"):
+            _process_csv_file(file_path, file_collections)
 
     return (
         file_collections["test_case"],
@@ -192,10 +192,9 @@ POPUP_RULES_FILE = "popup_rules.json"
 
 def find_popup_rules(folder_path: str) -> list[str]:
     """Paths of the ``popup_rules.json`` files under ``folder_path`` (by name: JSON has no header to sniff), sorted."""
-    return sorted(
-        os.path.join(root, POPUP_RULES_FILE)
-        for root, _dirs, files in walk_project(folder_path)
-        if POPUP_RULES_FILE in files
+    return sort_project_paths(
+        (os.path.join(root, POPUP_RULES_FILE) for root, _d, fs in walk_project(folder_path) if POPUP_RULES_FILE in fs),
+        folder_path,
     )
 
 
@@ -1407,8 +1406,29 @@ def dry_run_note(output: OutputMode) -> None:
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
 
 
-def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
+_T = TypeVar("_T")
+
+
+def is_config_data(yaml_data: Any) -> bool:
+    """True when ``yaml_data`` is a mapping structured as an Optics project config."""
+    return _is_config_file(yaml_data)
+
+
+def warn_replaced_config(file_path: str, previous_path: str | None) -> None:
     if previous_path is not None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+_warn_replaced_config = warn_replaced_config
+
+
+def pick_config_entry(entries: Iterable[tuple[str, _T]]) -> tuple[str | None, _T | None]:
+    """Keep the last ``(path, value)`` config candidate and warn whenever a later config replaces an earlier one."""
+    chosen_path: str | None = None
+    chosen_value: _T | None = None
+    for file_path, value in entries:
+        warn_replaced_config(file_path, chosen_path)
+        chosen_path, chosen_value = file_path, value
+    return chosen_path, chosen_value

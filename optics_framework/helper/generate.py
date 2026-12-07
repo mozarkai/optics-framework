@@ -23,9 +23,9 @@ from optics_framework.common.logging_config import is_secret_entry, is_secret_na
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
-from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.common.utils import sort_project_paths, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import device_problems, is_config_data, merge_project_popup_rules, pick_config_entry
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -891,7 +891,9 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
 def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     try:
         data = load_project_yaml(file_path) or {}
-        if os.path.basename(file_path).lower() == "config.yaml":
+        if not isinstance(data, dict):
+            return None
+        if os.path.basename(file_path).lower() in ("config.yaml", "config.yml"):
             return "yaml", "config"
         if TestCaseKey in data:
             return "yaml", "test_cases"
@@ -899,6 +901,8 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
             return "yaml", "modules"
         if "Elements" in data:
             return "yaml", "elements"
+        if is_config_data(data):
+            return "yaml", "config"
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
     return None
@@ -912,14 +916,12 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     scaffolds) are discovered, not only files sitting at the project root. Caches,
     generated code and run artefacts are skipped.
     """
-    for root, _dirs, files in walk_project(folder_path):
-        for name in files:
-            file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+    for file_path in sort_project_paths((os.path.join(root, n) for root, _d, fs in walk_project(folder_path) for n in fs), folder_path):
+        if os.path.splitext(file_path)[1].lower() in (".yml", ".yaml"):
+            for content_type in _yaml_content_types(file_path):
+                yield file_path, "yaml", content_type
+        elif (result := detect_file_type(file_path)):
+            yield file_path, result[0], result[1]
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
@@ -1229,8 +1231,11 @@ def generate_test_file(
     modules = read_mixed_data(all_files["modules"], "modules")
     elements = read_mixed_data(all_files["elements"], "elements")
 
-    # Config is always single YAML file
-    config = load_project_yaml(all_files["config"][0]) or {}
+    # Pick the effective config file, preferring full configs (is_config_data) over partial fallbacks
+    parsed_configs = [(path, load_project_yaml(path) or {}) for path in sort_project_paths(all_files["config"], folder_path)]
+    full_configs = [(path, cfg) for path, cfg in parsed_configs if isinstance(cfg, dict) and is_config_data(cfg)]
+    _config_path, loaded_cfg = pick_config_entry(full_configs or parsed_configs)
+    config = _normalize_element_sources(loaded_cfg) if isinstance(loaded_cfg, dict) else {}
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
     of_other_devices = _device_values(config) - frozenset(elements)
     test_cases, config = _for_devices(test_cases, config, on)
@@ -1244,3 +1249,37 @@ def generate_test_file(
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)
+
+
+def _yaml_content_types(file_path: str) -> List[str]:
+    kinds: List[str] = []
+    try:
+        data = load_project_yaml(file_path) or {}
+    except Exception as e:
+        logger.exception(f"Error reading YAML {file_path}: {e}")
+        return kinds
+    if not isinstance(data, dict):
+        return kinds
+    if os.path.basename(file_path).lower() in ("config.yaml", "config.yml") or is_config_data(data):
+        kinds.append("config")
+    if TestCaseKey in data:
+        kinds.append("test_cases")
+    if "Modules" in data:
+        kinds.append("modules")
+    if "Elements" in data:
+        kinds.append("elements")
+    return kinds
+
+
+def _normalize_element_sources(config: Config) -> Config:
+    def _alias(mapping: dict[str, Any]) -> dict[str, Any]:
+        out = dict(mapping)
+        if "element_sources" in out:
+            out.setdefault("elements_sources", out.pop("element_sources"))
+        return out
+
+    normalized = _alias(config)
+    devices = normalized.get("devices")
+    if isinstance(devices, dict):
+        normalized["devices"] = {k: _alias(v) if isinstance(v, dict) else v for k, v in devices.items()}
+    return normalized

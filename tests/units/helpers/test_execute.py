@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 
 import pytest
@@ -271,3 +272,245 @@ class TestWhichFilesAreRead:
         assert len(warnings) == 1
         assert "a_config.yaml" in warnings[0]
         assert "b_config.yaml" in warnings[0]
+
+    def test_live_and_generate_warn_with_both_paths_on_duplicate_configs(self, tmp_path, internal_log):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Sleep,0\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "a_config.yaml").write_text(cfg.format(url="http://first:4723"))
+        (tmp_path / "b_config.yaml").write_text(cfg.format(url="http://second:4723"))
+        (tmp_path / "venv").mkdir()
+        (tmp_path / "venv" / "config.yaml").write_text(cfg.format(url="http://ignored:4723"))
+
+        controller = live_module.LiveController(str(tmp_path))
+        try:
+            assert controller.config.driver_sources[0]["appium"].url == "http://second:4723"
+        finally:
+            controller.teardown()
+        live_warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+        assert live_warnings
+        assert all("a_config.yaml" in w and "b_config.yaml" in w and "venv" not in w for w in live_warnings)
+
+        internal_log.clear()
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        gen_warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+        assert len(gen_warnings) == 1
+        assert "a_config.yaml" in gen_warnings[0]
+        assert "b_config.yaml" in gen_warnings[0]
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        assert "http://second:4723" in generated
+        assert "http://first:4723" not in generated
+
+    def test_live_ignores_partial_config_when_full_config_exists(self, tmp_path, internal_log):
+        from optics_framework.helper import live as live_module
+
+        (tmp_path / "config.yaml").write_text(
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://main:4723\nelements_sources: []\n"
+        )
+        (tmp_path / "z_logging.yaml").write_text("log_level: DEBUG\n")
+
+        controller = live_module.LiveController(str(tmp_path))
+        try:
+            assert controller.config.driver_sources[0]["appium"].url == "http://main:4723"
+        finally:
+            controller.teardown()
+        warnings = [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+        assert warnings == []
+
+    def test_generate_keeps_suite_sections_when_yaml_also_holds_config(self, tmp_path):
+        from optics_framework.helper import generate as generate_module
+
+        (tmp_path / "suite.yaml").write_text(
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://suite:4723\n"
+            "elements_sources: []\n"
+            "Elements:\n  btn: own\n"
+            "Modules:\n  Mod:\n    - Sleep 0\n"
+            "Test Cases:\n  Smoke:\n    - Mod\n"
+        )
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        assert "http://suite:4723" in generated
+        assert "def test_smoke" in generated
+
+    def test_execute_live_and_generate_match_full_path_config_ordering(self, tmp_path, internal_log):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Sleep,0\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "a").mkdir()
+        (tmp_path / "a" / "config.yaml").write_text(cfg.format(url="http://nested:4723"))
+        (tmp_path / "config.yaml").write_text(cfg.format(url="http://root:4723"))
+
+        *_, exec_cfg = execute_module.find_files(str(tmp_path))
+        assert exec_cfg.driver_sources[0]["appium"].url == "http://root:4723"
+
+        controller = live_module.LiveController(str(tmp_path))
+        try:
+            assert controller.config.driver_sources[0]["appium"].url == "http://root:4723"
+        finally:
+            controller.teardown()
+
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        assert "http://root:4723" in generated
+        assert "http://nested:4723" not in generated
+
+    def test_named_partial_config_and_non_mapping_yaml_do_not_displace_full_config(self, tmp_path, internal_log, monkeypatch):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+
+        monkeypatch.delenv("UNSET_PARTIAL_ENV", raising=False)
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Sleep,0\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "a_full.yaml").write_text(
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://full:4723\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+        (tmp_path / "config.yaml").write_text("log_level: DEBUG\nproject_path: $UNSET_PARTIAL_ENV\n")
+        (tmp_path / "list_data.yaml").write_text("- alpha\n- beta\n")
+
+        controller = live_module.LiveController(str(tmp_path))
+        try:
+            assert controller.config.driver_sources[0]["appium"].url == "http://full:4723"
+        finally:
+            controller.teardown()
+
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        assert "http://full:4723" in generated
+        assert not [t for lvl, t in internal_log if lvl == "WARNING" and "More than one config file" in t]
+
+    def test_live_handles_malformed_named_config_and_non_utf8_nested_yaml(self, tmp_path, monkeypatch):
+        from optics_framework.common.error import Code, OpticsError
+        from optics_framework.helper import live as live_module
+
+        # Partial root config stays selected if a nested named config fails with OSError
+        partial_dir = tmp_path / "partial_oserror"
+        partial_dir.mkdir()
+        (partial_dir / "config.yaml").write_text("log_level: DEBUG\n")
+        nested_dir = partial_dir / "nested"
+        nested_dir.mkdir()
+        (nested_dir / "config.yaml").write_text("driver_sources: []\n")
+        (nested_dir / "bad.yaml").write_bytes(b"\xff\xfe: [\n")
+        real_loader = live_module.load_project_yaml
+
+        def _fake_load(path: str):
+            if os.path.normpath(path) == os.path.normpath(str(nested_dir / "config.yaml")):
+                raise OSError("unreadable")
+            return real_loader(path)
+
+        monkeypatch.setattr(live_module, "load_project_yaml", _fake_load)
+        partial_controller = live_module.LiveController(str(partial_dir))
+        try:
+            assert partial_controller.config.log_level == "DEBUG"
+        finally:
+            partial_controller.teardown()
+
+        # Non-UTF-8 bytes in a conventional config.yml raise OpticsError(E0501), not raw UnicodeDecodeError
+        bad_utf8_dir = tmp_path / "bad_utf8_named"
+        bad_utf8_dir.mkdir()
+        (bad_utf8_dir / "config.yml").write_bytes(b"\xff\xfe: [\n")
+        bad_utf8_folder = str(bad_utf8_dir)
+        with pytest.raises(OpticsError) as utf8_caught:
+            live_module.LiveController(bad_utf8_folder)
+        assert utf8_caught.value.code == Code.E0501
+
+        # Malformed root config.yaml in an isolated folder raises OpticsError(E0501) even when another full YAML exists
+        malformed_root = tmp_path / "malformed_root"
+        malformed_root.mkdir()
+        full_cfg = (
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://valid:4723\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+        (malformed_root / "a_full.yaml").write_text(full_cfg)
+        (malformed_root / "config.yaml").write_text("driver_sources: [\n")
+        malformed_folder = str(malformed_root)
+        with pytest.raises(OpticsError) as caught:
+            live_module.LiveController(malformed_folder)
+        assert caught.value.code == Code.E0501
+        assert "config.yaml" in caught.value.message
+
+    @pytest.mark.parametrize(
+        "cfg_yaml, expected, excluded",
+        [
+            (
+                "driver_sources:\n  - appium:\n      enabled: false\n      url: http://alias:4723\n"
+                "element_sources:\n  - appium_find_element:\n      enabled: false\n      url: $FINDER_URL\n",
+                ["appium_find_element", "$FINDER_URL"],
+                ["element_sources"],
+            ),
+            (
+                "driver_sources:\n  - appium:\n      enabled: false\n      url: http://both:4723\n"
+                "elements_sources:\n  - playwright_find_element:\n      enabled: false\n"
+                "element_sources:\n  - appium_find_element:\n      enabled: false\n",
+                ["playwright_find_element", "elements_sources"],
+                ["appium_find_element", "element_sources"],
+            ),
+        ],
+        ids=["element_sources-alias", "elements_sources-precedence"],
+    )
+    def test_generate_normalizes_element_sources_preserving_elements_sources_precedence(
+        self, tmp_path, cfg_yaml, expected, excluded
+    ):
+        from optics_framework.helper import generate as generate_module
+
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Sleep,0\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "z_settings.yaml").write_text(cfg_yaml)
+
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        for token in expected:
+            assert token in generated
+        for token in excluded:
+            assert token not in generated
+
+    def test_nested_vs_top_level_config_ordering_matches_posix_slash_rules(self, tmp_path):
+        from optics_framework.helper import execute as execute_module
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Sleep,0\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+
+        nested_dir = tmp_path / "a"
+        nested_dir.mkdir()
+        (nested_dir / "config.yaml").write_text(
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://nested:4723\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+        (tmp_path / "a0.yaml").write_text(
+            "driver_sources:\n  - appium:\n      enabled: false\n      url: http://top-zero:4723\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: false\n"
+        )
+
+        # 'a/config.yaml' < 'a0.yaml' ('/' ASCII 47 < '0' ASCII 48) even on Windows where '\\' > '0'
+        *_, exec_config = execute_module.find_files(str(tmp_path))
+        assert exec_config.driver_sources[0]["appium"].url == "http://top-zero:4723"
+
+        ctrl = live_module.LiveController(str(tmp_path))
+        try:
+            assert ctrl.config.driver_sources[0]["appium"].url == "http://top-zero:4723"
+        finally:
+            ctrl.teardown()
+
+        generate_module.generate_test_file(str(tmp_path), framework="pytest")
+        generated = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+        assert "http://top-zero:4723" in generated
+        assert "http://nested:4723" not in generated
