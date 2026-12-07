@@ -36,6 +36,17 @@ class _Backend(BaseHTTPRequestHandler):
             body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": -5}]}
         elif self.path == "/v1/orders-valid":
             body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": 25}]}
+        elif self.path == "/v1/special":
+            body = {
+                "@": 8,
+                "订单": 7,
+                "value": "x",
+                "nested": {
+                    "@": [{"id": "B2", "price": 15}],
+                    "订单": [{"id": "B2", "price": 20}],
+                },
+                "orders": [{"id": "A1", "value": "x"}],
+            }
         else:
             body = {"status": "PENDING"}
         payload = json.dumps(body).encode("utf-8")
@@ -200,6 +211,46 @@ def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoi
         "expected_result": {
             "expected_status": 200,
             "jsonpath_assertions": [{"path": path, "condition": "$ > 0"}],
+        },
+    })
+    assert case.get("status") == expected_status
+    failure = case.find("failure")
+    if expected_code is None:
+        assert failure is None
+    else:
+        assert failure is not None
+        assert failure.get("code") == expected_code
+
+
+@pytest.mark.parametrize(
+    ("path", "condition", "expected_status", "expected_code"),
+    [
+        ("$.@", "$ == 8", "PASS", None),
+        ("$.订单", "$ == 7", "PASS", None),
+        ("$.nested.@[?(@.id == 'B2')].price", "$ == 15", "PASS", None),
+        ("$.nested.订单[?(@.id == 'B2')].price", "$ == 20", "PASS", None),
+        ("$.value * 1000000000", "$ == 'x'", "FAIL", "E0406"),
+        ("$.orders[?(@.value * 1000000000 == 'x')].id", "$ == 'A1'", "FAIL", "E0406"),
+    ],
+    ids=[
+        "literal at field",
+        "cjk unquoted field",
+        "literal at field with filter",
+        "cjk field with filter",
+        "unbounded arithmetic rejected",
+        "arithmetic inside filter rejected",
+    ],
+)
+def test_jsonpath_preserves_literal_at_cjk_fields_and_blocks_arithmetic(
+    tmp_path, backend, path, condition, expected_status, expected_code,
+):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Special JSONPath",
+        "endpoint": "/special",
+        "request": {"method": "GET"},
+        "expected_result": {
+            "expected_status": 200,
+            "jsonpath_assertions": [{"path": path, "condition": condition}],
         },
     })
     assert case.get("status") == expected_status

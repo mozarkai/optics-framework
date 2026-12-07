@@ -8,7 +8,12 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
-from jsonpath_ng.ext import parse as jsonpath_parse
+from jsonpath_ng import Fields as JsonPathFields, This as JsonPathThis, parse as _base_jsonpath_parse
+import jsonpath_ng._ply.lex as _jp_lex
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+from jsonpath_ng.ext.arithmetic import Operation as JsonPathOperation
+from jsonpath_ng.ext.filter import Filter as JsonPathFilter
+from jsonpath_ng.ext.parser import ExtendedJsonPathLexer, ExtendedJsonPathParser
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -269,6 +274,81 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+class _CJKExtendedLexer(ExtendedJsonPathLexer):
+    """Extended JSONPath lexer preserving CJK and emoji characters in unquoted field names."""
+
+    _compiled: Any = None
+
+    def tokenize(self, string: str) -> Iterator[Any]:
+        if type(self)._compiled is None:
+            type(self)._compiled = _jp_lex.lex(module=self, debug=False, optimize=False)
+        lexer = type(self)._compiled.clone()
+        lexer.latest_newline = 0
+        lexer.string_value = None
+        lexer.input(string)
+        while (token := lexer.token()) is not None:
+            token.col = token.lexpos - lexer.latest_newline
+            yield token
+        if lexer.string_value is not None:
+            raise JsonPathLexerError("Unexpected EOF in string literal or identifier")
+
+    def t_ID(self, t: Any) -> Any:
+        r"@?([a-zA-Z_]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])([a-zA-Z0-9_@\-]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])*"
+        t.type = self.reserved_words.get(t.value, "ID")
+        if t.value == "null":
+            t.type = "NULL"
+        return t
+
+
+_EXT_PARSER: ExtendedJsonPathParser | None = None
+
+
+def _ext_jsonpath_parser() -> ExtendedJsonPathParser:
+    global _EXT_PARSER
+    if _EXT_PARSER is None:
+        _EXT_PARSER = ExtendedJsonPathParser(lexer_class=_CJKExtendedLexer)
+    return _EXT_PARSER
+
+
+def _assert_safe_jsonpath(node: Any, path: str) -> None:
+    """Refuse arithmetic operations in extended JSONPath ASTs before ``.find()`` runs."""
+    pending = [node]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, JsonPathOperation):
+            raise _refuse(path, "arithmetic in JSONPath is not allowed")
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+        elif hasattr(current, "__dict__"):
+            pending.extend(vars(current).values())
+
+
+def _rewrite_this_outside_filter(node: Any) -> Any:
+    """Keep ``@`` as the literal ``'@'`` field outside filter expressions."""
+    if isinstance(node, JsonPathThis):
+        return JsonPathFields("@")
+    if isinstance(node, JsonPathFilter):
+        return node
+    if hasattr(node, "left") and hasattr(node, "right"):
+        node.left = _rewrite_this_outside_filter(node.left)
+        node.right = _rewrite_this_outside_filter(node.right)
+    return node
+
+
+def jsonpath_parse(path: str) -> Any:
+    """Parse JSONPath ``path`` with filter support while keeping CJK fields, literal ``@``, and cost bounds."""
+    try:
+        return _base_jsonpath_parse(path)
+    except (JsonPathLexerError, JsonPathParserError):
+        parsed = _ext_jsonpath_parser().parse(path)
+        _assert_safe_jsonpath(parsed, path)
+        return _rewrite_this_outside_filter(parsed)
 
 
 def jsonpath_matches(data: Any, path: str) -> list[Any]:

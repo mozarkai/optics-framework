@@ -1613,6 +1613,8 @@ class FlowControl:
         query_path = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
             matches = expression.jsonpath_matches(data, query_path)
+        except OpticsError:
+            raise
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
