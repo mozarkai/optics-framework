@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
 import ssl
+import threading
 import time
 from typing import Any, Callable, Optional, Protocol
 
@@ -218,6 +219,8 @@ class TnzTransport:
         self._tnz: Any = None
         self._connected = False
         self._closed = False
+        # A close arrives while the worker waits on the host: the waits of a connect stop at once instead.
+        self._cancel = threading.Event()
 
     def _run(self, fn: Callable[[], Any]) -> Any:
         return self._executor.submit(fn).result()
@@ -304,7 +307,7 @@ class TnzTransport:
 
     def _wait_initial_banner(self, client: Any) -> None:
         deadline = time.monotonic() + self.spec.connect_timeout_s
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._cancel.is_set():
             if client.seslost:
                 cause = client.seslost[1] if isinstance(client.seslost, tuple) and len(client.seslost) > 1 else None
                 self.close_in_worker()
@@ -317,6 +320,8 @@ class TnzTransport:
                 self._settle_in_worker(client)
                 return
             client.wait(timeout=max(0.02, min(0.25, deadline - time.monotonic())))
+        if self._cancel.is_set():
+            return  # close() has already queued the shutdown of this transport behind this connect
         self.close_in_worker()
         raise OpticsError(
             Code.E0102,
@@ -345,6 +350,8 @@ class TnzTransport:
         if self._closed:
             return
         self._closed = True
+        # Wake a connect that waits on the host; its shutdown is queued behind it and runs next.
+        self._cancel.set()
         try:
             self._run(self.close_in_worker)
         except RuntimeError:
@@ -494,7 +501,7 @@ class TnzTransport:
         deadline = time.monotonic() + self.spec.settle_timeout_s
         sig = (bytes(client.plane_fa), bytes(client.plane_dc), client.curadd)
         stable_since = time.monotonic()
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._cancel.is_set():
             remaining = min(quiet_s, max(0.01, deadline - time.monotonic()))
             client.wait(timeout=remaining)
             if client.seslost:
