@@ -376,6 +376,7 @@ class Tn3270(DriverInterface):
             plain,
             erase=True,
             strict_overflow=self.capabilities.strict_overflow,
+            field_data_addr=target.start_addr,
         )
         self._bump()
         if event_name:
@@ -399,7 +400,7 @@ class Tn3270(DriverInterface):
 
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
         target = self._resolve_writable_field(element)
-        self._require_transport().erase_at(target.row, target.col)
+        self._require_transport().erase_at(target.row, target.col, field_data_addr=target.start_addr)
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)
