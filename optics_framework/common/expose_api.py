@@ -1122,10 +1122,10 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
 _Params = List[str | List[str]] | Dict[str, str | List[str]]
 
 
-def _raw_places(method: Callable[..., Any]) -> set[int | str]:
-    """The params a keyword reads as written: their positions, and their names for a params map."""
+def _raw_names(method: Callable[..., Any]) -> set[str]:
+    """The names of the params a keyword reads as written, for a params map."""
     raw = utils.raw_param_indices(method)
-    return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+    return {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
 
 
 def _split_request_store_as(params: _Params) -> tuple[_Params, str | None]:
@@ -1154,9 +1154,10 @@ def _with_held_values(session: Session, method: Callable[..., Any], params: _Par
     elements = session.elements
     if getattr(method, "_substitutes_own_vars", False):
         return params
-    raw = _raw_places(method)
     if isinstance(params, dict):
-        return {name: value if name in raw else _held(elements, value) for name, value in params.items()}
+        raw_names = _raw_names(method)
+        return {name: value if name in raw_names else _held(elements, value) for name, value in params.items()}
+    raw = utils.raw_param_indices(method)
     return [value if place in raw else _held(elements, value) for place, value in enumerate(params)]
 
 

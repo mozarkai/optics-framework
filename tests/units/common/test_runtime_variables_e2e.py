@@ -292,3 +292,26 @@ def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, ste
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     step = report.find(".//kw[@name='Run Loop']")
     assert (step.get("status"), step.get("code")) == ("FAIL" if code else "PASS", code)
+
+
+NINE_PAIRS = tuple(param for i in range(1, 10) for param in (f"${{v{i}}}", f"{i}a|{i}b"))
+
+
+@pytest.mark.parametrize("loop, outcome, calls", [
+    (("Body", *NINE_PAIRS), ("PASS", None, None), [
+        ("enter_text", "#field", "1a-2a-3a-4a-5a-6a-7a-8a-9a"), ("enter_text", "#field", "1b-2b-3b-4b-5b-6b-7b-8b-9b")]),
+    (("target=Body", "${user}", "a|b"),
+     ("FAIL", Code.E0403.value, "Run Loop cannot take these params: multiple values for argument 'target'"), []),
+], ids=["nine variable pairs", "a named target with pairs"])
+def test_a_run_loop_ends_alike_in_a_run_and_a_dry_run(run, device, tmp_path, loop, outcome, calls):
+    modules = {"Body": [("Enter Text", "#field", "-".join(f"${{v{i}}}" for i in range(1, 10)))],
+               "Loop": [("Run Loop", *loop)]}
+
+    outcomes = []
+    for dry in (True, False):
+        run(modules, {"TC": ["Loop"]}, dry=dry)
+        step = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find(".//kw[@name='Run Loop']")
+        outcomes.append((step.get("status"), step.get("code"), step.get("message")))
+
+    assert outcomes == [outcome, outcome]
+    assert device.calls == calls

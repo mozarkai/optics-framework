@@ -183,6 +183,12 @@ def _bind_combo(
     positional, named, pos_slots, named_slots = _split_params_with_slots(method, params)
     raw = utils.raw_param_indices(method)
     signature = readable_signature(method)
+    try:
+        if signature is not None:
+            signature.bind(*positional, **named)
+    except TypeError:
+        # Params the keyword cannot take reach bind_params unresolved, so the step fails on its params, not on a name the misfit moved off its raw place.
+        return positional, named, None
     sig_params = list(signature.parameters.values()) if signature else []
     raw_names = {p.name for i, p in enumerate(sig_params) if i in raw}
     args = utils.unescape_vars(method, [p if i in raw else resolve(p) for i, p in enumerate(positional)])

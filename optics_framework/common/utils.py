@@ -116,8 +116,8 @@ STORE_AS = "store_as"
 STORE_AS_PATTERN = re.compile(r"^\s*store_as\s*=\s*(.*)$", re.DOTALL)
 
 
-def raw_param_indices(method: Any) -> set[int]:
-    return set(getattr(method, "_raw_param_indices", ()))
+def raw_param_indices(method: Any) -> "RawPositions":
+    return RawPositions(tuple(getattr(method, "_raw_param_indices", ())))
 
 
 class ElementStore(Protocol):
@@ -1712,3 +1712,19 @@ def walk_project(folder_path: str):
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
         yield root, dirs, files
+
+
+@dataclass(frozen=True)
+class RawPositions:
+    """The positions of the params a keyword reads as written; a ``slice`` holds every position it selects, however many params a ``*args`` takes."""
+
+    positions: tuple[int | slice, ...] = ()
+
+    def __contains__(self, place: object) -> bool:
+        return isinstance(place, int) and any(
+            place in range(*position.indices(place + 1)) if isinstance(position, slice) else place == position
+            for position in self.positions
+        )
+
+    def __bool__(self) -> bool:
+        return bool(self.positions)
