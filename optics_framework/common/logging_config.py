@@ -1,5 +1,7 @@
+import errno
 import json
 import logging
+import os
 import queue
 import time
 import re
@@ -409,8 +411,18 @@ class LoggerContext:
         """
         pass
 
+class _NoFollowFileHandler(RotatingFileHandler):
+    """A log file opened without following a symlink, so a planted link cannot point the run's log at another file."""
+
+    def _open(self):
+        if os.path.islink(self.baseFilename):
+            raise OSError(errno.ELOOP, "Refusing to log through a symlink", self.baseFilename)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        return os.fdopen(os.open(self.baseFilename, flags, 0o666), self.mode, encoding=self.encoding, errors=self.errors)
+
+
 def create_file_handler(path, log_level, formatter=None, use_sensitive=False):
-    handler = RotatingFileHandler(
+    handler = _NoFollowFileHandler(
         path, maxBytes=10 * 1024 * 1024, backupCount=10)
     if use_sensitive:
         handler.setFormatter(TextLogFormatter('%(asctime)s - %(levelname)s - %(message)s'))

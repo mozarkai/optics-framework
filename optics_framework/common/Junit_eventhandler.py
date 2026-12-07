@@ -13,6 +13,7 @@ from optics_framework.common.logging_config import (
     internal_logger, execution_logger, mask_secrets, mask_secret_values, on_shutdown,
 )
 from optics_framework.common.config_handler import Config
+from optics_framework.common import safe_fs
 from optics_framework.common.error import Code
 from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
 from optics_framework.common.models import CaseKind, TestCaseNode
@@ -426,7 +427,7 @@ class JUnitEventHandler(EventSubscriber):
             return
         try:
             self.json_output_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.json_output_path, "w", encoding="utf-8") as f:
+            with safe_fs.open_output(self.json_output_path, "w", encoding="utf-8") as f:
                 f.write(json.dumps([_masked_event(event) for event in self.json_events], indent=2))
         except Exception as e:
             internal_logger.error(f"Failed to flush JSON events: {str(e)}")
@@ -449,7 +450,7 @@ class JUnitEventHandler(EventSubscriber):
             # text, which XML parsing would read back as a newline.
             pretty_xml = ET.tostring(report, encoding="unicode", xml_declaration=True).replace("\r", "&#13;")
 
-            with open(self.output_path, "w", encoding="utf-8") as f:
+            with safe_fs.open_output(self.output_path, "w", encoding="utf-8") as f:
                 f.write(pretty_xml)
         except Exception as e:
             internal_logger.error(f"Failed to flush Robot-style XML: {str(e)}")

@@ -69,10 +69,12 @@ _DRAG_STEPS = 10
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
-    """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays."""
+    """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays.
+
+    A symlink counts as taken, a dangling one too, so a download is never saved through a link."""
     n = 0
     path = target
-    while path.exists():
+    while os.path.lexists(path):
         n += 1
         path = target.with_name(f"{target.stem} ({n}){target.suffix}")
     return path

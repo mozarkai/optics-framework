@@ -1,4 +1,5 @@
 """Project file writes that never follow a symlink out of the intended tree."""
+import errno
 import os
 import secrets
 import shutil
@@ -8,6 +9,18 @@ from pathlib import Path
 from optics_framework.common.error import Code, OpticsError
 
 _NEW_FILE_MODE = 0o666
+# Windows has no O_NOFOLLOW; there the lstat check in open_output is the guard.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_OPEN_FLAGS = {
+    "w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+    "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+    "r+": os.O_RDWR,
+}
+
+
+def _symlink_refused(path: str | os.PathLike) -> OpticsError:
+    return OpticsError(
+        Code.E0501, f"Refusing to write through the symlink {path}. Replace it with a real directory or file.")
 
 
 def refuse_symlinks(path: str | os.PathLike, root: str | os.PathLike) -> Path:
@@ -20,10 +33,40 @@ def refuse_symlinks(path: str | os.PathLike, root: str | os.PathLike) -> Path:
     for part in target.relative_to(root_path).parts:
         current = current / part
         if current.is_symlink():
-            raise OpticsError(
-                Code.E0501,
-                f"Refusing to write through the symlink {current}. Replace it with a real directory or file.",
-            )
+            raise _symlink_refused(current)
+    return target
+
+
+def open_output(path: str | os.PathLike, mode: str = "w", **kwargs):
+    """Open a run output (``w``, ``a`` or ``r+``, text or binary); a symlink at ``path`` is refused, never followed."""
+    target = Path(path)
+    if target.is_symlink():
+        raise _symlink_refused(target)
+    try:
+        fd = os.open(target, _OPEN_FLAGS[mode.replace("b", "")] | _NOFOLLOW | getattr(os, "O_BINARY", 0), _NEW_FILE_MODE)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise _symlink_refused(target) from e
+        raise
+    return os.fdopen(fd, mode, **kwargs)
+
+
+def guard_output_dir(path: str | os.PathLike, root: str | os.PathLike) -> Path:
+    """Create a run's output folder and refuse a symlink in it, or on the way to it, when it lies under ``root``.
+
+    A run writes fixed names there (junit_output.xml, logs.json, the logs), so a symlink a cloned project brings in
+    would turn a run, even a dry run, into a write anywhere the user can write. A folder outside ``root`` is the
+    user's own choice and is only created."""
+    target = Path(os.path.abspath(path))
+    if not target.is_relative_to(Path(os.path.abspath(root))):
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    refuse_symlinks(target, root)
+    target.mkdir(parents=True, exist_ok=True)
+    for folder, dirs, files in os.walk(target):
+        for name in (*dirs, *files):
+            if os.path.islink(os.path.join(folder, name)):
+                raise _symlink_refused(os.path.join(folder, name))
     return target
 
 

@@ -10,6 +10,7 @@ from pydantic import (
     AliasChoices, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator,
 )
 
+from optics_framework.common import safe_fs
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
@@ -687,7 +688,7 @@ class ConfigHandler:
                 config.execution_output_path = os.path.join(
                     os.getcwd(), "execution_output"
                 )
-            os.makedirs(config.execution_output_path, exist_ok=True)
+        safe_fs.guard_output_dir(config.execution_output_path, config.project_path or os.getcwd())
 
         self.config: Config = config
         self._enabled_configs: Dict[str, List[str]] = {}
