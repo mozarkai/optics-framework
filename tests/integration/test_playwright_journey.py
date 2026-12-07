@@ -1913,6 +1913,27 @@ def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("handler", ["onerror", "addEventListener"])
+def test_server_event_named_error_with_a_property_handler(tmp_path, shop, handler, engine):
+    # A server event named error is a MessageEvent, whether the page handles it with onerror or a listener.
+    stream = "/api/named?" + urlencode({"name": "error", "data": '{"n": 1}'})
+    listen = "s.onerror = show;" if handler == "onerror" else "s.addEventListener('error', show);"
+    script = (
+        "() => { const s = new EventSource('" + stream + "');"
+        " const show = (e) => { const p = document.createElement('p');"
+        " p.textContent = 'Got ' + e.type + (e instanceof MessageEvent ? ' with data' : ''); document.body.append(p); };"
+        f" {listen} }}"
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", script),
+        "Assert Presence,Got error with data,5",
+        "Wait For Response,/api/named,method=EVENT,timeout=3",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_url_wait_claims_the_press_response_not_an_event_of_a_stream_under_its_glob(tmp_path, shop, engine):
     # Every event arrives before the press's response finishes, yet the plain wait claims the response.
     project = _project(tmp_path, [
