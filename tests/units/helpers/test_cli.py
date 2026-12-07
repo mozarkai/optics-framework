@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess  # nosec B404
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -50,3 +51,55 @@ assert "pytest" not in sys.modules
     )
     assert ran.returncode == 0, ran.stderr
     assert "usage: optics" in ran.stdout
+
+
+class _TerminalLikeStdin:
+    """A stdin that reports a terminal, as the Windows NUL device does, with no answer to give."""
+
+    def __init__(self, *lines):
+        self._lines = list(lines)
+
+    def isatty(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else ""
+
+
+class TestInitNamePrompt:
+    """``optics init`` with no name must ask for the positional, not raise EOFError."""
+
+    def _args(self):
+        return SimpleNamespace(
+            name_positional=None, name_flag=None, path=None, force=False, template=None, git_init=False,
+        )
+
+    def test_end_of_input_names_the_positional_that_is_missing(self, monkeypatch):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin())
+        command, args = cli.InitCommand(), self._args()
+
+        with pytest.raises(ValueError, match="pass it as a positional"):
+            command.execute(args)
+
+    def test_a_blank_answer_asks_for_a_name(self, monkeypatch):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin("\n"))
+        command, args = cli.InitCommand(), self._args()
+
+        with pytest.raises(ValueError, match="A project name is required"):
+            command.execute(args)
+
+    def test_the_typed_name_creates_the_project(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin("demo\n"))
+        made = []
+        monkeypatch.setattr(
+            "optics_framework.helper.initialize.create_project", lambda args: made.append(args.name),
+        )
+        args = self._args()
+        args.path = str(tmp_path)
+
+        cli.InitCommand().execute(args)
+
+        assert made == ["demo"]

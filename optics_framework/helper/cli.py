@@ -395,7 +395,13 @@ class InitCommand(Command):
             )
             name = flag
         elif sys.stdin.isatty():
-            name = input("Project name: ").strip()
+            from optics_framework.helper.initialize import read_answer
+
+            answer = read_answer("Project name: ")
+            if answer is None:
+                # The stream reported a terminal but had no line to give, as NUL does on Windows.
+                raise ValueError("A project name is required (pass it as a positional).")
+            name = answer
             if not name:
                 raise ValueError("A project name is required.")
         else:

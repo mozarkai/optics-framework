@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
-from optics_framework.helper.initialize import create_project
+from optics_framework.helper import initialize
+from optics_framework.helper.initialize import _template_choices, create_project
+
+_STARTER_MARKER = "# Optics Framework project configuration."
 
 
 def _args(name, **kw):
@@ -18,6 +21,28 @@ def _args(name, **kw):
         template=kw.get("template"),
         git_init=kw.get("git_init", False),
     )
+
+
+class _TerminalLikeStdin:
+    """A stdin that reports a terminal but hands out only ``lines``, then end of file.
+
+    This is what ``< /dev/null`` looks like on Windows: the NUL device is a character
+    device, so ``isatty()`` and ``readable()`` are both True while ``readline()`` returns
+    ``""`` at once. A real terminal differs in the answers it can still hand out, not in
+    these flags.
+    """
+
+    def __init__(self, *lines: str) -> None:
+        self._lines = list(lines)
+
+    def isatty(self) -> bool:
+        return True
+
+    def readable(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        return self._lines.pop(0) if self._lines else ""
 
 
 class TestCreateProject:
@@ -110,3 +135,80 @@ class TestForce:
 
         assert not (sibling / "stale.txt").exists()
         assert (sibling / "config.yaml").is_file()
+
+
+class TestNonInteractivePicker:
+    """``optics init`` with no ``--template`` and no answer to give must not crash.
+
+    ``< /dev/null`` (and a service that hands the process a NUL stdin) still reports a
+    terminal on Windows, so the picker ran, read nothing and raised ``EOFError``, which the
+    CLI showed as ``Unexpected error (EOFError)``. The documented fallback is a blank
+    project; a blank answer at the prompt still cancels.
+    """
+
+    def _copy_recorder(self, monkeypatch):
+        copied = []
+
+        def copy(project_path, template):
+            copied.append(template)
+            os.makedirs(project_path, exist_ok=True)
+            return True
+
+        monkeypatch.setattr(initialize, "_copy_template", copy)
+        return copied
+
+    def test_end_of_input_starts_a_blank_project(self, tmp_path, monkeypatch, capsys):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin())
+
+        create_project(_args("demo", path=str(tmp_path)))
+
+        created = tmp_path / "demo"
+        assert copied == []
+        assert _STARTER_MARKER in created.joinpath("config.yaml").read_text(encoding="utf-8")
+        assert created.joinpath("test_cases", "test_cases.csv").is_file()
+        assert "No input available" in capsys.readouterr().out
+
+    def test_end_of_input_takes_the_blank_choice_of_the_picker(self, tmp_path, monkeypatch):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("1\n"))
+
+        create_project(_args("demo", path=str(tmp_path)))
+
+        assert copied == []
+        assert _STARTER_MARKER in (tmp_path / "demo" / "config.yaml").read_text(encoding="utf-8")
+
+    def test_end_of_input_after_an_invalid_answer_starts_a_blank_project(self, tmp_path, monkeypatch):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("0\n", "words\n"))
+
+        create_project(_args("demo", path=str(tmp_path)))
+
+        assert copied == []
+        assert (tmp_path / "demo" / "config.yaml").is_file()
+
+    def test_a_blank_answer_still_cancels(self, tmp_path, monkeypatch, capsys):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("\n"))
+
+        create_project(_args("demo", path=str(tmp_path)))
+
+        assert copied == []
+        assert not (tmp_path / "demo").exists()
+        assert "Cancelled" in capsys.readouterr().out
+
+    def test_the_number_picked_copies_that_template(self, tmp_path, monkeypatch):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("99\n", "nope\n", "2\n"))
+
+        create_project(_args("demo", path=str(tmp_path)))
+
+        assert copied == [_template_choices()[1][1]]
+
+    def test_an_explicit_template_never_prompts(self, tmp_path, monkeypatch):
+        copied = self._copy_recorder(monkeypatch)
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("2\n"))
+
+        create_project(_args("demo", path=str(tmp_path), template="android"))
+
+        assert copied == ["android"]

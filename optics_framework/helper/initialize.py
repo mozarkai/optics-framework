@@ -62,18 +62,40 @@ def _template_choices() -> list[tuple[str, str]]:
     return choices
 
 
+def read_answer(prompt: str) -> str | None:
+    """One line typed at ``prompt``, or ``None`` when standard input has no answer to give.
+
+    ``sys.stdin.isatty()`` alone does not tell whether an answer can arrive. On Windows the
+    NUL device that ``< /dev/null`` opens is a character device, so ``isatty()`` and
+    ``readable()`` are both true while every read returns end of file, and ``input()`` then
+    raises ``EOFError``. Reading the line and asking whether one came is the only check that
+    holds on every platform.
+    """
+    print(prompt, end="", flush=True)
+    line = sys.stdin.readline()
+    return None if line == "" else line.strip()
+
+
 def _pick_template() -> str | None:
     """Prompt the user to choose a template interactively.
 
     Returns the chosen ``folderName`` (or ``""`` for Blank) on a clean pick,
-    or ``None`` if the user backs out. Only called when stdin is a TTY."""
+    or ``None`` if the user backs out. Only called when stdin is a TTY. End of
+    input before an answer is no pick at all, so it starts a blank project, as
+    a run without an interactive terminal does."""
     choices = _template_choices()
     blank_line()
     print("Choose a starting template:")
     for idx, (display, _) in enumerate(choices, start=1):
         print(f"  {idx}. {display}")
     while True:
-        raw = input(f"Select [1-{len(choices)}] (blank to cancel): ").strip()
+        raw = read_answer(f"Select [1-{len(choices)}] (blank to cancel): ")
+        if raw is None:
+            # Nothing can be typed, so there is no picker to answer: the documented
+            # non-interactive path is a blank project.
+            blank_line()
+            print("No input available; starting a blank project.")
+            return ""
         if not raw:
             return None
         try:
