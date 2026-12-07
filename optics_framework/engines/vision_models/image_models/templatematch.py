@@ -300,7 +300,7 @@ class TemplateMatchingHelper(ImageInterface):
         scales from lifting look-alike icons over the bar.
         """
         # OpenCV's float32 correlation can round an exact copy a few ULPs below one.
-        perfect = math.isclose(confidence_level, 1.0, rel_tol=1e-12)
+        perfect = math.isclose(confidence_level, 1.0, rel_tol=0.0, abs_tol=0.0)
         if perfect:
             confidence_level = 1.0 - 8 * np.finfo(np.float32).eps
         th, tw = template.shape[:2]

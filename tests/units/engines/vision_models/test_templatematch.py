@@ -63,6 +63,14 @@ class TestElementExist:
         assert center == (x + 12 + 5, y + 8 + 7)  # center_x += dx, center_y -= dy
         assert bbox == [(x, y), (x + 24, y + 16)]
 
+    @pytest.mark.parametrize("confidence", [1.0 + 1e-13, 1.001])
+    def test_an_impossible_threshold_is_not_relaxed_as_perfect_confidence(self, helper, confidence):
+        rng = np.random.default_rng(0)
+        template = noise(rng, 5, 7, 3)
+        frame = frame_with(noise(rng, 20, 28, 3), template, [(5, 7)])
+        with pytest.raises(RuntimeError):
+            helper.element_exist(frame, template, confidence_level=confidence)
+
 
 class TestFindElement:
     @pytest.fixture
