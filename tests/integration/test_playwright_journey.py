@@ -129,7 +129,7 @@ def test_real_browser_run_loop_and_condition(tmp_path):
         "Run Loop,Fill Email,${email},rider@example.com|driver@example.com",
         "Evaluate,${count},1 + 2",
         "Condition,${count} == 3,Sign In,Sign Out",
-        "Assert Presence,css=#welcome,3",
+        'Assert Presence,"Welcome, driver@example.com",3',
     ])
     modules = pathlib.Path(project) / "modules" / "modules.csv"
     with modules.open("a", encoding="utf-8") as stream:
