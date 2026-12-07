@@ -11,7 +11,7 @@ import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
-import pandas as pd
+import csv
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
@@ -29,6 +29,9 @@ from optics_framework.common.runner.step_params import (
     resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
+
+# Read Data is the only user, and the CLI imports this module for every command.
+pd = utils.LazyModule("pandas")
 
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
