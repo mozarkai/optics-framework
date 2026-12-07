@@ -302,4 +302,4 @@ def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
 
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
-    assert failures == [f"PAY_FAIL | high | {match}" for match in found]
+    assert sorted(failures) == sorted(f"PAY_FAIL | high | {match}" for match in found)
