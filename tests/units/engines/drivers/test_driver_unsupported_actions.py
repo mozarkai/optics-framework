@@ -7,7 +7,7 @@ from optics_framework.common.agent_core import runs_on
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.engines.drivers.selenium import SeleniumDriver
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
 
 _SELENIUM_CONFIG = {
     "url": "http://localhost:4444/wd/hub",
@@ -56,14 +56,14 @@ class TestSeleniumUnsupportedCapabilities:
         assert all(not runs_on(keyword, driver.supports) for keyword in excluded)
 
     def test_swipe_from_element_fails_fast_with_e0105_without_self_heal(self, tmp_path):
-        llm = MagicMock()
+        llm = ScriptedModel()
         built = phone_keywords(Phone((Node("Card", (60, 80)),)), tmp_path, llm=llm)
         action = built.action_keyword
         action.driver = InstanceFallback([_make_selenium_driver()])
         with pytest.raises(OpticsError) as raised:
             action.swipe_from_element("Card", "left", "100")
         assert raised.value.code == Code.E0105
-        assert llm.mock_calls == []
+        assert llm.prompts == []
 
 
 def test_playwright_force_terminate_app_reports_false_and_raises_e0105():
