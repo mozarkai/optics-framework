@@ -71,9 +71,9 @@ def vision(monkeypatch):
 FRAME = np.zeros((100, 200, 3), dtype=np.uint8)
 
 
-def blocked_lookup(vision):
+def blocked_lookup(vision, timeout_s=0.05):
     vision.block = True
-    engine = vision.engine(timeout_s=0.05)
+    engine = vision.engine(timeout_s=timeout_s)
     done, outcome = threading.Event(), []
 
     def call():
@@ -110,8 +110,9 @@ def test_apple_vision_refuses_another_read_while_native_is_stuck(vision):
     engine, done, _, caller = blocked_lookup(vision)
     try:
         assert done.wait(1), "the first OCR caller did not time out"
+        next_frame = FRAME + 1
         with pytest.raises(OpticsError, match="still running") as busy:
-            engine.detect_text(FRAME + 1)
+            engine.detect_text(next_frame)
         assert busy.value.code == Code.E0401
         assert vision.calls == 1
     finally:
@@ -122,6 +123,29 @@ def test_apple_vision_refuses_another_read_while_native_is_stuck(vision):
     vision.block = False
     assert engine.detect_text(FRAME + 2)[0] == "Continue"
     assert vision.calls == 2
+
+
+def test_apple_vision_rejects_overlapping_read_before_first_times_out(vision):
+    engine, done, outcome, caller = blocked_lookup(vision, timeout_s=5.0)
+    next_frame = FRAME + 1
+    try:
+        started = time.monotonic()
+        with pytest.raises(OpticsError, match="still running") as busy:
+            engine.detect_text(next_frame)
+        assert busy.value.code == Code.E0401
+        assert time.monotonic() - started < 1.0
+        assert not done.is_set()
+        assert vision.calls == 1
+    finally:
+        vision.release.set()
+        caller.join(2)
+        for worker in vision.workers:
+            worker.join(2)
+    assert outcome
+    assert outcome[0][0] == "Continue"
+    # Cached hit for FRAME still returns without invoking Vision again.
+    assert engine.detect_text(FRAME)[0] == "Continue"
+    assert vision.calls == 1
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, None, "soon", "0.1", float("nan"), float("inf"), 1e100, 10**500])
