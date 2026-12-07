@@ -297,7 +297,7 @@ class TvWebApp:
 
     def _script(self, js: str, *args: Any) -> Any:
         """The TVs' chromedrivers read only the legacy ``ELEMENT`` key, which Selenium no longer sends."""
-        return self._execute(js, *(_element_ref(a) for a in args))
+        return self._execute(js, *(element_ref(a) for a in args))
 
     def read(self, target: Any = None) -> DpadFocus:
         state = self._script(_FOCUS_JS, target, [list(m) for m in self._markers]) or {}
@@ -485,7 +485,7 @@ def _shown(text: str, hidden: bool) -> str:
     return "****" if hidden and text else text
 
 
-def _element_ref(value: Any) -> Any:
+def element_ref(value: Any) -> Any:
     element_id = getattr(value, "id", None)
     return {"ELEMENT": element_id, W3C_ELEMENT: element_id} if isinstance(element_id, str) else value
 

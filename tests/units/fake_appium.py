@@ -1,8 +1,12 @@
-"""An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives."""
+"""An Appium server for the Appium driver: the sessions it opens, the commands it gets and the answers it gives; and
+Chrome standing in for a phone's browser and a TV's web app."""
+import re
+from contextlib import contextmanager
+
 from appium import webdriver as appium_webdriver
 from appium.webdriver.common.appiumby import AppiumBy
 from lxml import etree
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import JavascriptException, NoSuchElementException
 
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.eventSDK import EventSDK
@@ -200,3 +204,54 @@ def started_driver(monkeypatch, server, capabilities, **config):
     driver = appium_driver(monkeypatch, server, capabilities, **config)
     driver.start_session()
     return driver
+
+
+class ChromeOnAPhone:
+    """Chrome as ``AppiumWeb`` reaches a phone's browser, without the phone: the page fills the screen, a CSS pixel to
+    a screen pixel."""
+
+    def __init__(self, browser):
+        self.driver = browser
+
+    @staticmethod
+    def native_ui_platform():
+        return "android"
+
+    @contextmanager
+    def web_context(self, queries=()):
+        yield self.driver
+
+    def web_element_screen_rect(self, element):
+        rect = self.driver.execute_script("return arguments[0].getBoundingClientRect().toJSON();", element)
+        return {key: round(rect[key]) for key in ("x", "y", "width", "height")}
+
+
+# What a TV's ES5-only script leaves out: arrow functions, let and const, template literals, spread, destructuring.
+_ES2015 = re.compile(r"=>|\b(?:let|const)\s|`|\.\.\.|(?<![\w\])])\[[\w\s,]*\]\s*=(?!=)")
+
+
+class ChromeOnATv:
+    """Chrome as ``AppiumFindElement`` reaches a TV's web app, without the TV: the page fills the screen, and a script
+    must be ES5, as on Tizen and webOS."""
+
+    def __init__(self, browser):
+        self.browser = browser
+
+    @staticmethod
+    def is_web_ui():
+        return True
+
+    @staticmethod
+    def is_web_page():
+        return True
+
+    def find_element(self, by, value):
+        return self.browser.find_element(by, value)
+
+    def execute_script(self, script, *args):
+        if found := _ES2015.search(script):
+            raise JavascriptException(f"SyntaxError: Unexpected token {found[0]!r}")
+        return self.browser.execute_script(script, *args)
+
+    def app_areas(self):
+        return [{"x": 0, "y": 0, **self.browser.get_window_size()}]

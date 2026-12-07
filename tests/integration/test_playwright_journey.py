@@ -1971,3 +1971,14 @@ async def test_mcp_observe_marks_off_screen_only_what_an_ancestor_that_contains_
     lines = seen.content[0].text.splitlines()
     rows = {label: next(line for line in lines if f'"{label}"' in line) for label in PINNED_SHOWN}
     assert {label: "(off-screen)" not in row for label, row in rows.items()} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, popup_driver):
+    from optics_framework.common.models import PopupDetect
+
+    popup_driver.launch_app((FIXTURE / "pinned.html").as_uri())
+    screen = _read_popup_screen(popup_driver)
+    seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
+                    bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
+    assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}

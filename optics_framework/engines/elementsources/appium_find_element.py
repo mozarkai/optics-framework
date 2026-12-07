@@ -10,7 +10,11 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_tv import element_ref
 from optics_framework.common.page_masking import masked_appium_source
+
+# VISIBLE_RECTS_JS is ES5, so a TV web app runs the check the web drivers' Assert Visibility runs.
+_SHOWN_ON_TV_JS = f"return ({utils.VISIBLE_RECTS_JS.strip()})([arguments[0]], true)[0] !== null;"
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -98,6 +102,10 @@ class AppiumFindElement(ElementSourceInterface):
     def _web_page(self) -> bool:
         """Whether the session's own context is a web page (a TV app, an iOS browser or web view), so the DOM is what it finds in."""
         return bool(getattr(self.driver, "is_web_page", lambda: False)())
+
+    def _web_ui(self) -> bool:
+        """Whether the app is a TV web app (Tizen, webOS)."""
+        return bool(getattr(self.driver, "is_web_ui", lambda: False)())
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a web page the DOM holds the text."""
@@ -278,15 +286,16 @@ class AppiumFindElement(ElementSourceInterface):
         Appium's find_element does not filter on visibility, so an element scrolled
         off-screen (but still present in the hierarchy dump) locates successfully too.
         `.is_displayed()` alone isn't enough either -- it doesn't account for scroll position,
-        so it's paired with `_is_within_screen_bounds` below.
+        so it's paired with `_is_within_screen_bounds` below. A TV web app's page answers itself,
+        so an ancestor's overflow clips only what it contains, as on the web drivers.
         """
         try:
             located = self.locate(element)
-            return bool(
-                located is not None
-                and located.is_displayed()
-                and self._is_within_screen_bounds(located)
-            )
+            if located is None:
+                return False
+            if self._web_ui():
+                return bool(self._require_driver().execute_script(_SHOWN_ON_TV_JS, element_ref(located)))
+            return bool(located.is_displayed() and self._is_within_screen_bounds(located))
         except (OpticsError, WebDriverException) as e:
             raise_if_session_dead(e)
             return False

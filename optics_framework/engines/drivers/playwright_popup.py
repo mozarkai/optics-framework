@@ -3,6 +3,7 @@ from functools import cached_property
 
 from lxml import etree, html  # type: ignore[import-untyped]
 
+from optics_framework.common import utils
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.popup_screen import BlankScreen
 
@@ -11,8 +12,7 @@ _VISIBLE = "data-optics-popup-visible"
 
 # Keep the DOM structure for XPath, but mark what actually rendered before the snapshot left the browser.
 # Using a separate document keeps the snapshot inert, including any custom elements on the page.
-READ_POPUP_DOM = """marker => {
-    const body = document.body;
+READ_POPUP_DOM = """marker => {""" + utils.CONTAINING_BLOCK_JS + """    const body = document.body;
     if (!body) return null;
     const root = document.documentElement;
     const snapshot = document.implementation.createHTMLDocument().importNode(root, true);
@@ -23,16 +23,16 @@ READ_POPUP_DOM = """marker => {
     const observed = new Map(elements.map((element, index) => [element, copies[index]]));
     const styles = new Map([root, ...elements].map(element => [element, getComputedStyle(element)]));
     const topLayerSelector = CSS.supports('selector(:popover-open)') ? ':modal, :popover-open' : ':modal';
-    const clipParent = element => {
-        // The top layer escapes ancestor overflow, and fixed content uses its containing block.
-        if (element.matches(topLayerSelector)) return null;
-        return styles.get(element).position === 'fixed' ? element.offsetParent : element.parentElement;
-    };
-    const shows = (rect, parent) => {
+    // The top layer escapes ancestor overflow.
+    const clipParent = element => element.matches(topLayerSelector) ? null : element.parentElement;
+    // Whether rect, of something with that computed position, shows inside each ancestor from parent up that clips it.
+    const shows = (rect, parent, position) => {
         let {left, right, top, bottom} = rect;
+        const canClip = clipWalk(position);
         for (; parent && left < right && top < bottom; parent = clipParent(parent)) {
-            const {display, overflowX, overflowY} = styles.get(parent);
-            if (display !== 'contents' && display !== 'inline' && (overflowX !== 'visible' || overflowY !== 'visible')) {
+            const style = styles.get(parent);
+            const {display, overflowX, overflowY} = style;
+            if (canClip(style) && display !== 'contents' && display !== 'inline' && (overflowX !== 'visible' || overflowY !== 'visible')) {
                 const clip = parent.getBoundingClientRect();
                 if (overflowX !== 'visible') {
                     left = Math.max(left, clip.left);
@@ -52,7 +52,7 @@ READ_POPUP_DOM = """marker => {
     for (const element of elements) {
         const style = styles.get(element);
         if (style.opacity === '0' || (!element.matches(topLayerSelector) && transparent.has(element.parentElement))) transparent.add(element);
-        const visible = !transparent.has(element) && style.visibility === 'visible' && shows(element.getBoundingClientRect(), clipParent(element));
+        const visible = !transparent.has(element) && style.visibility === 'visible' && shows(element.getBoundingClientRect(), clipParent(element), style.position);
         observed.get(element).setAttribute(marker, visible ? '1' : '0');
         if (visible) rendered.add(element);
     }
@@ -80,7 +80,7 @@ READ_POPUP_DOM = """marker => {
         const parent = node.parentElement;
         range.selectNodeContents(node);
         const visible = !transparent.has(parent) && styles.get(parent).visibility === 'visible'
-            && Array.from(range.getClientRects()).some(rect => shows(rect, parent));
+            && Array.from(range.getClientRects()).some(rect => shows(rect, parent, 'static'));
         if (!visible) {
             copy.data = '';
             continue;
