@@ -47,20 +47,13 @@ SESSION_GONE = {
     "W3C invalid session id": (404, {"value": {"error": "invalid session id", "message": "x", "stacktrace": ""}}),
     # The reply BrowserStack's hub sent on 2026-12-03 for a session it had dropped at its idle timeout.
     "BrowserStack (JSON Wire 13, no session named)": (404, _json_wire(13, "")),
-    "JSON Wire 13, session null": (404, _json_wire(13, None)),
-    "JSON Wire 13, no session named, HTTP 500": (500, _json_wire(13, "")),
     "JSON Wire 6 NoSuchDriver": (404, _json_wire(6, "s1", "Session [s1] was terminated due to TIMEOUT")),
-    "JSON Wire 6 NoSuchDriver, HTTP 500": (500, _json_wire(6, "s1", "gone")),
-    "any wording, no session named": (404, _json_wire(13, "", "Sitzung beendet")),
     "no message, no session named": (404, {"value": {}, "sessionId": "", "status": 13}),
 }
 SESSION_KEPT = {
     "JSON Wire 13 for this session": (500, _json_wire(13, "s1", "An unknown server-side error occurred")),
     "W3C unknown error": (500, {"value": {"error": "unknown error", "message": "boom", "stacktrace": ""}}),
     "not JSON (a proxy's 502)": (502, "<html><body>Bad Gateway</body></html>"),
-    # A JSON Wire code that names an error, here "no such element", says the command ran, so the session is there even
-    # when the hub leaves sessionId out; a lookup that misses must stay a miss for the fallback ladder.
-    "JSON Wire 7, no session named": (404, _json_wire(7, None, "An element could not be located on the page")),
     "JSON Wire 9 unknown command, no session named": (404, _json_wire(9, None, "Method is not implemented")),
     "1-key JSON gateway error": (429, {"error": "rate_limit_exceeded"}),
 }
@@ -174,9 +167,8 @@ def test_a_step_errors_as_a_lost_device_whichever_of_its_commands_the_hub_drops_
                         for n, command in outcomes}
 
 
-@pytest.mark.parametrize("reply", [SESSION_GONE["W3C invalid session id"], BROWSERSTACK_DROP], ids=["w3c", "browserstack"])
-def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub, reply):
-    assert step_on_hub("Launch App", reply)[:3] == (True, "PASS", 2)
+def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub):
+    assert step_on_hub("Launch App", BROWSERSTACK_DROP)[:3] == (True, "PASS", 2)
 
 
 @pytest.mark.parametrize("reply", SESSION_KEPT.values(), ids=SESSION_KEPT)

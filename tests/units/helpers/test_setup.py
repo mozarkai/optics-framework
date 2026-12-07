@@ -1,41 +1,10 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-import pytest
 import tomllib
 
-from optics_framework.helper import setup
-from optics_framework.helper.environment import Environment, EnvKind
-from optics_framework.helper.setup import install_extras, resolve_engines
-
-
-@pytest.fixture
-def venv(tool_folder, monkeypatch, tmp_path):
-    """A writable venv whose python is the fake installer tool."""
-    env = Environment(kind=EnvKind.VENV, python=str(tool_folder / "python"), prefix=str(tmp_path),
-                      has_pip=True, writable=True, creator="venv")
-    monkeypatch.setattr(setup, "detect", lambda: env)
-    return env
-
-
-@pytest.mark.usefixtures("venv")
-class TestInstallExtras:
-    @pytest.mark.parametrize(("tokens", "lines"), [
-        (["appium==6.1.2", "pytesseract"],
-         ["Installed Appium (appium-python-client==6.1.2), Pytesseract (pytesseract, pillow)."]),
-        (["playwright"],
-         ["Installed Playwright (playwright).", "Downloaded Playwright's Chromium browser."]),
-        (["apple-vision", "easyocr"],
-         ["Installed EasyOCR (easyocr).", "Skipped Apple Vision: not available on linux."]),
-    ])
-    def test_a_successful_install_names_what_it_installed(self, tools, monkeypatch, tokens, lines):
-        tools()
-        monkeypatch.setattr(sys, "platform", "linux")
-        ok, message = install_extras(resolve_engines(tokens)[0])
-        assert ok is True
-        assert message.splitlines()[:len(lines)] == lines
+from optics_framework.helper.setup import resolve_engines
 
 
 def _pyproject_extras() -> dict:

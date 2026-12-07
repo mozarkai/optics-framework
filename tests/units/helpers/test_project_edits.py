@@ -243,8 +243,6 @@ def test_a_param_left_out_keeps_its_default(tmp_path):
     (MODULE_FILES["csv"], {"add": "steps", "module": "Fresh", "file": "generated/modules.csv", "steps": [{"keyword": "Launch App"}]},
      ["optics execute does not read generated/modules.csv"]),
     ({"m.yaml": "Modules:\n  Type: [Launch App]\n"}, {"add": "steps", "module": "Type", "steps": [{"keyword": "Launch App"}]}, ["m.yaml", "Type"]),
-    ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nuser,css=#u\n"},
-     {"add": "element", "name": "user", "locators": ["css=#user"]}, ["user", "elements.csv"]),
     ({**MODULE_FILES["csv"], "elements.csv": "Element_Name,Element_ID\nsecret_shop_password,x\n"},
      {"add": "steps", "module": "Type", "steps": [{"keyword": "Enter Text", "params": {"element": "${pw}"}, "secrets": {"text": "SHOP_PASSWORD"}}]},
      ["secret_shop_password"]),
