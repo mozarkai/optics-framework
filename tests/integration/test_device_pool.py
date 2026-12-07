@@ -354,9 +354,13 @@ def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_
             farm["PH1"][0].kill()
     suites = _suites(folder)
     lost = 'device "PH1": lost:' in "".join(lines)
+    shown = [line for line in lines if 'test case "Long" on PH1' in line]
     assert (run.wait(120), lost, suites["PH1"], suites["PH2"]) == (
         1, True, [(name, "ERROR", None) for name in ("Long", "Quick A", "Quick B")],
         [(name, "PASS", None) for name in ("Long", "Quick A", "Quick B")])
+    # The live line ends with what the report records, whatever order the case's failure and the death arrived in.
+    assert shown
+    assert "ERROR" in shown[-1]
 
 
 if sys.platform == "win32":

@@ -45,6 +45,27 @@ _MEETING_KEYWORDS = frozenset({"wait_for_devices", "check_across_devices"})
 _STOP_CHECK_S = 0.5
 
 
+def _crashed_case_events(held: list[Event], case: str | None, device: str, code: int | None) -> list[Event]:
+    """``held`` with the in-flight case's own FAIL turned into the ERROR a lost device gives it.
+
+    The worker's exit code decides, not the order in which its last event and its death arrive: a FAIL that
+    reached the pool first would otherwise be the case's verdict, and the crash check would skip it.
+    """
+    if not code or case is None:
+        return held
+    crashed = {
+        "status": EventStatus.ERROR,
+        "message": f"{device}: its process ended with code {code}",
+        "code": Code.E0701.value,
+    }
+    return [
+        event.model_copy(update=crashed)
+        if event.entity_type == EntityType.TEST_CASE and event.name == case and event.status is EventStatus.FAIL
+        else event
+        for event in held
+    ]
+
+
 class _Project(BaseRunner):
     """The project as each device reads it, checked once before any device starts; it opens nothing."""
 
@@ -437,6 +458,14 @@ class _Pool:
         self.stopped[device.name] = (why, device.failed_code)
         self._note(device.name, f'gave "{device.assigned}" back: {why}', device.failed_code or None)
 
+    def _settle_crashed(self, device: _Device, case: str | None, code: int | None) -> None:
+        """Show and keep the ERROR a crashed worker gives its in-flight case, in place of the FAIL it may have shown."""
+        crashed = _crashed_case_events(device.held, case, device.name, code)
+        for before, after in zip(device.held, crashed):
+            if after is not before:
+                self.loop.run_until_complete(self.view.on_event(after))
+        device.held = crashed
+
     def _settle(self, device: _Device, ended: bool = False) -> None:
         """Report the test case ``device`` ran, or, when the device was lost on it, hand it to another device once."""
         case, held = device.case, device.held
@@ -490,6 +519,7 @@ class _Pool:
             None,
         ) if running_case is not None else None
         begun = running_case is not None
+        self._settle_crashed(device, running_case, code)
         self._settle(device, ended=code != 0)
         # A case it was handed but never began, as when it ended in its suite setup, is another device's to run.
         if self.split and device.assigned and not begun:
