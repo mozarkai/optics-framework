@@ -10,7 +10,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.session_manager import SessionTemplateResolver
 from optics_framework.common.visual_regression import write_new_png
 from optics_framework.optics import Optics
-from tests.units.fakes import Node, Phone, PhoneBuilder
+from tests.units.fakes import Node, Phone, PhoneBuilder, optics_over
 
 
 def _facade(tmp_path, captures, duplicate=False):
@@ -27,8 +27,7 @@ def _facade(tmp_path, captures, duplicate=False):
     session = SimpleNamespace(templates=optics.discover_templates(str(tmp_path)))
     session._template_resolver = SessionTemplateResolver(session)
     builder.session = session
-    optics.verifier = Verifier(builder)
-    return optics, phone
+    return optics_over(verifier=Verifier(builder)), phone
 
 
 @pytest.mark.parametrize("captures", [True, False])
