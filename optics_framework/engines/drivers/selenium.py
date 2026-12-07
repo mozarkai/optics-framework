@@ -69,7 +69,11 @@ class SeleniumDriver(DriverInterface):
     NAME = "selenium"
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
-    _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    _OPTICS_CAPABILITIES = frozenset({"browserURL", "capture_responses", "element_timeout_ms"})
+    _CAPTURE_OFF = (
+        "Wait For Response on Selenium needs capture_responses: true in the driver's capabilities "
+        "(a project with a Wait For Response step turns it on by itself)"
+    )
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
@@ -109,6 +113,11 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
+        # Off by default, as capture costs every action a BiDi round trip. A session whose modules call Wait For
+        # Response sets it beside the capabilities (Session._open); the capability, when given, wins.
+        self.capture_responses = self.capabilities.get("capture_responses", config.get("capture_responses", False))
+        if not isinstance(self.capture_responses, bool):
+            raise OpticsError(Code.E0501, message="capture_responses must be true or false.")
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
@@ -157,7 +166,9 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
             raise
-        self._network_source.attach(self.driver)
+        # Not at the first wait: the response that a press causes comes before the wait that claims it.
+        if self.capture_responses:
+            self._network_source.attach(self.driver)
         return self.driver
 
     def _get_browser_name(self, all_caps: dict, browser_name: str | None) -> str:
@@ -178,7 +189,7 @@ class SeleniumDriver(DriverInterface):
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
         # Wait For Response reads the session's responses over WebDriver BiDi.
-        if has_bidi_network():
+        if self.capture_responses and has_bidi_network():
             options.enable_bidi = True
         return options
 
@@ -209,7 +220,8 @@ class SeleniumDriver(DriverInterface):
             return False
         if capability == "wait_for_response":
             # Before a session starts, only an old Selenium is known to rule it out.
-            return has_bidi_network() and (self.driver is None or self._network_source.unavailable is None)
+            return self.capture_responses and has_bidi_network() and (
+                self.driver is None or self._network_source.unavailable is None)
         return super().supports(capability)
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
@@ -623,6 +635,8 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        if not self.capture_responses:
+            raise OpticsError(Code.E0104, message=self._CAPTURE_OFF)
         if self.driver is None:
             raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
         return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)

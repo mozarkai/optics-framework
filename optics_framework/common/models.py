@@ -154,6 +154,9 @@ class ModuleData(BaseModel):
     def get_module_definition(self, name: str) -> Optional[List[tuple[str, List[str]]]]:
         return self.modules.get(name)
 
+    def calls(self, method: str) -> bool:
+        return any("_".join(step.split()).lower() == method for steps in self.modules.values() for step, _ in steps)
+
 
 class DeviceValues(MutableMapping[str, List[str]]):
     """The shared store as one device reads it: its own values first, and no write to a name that a device's values hold."""

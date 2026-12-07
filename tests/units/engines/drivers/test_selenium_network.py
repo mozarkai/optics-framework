@@ -20,6 +20,7 @@ from optics_framework.engines.drivers.selenium_network import (  # noqa: E402
 )
 
 ORDERS = "http://shop.test/api/orders"
+CAPTURING = {"browserName": "chrome", "capture_responses": True}
 
 
 class _Network:
@@ -201,7 +202,7 @@ def test_header_names_are_lowercased_and_repeated_headers_joined():
 @pytest.mark.parametrize(("version", "supported"), [("4.43.0", False), ("4.44.0", True), ("4.51.0", True)])
 def test_bidi_network_needs_selenium_4_44(monkeypatch, version, supported):
     monkeypatch.setattr(selenium, "__version__", version)
-    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=MagicMock())
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
 
     assert has_bidi_network() is supported
     assert driver.supports("wait_for_response") is supported
@@ -231,7 +232,7 @@ def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
         def network(self):
             raise WebDriverException("Unable to find url to connect to from capabilities")
 
-    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=MagicMock())
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
     driver.driver = _ClassicOnly()
     driver._network_source.attach(driver.driver)
 

@@ -37,6 +37,15 @@ driver_sources:
         }
 ```
 
+### Selenium network responses
+
+`Wait For Response` on Selenium reads responses over WebDriver BiDi, which costs
+every action one more round trip to the WebDriver server, so it is off by default.
+A session that starts with the project's modules (`optics execute`, `optics live`, or
+`optics serve` given `modules_csv`) turns it on when a module has a `Wait For Response`
+step. Elsewhere (the SDK, `optics mcp`) set `capabilities.capture_responses: true`;
+`false` keeps it off even for a project that waits for a response.
+
 ### Playwright failure traces
 
 Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces

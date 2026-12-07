@@ -295,6 +295,51 @@ def _failure(project):
     return failure.get("message", "")
 
 
+def test_capture_runs_only_for_a_project_that_waits_for_a_response(tmp_path, browser_server, shop, monkeypatch):
+    from selenium import webdriver
+
+    remote, bidi = webdriver.Remote, []
+
+    def remembered(*args, **kwargs):
+        browser = remote(*args, **kwargs)
+        bidi.append("webSocketUrl" in browser.capabilities)
+        return browser
+
+    monkeypatch.setattr(webdriver, "Remote", remembered)
+    # No capability asks for capture, and the press's response comes before the wait that claims it.
+    waits = _network_project(tmp_path / "waits", browser_server, shop, [
+        "Press Element,Load orders",
+        "Assert Presence,Loaded orders",
+        "Wait For Response,/api/orders,path=$.n,condition=$ == 2",
+    ])
+    presses = _network_project(tmp_path / "presses", browser_server, shop, ["Press Element,Load orders"])
+
+    assert (run_project(waits, use_printer=False), run_project(presses, use_printer=False)) == (True, True)
+    assert bidi == [True, False]
+
+
+def test_without_capture_responses_a_session_opens_no_bidi_and_its_wait_names_the_capability(server_url, shop):
+    from selenium.webdriver.common.by import By
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+    from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+    driver = SeleniumDriver({"url": server_url, "capabilities": CAPABILITIES}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        browser = driver.require_webdriver()
+        driver.press_element(browser.find_element(By.XPATH, "//button[.='Load orders']"))
+        with pytest.raises(OpticsError) as refused:
+            driver.wait_for_response("/api/orders", None, None, 1)
+        bidi, offered = browser.capabilities.get("webSocketUrl"), driver.supports("wait_for_response")
+    finally:
+        driver.terminate()
+
+    assert (bidi, offered, refused.value.code) == (None, False, Code.E0104)
+    assert "capture_responses: true" in str(refused.value)
+
+
 def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, browser_server, shop):
     project = _network_project(tmp_path, browser_server, shop, [
         "Press Element,Load orders",
@@ -462,7 +507,8 @@ def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp
 
 def _sdk(tmp_path, url, capabilities):
     sdk = Optics()
-    config = _sources(capabilities)
+    # An SDK session has no project whose steps could turn capture on.
+    config = _sources({**capabilities, "capture_responses": True})
     config["driver_sources"][0]["selenium"]["url"] = url
     sdk.setup(config=config, execution_output_path_param=str(tmp_path))
     return sdk
