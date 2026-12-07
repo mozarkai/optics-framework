@@ -142,6 +142,23 @@ orders_heading,text=Your orders,
 """
 
 
+def test_a_browser_journey_runs_nested_loops_with_runtime_variables(tmp_path):
+    project = _project(tmp_path, [])
+    modules = [
+        "module_name,module_step,param_1,param_2,param_3,param_4,param_5",
+        f"Open Store,Launch App,{(FIXTURE.parent / 'mobile_web_fixture' / 'index.html').as_uri()}",
+        "Journey,Run Loop,Region,${region},north|south",
+        "Region,Run Loop,Credentials,${account},one|two",
+        "Credentials,Enter Text,${email_field},${region}-${account}@example.com",
+        "Journey,Press Element,${sign_in}",
+        'Journey,Assert Text,${welcome},"Welcome, south-two@example.com"',
+        "Close Store,Close And Terminate App",
+    ]
+    pathlib.Path(project, "modules", "modules.csv").write_text("\n".join(modules) + "\n", encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_suite_replays_a_sign_in_journey(tmp_path, engine):
     browser_token = USER_AGENT_TOKENS[engine]
