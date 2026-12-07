@@ -217,10 +217,14 @@ def require_store_name(name: str) -> None:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
 
 
-def store_result(elements: ElementStore, name: str, result: Any, why_none: Callable[[], str]) -> str:
+_NO_KEYWORD_VALUE = "the keyword returned no value"
+
+
+def store_result(elements: ElementStore, name: str, result: Any, why_none: Callable[[], str] | None = None) -> str:
     require_store_name(name)
     if result is None:
-        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': {why_none()}.")
+        reason = why_none() if why_none is not None else _NO_KEYWORD_VALUE
+        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': {reason}.")
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
@@ -1725,7 +1729,7 @@ def explains_no_value(explain: Callable[..., str | None]) -> Callable[[Callable]
 def _why_no_value(method: Callable, args: list, kwargs: dict) -> str:
     explain = getattr(method, "_explains_no_value", None)
     reason = explain(method.__self__, *args, **kwargs) if explain else None  # type: ignore[attr-defined]
-    return reason or "the keyword returned no value"
+    return reason or _NO_KEYWORD_VALUE
 
 
 _RETURN = re.compile(r"\breturn\b")
