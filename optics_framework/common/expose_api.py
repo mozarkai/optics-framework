@@ -364,6 +364,8 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
         raise OpticsError(Code.E0501, f"{name}: credentials_path is read only from a project's config.yaml")
     if server_reads_allowed:
         return
+    if "api_key_env" in capabilities:
+        raise OpticsError(Code.E0501, f"{name}: api_key_env is read only from a project's config.yaml; send capabilities.api_key")
     if name == "ble":
         _refuse_unknown_dongle(capabilities, enabled)
     if name == "usb_screenshot" and enabled:

@@ -183,6 +183,7 @@ async function startSession() {
     parentSession: state.parentSession,
     deviceSessions: state.deviceSessions,
     session: state.session,
+    stream: state.stream,
     sessionId: $("session-id").value,
     testDevice: $("test-device").value,
     picker: pickerState(),
@@ -302,9 +303,9 @@ async function cleanupStartedSession(sessionId, deviceSessions, previous, origin
     $("stop").disabled = false;
     throw new Error(`${originalError.message}; could not stop the failed session: ${cleanupError.message}`);
   }
+  if (state.session !== previous.session || state.stream !== previous.stream) return;
   state.parentSession = previous.parentSession;
   state.deviceSessions = previous.deviceSessions;
-  state.session = previous.session;
   $("session-id").value = previous.sessionId;
   $("test-device").value = previous.testDevice;
   restorePicker(previous.picker);
@@ -312,15 +313,23 @@ async function cleanupStartedSession(sessionId, deviceSessions, previous, origin
 
 async function attachSingleSession() {
   const id = $("session-id").value.trim();
-  if (id === state.parentSession) {
+  if (state.deviceSwitching) throw new Error("Wait for the device switch to finish before attaching a session.");
+  if (state.steps.some((step) => !step.saved) && id !== state.session) {
+    throw new Error("Save or remove the current unsaved steps before attaching another session.");
+  }
+  if (id === state.parentSession && Object.keys(state.deviceSessions).length) {
     const name = $("session-device").value;
     const device = state.deviceSessions[name];
     if (!device) throw new Error("Select a device before attaching its multi-device session.");
-    await attach(device.session_id, name);
+    await selectDevice(name);
     return;
   }
   const selected = Object.entries(state.deviceSessions).find(([, device]) => device.session_id === id);
-  await attach(id, selected?.[0] ?? null);
+  if (selected) {
+    await selectDevice(selected[0]);
+    return;
+  }
+  await attach(id);
   if (!selected) clearDeviceSessions();
 }
 
@@ -348,11 +357,16 @@ async function selectDevice(name) {
 
 async function stopSession() {
   const id = state.parentSession || state.session;
+  const ownership = {parentSession: state.parentSession, deviceSessions: state.deviceSessions, session: state.session};
   state.stream?.close();
   state.session = null;
   $("stop").disabled = true;
   await api("DELETE", `/v1/sessions/${encodeURIComponent(id)}/stop`);
-  clearDeviceSessions();
+  if (state.parentSession === ownership.parentSession
+      && state.deviceSessions === ownership.deviceSessions
+      && state.session === ownership.session) {
+    clearDeviceSessions();
+  }
   say(`Stopped session ${id}`);
 }
 

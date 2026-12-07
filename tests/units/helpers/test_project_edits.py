@@ -337,9 +337,9 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
 def test_builder_sources_normalize_device_aliases_and_inherit_shared_config():
     config = (
         "permissions:\n  camera: allow\n"
+        "element_source:\n  - playwright_find_element: {enabled: true}\n"
         "devices:\n  PH1:\n    driver_sources:\n"
         "      - playwright: {enabled: true}\n"
-        "    element_source:\n      - playwright_find_element: {enabled: true}\n"
         "    llm_models:\n      - openai: {enabled: true}\n"
         "    values: {username: alice}\n"
     )
@@ -358,6 +358,9 @@ def test_builder_sources_normalize_device_aliases_and_inherit_shared_config():
 
     from_file = {**files, "config.yaml": "devices:\n  $from: $RUN_DEVICES\n"}
     assert_refused(edits(from_file, []), "$from")
+
+    empty_entry = {**files, "config.yaml": config + "  PH2:\n"}
+    assert_refused(edits(empty_entry, []), "PH2", "map")
 
 
 def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypatch):

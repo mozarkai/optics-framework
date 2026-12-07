@@ -770,12 +770,7 @@ def _unresolved_device_value(value: Any) -> bool:
     return False
 
 
-def _device_sources(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    devices = data.get("devices")
-    if BASE_KEY in devices:
-        raise refuse("The builder cannot start a devices block that uses $from; write the device entries into config.yaml first")
-    if any(_unresolved_device_value(entry.get("values", {})) for entry in devices.values()):
-        raise refuse("The builder cannot start a device whose values use $NAME; resolve the values before opening the builder")
+def _normalize_device_data(data: Mapping[str, Any], devices: Mapping[str, Any]) -> dict[str, Any]:
     normalized = dict(data)
     if "element_source" in normalized and "elements_sources" not in normalized:
         normalized["elements_sources"] = normalized["element_source"]
@@ -787,6 +782,19 @@ def _device_sources(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             normalized_entry["elements_sources"] = normalized_entry["element_source"]
         normalized_entry.pop("element_source", None)
         normalized["devices"][identifier] = normalized_entry
+    return normalized
+
+
+def _device_sources(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    devices = data.get("devices")
+    if BASE_KEY in devices:
+        raise refuse("The builder cannot start a devices block that uses $from; write the device entries into config.yaml first")
+    for identifier, entry in devices.items():
+        if not isinstance(entry, Mapping):
+            raise refuse(f"The builder cannot start device {identifier}: its entry must be a map of settings")
+    if any(_unresolved_device_value(entry.get("values", {})) for entry in devices.values()):
+        raise refuse("The builder cannot start a device whose values use $NAME; resolve the values before opening the builder")
+    normalized = _normalize_device_data(data, devices)
     try:
         config = config_from(normalized)
     except Exception as exc:
@@ -799,11 +807,12 @@ def _device_sources(data: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             "elements_sources": _api_sources(effective.elements_sources),
             "text_detection": _api_sources(effective.text_detection),
             "image_detection": _api_sources(effective.image_detection),
-            "llm_models": _api_sources(effective.llm_models),
             "permissions": dict(effective.permissions),
             "popup_rules": [rule.model_dump(mode="json", exclude_none=True) for rule in effective.popup_rules],
             "values": dict(entry.values),
         }
+        if "llm_models" in data or "llm_models" in devices[identifier]:
+            result[identifier]["llm_models"] = _api_sources(effective.llm_models)
     return result
 
 
