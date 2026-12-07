@@ -1568,6 +1568,7 @@ def screenshot_point_to_window(
 def bboxes_from_webelements(
     locate_fn: Callable[[str], Any],
     elements: List[str],
+    bbox_fn: Optional[Callable[[Any], Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]] = None,
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
     """
     Return bounding boxes for each element using located objects' location and size.
@@ -1576,8 +1577,11 @@ def bboxes_from_webelements(
         object with .location and .size dicts, or None. If it raises, that element
         is treated as None and processing continues for the rest.
     :param elements: List of element identifiers to locate.
+    :param bbox_fn: Optional converter from a located object to a bbox tuple;
+        defaults to :func:`bbox_from_webelement_like`.
     :return: For each element, ((x1,y1), (x2,y2)) or None if not available.
     """
+    to_bbox = bbox_fn or bbox_from_webelement_like
     result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
     for element in elements:
         try:
@@ -1585,7 +1589,7 @@ def bboxes_from_webelements(
         except Exception:
             result.append(None)
             continue
-        result.append(bbox_from_webelement_like(obj))
+        result.append(to_bbox(obj))
     return result
 
 

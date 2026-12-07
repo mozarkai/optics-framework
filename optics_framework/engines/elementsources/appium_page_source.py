@@ -9,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.engines.elementsources.appium_find_element import appium_element_bbox
 from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
@@ -194,20 +195,15 @@ class AppiumPageSource(ElementSourceInterface):
             except Exception:
                 return None
 
-        return utils.bboxes_from_webelements(locate_safe, elements)
+        return utils.bboxes_from_webelements(locate_safe, elements, bbox_fn=self.get_bbox_for_element)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
         """
-        Return bounding box for an already-located Appium WebElement.
-        Uses location/size or rect first (Android and iOS); falls back to
-        get_attribute("bounds") (Android) or get_attribute("rect") (iOS).
+        Return bounding box for an already-located Appium WebElement in screen points.
         """
-        bbox = utils.bbox_from_webelement_like(element)
-        if bbox is not None:
-            return bbox
-        return utils.bbox_from_appium_attribute_fallback(element)
+        return appium_element_bbox(self.driver, element)
 
     def locate_using_index(self, element, index, strategy=None) -> Optional[Any]:
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
