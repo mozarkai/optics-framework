@@ -4,7 +4,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
-from typing import Optional, TypedDict
+from typing import Any, Optional, TypedDict
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger, mask_log_secrets
@@ -26,8 +26,7 @@ _SHOWN_CHARS = {"crashlog": 20_000}
 # A line is kept longer than it is shown, so a secret that the cut runs through is still whole when Get Logs masks it,
 # including one registered after the line arrived.
 _KEPT_FACTOR = 4
-# optics serve and MCP fill an unnamed param's None default in as this text.
-_UNSET = "None"
+GET_LOGS = "get_logs"
 
 
 def log_record(source: str, level: str, message: str, at: Optional[float] = None) -> LogRecord:
@@ -89,7 +88,7 @@ def select_logs(
         {**record, "message": _shorten(_masked(record["message"], record["source"]), _shown_chars(record["source"]))}
         for record in records if LEVELS.index(record["level"]) >= minimum
     ]
-    if contains and contains != _UNSET:
+    if contains:
         needle = contains.casefold()
         chosen = [record for record in chosen if needle in record["message"].casefold()]
     if since_last_call and len(chosen) > count:
@@ -98,6 +97,42 @@ def select_logs(
             count, len(chosen) - count,
         )
     return chosen[-count:]
+
+
+def format_log_rows(keyword: str, value: Any, max_chars: int) -> Optional[list[str]]:
+    """Get Logs' records as a heading and a row per line, the newest whole rows that fit, with the heading and the line
+    breaks, in ``max_chars``; ``None`` for any other keyword's value, which each surface shows its own way.
+
+    They come oldest first and the newest matter most, such as a crash that just happened; a row is the message after
+    its level and source, not the record's dict, which takes twice the room. Their order gives the time. A row too long
+    for the room is cut and ends with "…", so even the newest line alone fits.
+    """
+    if keyword != GET_LOGS or not isinstance(value, list):
+        return None
+    rows = [
+        f"  {record.get('level')} {record.get('source')}: {' '.join(str(record.get('message', '')).split())}"
+        for record in value if isinstance(record, dict)
+    ]
+    # Room left by the longest heading these rows can get: its "0" stands for up to len(rows) shown.
+    room = max_chars - len(_log_heading(len(rows), 0)) - (len(str(len(rows))) - 1) - 1
+    width = min(MESSAGE_CHARS, room)
+    shown: list[str] = []
+    used = 0
+    for row in reversed(rows):
+        if len(row) > width:
+            row = row[:width - 1] + "…"
+        if used + len(row) > room:
+            break
+        shown.append(row)
+        used += len(row) + 1
+    return [_log_heading(len(rows), len(shown)), *reversed(shown)]
+
+
+def _log_heading(total: int, shown: int) -> str:
+    head = f"{total} log lines, oldest first"
+    if shown < total:
+        head += f"; the newest {shown} shown. Narrow with level, contains or since_last_call to see the rest"
+    return head
 
 
 def check_log_options(level: str, max_lines: str | int) -> tuple[int, int]:
