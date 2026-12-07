@@ -31,7 +31,9 @@ from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
+from optics_framework.helper.execute import (
+    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
+)
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
@@ -53,20 +55,12 @@ class _Project(BaseRunner):
         super().__init__(args)
 
     def _uses_device_meeting(self) -> bool:
-        modules = self.modules_data.modules
-        pending = [str(step) for steps in self.filtered_test_cases.values() for step in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in _MEETING_KEYWORDS:
-                    return True
-                # A module named through a param, positional or `module_name=Meeting`, is followed as the runner binds it.
-                pending.extend([keyword, *params, *(param.partition("=")[2] for param in params)])
-        return False
+        return project_uses_keywords(
+            self.filtered_test_cases,
+            self.modules_data.modules,
+            _MEETING_KEYWORDS,
+            self.elements_data,
+        )
 
     def _exit_wrong_devices(self) -> None:
         if self.runner != "test_runner":

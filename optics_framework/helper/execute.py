@@ -10,13 +10,13 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Iterable, Mapping, Optional, Sequence, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api.keywords import device_keyword_names
-from optics_framework.common import test_context
+from optics_framework.api.keywords import device_keyword_names, keyword_shapes
+from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -50,6 +50,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
+from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
@@ -1153,20 +1154,12 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = device_keyword_names()
-        modules = self.modules_data.modules
-        pending = [name for steps in self.filtered_test_cases.values() for name in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in device_keywords:
-                    return True
-                pending.extend([keyword, *params])
-        return False
+        return project_uses_keywords(
+            self.filtered_test_cases,
+            self.modules_data.modules,
+            device_keyword_names(),
+            self.elements_data,
+        )
 
     async def run(self, mode: str):
         """Run the specified mode using ExecutionEngine."""
@@ -1412,3 +1405,108 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+_MODULE_ARG_KEYWORDS = {"execute_module": "module_name", "run_loop": "target"}
+
+
+def _condition_targets(
+    written: List[str],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+) -> List[str]:
+    """Modules that a ``Condition`` step can run: matching module conditions, targets, and else target."""
+    called: List[str] = []
+    pair_limit = len(written) - (len(written) % 2)
+    for i in range(0, pair_limit, 2):
+        cond_str = written[i].strip()
+        if not cond_str:
+            continue
+        cond_mod = cond_str[1:].strip() if cond_str.startswith("!") else cond_str
+        if cond_mod in modules:
+            called.append(cond_mod)
+        called.append(written[i + 1])
+    if len(written) % 2 == 1:
+        called.append(written[-1])
+    return called
+
+
+def _expanded_param_values(token: str, elements: Optional[ElementData]) -> List[str]:
+    """Expand a parameter token using static elements, including ``name=${var}`` and ``${var}`` forms."""
+    if elements is None:
+        return [token]
+    var_name = utils.whole_var_name(token)
+    if var_name:
+        held = elements.get_element(var_name)
+        if held:
+            return list(held)
+    if "=" in token:
+        key, rhs = token.split("=", 1)
+        rhs_name = utils.whole_var_name(rhs)
+        if rhs_name:
+            held = elements.get_element(rhs_name)
+            if held:
+                return [f"{key.strip()}={item}" for item in held]
+    return utils.with_known_values(elements, [token])
+
+
+def _bound_module_targets(
+    written: List[str],
+    builtin: Any,
+    param_name: str,
+    elements: Optional[ElementData],
+) -> List[str]:
+    """Resolve candidate module names bound to ``param_name`` positionally or by keyword."""
+    targets: List[str] = []
+    if not written:
+        return targets
+    for index, param in enumerate(written):
+        for value in _expanded_param_values(param, elements):
+            positional, named = split_params_by_signature(builtin, [value])
+            target = named.get(param_name)
+            if target is None and index == 0 and positional:
+                target = positional[0]
+            if target is not None:
+                targets.extend(utils.with_known_values(elements, [target]) if elements is not None else [target])
+    return targets
+
+
+def _invoked_modules(
+    keyword: str,
+    params: List[str],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    builtins: Mapping[str, Any],
+    elements: Optional[ElementData],
+) -> Iterable[str]:
+    """Modules that ``FlowControl._execute_single_keyword`` can invoke for this step."""
+    func_name = "_".join(keyword.split()).lower()
+    if func_name not in builtins:
+        return (keyword,) if keyword in modules else ()
+    written, _ = utils.split_store_as(params)
+    if func_name == "condition":
+        return _condition_targets(written, modules)
+    param_name = _MODULE_ARG_KEYWORDS.get(func_name)
+    if param_name is None:
+        return ()
+    return _bound_module_targets(written, builtins[func_name], param_name, elements)
+
+
+def project_uses_keywords(
+    test_cases: Mapping[str, Iterable[Any]],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    target_keywords: Collection[str],
+    elements: Optional[ElementData] = None,
+) -> bool:
+    """Return True if any module reachable from ``test_cases`` invokes one of ``target_keywords``."""
+    builtins = keyword_shapes()
+    pending = [str(step) for steps in test_cases.values() for step in steps]
+    seen: Set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in modules:
+            continue
+        seen.add(name)
+        for keyword, params in modules[name]:
+            if "_".join(keyword.split()).lower() in target_keywords:
+                return True
+            pending.extend(_invoked_modules(keyword, params, modules, builtins, elements))
+    return False
