@@ -301,15 +301,17 @@ def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]
 def names_only_the_run_knows(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
 ) -> list[str]:
-    """Each whole-param ``${name}`` of a step that ``elements`` lacks while another step of the project may define it.
+    """Each ``${name}`` a dry run reads in a step's params, whole or inside one, that ``elements`` lacks while another step of the project may define it.
 
     A dry run skips the steps a ``Condition`` runs, so it holds no value for such a name where a run may.
     """
     others = project_names - Counter(names_a_step_may_define(method, params))
     written, _ = utils.split_store_as(params)
     raw = utils.raw_param_indices(method)
-    names = (utils.whole_var_name(param) for i, param in enumerate(written) if i not in raw)
-    return [name for name in names if name is not None and name in others and not elements.get_element(name)]
+    # A keyword that substitutes its own variables reads only its whole-param names before it runs.
+    inline = not getattr(method, "_substitutes_own_vars", False)
+    read = [param for i, param in enumerate(written) if i not in raw and (inline or utils.whole_var_name(param))]
+    return [name for name in _referenced_names(*read) if name in others and not elements.get_element(name)]
 
 
 def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:

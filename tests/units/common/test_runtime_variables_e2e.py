@@ -184,8 +184,9 @@ READ = [("Get Text", "${price_label}", "store_as=price")]
     ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
     ({"M": [("Execute Module", "${target}")]}, "FAIL", "${target} is not defined"),
     ({"M": [("Execute Module", "${target}", "store_as=target")]}, "FAIL", "${target} is not defined"),
+    ({"M": [("Evaluate", "${y}", "'${target}'"), ("Execute Module", "${target}", "store_as=target")]}, "FAIL", "${target} is not defined"),
 ], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module",
-        "name no step defines", "name only the step itself stores"])
+        "name no step defines", "name only the step itself stores", "the same after an expression names it"])
 def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
     results = run(modules, {"TC": ["M"]}, dry=True)
 
@@ -202,14 +203,29 @@ BRANCH = [("Condition", "True", "Choose"), ("Execute Module", "${target}")]
     ("Missing", {**CHOOSE, "M": BRANCH}),
     (None, {**CHOOSE, "M": BRANCH}),
     (None, {**CHOOSE, "Outer": BRANCH, "M": [("Execute Module", "Outer")]}),
+    (None, {**CHOOSE, "M": [BRANCH[0], ("Execute Module", "module_name=${target}")]}),
     ("Read", {"M": [("Execute Module", "${target}", "store_as=target"), ("Press Element", "${price}")]}),
 ], ids=["a step dry run skips may change it", "only a step dry run skips defines it", "the same inside a module dry run walks",
-        "the step stores over it"])
+        "the same as a named param", "the step stores over it"])
 def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_value_holds(run, device, target, modules):
     elements = ELEMENTS if target is None else ELEMENTS | {"target": target}
     results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=elements, dry=True)
 
     assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
+@pytest.mark.parametrize("element, status, code", [
+    ("(//row)[${idx}]", "PASS", None),
+    ("(//row)[$${idx}]", "PASS", None),
+    ("(//row)[${idy}]", "FAIL", Code.E0403.value),
+], ids=["only a step dry run skips defines it", "escaped", "no step defines it"])
+def test_a_dry_run_reads_a_name_inside_a_param_that_only_a_step_it_skips_defines(run, device, tmp_path, element, status, code):
+    results = run({"Pick": [("Evaluate", "${idx}", "1")], "M": [("Condition", "True", "Pick"), ("Press Element", element)]},
+                  {"TC": ["M"]}, dry=True)
+
+    assert (results["TC"].status, device.calls) == (status, [])
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    assert report.find(".//kw[@name='Press Element']").get("code") == code
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
