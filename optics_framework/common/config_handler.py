@@ -769,3 +769,32 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+def parse_json(text: str, source: str = "input", **kwargs: Any) -> Any:
+    """Parse JSON ``text``, refusing a key written twice in one object with ``E0501``."""
+    return json.loads(text, object_pairs_hook=_no_duplicate_keys(source), **kwargs)
+
+
+def load_json_file(path: str, **kwargs: Any) -> Any:
+    """Read and parse a JSON file, refusing duplicate object keys with ``E0501``."""
+    with open(path, encoding="utf-8") as stream:
+        return parse_json(stream.read(), path, **kwargs)
+
+
+def _no_duplicate_keys(source: str):
+    def _hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise OpticsError(
+                    Code.E0501,
+                    message=(
+                        f"{source}: {key!r} is written twice in one object; only the last would be read. "
+                        "Rename one, or merge them into one entry."
+                    ),
+                )
+            obj[key] = value
+        return obj
+
+    return _hook

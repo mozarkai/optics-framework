@@ -300,3 +300,19 @@ def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, mon
     monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
     assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
     assert flow_control.session.elements.get_first("secret_pw") == secret_value
+
+
+def test_read_data_rejects_duplicate_json_keys_in_file_and_env(flow_control, monkeypatch, tmp_path):
+    users = tmp_path / "users.json"
+    users.write_text('{"users": [{"name": "ava", "password": "secret1", "password": "typo"}]}', encoding="utf-8")
+    users_path = str(users)
+    with pytest.raises(OpticsError) as file_err:
+        flow_control.read_data("${pw}", users_path)
+    assert file_err.value.code == Code.E0501
+    assert f"{users}: 'password' is written twice in one object" in file_err.value.message
+
+    monkeypatch.setenv("DUP_USERS_JSON", '{"users": [{"name": "ava", "password": "secret1", "password": "typo"}]}')
+    with pytest.raises(OpticsError) as env_err:
+        flow_control.read_data("${pw}", "ENV:DUP_USERS_JSON")
+    assert env_err.value.code == Code.E0501
+    assert "ENV:DUP_USERS_JSON: 'password' is written twice in one object" in env_err.value.message

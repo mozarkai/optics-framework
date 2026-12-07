@@ -3,7 +3,8 @@ import re
 import pytest
 
 from optics_framework.common.config_handler import config_from, resolve_config_file
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.optics import Optics
 
 
 @pytest.fixture
@@ -83,3 +84,15 @@ def test_default_appium_url_collides_with_explicit_localhost_for_same_udid():
     }
     with pytest.raises(OpticsError, match="both name udid R1"):
         config_from(raw)
+
+
+def test_setup_rejects_duplicate_keys_in_json_config_string():
+    sdk = Optics()
+    with pytest.raises(OpticsError) as dup_err:
+        sdk.setup('{"driver_sources": [], "driver_sources": []}')
+    assert dup_err.value.code == Code.E0501
+    assert "the config string: 'driver_sources' is written twice in one object" in dup_err.value.message
+
+    with pytest.raises(OpticsError) as bad_err:
+        sdk.setup('{"driver_sources": ')
+    assert bad_err.value.code == Code.E0503

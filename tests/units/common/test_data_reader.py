@@ -1,9 +1,11 @@
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     parse_module_step,
+    read_popup_rules,
 )
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
@@ -81,3 +83,20 @@ class TestYAMLDataReader:
         names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
+
+
+def test_read_popup_rules_rejects_duplicate_json_keys(tmp_path):
+    popup_file = tmp_path / "popup_rules.json"
+    popup_file.write_text(
+        '[{"name": "Rate Us", "detect": {"text_contains": ["Rate"]}, '
+        '"action": {"type": "tap", "target": "No"}, "action": {"type": "back"}}]',
+        encoding="utf-8",
+    )
+    popup_path = str(popup_file)
+    with pytest.raises(OpticsError) as caught:
+        read_popup_rules(popup_path)
+    assert caught.value.code == Code.E0501
+    assert caught.value.message == (
+        f"{popup_file}: 'action' is written twice in one object; only the last would be read. "
+        "Rename one, or merge them into one entry."
+    )
