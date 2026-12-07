@@ -5,11 +5,7 @@ import re
 
 from selenium import webdriver
 from selenium.common.exceptions import (
-    InvalidSessionIdException,
-    NoSuchElementException,
-    NoSuchWindowException,
-    TimeoutException,
-    WebDriverException,
+    InvalidSessionIdException, NoSuchElementException, NoSuchWindowException, StaleElementReferenceException, TimeoutException, WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
@@ -27,6 +23,9 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers import selenium_locator
+from optics_framework.engines.drivers.web_popup import READ_POPUP_DOM, WebPopupScreen
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -58,6 +57,17 @@ def _browser_record(entry: dict[str, Any]) -> LogRecord:
         _BROWSER_SOURCES.get(source, source), _BROWSER_LEVELS.get(str(entry.get("level")), "debug"), message,
         at / 1000 if isinstance(at, (int, float)) else None,
     )
+
+# The middle of an element a press would reach: enabled, and not under a backdrop or another layer.
+_CLICK_POINT_JS = """
+const el = arguments[0];
+if (el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
+const rect = el.getBoundingClientRect();
+const x = Math.floor(rect.left + rect.width / 2);
+const y = Math.floor(rect.top + rect.height / 2);
+const hit = document.elementFromPoint(x, y);
+return hit && el.contains(hit) ? [x, y] : null;
+"""
 
 
 class SeleniumDriver(DriverInterface):
@@ -374,6 +384,37 @@ class SeleniumDriver(DriverInterface):
                 raise
             with driver.file_detector_context(UselessFileDetector):
                 field.send_keys("\n".join(paths))
+
+    _MAX_POPUP_TARGETS = 20
+
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if not source or self.driver is None:
+            return BlankScreen()
+        try:
+            dom = self.driver.execute_script(
+                f"return ({READ_POPUP_DOM})(arguments[0]);", WebPopupScreen.visibility_marker,
+            )
+        except WebDriverException as e:
+            if self.is_dead_session_error(e):
+                raise
+            internal_logger.debug("Popup guard: the page could not be read: %s", plain(e))
+            return BlankScreen()
+        return WebPopupScreen(source, *dom, point_of=self._popup_point) if dom else BlankScreen()
+
+    def _popup_point(self, target: str) -> Optional[tuple[int, int]]:
+        """Where to press ``target``: its first match on top, so a namesake behind the popup is passed over."""
+        for index in range(self._MAX_POPUP_TARGETS):
+            try:
+                element = selenium_locator.find(self, target, index, visible=True)
+                if element is None:
+                    return None
+                point = self.require_webdriver().execute_script(_CLICK_POINT_JS, element)
+            except StaleElementReferenceException:
+                # The page redrew between the look and the check; the guard's own locate path looks again.
+                return None
+            if point:
+                return point[0], point[1]
+        return None
 
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         """

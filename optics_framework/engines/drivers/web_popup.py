@@ -1,5 +1,6 @@
 from copy import deepcopy
 from functools import cached_property
+from typing import Callable
 
 from lxml import etree, html  # type: ignore[import-untyped]
 
@@ -118,13 +119,15 @@ def _visible(node) -> bool:
     return isinstance(node, etree._Element) and node.get(_VISIBLE) == "1"
 
 
-class PlaywrightPopupScreen(BlankScreen):
-    """A Playwright DOM snapshot. Tap targets use the existing Playwright locator path."""
+class WebPopupScreen(BlankScreen):
+    """A rendered-DOM snapshot of a web page. Without ``point_of``, tap targets use the driver's locator path."""
 
     platform = "web"
     visibility_marker = _VISIBLE
 
-    def __init__(self, source: str, markup: str, text: str, dialog: str | None, title: str):
+    def __init__(self, source: str, markup: str, text: str, dialog: str | None, title: str,
+                 point_of: Callable[[str], tuple[int, int] | None] | None = None):
+        self._point_of = point_of
         self.raw = source
         self.root = etree.HTML(markup, parser=html.HTMLParser())
         self.readable = self.root is not None
@@ -171,6 +174,9 @@ class PlaywrightPopupScreen(BlankScreen):
                 return None
             matched.append("xpath")
         return matched
+
+    def point_of(self, target: str) -> tuple[int, int] | None:
+        return self._point_of(target) if self._point_of else None
 
     def has_dialog(self) -> bool:
         return self.dialog is not None
