@@ -393,10 +393,8 @@ def determine_element_type(element):
 
     # Per CSS spec, a valid #id must start with a letter, underscore, or hyphen after #.
     # Strings that begin with a digit after # are not valid CSS selectors and fall through to Text. E.g. #91
-    _css_tags = {"input", "button", "div", "span", "a", "img", "select", "textarea",
-                 "form", "label", "p", "h1", "h2", "h3", "h4", "h5", "h6"}
     is_css_id  = element.startswith("#") and len(element) > 1 and (element[1].isalpha() or element[1] in "_-")
-    is_css_tag = any(el.startswith(tag + c) for tag in _css_tags for c in ("[", "#", "."))
+    is_css_tag = any(el.startswith(tag + c) for tag in _DOM_TAGS for c in ("[", "#", "."))
     if ("[" in element and "]" in element) or element.startswith(".") or is_css_id or is_css_tag:
         return "CSS"
 
