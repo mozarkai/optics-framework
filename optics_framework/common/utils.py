@@ -1,10 +1,10 @@
 from datetime import datetime
 import difflib
 import hashlib
+import importlib
 from fuzzywuzzy import fuzz
 import re
 import os
-import cv2
 import json
 import base64
 import time
@@ -20,7 +20,6 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
-from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -28,6 +27,23 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.error import OpticsError, Code
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
+
+
+class _LazyModule:
+    """A module imported on first use, so a command that never touches an image pays nothing for it."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._module: Any = None
+
+    def __getattr__(self, attribute: str) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attribute)
+
+
+# OpenCV costs more than a tenth of a second to import, and the CLI imports this module for every command.
+cv2 = _LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
@@ -620,6 +636,8 @@ def detect_change(frame1, frame2, threshold=0.95):
     """
     if frame1 is None or frame2 is None:
         return True
+    from skimage.metrics import structural_similarity as ssim
+
     gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
     score, _ = ssim(gray1, gray2, full=True)
