@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -110,3 +111,48 @@ class TestForce:
 
         assert not (sibling / "stale.txt").exists()
         assert (sibling / "config.yaml").is_file()
+
+    @pytest.mark.parametrize("name", ["existing/../existing", "./existing", "existing/"])
+    def test_force_replaces_a_folder_named_with_dots_or_a_trailing_slash(self, tmp_path, monkeypatch, name):
+        work = tmp_path / "work"
+        sibling = tmp_path / "existing"
+        work.mkdir()
+        sibling.mkdir()
+        (sibling / "stale.txt").write_text("old")
+        monkeypatch.chdir(work)
+
+        create_project(_args(name, path=str(tmp_path), force=True), pick_template=False)
+
+        assert not (sibling / "stale.txt").exists()
+        assert (sibling / "config.yaml").is_file()
+
+    def test_force_with_dots_after_a_symlink_replaces_the_folder_the_os_resolves(self, tmp_path):
+        proj, deep = tmp_path / "proj", tmp_path / "real" / "deep"
+        deep.mkdir(parents=True)
+        proj.mkdir()
+        for folder, note in ((tmp_path / "real" / "x", "in the real parent"), (proj / "x", "beside the link")):
+            folder.mkdir()
+            (folder / "note.txt").write_text(note)
+        try:
+            (proj / "link").symlink_to(deep, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are not available")
+
+        create_project(_args("link/../x", path=str(proj), force=True), pick_template=False)
+
+        # POSIX follows the link before the `..`; Windows reads `..` as text, so it names the folder beside the link.
+        replaced, kept = (proj / "x", tmp_path / "real" / "x") if sys.platform == "win32" else (tmp_path / "real" / "x", proj / "x")
+        assert (replaced / "config.yaml").is_file()
+        assert (kept / "note.txt").is_file()
+
+    def test_a_dotted_name_for_an_existing_folder_is_refused_without_creating_anything(self, tmp_path):
+        (tmp_path / "existing").mkdir()
+        (tmp_path / "existing" / "keep.txt").write_text("mine")
+
+        args = _args("stray/../existing", path=str(tmp_path))
+
+        with pytest.raises(ValueError, match="already exists"):
+            create_project(args, pick_template=False)
+
+        assert (tmp_path / "existing" / "keep.txt").read_text() == "mine"
+        assert not (tmp_path / "stray").exists()

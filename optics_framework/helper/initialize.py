@@ -181,6 +181,18 @@ file_log: true
 """
 
 
+def _through_dotdot(project_path: str) -> str:
+    """``project_path`` with its parent folder resolved as the OS does when it holds a ``..``, else unchanged.
+
+    ``os.makedirs("a/../a")`` fails on its ``..`` once ``a`` is gone, so a ``--force`` removal would
+    delete the folder and then crash. Only the parent is resolved: the folder itself keeps the name written.
+    """
+    if ".." not in pathlib.PurePath(project_path).parts:
+        return project_path
+    target = pathlib.Path(project_path)
+    return str(target.parent.resolve() / target.name)
+
+
 def _contains_cwd(project_path: str) -> bool:
     """Return True if ``project_path`` is the current directory or an ancestor of it, or if that cannot be checked.
 
@@ -350,7 +362,7 @@ def create_project(args, *, show_next_steps: bool = True,
     """
     project_name = args.name
     base_path = args.path if args.path else os.getcwd()
-    project_path = os.path.join(base_path, project_name)
+    project_path = _through_dotdot(os.path.join(base_path, project_name))
 
     template, cancelled = _resolve_template(args, pick_template)
     if cancelled:
