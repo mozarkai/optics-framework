@@ -387,9 +387,14 @@ def csv_rows(lines: Iterable[str], source: str) -> list[CsvRow]:
 _STEP = re.compile(r"test_step(?:[_#]?\d+)?")
 
 
+def is_step_column(key: str) -> bool:
+    """Whether a test_cases column holds steps: test_step, a test_step_<n> column or a cell past the header."""
+    return bool(_STEP.fullmatch(key))
+
+
 def test_steps(row: dict) -> list[str]:
-    """The non-empty steps of a test_cases row: the test_step and test_step_<n> columns and the cells past the header, in column order."""
-    return [step for key, cell in row.items() if _STEP.fullmatch(key) and (step := cell.strip())]
+    """The non-empty steps of a test_cases row: the cells of its step columns, in column order."""
+    return [step for key, cell in row.items() if is_step_column(key) and (step := cell.strip())]
 
 
 def named_entries(section: object) -> list[tuple[str, object]]:

@@ -68,6 +68,7 @@ from optics_framework.common.runner.data_reader import (
     csv_rows,
     is_element_id_column,
     is_elements_header,
+    is_step_column,
     named_locators,
     param_columns,
     test_steps,
@@ -1038,7 +1039,7 @@ class LiveController:
             rows.append(step)
         header = dict.fromkeys(["test_case", "test_step"])
         for row in rows:
-            header.update(dict.fromkeys(key for key in row if key and not key.startswith("test_step#")))
+            header.update(dict.fromkeys(key for key in row if key and not is_step_column(key)))
         return list(header), rows
 
     def _elements_to_append(self) -> _ElementsPlan:

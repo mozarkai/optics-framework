@@ -95,12 +95,19 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
             {"Heading": ["//h1"], "Field": ["id:field"]},
         ),
         ("elements/elements.csv", " \n", CSVDataReader().read_elements, {"Field": ["id:field"]}),
+        (
+            "test_cases/test_cases.csv",
+            "test_case,test_step,test_step_2\nAdd,Press Seven,Press Eight\n",
+            CSVDataReader().read_test_cases,
+            {"Add": ["Press Seven", "Press Eight"], "TC": ["New"]},
+        ),
     ],
     ids=[
         "param columns out of number order",
         "fewer param columns than params",
         "a locator column before the name column",
         "a blank elements file",
+        "a test_step_2 column",
     ],
 )
 def test_save_reads_back_as_recorded(tmp_path, driverless_session, path, before, read, saved):
