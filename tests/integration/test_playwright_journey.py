@@ -1174,10 +1174,11 @@ def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'tools.html').as_uri()}",
         "Press Element,Open help",
+        "Switch Window,help",
+        "Assert Presence,Ask a question",
         "Switch Window,Tools",
         "Assert Presence,Open help",
         "Switch Window,help",
-        "Assert Presence,Ask a question",
         "Close Window",
         "Assert Presence,Open help",
         "Get Window Titles,store_as=titles",
