@@ -387,7 +387,7 @@ class AISelfHealHandler:
         if action.action == "give_up":
             return HealResult(False, action=action, message=action.reason or "Model gave up.")
         if action.action == "done":
-            return HealResult(True, action=action, message=action.reason or "Goal reached.")
+            return HealResult(False, action=action, message="Model declared the goal reached without performing a verifiable action.")
 
         try:
             action = self._bound(action, ctx, refs, catalog)
