@@ -5,6 +5,8 @@
 const $ = (id) => document.getElementById(id);
 const PROJECT_FILE = /\.(csv|ya?ml)$/i;
 const ELEMENT_NAME = /[^a-z0-9]+/g;
+// Keep in sync with SKIP_SCAN_DIRS / skip_scan_dir in optics_framework/common/utils.py.
+const SKIP_SCAN_DIRS = new Set(["__pycache__", "generated", "execution_output", "venv", "env"]);
 
 const state = {
   dir: null,            // the project folder's handle
@@ -89,9 +91,13 @@ async function readText(handle) {
   return new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(bytes);
 }
 
+function skipScanDir(name) {
+  return SKIP_SCAN_DIRS.has(name) || name.startsWith(".");
+}
+
 async function readTree(dir, prefix, files, skipped) {
   for await (const [name, handle] of dir.entries()) {
-    if (name.startsWith(".")) continue;
+    if (handle.kind === "directory" ? skipScanDir(name) : name.startsWith(".")) continue;
     const path = prefix + name;
     if (handle.kind === "directory") {
       await readTree(handle, `${path}/`, files, skipped);

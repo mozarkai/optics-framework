@@ -55,7 +55,7 @@ from optics_framework.common.runner.data_reader import (
     test_steps,
 )
 from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
-from optics_framework.common.utils import escape_csv_value, walk_project
+from optics_framework.common.utils import escape_csv_value, sort_project_paths, walk_project
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
     AgentStep,
@@ -67,8 +67,10 @@ from optics_framework.helper.execute import (
     discover_templates,
     find_files,
     identify_file_content,
+    is_config_data,
     load_modules,
     merge_project_popup_rules,
+    pick_config_entry,
 )
 
 
@@ -218,7 +220,7 @@ def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
     except OSError as exc:
         internal_logger.debug("Skipping unreadable YAML %s: %s", path, exc)
         return None
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
         if is_named_config:
             raise OpticsError(Code.E0501, message=f"Failed to parse {path}: {exc}") from exc
         internal_logger.debug("Skipping malformed YAML %s: %s", path, exc)
@@ -233,15 +235,14 @@ def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
 
 
 def _load_partial_config(folder_path: str) -> Optional[Config]:
-    """Load the first YAML in ``folder_path`` that looks like an Optics config."""
-    for root, _dirs, files in walk_project(folder_path):
-        for fname in files:
-            if not fname.lower().endswith((".yml", ".yaml")):
-                continue
-            config = _config_from_yaml(os.path.join(root, fname), folder_path)
-            if config is not None:
-                return config
-    return None
+    """Load the project's Optics config YAML, warning if more than one is found."""
+    yaml_paths = sort_project_paths(
+        (os.path.join(root, f) for root, _d, fs in walk_project(folder_path) for f in fs if f.lower().endswith((".yml", ".yaml"))),
+        folder_path,
+    )
+    target_paths = [p for p in yaml_paths if _is_full_config_file(p)] or yaml_paths
+    candidates = [(p, cfg) for p in target_paths if (cfg := _config_from_yaml(p, folder_path)) is not None]
+    return pick_config_entry(candidates)[1]
 
 
 def _has_enabled(sources: List[Dict[str, DependencyConfig]]) -> bool:
@@ -471,11 +472,9 @@ class LiveController:
 
     def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
-        for root, _dirs, files in walk_project(self.folder_path):
-            for fname in files:
-                lname = fname.lower()
-                if lname.endswith((".csv", ".yml", ".yaml")):
-                    yield os.path.join(root, fname), lname
+        paths = (os.path.join(r, fn) for r, _d, fs in walk_project(self.folder_path) for fn in fs if fn.lower().endswith((".csv", ".yml", ".yaml")))
+        for path in sort_project_paths(paths, self.folder_path):
+            yield path, os.path.basename(path).lower()
 
     @staticmethod
     def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
@@ -926,7 +925,7 @@ class LiveController:
         preferred = os.path.join(self.folder_path, "test_data", "elements.csv")
         if preferred in matches:
             return preferred
-        return min(matches)
+        return sort_project_paths(matches, self.folder_path)[0]
 
     def _existing_element_names(self, path: str) -> set[str]:
         """Return lowercased element names already present in ``path`` (case-insensitive header match)."""
@@ -1503,3 +1502,13 @@ def live_main(folder_path: Optional[str] = None) -> None:
         pass
     for line in updates.notice_lines():
         print(line, file=sys.stderr)
+
+
+def _is_full_config_file(cfg_path: str) -> bool:
+    try:
+        data = load_project_yaml(cfg_path)
+    except OSError:
+        return False
+    except (yaml.YAMLError, UnicodeDecodeError):
+        return os.path.basename(cfg_path).lower() in ("config.yaml", "config.yml")
+    return isinstance(data, dict) and is_config_data(data)
