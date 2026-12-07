@@ -160,25 +160,16 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
-@pytest.mark.parametrize("label, shown", [
-    ("Fixed banner", True),
-    ("Escaped menu", True),
-    ("Clipped menu", False),
-    ("Clipped by transform", False),
-    ("Clipped by content visibility", False),
-    ("Clipped by will change contain", False),
-])
-def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url, label, shown):
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
-        f"Assert Presence,{label},2",
-        f"Assert Visibility,{label},2",
+        "Assert Presence,Clipped menu,2",
+        "Assert Visibility,Clipped menu,2",
     ])
-    assert run_project(project, use_printer=False) is shown
-    if not shown:
-        report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
-        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
-        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+    assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):

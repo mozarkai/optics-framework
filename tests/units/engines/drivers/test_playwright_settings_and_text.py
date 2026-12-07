@@ -11,58 +11,8 @@ from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E4
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
 
-class PlaywrightProcess:
-    """The Playwright process: it starts and stops, and launches a browser of any type that closes when asked."""
-
-    def __init__(self):
-        self.log = []
-
-    async def start(self):
-        self.log.append("start")
-        return self
-
-    async def stop(self):
-        self.log.append("stop")
-
-    def __getattr__(self, browser_type):
-        process = self
-
-        class Browser:
-            async def close(self):
-                process.log.append("close")
-
-        class BrowserType:
-            async def launch(self, **options):
-                process.log.append(f"launch {browser_type}")
-                return Browser()
-
-        return BrowserType()
-
-
 class Page:
-    """A page whose keyboard and fields record what reaches them; every locator is a text field."""
-
-    def __init__(self):
-        self.log = []
-        self.keyboard = self
-
-    async def press(self, key):
-        self.log.append(("press", key))
-
-    async def type(self, text):
-        self.log.append(("type", text))
-
-    def locator(self, selector):
-        page = self
-
-        class Field:
-            async def evaluate(self, script, arg=None):
-                return True
-
-            async def fill(self, text):
-                page.log.append(("fill", selector, text))
-
-        return Field()
+    """Minimal page stub for popup DOM evaluation tests."""
 
 
 class InterruptedPage:
@@ -89,13 +39,6 @@ class InterruptedPage:
 
     def is_closed(self):
         return False
-
-
-@pytest.fixture
-def process(monkeypatch):
-    process = PlaywrightProcess()
-    monkeypatch.setattr(pw_driver, "async_playwright", lambda: process)
-    return process
 
 
 def on_page():

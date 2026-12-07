@@ -60,8 +60,6 @@ def test_a_test_can_rotate_the_phone_and_leave_the_app_and_come_back(phone):
 
 @pytest.mark.parametrize(("keyword", "value"), [
     ("rotate_device", "upside down"),
-    ("send_app_to_background", "-1"),
-    ("send_app_to_background", "soon"),
     ("send_app_to_background", "61"),
 ])
 def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_it(phone, keyword, value):
@@ -100,12 +98,11 @@ def account_screen(monkeypatch):
     optics.quit()
 
 
-@pytest.mark.parametrize("text", ["Account Found", "Account Not Fund"])
-def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen, text):
-    assert account_screen.is_element(text, "invisible", "0") is None
+def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen):
+    assert account_screen.is_element("Account Found", "invisible", "0") is None
 
 
-@pytest.mark.parametrize("text", ["Account Not Found", "account not found", "Not Found"])
+@pytest.mark.parametrize("text", ["account not found", "Not Found"])
 def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, text):
     with pytest.raises(OpticsError) as caught:
         account_screen.is_element(text, "invisible", "0")

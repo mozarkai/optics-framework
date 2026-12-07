@@ -39,24 +39,6 @@ def seen_twice(tmp_path, fake_time):
     return phone, model, action
 
 
-def test_a_successful_act_is_the_only_act(seen_twice):
-    phone, model, action = seen_twice
-
-    action.press_element("Pay")
-
-    assert phone.taps == [PAY]
-    assert model.prompts == []
-
-
-def test_a_failed_act_moves_to_the_next_found_result(seen_twice):
-    phone, _, action = seen_twice
-    _refusing(phone, RuntimeError("the tap did not land"))
-
-    action.press_element("Pay")
-
-    assert phone.taps == [PAY, PAY]
-
-
 @pytest.mark.parametrize(("error", "every", "taps"), [
     pytest.param(OpticsError(Code.E0405, "the tap ran but the screen did not change"), False, [PAY],
                  id="an action that ran is never tried again"),

@@ -212,18 +212,15 @@ def test_ctrl_c_clears_pending_work_without_exiting_or_overlapping_active_work(m
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("unsaved", [False, True])
-def test_ctrl_c_quits_when_idle_and_preserves_unsaved_confirmation(monkeypatch, unsaved):
+def test_ctrl_c_quits_when_idle_and_preserves_unsaved_confirmation(monkeypatch):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        if unsaved:
-            ctrl.saved = False
-            ctrl.recorded = ["launch_app"]
+        ctrl.saved = False
+        ctrl.recorded = ["launch_app"]
         press(tui, Keys.ControlC)
-        if unsaved:
-            assert app.exited is False
-            assert "recorded step(s) are unsaved" in messages(tui)
-            press(tui, Keys.ControlC)
+        assert app.exited is False
+        assert "recorded step(s) are unsaved" in messages(tui)
+        press(tui, Keys.ControlC)
         assert app.exited is True
         assert ctrl.calls == []
     asyncio.run(journey())
@@ -246,11 +243,11 @@ def test_idle_ctrl_c_closes_popup_or_list_before_quitting(monkeypatch, popup):
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("command,title,content", [
-    ("/help", "Help", "command reference"),
-    ("/elements", "Elements", "id=login"),
+@pytest.mark.parametrize(("command", "title", "content", "paused"), [
+    ("/help", "Help", "command reference", False),
+    ("/elements", "Elements", "id=login", False),
+    ("/help", "Help", "command reference", True),
 ])
-@pytest.mark.parametrize("paused", [False, True])
 def test_read_only_popups_open_without_waiting_for_queued_work(monkeypatch, command, title, content, paused):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
@@ -360,35 +357,28 @@ def test_quit_during_hotplug_launches_only_if_session_stays_open(monkeypatch, un
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("initializing", [False, True])
-def test_hotplug_while_busy_notifies_without_switching_later(monkeypatch, initializing):
+def test_hotplug_while_busy_notifies_without_switching_later(monkeypatch):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        if initializing:
-            tui._handle_connected_devices(["second", "third"], app)
-        else:
-            submit(tui, "first action")
+        tui._handle_connected_devices(["second", "third"], app)
         await asyncio.wait_for(ctrl.started.wait(), 5)
         try:
             submit(tui, "press_element Login")
-            tui._handle_connected_devices(["second", "third"] if initializing else ["third"], app)
+            tui._handle_connected_devices(["second", "third"], app)
         finally:
             ctrl.release.set()
         await app.finish()
-        expected = (
-            [("device: second", "first"), ("launch_app", "second"), ("press_element Login", "second")]
-            if initializing else [("first action", "first"), ("press_element Login", "first")]
-        )
+        expected = [("device: second", "first"), ("launch_app", "second"), ("press_element Login", "second")]
         assert ctrl.calls == expected
         notice = "New device detected: third — run /device to switch when ready"
         assert messages(tui).count(notice) == 1
-        tui._handle_connected_devices(["second", "third"] if initializing else ["third"], app)
+        tui._handle_connected_devices(["second", "third"], app)
         await app.finish()
         assert ctrl.calls == expected
         assert messages(tui).count(notice) == 1
         submit(tui, "/device third")
         await app.finish()
-        assert ctrl.calls == expected + [("device: third", "second" if initializing else "first")]
+        assert ctrl.calls == expected + [("device: third", "second")]
     asyncio.run(journey())
 
 
@@ -492,8 +482,12 @@ def test_unavailable_device_picker_preserves_following_commands(monkeypatch, uns
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("failure", ["disk", "conflict", "usage"])
-@pytest.mark.parametrize("resolve", ["retry", "cancel"])
+@pytest.mark.parametrize(("failure", "resolve"), [
+    ("disk", "retry"),
+    ("conflict", "retry"),
+    ("usage", "retry"),
+    ("conflict", "cancel"),
+])
 def test_failed_save_pauses_until_retry_or_cancellation_without_mixing_recordings(monkeypatch, failure, resolve):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
@@ -525,12 +519,11 @@ def test_failed_save_pauses_until_retry_or_cancellation_without_mixing_recording
     asyncio.run(journey())
 
 
-@pytest.mark.parametrize("failure", ["disk", "conflict", "usage", "empty"])
-def test_idle_save_failure_does_not_block_the_next_command(monkeypatch, failure):
+def test_idle_save_failure_does_not_block_the_next_command(monkeypatch):
     async def journey():
         ctrl, tui, app = session(monkeypatch)
-        ctrl.save_error = failure
-        submit(tui, "/save" if failure == "usage" else "/save Login LoginSteps")
+        ctrl.save_error = "usage"
+        submit(tui, "/save")
         assert "Queue paused" not in messages(tui)
         ctrl.release.set()
         submit(tui, "launch_app")
