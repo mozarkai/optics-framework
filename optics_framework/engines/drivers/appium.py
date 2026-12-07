@@ -2231,11 +2231,7 @@ class Appium(DriverInterface):
     def _pinch_ios(self, target: Any, direction: str, frac: float, event_name: Optional[str]) -> None:
         """Two-finger W3C pinch: fingers move apart for ``out``, together for ``in``."""
         cx, cy, half = self._pinch_geometry(target, frac)
-        # Start near the centre for out (then spread), or already apart for in (then meet).
-        if direction == "out":
-            start_offset, end_offset = max(half // 4, 8), half
-        else:
-            start_offset, end_offset = half, max(half // 4, 8)
+        start_offset, end_offset = self._pinch_offsets(cx, half, direction)
         actions = ActionBuilder(self._require_driver(), duration=0)
         finger1 = actions.add_pointer_input(interaction.POINTER_TOUCH, "finger1")
         finger2 = actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2")
@@ -2262,6 +2258,26 @@ class Appium(DriverInterface):
         cy = part["y"] + part["height"] // 2
         half = max(int(min(part["width"], part["height"]) * frac / 2), 8)
         return cx, cy, half
+
+    def _pinch_offsets(self, cx: int, half: int, direction: str) -> tuple[int, int]:
+        """Distinct start/end finger offsets that stay inside the window."""
+        # Keep enough travel that a small ``half`` (OCR/image/point) still moves both fingers.
+        outer = max(half, 16)
+        inner = max(min(outer // 4, outer - 8), 4)
+        window = self._require_driver().get_window_size()
+        room = max(min(cx, int(window["width"]) - 1 - cx), 2)
+        if outer > room:
+            scale = room / outer
+            outer = max(int(round(outer * scale)), 2)
+            inner = max(int(round(inner * scale)), 1)
+        if inner >= outer:
+            inner = max(outer - 1, 1)
+            if inner >= outer:
+                outer = min(inner + 1, room)
+                inner = max(outer - 1, 1)
+        if direction == "out":
+            return inner, outer
+        return outer, inner
 
     def _pinch_area_around(self, point: tuple[Any, Any]) -> tuple[int, int, int, int]:
         """A square area around a point for Android pinch gestures that need bounds."""

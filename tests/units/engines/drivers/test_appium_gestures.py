@@ -108,18 +108,39 @@ def test_android_pinch_in_uses_pinch_close_gesture(monkeypatch):
     ]
 
 
-def test_ios_pinch_out_moves_two_fingers_apart(monkeypatch):
+@pytest.mark.parametrize(("direction", "spread"), [
+    pytest.param("out", True, id="out spreads"),
+    pytest.param("in", False, id="in meets"),
+])
+def test_ios_pinch_moves_both_fingers(monkeypatch, direction, spread):
     server = AppiumServer(WINDOWS, page=PAGE)
     driver = started_driver(monkeypatch, server, IOS)
 
-    driver.pinch(row(server, "Groceries"), "out", 50)
+    driver.pinch(row(server, "Groceries"), direction, 50)
 
     pointers = gestures(server)
     assert len(pointers) == 2
     assert {pointer for pointer, _ in pointers} == {"touch"}
-    starts = sorted((actions[0]["x"], actions[0]["y"]) for _, actions in pointers)
-    ends = sorted((actions[3]["x"], actions[3]["y"]) for _, actions in pointers)
-    assert starts[0][0] < ends[0][0] or starts[1][0] < ends[1][0] or abs(ends[1][0] - ends[0][0]) > abs(starts[1][0] - starts[0][0])
+    left = min((actions for _, actions in pointers), key=lambda actions: actions[0]["x"])
+    right = max((actions for _, actions in pointers), key=lambda actions: actions[0]["x"])
+    if spread:
+        assert left[3]["x"] < left[0]["x"]
+        assert right[3]["x"] > right[0]["x"]
+    else:
+        assert left[3]["x"] > left[0]["x"]
+        assert right[3]["x"] < right[0]["x"]
+
+
+def test_ios_pinch_keeps_fingers_inside_the_window_near_an_edge(monkeypatch):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, IOS)
+
+    driver.pinch((3, 450), "out", 100)
+
+    xs = [action["x"] for _, actions in gestures(server) for action in actions if action["type"] == "pointerMove"]
+    assert xs
+    assert min(xs) >= 0
+    assert max(xs) <= 999
 
 
 def test_desktop_refuses_pinch(monkeypatch):

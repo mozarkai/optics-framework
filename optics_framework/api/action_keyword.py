@@ -252,7 +252,11 @@ keycode.
 The two gesture keywords name directions differently:
 - `scroll` names the way you move through the content: "down" reveals content further down.
 - `swipe_by_percentage` names the way the finger moves: "up" (finger drags bottom to top) reveals \
-content further down.""",
+content further down.
+
+`pinch_element` zooms the target. Use `direction="out"` to zoom in (fingers apart) and \
+`direction="in"` to zoom out (fingers together). Use it when the target is a map, photo or \
+document, and name the target by its ref from CURRENT SCREEN rows, as for `press_element`.""",
 )
 
 
@@ -927,9 +931,7 @@ class ActionKeyword:
         wanted = str(direction).strip().lower()
         if wanted not in ("in", "out"):
             raise OpticsError(Code.E0403, message=f"'direction' must be in or out, got '{str(direction)[:20]}'")
-        scale = _percent(percent, "percent")
-        if scale <= 0:
-            raise OpticsError(Code.E0403, message=f"'percent' must be greater than 0, got '{str(percent)[:20]}'")
+        scale = _bounded(percent, "percent", 1, 100, float)
 
         def act(located: Any) -> None:
             internal_logger.info(f"Pinching {wanted} on '{element}' ({scale}%)")
