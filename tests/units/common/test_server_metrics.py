@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import pathlib
 import re
 
 import pytest
@@ -119,3 +121,16 @@ def test_metrics_without_the_extra_name_the_install_command(monkeypatch, client)
     resp = client.get("/metrics")
 
     assert (resp.status_code, resp.text) == (501, server_metrics.INSTALL_HINT)
+
+
+@needs_extra
+def test_workers_share_a_new_folder_inside_the_one_set_which_goes_when_they_end(monkeypatch, tmp_path):
+    monkeypatch.setenv(server_metrics.ENV_MULTIPROC_DIR, str(tmp_path))
+    (tmp_path / "counter_1.db").write_bytes(b"")  # left by an earlier run, whose counts must not add to these
+
+    with server_metrics.shared_by_workers() as folder:
+        shared = pathlib.Path(os.environ[server_metrics.ENV_MULTIPROC_DIR])
+        assert (shared, shared.parent, list(shared.iterdir())) == (pathlib.Path(folder), tmp_path, [])
+
+    assert os.environ[server_metrics.ENV_MULTIPROC_DIR] == str(tmp_path)
+    assert not shared.exists()

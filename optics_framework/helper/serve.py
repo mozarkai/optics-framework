@@ -1,9 +1,16 @@
+import functools
 import logging
-import uvicorn
+import signal
+import socket
+from typing import Callable, Optional
 
+import uvicorn
+from uvicorn.supervisors import Multiprocess
+
+from optics_framework.common import server_metrics
 from optics_framework.common.http_guard import warn_if_exposed
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.helper import updates
+from optics_framework.helper import serve_worker, updates
 
 # Local console format for optics serve only (keeps global logging_config unchanged)
 CONSOLE_FORMAT = "%(levelname)s | %(asctime)s | pid=%(process)d | %(name)s:%(funcName)s:%(lineno)d | %(message)s"
@@ -98,9 +105,8 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
     }
 
     options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config}
-    if workers != 1:
-        _warn_multiworker_drain(workers)
-        uvicorn.run(APP_STRING, workers=workers, **options)
+    if workers > 1:
+        _serve_workers(options, workers)
         return
     _serve_one_process(options)
 
@@ -112,17 +118,6 @@ def _read_server_ops() -> tuple[int, float]:
         return max_sessions(), drain_timeout_s()
     except ValueError as e:
         raise SystemExit(f"optics serve: {e}") from e
-
-
-def _warn_multiworker_drain(workers: int) -> None:
-    from optics_framework.common.server_ops import ENV_DRAIN_TIMEOUT_S
-
-    _, timeout_s = _read_server_ops()
-    if timeout_s > 0:
-        internal_logger.warning(
-            "%s=%s applies only to a single worker; running with --workers %d stops workers immediately on SIGTERM.",
-            ENV_DRAIN_TIMEOUT_S, timeout_s, workers,
-        )
 
 
 def _serve_one_process(options: dict) -> None:
@@ -140,3 +135,50 @@ def _serve_one_process(options: dict) -> None:
     if not server.started:
         # Match uvicorn.run's STARTUP_FAILURE (3) when lifespan or socket bind fails.
         raise SystemExit(3)
+
+
+def _serve_workers(options: dict, workers: int) -> None:
+    """Serve from ``workers`` processes on one socket, each with its own sessions, its own drain and shared metrics."""
+    _, timeout_s = _read_server_ops()  # a bad value stops the server before any worker starts
+    config = uvicorn.Config(APP_STRING, workers=workers, **options)
+    with server_metrics.shared_by_workers() as metrics_dir:
+        target = functools.partial(serve_worker.serve, config, timeout_s)
+        try:
+            _Workers(config, target, [config.bind_socket()], metrics_dir).run()
+        except KeyboardInterrupt:
+            pass
+
+
+class _Workers(Multiprocess):
+    """uvicorn's supervisor, which passes a second SIGTERM on to draining workers and forgets the sessions of one that exits."""
+
+    def __init__(self, config: uvicorn.Config, target: Callable[[Optional[list[socket.socket]]], None],
+                 sockets: list[socket.socket], metrics_dir: Optional[str]) -> None:
+        super().__init__(config, target, sockets)
+        self._metrics_dir = metrics_dir
+        self._pids: set[int] = set()
+
+    def keep_subprocess_alive(self) -> None:
+        # uvicorn replaces a worker that died or hung; the sessions it last counted must not outlive it
+        super().keep_subprocess_alive()
+        pids = {process.pid for process in self.processes if process.pid is not None}
+        if self._metrics_dir is not None:
+            for pid in self._pids - pids:
+                server_metrics.worker_exited(self._metrics_dir, pid)
+        self._pids = pids
+
+    def join_all(self) -> None:
+        # The workers drain after the SIGTERM uvicorn passed on, and uvicorn would wait on them without reading another
+        # signal. A second SIGTERM, or Ctrl-C, is passed on too, so they stop now, as one process does. On Windows uvicorn
+        # sends a console Ctrl-Break in place of SIGTERM, which reaches this process as well, so that one is no request.
+        for process in self.processes:
+            while process.process.exitcode is None:
+                process.process.join(0.5)
+                if self._stop_requested():
+                    self.terminate_all()
+
+    def _stop_requested(self) -> bool:
+        requested = False
+        while self.signal_queue:  # pop, since the signal handler appends between any two steps
+            requested |= self.signal_queue.pop() in (signal.SIGINT, signal.SIGTERM)
+        return requested
