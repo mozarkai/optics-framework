@@ -993,10 +993,23 @@ def print_diagnosis(diagnosis: Diagnosis) -> None:
     print_report(diagnosis.sections, diagnosis.blocking)
 
 
-def run_doctor(folder: str | None = None, check: bool = False) -> int:
-    """Diagnose and print. Returns 0, or 1 under ``check=True`` when a
-    project-config row failed (environment gaps stay warnings — they are
+def report_json(diagnosis: Diagnosis) -> str:
+    """The diagnosis as one JSON document, for a script or CI step that reads it in place of the report."""
+    return json.dumps({
+        "ready": diagnosis.ready,
+        "failed": diagnosis.failed,
+        "blocking": diagnosis.blocking,
+        "sections": [{"title": title, "checks": [row._asdict() for row in rows]} for title, rows in diagnosis.sections],
+    }, indent=2)
+
+
+def run_doctor(folder: str | None = None, check: bool = False, as_json: bool = False) -> int:
+    """Diagnose and print the report, or with ``as_json`` only the JSON document. Returns 0, or 1 under
+    ``check=True`` when a project-config row failed (environment gaps stay warnings — they are
     installable later and must not fail a fresh machine)."""
     diagnosis = diagnose(folder)
-    print_diagnosis(diagnosis)
+    if as_json:
+        print(report_json(diagnosis))
+    else:
+        print_diagnosis(diagnosis)
     return 1 if check and diagnosis.failed else 0

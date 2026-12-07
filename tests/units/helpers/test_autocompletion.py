@@ -39,6 +39,7 @@ def bash():
     (["generate", "--framework", "ro"], ["robot"]),
     (["generate", "--output", "demo.t"], ["demo.txt"]),
     (["generate", "--fr"], ["--framework"]),
+    (["doctor", "--"], ["--check", "--json", "--help"]),
     (["execute", "--runner", "pytest", "demo"], ["demo-project"]),
     (["execute", "--runner", "=", "pytest", "demo"], ["demo-project"]),
     (["generate", "--framework", "=", "robot", "demo"], ["demo-project"]),

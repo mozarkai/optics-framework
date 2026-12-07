@@ -48,7 +48,7 @@ _optics_completions() {
 
     doctor)
       if [[ $cur == -* ]]; then
-        _optics_words "--check -h --help"
+        _optics_words "--check --json -h --help"
       else
         _optics_paths -d
       fi
