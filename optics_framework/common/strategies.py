@@ -1138,6 +1138,18 @@ class StrategyManager:
             getattr(strategies[0].element_source, "REQUIRED_DRIVER_TYPE", None) == "playwright"
             and not _is_vision(strategies[0])
         )
+        result = self._poll_assertion(state, quick_css)
+        if result is not None:
+            return result
+
+        for strategy in state.strategies:
+            execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
+        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+
+    def _poll_assertion(
+        self, state: _AssertState, quick_css: bool
+    ) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
+        """Run assertion rounds, keeping any early probe separate from the regular cadence."""
         normal_retry_at = None
         while state.strategies:
             round_start = time.monotonic()
@@ -1156,10 +1168,7 @@ class StrategyManager:
             elif normal_retry_at is not None:
                 next_at, normal_retry_at = normal_retry_at, None
             time.sleep(max(0.0, min(next_at, state.deadline) - now))
-
-        for strategy in state.strategies:
-            execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
-        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+        return None
 
     def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""
