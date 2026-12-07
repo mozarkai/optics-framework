@@ -121,6 +121,32 @@ class TestReadData:
         assert flow_control.read_data("e", path, query) == [expected]
 
 
+_ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
+
+
+@pytest.mark.parametrize("source, label", [
+    ("file", "people.json"),
+    ("env", "ENV:PEOPLE_JSON"),
+    ("loop", "the values of '${row}'"),
+], ids=["Read Data file", "Read Data ENV", "Run Loop values"])
+def test_a_key_written_twice_in_json_fails_the_step_naming_it(tmp_path, flow_control, monkeypatch, source, label):
+    (tmp_path / "people.json").write_text(_ROW_TWICE)
+    monkeypatch.setenv("PEOPLE_JSON", _ROW_TWICE)
+    flow_control.session.config_handler.config.project_path = str(tmp_path)
+    run = _module_runner({"Body": [None]})
+    _register(flow_control, run, "Body")
+    step = {
+        "file": lambda: flow_control.read_data("e", "people.json", "user == 'asha';select=pin"),
+        "env": lambda: flow_control.read_data("e", "ENV:PEOPLE_JSON", "user == 'asha';select=pin"),
+        "loop": lambda: flow_control.run_loop("Body", "${row}", _ROW_TWICE),
+    }[source]
+    with pytest.raises(OpticsError) as caught:
+        step()
+    assert caught.value.code == Code.E0501
+    assert f"{label}: 'pin' is written twice in one object" in caught.value.message
+    assert run.calls == []
+
+
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
     api_def = ApiDefinition(
         name="bar",

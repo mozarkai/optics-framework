@@ -777,3 +777,20 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+def parse_json(text: str, name: str, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``options`` go to it."""
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise OpticsError(Code.E0501, message=(
+                    f"{name}: '{key}' is written twice in one object; only the last would be read. "
+                    "Rename one, or merge them into one entry."
+                ))
+            obj[key] = value
+        return obj
+    return json.loads(text, object_pairs_hook=once, **options)
