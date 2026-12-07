@@ -419,6 +419,7 @@ class FlowControl:
     def _parse_single_iterable(self, iterable: Any, variable: str) -> List[Any]:
         """Parses a single iterable, converting JSON strings, pipe-separated values, or validating lists."""
         if isinstance(iterable, str):
+            shown = "****" if is_secret_name(variable.strip().removeprefix("${").removesuffix("}")) else iterable
             # First try pipe-separated values
             if '|' in iterable:
                 values = [value.strip() for value in iterable.split('|')]
@@ -427,10 +428,10 @@ class FlowControl:
             try:
                 values = json.loads(iterable)
                 if not isinstance(values, list):
-                    raise OpticsError(Code.E0403, message=f"Iterable '{iterable}' for variable '{variable}' must resolve to a list.")
+                    raise OpticsError(Code.E0403, message=f"Iterable '{shown}' for variable '{variable}' must resolve to a list.")
                 return values
             except json.JSONDecodeError:
-                raise OpticsError(Code.E0403, message=f"Invalid iterable format for variable '{variable}': '{iterable}'. Expected JSON list or pipe-separated values (value1|value2|value3).")
+                raise OpticsError(Code.E0403, message=f"Invalid iterable format for variable '{variable}': '{shown}'. Expected JSON list or pipe-separated values (value1|value2|value3).")
         elif isinstance(iterable, list):
             # Handle case where we get a list with a single string that contains pipe-separated values
             if len(iterable) == 1 and isinstance(iterable[0], str) and '|' in iterable[0]:

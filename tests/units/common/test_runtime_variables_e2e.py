@@ -153,6 +153,8 @@ def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
 @pytest.mark.parametrize(("steps", "values"), [
     pytest.param([("Run Loop", "Login", "${user_password}", '["Hunter2LoopPw", "Other99LoopPw"]')],
                  ["Hunter2LoopPw", "Other99LoopPw"], id="Run Loop"),
+    pytest.param([("Run Loop", "Login", "${user_password}", "Hunter2LoopPw")], ["Hunter2LoopPw"],
+                 id="Run Loop refusing a lone value"),
     pytest.param([("Evaluate", "${session_token}", "'evtok' + '_77QWERTYzz'"), ("Validate Element", "${session_token}")],
                  ["evtok_77QWERTYzz"], id="Evaluate"),
     pytest.param([("Date Evaluate", "${otp_code}", "01/02/2031", "+0 days", "%d%m%Y%H"), ("Validate Element", "${otp_code}")],
