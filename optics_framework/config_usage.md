@@ -68,6 +68,7 @@ driver_sources:
         platform: android             # android | ios
         frame: {width: 1080, height: 2340}
 ```
+- Remote sessions: `optics serve` and an HTTP `optics mcp` open only a board whose `serial` the server lists in `OPTICS_BLE_SERIALS` (comma-separated), because any CP210x or CH340 device looks like a board.
 ## Element Sources
 Element sources define methods for locating and capturing UI elements.
 

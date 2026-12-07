@@ -320,6 +320,7 @@ def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = N
 
 
 server_reads_allowed = False
+ENV_BLE_SERIALS = "OPTICS_BLE_SERIALS"
 
 
 def _refuse_env_references(name: str, url: str | None, capabilities: dict[str, Any]) -> None:
@@ -337,18 +338,15 @@ def _refuse_tn3270_remote(name: str, url: str | None, capabilities: dict[str, An
 
 
 def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
-    """A remote session names a plugged-in ESP32 board by its USB serial: a port, or any other serial, opens a server device."""
+    """Any CP210x or CH340 device looks like an ESP32 board, so a remote session opens only one the server lists."""
     if "port" in capabilities:
         raise OpticsError(Code.E0501, "ble: a remote session names the dongle by its serial, not a port")
-    serial = capabilities.get("serial")
-    if serial is None or not enabled:
+    if not enabled:
         return
-    try:
-        from airhand import serial_numbers
-    except ImportError as exc:
-        raise OpticsError(Code.E0501, "ble: airhand cannot list the plugged-in boards; install optics-framework[ble]") from exc
-    if str(serial) not in serial_numbers():
-        raise OpticsError(Code.E0501, f"ble: no plugged-in ESP32 board has the serial {serial}")
+    listed = {serial.strip() for serial in os.environ.get(ENV_BLE_SERIALS, "").split(",") if serial.strip()}
+    serial = capabilities.get("serial")
+    if serial is None or str(serial) not in listed:
+        raise OpticsError(Code.E0501, f"ble: a remote session names a board by a USB serial the server lists in {ENV_BLE_SERIALS}")
 
 
 def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool = True) -> None:
