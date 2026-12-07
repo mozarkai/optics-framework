@@ -102,13 +102,18 @@ def test_desktop_refuses_biometric_keywords(monkeypatch):
 
 
 def test_real_device_refusal_becomes_e0105(monkeypatch):
+    # xcuitest wording on a physical device (enrollBiometric).
     server = AppiumServer(
-        {"mobile: sendBiometricMatch": WebDriverException("Biometrics enrollment can only be done on Simulator")}
+        {
+            "mobile: enrollBiometric": WebDriverException(
+                "Biometric enrollment can only be performed on Simulator"
+            )
+        }
     )
     driver = started_driver(monkeypatch, server, IOS)
 
     with pytest.raises(OpticsError) as failed:
-        driver.answer_biometric(True, kind="touch")
+        driver.enroll_biometric(True)
 
     assert failed.value.code == Code.E0105
     assert "emulators and simulators only" in str(failed.value)

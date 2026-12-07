@@ -2073,6 +2073,7 @@ class Appium(DriverInterface):
         "only supported on emulator",
         "only supported on emulators",
         "can only be done on simulator",
+        "can only be performed on simulator",
         "can only be used on emulator",
         "not supported on a real device",
         "real device",
