@@ -54,6 +54,7 @@ from optics_framework.common.logging_config import (
     TextLogFormatter,
     internal_logger,
     initialize_handlers,
+    is_secret_value,
 )
 from optics_framework.common.models import ElementData, ApiData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
@@ -86,6 +87,9 @@ from optics_framework.helper.execute import (
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _EXECUTION_LOGGER_NAME = "optics.execution"
 _NO_DRIVER_LABEL = "no-driver"
+# A prompt answer goes into no field on the screen, so it is secret only when marked @: or already a secret.
+_ANSWER_PARAMS = {"handle_dialogs": "text"}
+_SECRET_PARAMS = {**TYPED_VALUE_PARAMS, **_ANSWER_PARAMS}
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -798,7 +802,7 @@ class LiveController:
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
         """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
-        value_param = TYPED_VALUE_PARAMS.get(func_name, "")
+        value_param = _SECRET_PARAMS.get(func_name, "")
         try:
             typed = {value_param, "element"} & inspect.signature(method).parameters.keys()
             bound = bind(method, params, hidden=True) if typed else {}
@@ -808,29 +812,32 @@ class LiveController:
         var = utils.whole_var_name(element) or ""
         locators = (self.session.elements.get_element(var) if var and self.session.elements else None) or [element]
         named = (None, None, (var, *locators)) if element else None
-        if not bound.get(value_param):
+        if func_name in _ANSWER_PARAMS or not bound.get(value_param):
             return bound, named, None
         row, snap, raws = self._focus.into(named, self._screen)
         return bound, named, (row, snap or self._screen(), raws)
 
     def _typed_secret(self, func_name: str, typing: Typing) -> str:
-        """The raw value the step types into a secret field, else empty."""
+        """The raw value the step types into a secret field, or its secret prompt answer, else empty."""
         bound, _, into = typing
-        value = str(bound.get(TYPED_VALUE_PARAMS.get(func_name, ""), ""))
+        value = str(bound.get(_SECRET_PARAMS.get(func_name, ""), ""))
+        if func_name in _ANSWER_PARAMS:
+            return value if is_secret_value(value) else ""
         return value if into is not None and typed_secret(into, value, self._session_elements().elements) else ""
 
     def _redact_typed_secret(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
     ) -> list[str]:
-        """``params`` with a raw value typed into a secret field moved to a secret element."""
+        """``params`` with a raw value typed into a secret field, or a secret prompt answer, moved to a secret element."""
         bound, named, into = typing
         self._focus.moved(func_name, named)
-        if into is None or not secret:
+        if not secret:
             return params
         elements = self._session_elements().elements
-        name = secret_element(elements, self._secret_names, secret_hint(into), secret, self._taken_names())
+        hint = secret_hint(into) if into is not None else ""
+        name = secret_element(elements, self._secret_names, hint, secret, self._taken_names())
         self._agent_elements.add(name)
-        return runner_params(method, {**bound, TYPED_VALUE_PARAMS[func_name]: "${" + name + "}"})
+        return runner_params(method, {**bound, _SECRET_PARAMS[func_name]: "${" + name + "}"})
 
     def _screen(self) -> Snapshot:
         return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])

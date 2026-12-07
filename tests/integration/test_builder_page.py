@@ -265,6 +265,28 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
     assert PASSWORD not in run.stdout + run.stderr
 
 
+def test_a_secret_prompt_answer_is_saved_as_a_read_of_its_environment_variable(chrome, served):
+    site, url = served
+    files = project(site)
+    page = builder(chrome, url, files)
+    page.select_option("#keyword", "handle_dialogs")
+    page.check("#secret-text")
+    page.fill("#env-text", "SHOP_PASSWORD")
+    add_step(page, "handle_dialogs", answer="accept", text=PASSWORD)
+    assert PASSWORD not in page.locator("#steps").inner_text()
+
+    save(page, "Answer")
+    sync_api.expect(page.locator("#status")).to_contain_text("Wrote", timeout=WAIT_MS)
+    written = page.evaluate(READ_FILES)
+
+    assert not page.errors
+    assert all(PASSWORD not in text for text in written.values())
+    assert only_added(files["modules/modules.csv"], written["modules/modules.csv"]) == [
+        "Answer,Read Data,${secret_shop_password},ENV:SHOP_PASSWORD,raw\r\n",
+        "Answer,Handle Dialogs,accept,${secret_shop_password}\r\n",
+    ]
+
+
 def test_a_save_never_writes_over_a_file_changed_since_it_was_opened(chrome, served):
     """A second tab and an editor change the files while the page is open; its save writes nothing."""
     site, url = served

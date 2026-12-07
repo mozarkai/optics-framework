@@ -61,10 +61,12 @@ COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
 TYPED_VALUE_PARAMS = {
     "enter_text": "text", "enter_number": "number", "enter_text_direct": "text", "enter_text_using_keyboard": "text_input",
 }
+# Values no field on the screen takes, so one is secret only when marked @: or already a secret.
+_FIELDLESS_VALUE_PARAMS = {"set_clipboard_text": "text", "handle_dialogs": "text"}
 VALUE_PARAMS = {
     **TYPED_VALUE_PARAMS,
     "assert_text": "expected",
-    "set_clipboard_text": "text",
+    **_FIELDLESS_VALUE_PARAMS,
 }
 _FOCUSING = frozenset({"press_element", "clear_element_text", "select_dropdown_option", *TYPED_VALUE_PARAMS})
 HIDDEN_PARAMS = ("event_name", "fail", "aoi_x", "aoi_y", "aoi_width", "aoi_height")
@@ -513,7 +515,7 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
             if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
-                    "use one only in a locator or a typed/clipboard/assert value"
+                    "use one only in a locator or a typed/clipboard/assert/prompt answer value"
                 )
 
 
@@ -1044,7 +1046,7 @@ class AgentSession:
 
         A whole ``${name}`` that already names an element keeps that reference in the
         recording. Its resolved payload is still masked in logs when secret.
-        Clipboard writes are secret only when marked ``@:`` or already registered.
+        Clipboard writes and prompt answers are secret only when marked ``@:`` or already registered.
         Typed text and assert_text still use the focused/target field for secrecy.
         """
         typed = _value(p.calls, TYPED_VALUE_PARAMS)
@@ -1052,16 +1054,16 @@ class AgentSession:
         if not written:
             return False
         known = self._known_element_names()
-        clipboard = bool(_value(p.calls, {"set_clipboard_text": "text"})) and not typed
+        fieldless = bool(_value(p.calls, _FIELDLESS_VALUE_PARAMS)) and not typed
         name = whole_var_name(written)
         if name and name in known:
             payload = (self._element_values(name) or [written])[0]
             if name in self.recorder.secrets or is_secret_value(payload) or (
-                not clipboard and typed_secret(into, payload, known)
+                not fieldless and typed_secret(into, payload, known)
             ):
                 mask_typed_secret(utils.strip_sensitive_prefix(payload))
             return False
-        if clipboard:
+        if fieldless:
             secret = is_secret_value(written)
         else:
             secret = typed_secret(into, written, known) or is_secret_value(written)
