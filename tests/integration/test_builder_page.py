@@ -368,8 +368,8 @@ def select_checkout_region(page):
     page.mouse.up()
 
 
-@pytest.mark.parametrize("vision_driver", ["playwright", "selenium"])
-def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path, monkeypatch, vision_driver, request):
+@pytest.mark.parametrize(("vision_driver", "literal"), [("playwright", True), ("selenium", False)])
+def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path, monkeypatch, vision_driver, literal, request):
     """A canvas has no element rows, yet the saved project can find and click a moved image."""
     site, url = served
     hits = []
@@ -432,7 +432,8 @@ def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path,
         assert 110 <= png.width <= 118
         assert 64 <= png.height <= 72
     name = page.locator("#candidates input:checked").input_value()
-    add_step(page, "press_element", run=True)
+    params = {"element": name} if literal else {}
+    add_step(page, "press_element", run=True, **params)
     # A different file at the generated path must abort the whole save. The same step can be saved on retry.
     template_path = f"templates/{name}"
     page.evaluate(WRITE_FILES, {template_path: "existing file"})
@@ -452,11 +453,26 @@ def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path,
     launch("duplicate")
     check = f"{url}/v1/sessions/{started}/image-locators/{name}"
     assert page.request.post(check).json()["ambiguous"] is True
+    launch("scaled")
+    scaled = page.request.post(check).json()
+    assert scaled["match"] is not None
+    assert scaled["ambiguous"] is None
     launch("missing")
     assert page.request.post(check).json() == {"match": None, "ambiguous": False}
     page.click("#stop")
     sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
     assert page.request.get(f"{url}/v1/sessions/{started}/variables").status == 404
+
+    assert not page.errors
+    page.close()
+    page = builder(chrome, url)
+    page.click("#start")
+    sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+    started = page.input_value("#session-id")
+    launch("moved")
+    add_step(page, "execute_module", run=True, module_name="Click Visual Checkout")
+    page.click("#stop")
+    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
 
     written = page.evaluate(READ_FILES, True)
     png_paths = [name for name in written if name.endswith(".png")]
@@ -473,5 +489,5 @@ def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path,
         capture_output=True, text=True, timeout=120,
     )
     assert executed.returncode == 0, executed.stdout + executed.stderr
-    assert hits == ["live-target", "moved-target"]
+    assert hits == ["live-target", "moved-target", "moved-target"]
     assert not page.errors

@@ -106,6 +106,8 @@ pip install "optics-framework[appium,easyocr]"
 
 You can also open `/builder` on a running `optics serve` instance. For a screen with no element tree, configure a screenshot source and an image detector, then choose **Select image region** and draw around the target. The builder checks how the crop matches the current screen. Add a step using the locator and save the project in Chrome or Edge. The PNG under `templates/` travels with the project and `optics execute` can use it in a new session.
 
+For replay with `optics execute`, enable an image detector such as `templatematch` under `image_detection` in the project's `config.yaml`. The builder's **Session sources** settings apply to the authoring session.
+
 ## A test is data
 
 A suite is three kinds of file. Optics finds each file by its CSV header or YAML keys, not by its folder.

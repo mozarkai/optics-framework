@@ -4,6 +4,7 @@
 
 const $ = (id) => document.getElementById(id);
 const PROJECT_FILE = /\.(csv|ya?ml)$/i;
+const PROJECT_IMAGE = /\boptics-image-([a-f0-9]{64})\.png\b/g;
 const ELEMENT_NAME = /[^a-z0-9]+/g;
 
 const state = {
@@ -11,6 +12,7 @@ const state = {
   files: new Map(),     // project file name -> {handle, text}: the text exactly as read, BOM included
   project: null,        // the project as the runner reads it (from POST /v1/project/edits)
   session: null,
+  uploadedImages: new Map(),
   stream: null,
   rows: [],
   renderedSig: "",
@@ -219,6 +221,7 @@ async function consumeStream(id, handle, controller) {
   if (!controller.signal.aborted && state.stream === handle) {
     say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
     resetImageRegion();
+    state.uploadedImages.delete(id);
     state.session = null;
     $("stop").disabled = true;
   }
@@ -250,6 +253,7 @@ async function stopSession() {
   state.session = null;
   $("stop").disabled = true;
   await api("DELETE", `/v1/sessions/${encodeURIComponent(id)}/stop`);
+  state.uploadedImages.delete(id);
   say(`Stopped session ${id}`);
 }
 
@@ -473,9 +477,20 @@ async function finishRegion(event) {
   preview.hidden = false;
   $("candidates-note").textContent = "Checking the crop against the current screen…";
   const base = `/v1/sessions/${encodeURIComponent(region.session)}`;
-  await api("POST", `${base}/templates`, {name, image_base64: data});
-  const checked = await api("POST", `${base}/image-locators/${name}`);
+  let checked;
+  try {
+    await uploadImage(region.session, name, data);
+    checked = await api("POST", `${base}/image-locators/${name}`);
+  } catch (error) {
+    if (ticket !== state.measuring || region.session !== state.session) return;
+    $("candidates-note").textContent = error.message;
+    throw error;
+  }
   if (ticket !== state.measuring || region.session !== state.session) return;
+  if (checked.ambiguous === null) {
+    $("candidates-note").textContent = "Found a match but could not verify that it is unique. Select a fresh region.";
+    return;
+  }
   if (!checked.match || checked.ambiguous) {
     $("candidates-note").textContent = checked.ambiguous
       ? "More than one match. Select a region with more distinctive detail."
@@ -488,7 +503,7 @@ async function finishRegion(event) {
     candidates: [{kind: "image", locator: name, portable: true, checked: 1, survived: 1,
       results: [{look: "Current screen", count: 1, found: "same"}]}],
   };
-  state.picked = {row: {}, reply, image: {name, digest, data, blob, session: region.session}};
+  state.picked = {row: {}, reply, image: {name, digest, data, blob}};
   renderCandidates(reply);
   $("candidates-note").textContent = `One match near (${hitX}, ${hitY}). The crop is saved with the project when used in a step.`;
   $("element-name").value = elementName(reply);
@@ -675,7 +690,9 @@ async function addStep(event) {
   const name = $("element-name").value.trim();
   const element = buildStepElement(params, name);
   const image = state.picked?.image;
-  const template = image && Object.values(params).includes(`\${${name}}`) && chosenLocators().includes(image.name) ? image : null;
+  const usesImage = image && (state.params.element.some((param) => params[param] === image.name)
+    || (Object.values(params).includes(`\${${name}}`) && chosenLocators().includes(image.name)));
+  const template = usesImage ? image : null;
   const step = {id: state.nextStep++, keyword: info.keyword, params, secret, saved: false, status: "", message: "", element, template};
   if (secret) {
     const typed = form.querySelector(`[name="${secret.param}"]`);
@@ -689,13 +706,62 @@ async function addStep(event) {
 
 async function syncSession(sessionId = state.session) {
   const pending = pendingElements();
-  if (!sessionId || (!state.project && !pending.size)) return;
+  const hasProject = Boolean(state.project);
+  if (!sessionId || (!hasProject && !pending.size)) return;
   const changes = [...pending].map(([name, locators]) => ({add: "element", name, locators, file: elementsFile()}));
   const {project} = await api("POST", "/v1/project/edits", {files: texts(), changes});
-  const body = state.project
+  const body = hasProject
     ? {modules_csv: project.modules_csv, elements_csv: project.elements_csv}
     : {modules_csv: null, elements_csv: project.elements_csv};
   await api("PUT", `/v1/sessions/${encodeURIComponent(sessionId)}/modules`, body);
+  return project;
+}
+
+async function uploadImage(session, name, data) {
+  if (!state.uploadedImages.has(session)) state.uploadedImages.set(session, new Map());
+  const images = state.uploadedImages.get(session);
+  if (!images.has(name)) {
+    const path = `/v1/sessions/${encodeURIComponent(session)}/templates`;
+    images.set(name, api("POST", path, {name, image_base64: data}).catch((error) => {
+      images.delete(name);
+      throw error;
+    }));
+  }
+  await images.get(name);
+}
+
+async function readProjectImage(dir, name, digest) {
+  let file;
+  try {
+    const folder = await dir.getDirectoryHandle("templates");
+    file = await (await folder.getFileHandle(name)).getFile();
+  } catch (error) {
+    if (error.name === "NotFoundError") return null;
+    throw error;
+  }
+  if (await sha256(file) !== digest) throw new Error(`The contents of templates/${name} have changed. Restore the original PNG.`);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function restoreProjectImages(session, dir, project) {
+  if (!dir || !project) return;
+  // A module can call another module or name an element alias. Use both rendered files to find its possible images.
+  const references = `${project.modules_csv}\n${project.elements_csv}`;
+  const images = new Map(Array.from(references.matchAll(PROJECT_IMAGE), ([name, digest]) => [name, digest]));
+  for (const [name, digest] of images) {
+    const uploaded = state.uploadedImages.get(session)?.get(name);
+    if (uploaded) {
+      await uploaded;
+      continue;
+    }
+    const data = await readProjectImage(dir, name, digest);
+    if (data) await uploadImage(session, name, data);
+  }
 }
 
 function elementsFile() {
@@ -704,6 +770,7 @@ function elementsFile() {
 
 async function runStep(step) {
   const session = state.session;  // the session in use when Run was clicked; another may be picked while the step waits
+  const dir = state.dir;
   if (!session) throw new Error("Start or pick a session first");
   const params = {...step.params};
   if (step.secret) {
@@ -715,11 +782,12 @@ async function runStep(step) {
   step.message = "";
   renderSteps();
   try {
-    if (step.template && step.template.session !== session) {
+    const project = await syncSession(session);
+    if (step.template) {
       const {name, data} = step.template;
-      await api("POST", `/v1/sessions/${encodeURIComponent(session)}/templates`, {name, image_base64: data});
+      await uploadImage(session, name, data);
     }
-    await syncSession(session);
+    await restoreProjectImages(session, dir, project);
     const reply = await api("POST", `/v1/sessions/${encodeURIComponent(session)}/action`, {mode: "keyword", keyword: step.keyword, params});
     step.status = "pass";
     step.message = reply.data?.result !== undefined && reply.data.result !== null ? `Passed: ${JSON.stringify(reply.data.result)}` : "Passed";

@@ -1,6 +1,8 @@
 """``POST /v1/sessions/{id}/locators`` and the MCP locators resource, in Google Chrome against pages served over HTTP."""
 
+import base64
 import functools
+import io
 import json
 import os
 import pathlib
@@ -9,6 +11,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from optics_framework.common import expose_api
 
@@ -84,6 +87,27 @@ def _by_locator(report):
 
 def _found(candidate):
     return [r["found"] for r in candidate["results"]]
+
+
+def test_an_image_locator_reports_a_detector_service_failure(client, site):
+    # The static fixture server serves the page, but refuses POST /detect-image.
+    sid = _open(client, f"{site}/locator_checks.html", sources=["playwright_screenshot"],
+                image_detection=[{"remote_oir": {"enabled": True, "url": site}}])
+    try:
+        path = f"/v1/sessions/{sid}"
+        png = io.BytesIO()
+        Image.new("RGB", (16, 16), "red").save(png, format="PNG")
+        uploaded = client.post(f"{path}/templates", json={
+            "name": "target.png", "image_base64": base64.b64encode(png.getvalue()).decode("ascii"),
+        })
+        assert uploaded.status_code == 200, uploaded.text
+        checked = client.post(f"{path}/image-locators/target.png")
+        assert checked.status_code == 500, checked.text
+        error = checked.json()["detail"]
+        assert "Image detection failed" in error["message"]
+        assert "image detection service" in error["hint"]
+    finally:
+        client.delete(f"/v1/sessions/{sid}/stop")
 
 
 def test_each_locator_is_judged_by_what_it_finds_on_every_look(client, site):

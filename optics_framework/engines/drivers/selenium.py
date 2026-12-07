@@ -423,7 +423,7 @@ class SeleniumDriver(DriverInterface):
                 actions = ActionBuilder(driver)
                 self._move_to(actions, (coor_x, coor_y))
                 actions.pointer_action.click()
-                actions.perform()
+                self._perform_pointer_actions(actions)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Clicked at coordinates ({coor_x}, {coor_y}) with event: {event_name}")
@@ -466,8 +466,8 @@ class SeleniumDriver(DriverInterface):
         else:
             actions.pointer_action.move_to(located)
 
-    def _perform(self, actions: ActionBuilder, gesture: str, event_name: str | None) -> None:
-        timestamp = self.event_sdk.get_current_time_for_events()
+    @staticmethod
+    def _perform_pointer_actions(actions: ActionBuilder) -> None:
         try:
             actions.perform()
         except WebDriverException as e:
@@ -475,6 +475,13 @@ class SeleniumDriver(DriverInterface):
             # The actions may have stopped after the press: let go of what the server still holds down.
             with suppress(WebDriverException):
                 actions.clear_actions()
+            raise
+
+    def _perform(self, actions: ActionBuilder, gesture: str, event_name: str | None) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            self._perform_pointer_actions(actions)
+        except WebDriverException as e:
             raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)

@@ -2,6 +2,10 @@ from abc import ABC, abstractmethod
 from typing import Literal, Optional, Tuple, Any
 
 
+class ImageMatchNotFound(RuntimeError):
+    """A completed image search found no match."""
+
+
 class ImageInterface(ABC):
     """
     Abstract base class for image processing engines.

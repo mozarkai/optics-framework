@@ -12,7 +12,7 @@ const canvas = document.querySelector("canvas");
 const context = canvas.getContext("2d");
 const mode = new URLSearchParams(location.search).get("mode") || "live";
 const targets = {
-  live: [[80, 125]], moved: [[480, 255]], duplicate: [[80, 125], [480, 255]], missing: [],
+  live: [[80, 125]], moved: [[480, 255]], duplicate: [[80, 125], [480, 255]], scaled: [[80, 125]], missing: [],
 }[mode];
 context.fillStyle = "#112541";
 context.fillRect(0, 0, canvas.width, canvas.height);
@@ -20,16 +20,20 @@ context.fillStyle = "#d5e3ff";
 context.font = "bold 24px sans-serif";
 context.fillText("VISUAL CHECKOUT", 80, 65);
 for (const [x, y] of targets) {
+  context.save();
+  context.translate(x, y);
+  if (mode === "scaled") context.scale(2, 2);
   context.fillStyle = "#37dfbc";
-  context.fillRect(x, y, 122, 76);
+  context.fillRect(0, 0, 122, 76);
   let code = 3743;
   for (let row = 0; row < 8; row++) {
     for (let column = 0; column < 14; column++) {
       code = (code * 48271) % 2147483647;
       context.fillStyle = ["#073950", "#e2ffdc", "#ffec76", "#379dff"][code % 4];
-      context.fillRect(x + 7 + column * 8, y + 8 + row * 8, 8, 8);
+      context.fillRect(7 + column * 8, 8 + row * 8, 8, 8);
     }
   }
+  context.restore();
 }
 canvas.addEventListener("click", (event) => {
   const hit = event.isTrusted && targets.some(([x, y]) => event.offsetX >= x && event.offsetX < x + 122 &&
