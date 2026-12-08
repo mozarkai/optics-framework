@@ -60,11 +60,13 @@ def test_quickstart_puts_a_home_relative_project_in_home(tmp_path):
     # web, skip the install, take the browser sample, default name, the location,
     # keep the sample's config, no first run.
     answers = "web\nn\ny\n\n~/x\n\nn\n"
+    # A piped stdout on Windows uses the ANSI code page, which cannot encode the
+    # first-run greeting's emoji; a real console is UTF-8, so pipe UTF-8 too.
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), COLUMNS="1000",
-               OPTICS_NO_UPDATE_CHECK="1", DO_NOT_TRACK="1")
+               OPTICS_NO_UPDATE_CHECK="1", DO_NOT_TRACK="1", PYTHONIOENCODING="utf-8")
     ran = subprocess.run(  # nosec B603
         [sys.executable, "-m", "optics_framework.helper.cli", "quickstart"], input=answers, cwd=cwd, env=env,
-        capture_output=True, text=True, timeout=120, check=False,
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
