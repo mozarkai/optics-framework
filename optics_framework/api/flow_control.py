@@ -15,7 +15,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, active_redactions, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1453,19 +1453,24 @@ class FlowControl:
                 })
         use_secrets(elements.secrets)
 
-    def _redacted_session_values(self) -> tuple[str, ...]:
+    def _redacted_values(self) -> tuple[str, ...]:
         elements = getattr(self.session, "elements", None)
-        values = getattr(elements, "secrets", None) if elements is not None else None
-        if not values:
-            return ()
-        return tuple(sorted((v for v in values if v), key=len, reverse=True))
+        session_values = getattr(elements, "secrets", None) if elements is not None else ()
+        raw_values = active_redactions(session_values or ())
+        expanded: set[str] = set()
+        for item in raw_values:
+            expanded.add(item)
+            if len(item) >= MIN_SECRET_LENGTH:
+                expanded.add(quote_plus(item))
+                expanded.add(requests.utils.requote_uri(item))
+        return tuple(sorted(expanded, key=len, reverse=True))
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": _redact_url(url, self._redacted_session_values()),
+            "url": _redact_url(url, self._redacted_values()),
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
@@ -1487,7 +1492,7 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        redacted_values = self._redacted_session_values()
+        redacted_values = self._redacted_values()
         masked_url = _redact_url(url, redacted_values)
         query_string = [
             {"name": k, "value": _MASK_TEXT if is_secret_name(k) else _redact_value(v, redacted_values)}

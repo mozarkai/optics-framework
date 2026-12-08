@@ -237,6 +237,41 @@ class TestInvokeApi:
         assert "tup+sec&1" in flow_control.session.elements.secrets
         assert "tup%2Bsec%261" in flow_control.session.elements.secrets
 
+    def test_artifact_writers_mask_process_wide_secrets_in_non_secret_query_params(
+        self, flow_control, monkeypatch, fake_response, tmp_path,
+    ):
+        from optics_framework.common import logging_config
+
+        secret_value = "cfg+sec&99"
+        monkeypatch.setattr(logging_config, "_config_secrets", frozenset({secret_value}))
+        monkeypatch.setattr(logging_config, "_process_order", (secret_value,))
+        flow_control.config_handler.config.execution_output_path = str(tmp_path)
+        response = fake_response(json_data={"ok": True})
+        _api(flow_control, monkeypatch, fake_response, resp=response)
+        api = flow_control.session.apis.collections["testcol"].apis["bar"]
+        api.request.params = {"q": "${cfg_val}"}
+        flow_control.session.elements.add_element("cfg_val", secret_value)
+        sent_urls = []
+
+        def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
+            sent_urls.append(url)
+            return response
+
+        monkeypatch.setattr("requests.Session.request", request)
+
+        assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
+        assert sent_urls == ["http://dummy/foo?q=cfg%2Bsec%2699"]
+
+        api_log = (tmp_path / "api_details.log").read_text(encoding="utf-8")
+        assert secret_value not in api_log
+        assert "cfg%2Bsec%2699" not in api_log
+        assert "q=****" in api_log
+
+        har_req = json.loads((tmp_path / "api_details.har").read_text(encoding="utf-8"))["log"]["entries"][0]["request"]
+        assert "cfg%2Bsec%2699" not in har_req["url"]
+        assert "q=****" in har_req["url"]
+        assert har_req["queryString"] == [{"name": "q", "value": "****"}]
+
 
 class TestExpressionCondition:
     def test_a_variable_inside_quotes_is_refused(self, flow_control):
