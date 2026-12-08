@@ -22,7 +22,7 @@ class SystemVoice(TextToSpeechInterface):
             raise OpticsError(
                 Code.E0501,
                 message="system_voice needs the macOS say program, and this system has none",
-                hint="Give Speak a WAV file of the project.",
+                hint="Enable the kokoro engine in text_to_speech; install it with: optics setup --install kokoro",
             )
         self._voice: Optional[str] = ((config or {}).get("capabilities") or {}).get("voice")
 

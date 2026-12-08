@@ -41,6 +41,9 @@ class EngineBackend(BaseModel):
     def runs_here(self) -> bool:
         return not self.platforms or sys.platform in self.platforms
 
+    def installed(self) -> bool:
+        return _has(self.packages[0])
+
     def label(self, version: Optional[str] = None) -> str:
         """``Name (packages)``, with ``version`` on the primary package."""
         primary, *rest = self.packages
@@ -101,6 +104,15 @@ LLM_ENGINES = EngineCategory(
     }
 )
 
+AUDIO_ENGINES = EngineCategory(
+    name="Audio Engine",
+    engines={
+        "Host Sound": EngineBackend(name="Host Sound", extra="host_sound", packages=["sounddevice"]),
+        "Faster Whisper": EngineBackend(name="Faster Whisper", extra="faster_whisper", packages=["faster-whisper"]),
+        "Kokoro": EngineBackend(name="Kokoro", extra="kokoro", packages=["kokoro-onnx"]),
+    }
+)
+
 SERVERS = EngineCategory(
     name="Server",
     engines={
@@ -111,7 +123,7 @@ SERVERS = EngineCategory(
 
 # Keyed by the checkbox-id prefix of the TUI.
 _CATEGORIES: Dict[str, EngineCategory] = {
-    "action": ACTION_DRIVERS, "text": TEXT_ENGINES, "llm": LLM_ENGINES, "server": SERVERS,
+    "action": ACTION_DRIVERS, "text": TEXT_ENGINES, "llm": LLM_ENGINES, "audio": AUDIO_ENGINES, "server": SERVERS,
 }
 
 ALL_ENGINES: Dict[str, EngineBackend] = {
@@ -125,6 +137,7 @@ _BUNDLES: Dict[str, List[EngineBackend]] = {
     "mainframe": [ACTION_DRIVERS.engines["TN3270"]],
     "vision": list(TEXT_ENGINES.engines.values()),
     "llm": list(LLM_ENGINES.engines.values()),
+    "audio": list(AUDIO_ENGINES.engines.values()),
     "all": [*ACTION_DRIVERS.engines.values(), *TEXT_ENGINES.engines.values(), *LLM_ENGINES.engines.values()],
 }
 

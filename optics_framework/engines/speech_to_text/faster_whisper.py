@@ -37,7 +37,10 @@ class FasterWhisper(SpeechToTextInterface):
     def __init__(self, config: Optional[dict] = None) -> None:
         if WhisperModel is None:
             raise OpticsError(
-                Code.E0501, message="The faster_whisper speech engine needs the faster-whisper package", cause=_import_error)
+                Code.E0501,
+                message="The faster_whisper speech engine needs the faster-whisper package; install it with: optics setup --install faster_whisper",
+                cause=_import_error,
+            )
         capabilities = (config or {}).get("capabilities") or {}
         model = capabilities.get("model", "base")
         if model not in MODELS:
