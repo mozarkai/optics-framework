@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
-from optics_framework.helper.initialize import create_project
+from optics_framework.helper.initialize import create_project, resolve_dotdot
 
 
 def _args(name, **kw):
@@ -31,6 +31,22 @@ class TestCreateProject:
         config = Config(**resolve_config_file(load_project_yaml(str(moved / "config.yaml")), str(moved)))
         assert config.name == "checkout$UNSET"
         assert config.driver_sources
+
+
+class TestResolveDotdot:
+    def test_the_path_quickstart_keeps_is_the_folder_create_project_makes(self, tmp_path):
+        typed = os.path.join(str(tmp_path), "stray/../new")
+
+        create_project(_args("stray/../new", path=str(tmp_path)), pick_template=False)
+
+        assert os.path.samefile(resolve_dotdot(typed), tmp_path / "new")
+        assert (tmp_path / "new" / "config.yaml").is_file()
+        assert not (tmp_path / "stray").exists()
+
+    def test_a_path_without_dots_is_returned_as_typed(self, tmp_path):
+        typed = os.path.join(str(tmp_path), "plain", "name")
+
+        assert resolve_dotdot(typed) == typed
 
 
 class TestForce:
@@ -144,6 +160,22 @@ class TestForce:
         replaced, kept = (proj / "x", tmp_path / "real" / "x") if sys.platform == "win32" else (tmp_path / "real" / "x", proj / "x")
         assert (replaced / "config.yaml").is_file()
         assert (kept / "note.txt").is_file()
+
+    @pytest.mark.parametrize("name", ["victim/..", "missing/../victim/..", "victim/.", "victim/../"])
+    def test_force_refuses_a_name_that_ends_in_a_dot_part_and_removes_nothing(self, tmp_path, monkeypatch, name):
+        base, work = tmp_path / "base", tmp_path / "work"
+        (base / "victim").mkdir(parents=True)
+        work.mkdir()
+        (base / "victim" / "f.txt").write_text("mine")
+        (base / "other.txt").write_text("mine too")
+        monkeypatch.chdir(work)
+        args = _args(name, path=str(base), force=True)
+
+        with pytest.raises(ValueError, match="must not end in"):
+            create_project(args, pick_template=False)
+
+        assert (base / "victim" / "f.txt").read_text() == "mine"
+        assert (base / "other.txt").read_text() == "mine too"
 
     def test_a_dotted_name_for_an_existing_folder_is_refused_without_creating_anything(self, tmp_path):
         (tmp_path / "existing").mkdir()
