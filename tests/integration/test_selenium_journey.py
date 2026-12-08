@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+import re
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -134,6 +135,25 @@ async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monk
             )
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+async def test_mcp_get_app_version_reports_the_browsers_version(server_url, monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper.mcp_server import build_server
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool(
+            "start_session",
+            {"driver": "selenium", "url": server_url, "capabilities": {**CAPABILITIES, "browserURL": STORE_URL}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            ran = await client.call_tool("run_keyword", {"keyword": "get_app_version", "params": {}})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert re.search(r"^result: \d+(\.\d+)+$", ran.content[0].text, re.MULTILINE), ran.content[0].text
 
 
 def test_a_journey_moves_between_windows(tmp_path, server_url):

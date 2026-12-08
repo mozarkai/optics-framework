@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -1295,6 +1296,19 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
     assert all(r["level"] in ("warning", "error") for r in resource)
+
+
+async def test_mcp_get_app_version_reports_the_browsers_version():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            ran = await client.call_tool("run_keyword", {"keyword": "get_app_version", "params": {}})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert re.search(r"^result: \d+(\.\d+)+$", ran.content[0].text, re.MULTILINE), ran.content[0].text
 
 
 def _scroll_page(tmp_path, container):

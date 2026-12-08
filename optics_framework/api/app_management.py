@@ -131,7 +131,7 @@ class AppManagement:
 
     def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
         """
-        Gets the version of the application.
+        Gets the version of the application, or of the browser on Playwright and Selenium.
 
         :param app_package: The app package/bundle ID to check, or the current app if None.
         :return: The version of the application, or None if not available.

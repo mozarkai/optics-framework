@@ -1000,7 +1000,14 @@ class Playwright(DriverInterface):
         return self.run(self._electron.evaluate(script))
 
     def get_app_version(self) -> str:
-        return "get_app_version not supported for Playwright"
+        """The version of the browser the session drives."""
+        if self._electron is not None:
+            # Over CDP an Electron app reports the Chromium it embeds, not its own version.
+            self._unsupported("get_app_version")
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        # A user data directory opens a persistent context, whose browser only the context names.
+        return (self._browser or self._context.browser).version
 
 
     def _normalize_locator(self, element):
