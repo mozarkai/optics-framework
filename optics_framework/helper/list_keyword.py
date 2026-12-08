@@ -42,8 +42,14 @@ def signature(info: KeywordInfo, width: int = SIGNATURE_WIDTH) -> str:
 
 
 def describe(info: KeywordInfo) -> str:
-    """One keyword as a suite writes it: its name, its params in CSV column order, then its docstring."""
+    """One keyword as a suite writes it: its name, its params in CSV column order, then its docstring.
+
+    A keyword that gives a value back also takes a ``store_as`` column, the name the run
+    keeps that value under, so the listing names it where there is a value to keep.
+    """
     columns = [_column(i, p) for i, p in enumerate(info.parameters, 1)]
+    if info.returns:
+        columns.append("  store_as=<name>")
     return "\n".join([info.keyword, *columns, "", info.description])
 
 
