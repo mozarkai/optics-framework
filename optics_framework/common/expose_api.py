@@ -12,11 +12,12 @@ import asyncio
 import warnings
 import hashlib
 import threading
+import wave
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
-from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
+from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
@@ -32,7 +33,8 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import locator_routes
+from optics_framework.common import locator_routes, sound_match
+from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -116,6 +118,8 @@ KEY_ELEMENTS_SOURCES = "elements_sources"
 KEY_TEXT_DETECTION = "text_detection"
 KEY_IMAGE_DETECTION = "image_detection"
 KEY_AUDIO_SOURCES = "audio_sources"
+KEY_SPEECH_TO_TEXT = "speech_to_text"
+KEY_TEXT_TO_SPEECH = "text_to_speech"
 KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
@@ -142,6 +146,9 @@ WORKSPACE_TYPE_ERROR = "error"
 HEALTH_STATUS_RUNNING = "Optics Framework API is running"
 LOG_LEVEL_DEBUG = "DEBUG"
 TEMPLATE_EXT_PNG = ".png"
+RECORDING_EXT = ".wav"
+MAX_RECORDING_S = 60
+MAX_RECORDING_BYTES = 12 * 1024 * 1024
 TEMP_DIR_PREFIX = "optics_request_"
 PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
@@ -204,6 +211,13 @@ class TemplateUploadRequest(BaseModel):
 
     name: str
     image_base64: str
+
+
+class RecordingUpload(BaseModel):
+    """A recording for Speak to play or for Assert Sound to find: a 16-bit WAV file, in base64, by a name that ends in .wav."""
+
+    name: str
+    audio_base64: str
 
 
 class StartedDevice(BaseModel):
@@ -373,6 +387,16 @@ _LOCAL_ONLY_DRIVER_ERRORS: dict[str, str] = {
     "host_sound": "host_sound: a remote session cannot record through the sound inputs of the server",
     "chrome": "chrome: a remote session cannot drive the browser signed in on the server",
 }
+# A remote caller picks how a speech engine hears or speaks; where it reads from (a url, a key, a model file) is the server's.
+_SPEECH_SETTINGS = {"faster_whisper": {"model", "language"}, "speech_server": {"model", "language"}, "system_voice": {"voice"}, "kokoro": {"voice", "language"}}
+
+
+def _refuse_speech_sources(name: str, url: str | None, capabilities: dict[str, Any]) -> None:
+    settings = _SPEECH_SETTINGS.get(name)
+    if settings is not None and (url or capabilities.keys() - settings):
+        raise OpticsError(Code.E0501, f"{name}: a remote session sets only {', '.join(sorted(settings))}; the server sets the rest")
+
+
 _RUN_LOCALLY_HINT = "Run this locally: optics execute, or optics mcp, on the machine with the browser or device."
 
 
@@ -397,6 +421,7 @@ def _refuse_remote_host_access(name: str, url: str | None, capabilities: dict[st
         _refuse_unknown_dongle(capabilities, enabled)
     if enabled and name in _LOCAL_ONLY_DRIVER_ERRORS:
         raise OpticsError(Code.E0501, _LOCAL_ONLY_DRIVER_ERRORS[name], hint=_RUN_LOCALLY_HINT)
+    _refuse_speech_sources(name, url, capabilities)
     _refuse_remote_media_or_browser(name, url, capabilities)
 
 
@@ -440,7 +465,10 @@ def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:
     }
 
 _SourceList = List[str | Dict[str, Any]]
-SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, KEY_AUDIO_SOURCES)
+SOURCE_KINDS = (
+    KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, KEY_AUDIO_SOURCES,
+    KEY_SPEECH_TO_TEXT, KEY_TEXT_TO_SPEECH,
+)
 
 
 class DeviceSources(BaseModel):
@@ -452,6 +480,8 @@ class DeviceSources(BaseModel):
     text_detection: Optional[_SourceList] = None
     image_detection: Optional[_SourceList] = None
     audio_sources: Optional[_SourceList] = None
+    speech_to_text: Optional[_SourceList] = None
+    text_to_speech: Optional[_SourceList] = None
     permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
     popup_rules: Optional[List[Dict[str, Any]]] = None
     values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server
@@ -478,9 +508,8 @@ class SessionConfig(BaseModel):
     text_detection: List[str | Dict[str, Any]] = []
     audio_sources: List[str | Dict[str, Any]] = []
     audio_buffer_s: Optional[float] = None
-    # Engine names only: a caller that could set a model or a url would make the server download or call what it picks.
-    speech_to_text: List[str] = []
-    text_to_speech: List[str] = []
+    speech_to_text: List[str | Dict[str, Any]] = []
+    text_to_speech: List[str | Dict[str, Any]] = []
     speech_match: Optional[Literal["near", "exact"]] = None
     image_detection: List[str | Dict[str, Any]] = []
     ai_self_heal: Optional[bool] = None
@@ -534,6 +563,8 @@ class SessionConfig(BaseModel):
         audio = [self._normalize_item(i) for i in (self.audio_sources or [])]
         return {
             KEY_AUDIO_SOURCES: audio,
+            KEY_SPEECH_TO_TEXT: [self._normalize_item(i) for i in self.speech_to_text],
+            KEY_TEXT_TO_SPEECH: [self._normalize_item(i) for i in self.text_to_speech],
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
             KEY_TEXT_DETECTION: text,
@@ -913,8 +944,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "llm_models": llm_models,
             "audio_sources": normalized.get(KEY_AUDIO_SOURCES, []),
             **({"audio_buffer_s": config.audio_buffer_s} if config.audio_buffer_s is not None else {}),
-            "speech_to_text": [{name: DependencyConfig(enabled=True)} for name in config.speech_to_text],
-            "text_to_speech": [{name: DependencyConfig(enabled=True)} for name in config.text_to_speech],
+            "speech_to_text": normalized[KEY_SPEECH_TO_TEXT],
+            "text_to_speech": normalized[KEY_TEXT_TO_SPEECH],
             **({"speech_match": config.speech_match} if config.speech_match is not None else {}),
             "ai_self_heal": ai_self_heal,
             "project_path": config.project_path,
@@ -992,15 +1023,39 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
 
 
-def _decode_template_base64(value: str) -> bytes:
-    """Decode base64 image bytes; supports raw base64 or data URL (data:...;base64,...)."""
+def _decode_base64(value: str) -> bytes:
+    """Decode raw base64 or a data URL (data:...;base64,...)."""
     s = value.strip()
     if s.startswith(DATA_URL_PREFIX):
         idx = s.find(BASE64_SEPARATOR)
         if idx != -1:
             s = s[idx + len(BASE64_SEPARATOR):]
-    data = base64.b64decode(s)
+    return base64.b64decode(s)
+
+
+def _decode_template_base64(value: str) -> bytes:
+    """Decode base64 image bytes; supports raw base64 or data URL (data:...;base64,...)."""
+    data = _decode_base64(value)
     image_size(data)
+    return data
+
+
+def _decode_recording(body: RecordingUpload) -> bytes:
+    """The bytes of an uploaded recording; ValueError unless it is a 16-bit WAV file inside the size and length limits."""
+    if not body.name.lower().endswith(RECORDING_EXT):
+        raise ValueError(f"The name of a recording ends in {RECORDING_EXT}: Speak plays a value with that ending as a recording")
+    if len(body.audio_base64) > MAX_RECORDING_BYTES * 4 // 3 + len(DATA_URL_PREFIX) + 64:
+        raise ValueError(f"A recording is at most {MAX_RECORDING_BYTES // 2**20} MiB")
+    data = _decode_base64(body.audio_base64)
+    try:
+        with wave.open(io.BytesIO(data), "rb") as file:
+            width, rate, frames = file.getsampwidth(), file.getframerate(), file.getnframes()
+    except (wave.Error, EOFError) as e:
+        raise ValueError("The recording is not a WAV file") from e
+    if width != 2:
+        raise ValueError("A recording is a 16-bit WAV file")
+    if not frames or frames / rate > MAX_RECORDING_S:
+        raise ValueError(f"A recording is from 0 to {MAX_RECORDING_S} s long, and this one is {frames / rate:.1f} s")
     return data
 
 
@@ -1204,18 +1259,82 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"{MSG_INVALID_BASE64_IMAGE} {e}") from e
-    # The folder of the start call: it stays until the last of its devices ends.
-    base_dir = session.group._session_dir
-    os.makedirs(base_dir, exist_ok=True)
+    return await _keep_upload(session, body.name, raw, TEMPLATE_EXT_PNG)
+
+
+async def _keep_upload(session: Session, name: str, raw: bytes, extension: str) -> Dict[str, str]:
+    """Keep an uploaded file in the folder of the start call, which stays until the last of its devices ends, under ``name``."""
     try:
-        safe_stem = _safe_template_filename(body.name)
+        safe_stem = _safe_template_filename(name)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    path = os.path.join(base_dir, f"{safe_stem}{TEMPLATE_EXT_PNG}")
+    base_dir = session.group._session_dir
+    os.makedirs(base_dir, exist_ok=True)
+    path = os.path.join(base_dir, f"{safe_stem}{extension}")
     await asyncio.to_thread(_write_bytes_to_path, path, raw)
     for sharing in _sharing(session):
-        sharing.inline_templates[body.name] = path
-    return {"name": body.name, "status": STATUS_OK}
+        sharing.inline_templates[name] = path
+    return {"name": name, "status": STATUS_OK}
+
+
+@app.post(
+    "/v1/sessions/{session_id}/recordings",
+    responses={
+        400: {"description": "Not a 16-bit WAV file, too large or too long, or an unsafe name"},
+        404: {"description": SESSION_NOT_FOUND},
+    },
+)
+async def upload_recording(session_id: str, body: RecordingUpload):
+    """
+    Upload a recording for the session: Speak plays it and Assert Sound finds it by its name.
+    A recording is a 16-bit WAV file of at most 60 s and 12 MiB. Overwrites a recording of the same name.
+    """
+    session = _require_session(session_id)
+    try:
+        raw = _decode_recording(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _keep_upload(session, body.name, raw, RECORDING_EXT)
+
+
+def _recent_clip(session: Session, last: float) -> Clip:
+    audio = session.audio
+    if audio is None or audio.recording is None:
+        raise OpticsError(Code.E0501, "This session has no audio source that records")
+    recorder = audio.recorder
+    if last > recorder.buffer_s:
+        raise OpticsError(Code.E0403, f"last={last:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps")
+    end = recorder.clock() - LAG_S
+    clip = recorder.clip(end - last, end)
+    if sum(b - a for a, b in clip.gaps) >= clip.end - clip.start - sound_match.LEVEL_BLOCK_S:
+        raise OpticsError(Code.E0109, f"No sound reached the server in the last {last:g} s")
+    return clip
+
+
+@app.get(
+    "/v1/sessions/{session_id}/audio",
+    response_class=Response,
+    responses={
+        200: {"content": {"audio/wav": {}}, "description": "The sound as a 16-bit mono WAV file"},
+        400: {"description": "The session records no sound, or last is more than audio_buffer_s"},
+        404: {"description": SESSION_NOT_FOUND},
+        503: {"description": "No sound reached the server in that time"},
+    },
+)
+async def recent_audio(session_id: str, last: Annotated[float, Query(gt=0, description="Seconds of sound, back from now")]):
+    """
+    The device's sound of the last ``last`` seconds, as a 16-bit mono WAV file.
+
+    ``X-Audio-Gaps`` lists the parts, as seconds from the start of the file, in which no sound reached the server:
+    the file holds zeros there, and they are not silence. ``X-Audio-Cut`` is ``true`` when the server holds less than ``last``.
+    """
+    session = _require_session(session_id)
+    try:
+        clip = await asyncio.to_thread(_recent_clip, session, last)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+    gaps = ",".join(f"{a - clip.start:.2f}-{b - clip.start:.2f}" for a, b in clip.gaps if round(b - a, 2))
+    return Response(clip.wav(), media_type="audio/wav", headers={"X-Audio-Gaps": gaps, "X-Audio-Cut": str(clip.cut).lower()})
 
 
 _REQUIRED_COLUMNS = {"modules_csv": ("module_name", "module_step"), "elements_csv": ("element_name",)}
