@@ -603,9 +603,9 @@ class FlowControl:
             if else_target is not None:
                 self._get_validated_module_def(else_target)
             return []
-        first = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+        first = _every_run_condition(pairs)
         if first is not None:
-            self._check_condition_syntax(first.strip())
+            self._check_condition_syntax(first)
         targets = [target for _, target in pairs] + [else_target]
         return [warning for target in targets if target is not None and (warning := self._missing_target(target))]
 
