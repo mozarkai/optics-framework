@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
@@ -32,3 +32,28 @@ def case_scope(test_case: str, popup: Any) -> Iterator[None]:
     finally:
         popup_run.reset(record)
         current_test_case.reset(case)
+
+
+def reads_pool(*params: str) -> Callable:
+    """Declare which parameters a keyword reads as a complete fallback pool."""
+    def declare(method: Callable) -> Callable:
+        method._fallback_pool_params = params
+        return method
+    return declare
+
+
+def pool_params(method: Callable) -> tuple[str, ...]:
+    """The complete pools this keyword declares, independent of its entry point."""
+    return getattr(method, "_fallback_pool_params", ())
+
+
+def bind_pools(method: Callable, pools: Mapping[str, Sequence[Any] | Callable[[], Sequence[Any]]]) -> None:
+    """Bind declared pools during an active step, retaining a caller's lazy value resolver."""
+    if fallback_candidates.get() is None:
+        return
+    bound = dict(fallback_alternatives.get() or ())
+    for name in pool_params(method):
+        pool = pools.get(name)
+        if pool is not None and (callable(pool) or len(pool) > 1):
+            bound[name] = pool if callable(pool) else tuple(pool)
+    fallback_alternatives.set(bound)
