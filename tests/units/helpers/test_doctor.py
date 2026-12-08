@@ -52,10 +52,23 @@ def _write_config(tmp_path, answers=None, raw=None) -> str:
     return folder
 
 
+@pytest.mark.parametrize("name", ["config.yaml", "config.yml"])
+def test_doctor_check_passes_on_the_config_execute_reads(tmp_path, cli, name):
+    assert cli("init", "web", "--path", str(tmp_path), "--template", "browser").returncode == 0
+    folder = tmp_path / "web"
+    (folder / "config.yaml").rename(folder / name)
+
+    checked = cli("doctor", str(folder), "--check")
+
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert f"read {name}" in checked.stdout
+
+
 class TestValidateProject:
     def test_a_devices_project_gets_the_rows_of_each_device(self, tmp_path):
         rows = {row.name: row.status for row in doctor.validate_project(_write_config(tmp_path, raw=DEVICES_CONFIG))}
         assert rows == {
+            "config: file": "ok",
             "PH1: driver": "ok", "PH1: appium element source": "ok", "PH1: appium settings": "ok",
             "TAB: driver": "ok", "TAB: appium element source": "ok", "TAB: appium settings": "fail",
             "WEB: driver": "ok", "WEB: playwright element source": "ok", "WEB: playwright settings": "ok",
