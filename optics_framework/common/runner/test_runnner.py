@@ -14,6 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
+from optics_framework.api.flow_control import StepFailed
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
 from optics_framework.common.runner.keyword_register import keyword_not_found, suggest_keyword
@@ -54,7 +55,7 @@ from optics_framework.common.events import (
     redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
+    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, returns_nothing, split_params_by_signature,
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1080,23 +1081,31 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        if store_as is not None and returns_nothing(method):
+            raise utils.nothing_to_store(store_as)
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
         if module is not None:
             self._dry_run_steps(module, path)
 
     def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
-        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
+        """Check the steps of a module a step always runs, in its place, so later steps know the names they define.
+
+        A step that fails fails with the run's ``StepFailed``: the path to it, as "Inner › Sleep: …", with its own error as the cause.
+        """
         if module_name in path:
             raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
         steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
         if not steps:
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         for keyword, params in steps:
-            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
-                self._dry_run_steps(keyword, (*path, module_name))
-            else:
-                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            try:
+                if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
+                    self._dry_run_steps(keyword, (*path, module_name))
+                else:
+                    self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            except OpticsError as e:
+                raise StepFailed.inside(module_name, keyword, e) from e
 
     def _names_the_project_may_define(self) -> Counter[str]:
         """How many steps may define each name, counted once per dry run over every module.
