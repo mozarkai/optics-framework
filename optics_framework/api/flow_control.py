@@ -163,6 +163,16 @@ def _loop_variables(params: list[str]) -> list[str]:
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
+def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str]:
+    """The condition every run of ``Condition`` evaluates, stripped: the first one that is not blank.
+
+    A run skips a blank condition and reaches a later one only when those before it are false. ``None`` when every condition
+    is blank, or when the first one that may not be is ``None``, a condition only the run knows.
+    """
+    cond = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+    return cond.strip() if cond is not None else None
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -465,9 +475,9 @@ class FlowControl:
             if else_target is not None:
                 self._get_validated_module_def(else_target)
             return []
-        first = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+        first = _every_run_condition(pairs)
         if first is not None:
-            self._check_condition_syntax(first.strip())
+            self._check_condition_syntax(first)
         targets = [target for _, target in pairs] + [else_target]
         return [warning for target in targets if target is not None and (warning := self._missing_target(target))]
 

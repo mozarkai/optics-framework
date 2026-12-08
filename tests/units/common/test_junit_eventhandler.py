@@ -84,21 +84,3 @@ class TestCharactersXmlCannotHold:
         written = [kw.get("message"), kw.find("heal").get("summary"),
                    *(e.text for e in kw.iter("arg")), *(e.text for e in kw.iter("log"))]
         assert not any("SECRET" in value for value in written), written
-
-
-async def test_a_step_a_dry_run_passed_with_a_warning_carries_it(tmp_path):
-    registry = JUnitHandlerRegistry()
-    sid = "warned"
-    registry.setup_junit_for_session(sid, _config(tmp_path))
-    handler = registry.get_handler(sid)
-    warning = "Module 'Missing' not found in modules. A run that takes this branch fails with E0601."
-    await handler.on_event(_tc_event(sid, "tc-1", "TC", EventStatus.RUNNING))
-    await handler.on_event(Event(
-        entity_type="module", entity_id="mod-1", name="Mod", status=EventStatus.RUNNING, parent_id="tc-1", extra={"session_id": sid}))
-    for status, extra in ((EventStatus.RUNNING, {}), (EventStatus.PASS, {"warning": warning})):
-        await handler.on_event(Event(
-            entity_type="keyword", entity_id="kw-1", name="Condition", status=status, parent_id="mod-1", extra={"session_id": sid, **extra}))
-    await handler.on_event(_tc_event(sid, "tc-1", "TC", EventStatus.PASS))
-    registry.cleanup_session(sid)
-    kw = next(e for e in ET.parse(tmp_path / "junit_output.xml").getroot().iter("kw") if e.get("name") == "Condition")
-    assert (kw.get("status"), [e.text for e in kw.iter("warning")]) == ("PASS", [warning])

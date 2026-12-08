@@ -275,6 +275,8 @@ def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], list[str]])
     """A dry run calls ``check(instance, args)`` with each written param as a run reads it, or ``None`` where only the run knows it.
 
     What it raises fails the step, since every run of it fails; it returns warnings, for what fails only the runs that reach it.
+    Not ``checked_in_dry_run`` on ``args``: that check gets one value for the param, ``None`` when only the run knows any of
+    it, and ``Condition`` must check each arg it knows while the run alone knows another.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         func._dry_run_args_check = check  # pylint: disable=protected-access  # type: ignore[attr-defined]

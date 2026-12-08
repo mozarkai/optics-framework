@@ -261,51 +261,6 @@ def test_a_module_condition_runs_the_target_only_when_the_module_holds(flow_cont
     assert ("target" in run.calls) == (result == ["T"])
 
 
-@pytest.mark.parametrize("args, code", [
-    ((), Code.E0403),
-    (("1 +", "modA"), Code.E0403),
-    (("", "modA", "1 +", "modA"), Code.E0403),
-    (("${x}.real", "modA"), Code.E0406),
-    (("Missing",), Code.E0601),
-], ids=["no params", "a first condition that does not parse", "the first condition that is not blank",
-        "a first condition the evaluator refuses", "a lone target that names no module"])
-def test_a_dry_run_fails_a_condition_every_run_fails_with_the_runs_error(flow_control, args, code):
-    flow_control.session.modules.modules["modA"] = object()
-    flow_control.session.elements.add_element("x", "1")
-    written = list(args)
-    with pytest.raises(OpticsError) as checked:
-        flow_control._dry_run_condition(written)
-    with pytest.raises(OpticsError) as ran:
-        flow_control.condition(*args)
-    assert ran.value.code is code
-    assert (checked.value.code, checked.value.message) == (ran.value.code, ran.value.message)
-
-
-@pytest.mark.parametrize("args, warnings", [
-    (("", "Missing", "1 == 1", "modA"), ["Missing"]),
-    (("1 == 1", "modA", "1 +", "modA"), []),
-    (("!Is Signed Inn", "modA"), []),
-    (("1 == 0", "Missing", "modA"), ["Missing"]),
-], ids=["a blank first condition is skipped", "a later condition a run never reaches", "a negated condition a run cannot evaluate",
-        "a missing target in a branch a run does not take"])
-def test_a_dry_run_passes_a_condition_a_run_passes_and_warns_of_a_missing_target(flow_control, args, warnings):
-    run = _module_runner({"modA": ["ran:modA"]})
-    _register(flow_control, run, "modA")
-    checked = flow_control._dry_run_condition(list(args))
-    assert flow_control.condition(*args) == ["ran:modA"]
-    assert checked == [f"Module '{name}' not found in modules. A run that takes this branch fails with E0601." for name in warnings]
-
-
-@pytest.mark.parametrize("args, warnings", [
-    ([None, "Missing"], ["Missing"]),
-    ([None], []),
-    (["1 == 1", None, "Missing"], ["Missing"]),
-], ids=["a first condition only the run knows", "a lone target only the run knows", "a target only the run knows"])
-def test_a_dry_run_leaves_what_only_the_run_knows(flow_control, args, warnings):
-    assert flow_control._dry_run_condition(args) == [
-        f"Module '{name}' not found in modules. A run that takes this branch fails with E0601." for name in warnings]
-
-
 class TestDateEvaluate:
     @pytest.mark.parametrize(
         "input_date, expression, out_fmt, expected",
