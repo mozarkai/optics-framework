@@ -155,6 +155,14 @@ Elements:
     assert elements == {"user": ["//input[@id='user']"], "cart": ["css=#cart"]}
 
 
+def test_a_value_yaml_cannot_build_as_a_date_is_kept_and_saved_as_written(tmp_path):
+    files = {"suite.yaml": "Test Cases:\n  Smoke: [Login]\nModules:\n  Login:\n    - Press Element ${day}\nElements:\n  day: 2024-02-30\n"}
+    reply = edits(files, [{"add": "element", "name": "due", "locators": ["2024-02-31"]}])
+    assert reply.status_code == 200, reply.text
+    _, _, elements = saved(tmp_path, files, reply)
+    assert elements == {"day": ["2024-02-30"], "due": ["2024-02-31"]}
+
+
 SPLIT_PROJECT = {
     "elements_a.csv": "Element_Name,Element_ID\nsubmit,css=#submit\n",
     "more/elements_b.yaml": "Elements:\n  submit:\n    - xpath=//button[@type='submit']\n",

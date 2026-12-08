@@ -27,6 +27,7 @@ from optics_framework.common.runner.data_reader import (
     is_elements_header,
     merge_dicts,
     read_popup_rules,
+    read_suite_yaml,
     yaml_section_name,
 )
 from optics_framework.common.session_manager import SessionManager
@@ -229,7 +230,7 @@ def _process_yaml_file(
 def _try_load_config_from_yaml(file_path: str, current_config: Config | None, folder_path: str) -> Config | None:
     """Attempt to load configuration from YAML file."""
     try:
-        yaml_data = load_project_yaml(file_path) or {}
+        yaml_data = read_suite_yaml(file_path) or {}
 
         if _is_config_file(yaml_data):
             yaml_data = resolve_config_file(yaml_data, folder_path)
@@ -374,7 +375,7 @@ def identify_file_content(file_path: str) -> Set[str]:
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
-        return _identify_yaml_content(load_project_yaml(file_path) or {})
+        return _identify_yaml_content(read_suite_yaml(file_path) or {})
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()

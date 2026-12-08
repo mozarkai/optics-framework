@@ -61,12 +61,20 @@ def load_project_yaml(path: str) -> Any:
         return parse_yaml(stream, path)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
+def parse_yaml(source: Any, name: str, keep_text: Callable[[str], bool] | None = None) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors.
+
+    With ``keep_text``, what a top-level key it accepts holds keeps the text written where YAML would guess a
+    number, a boolean or a date; an unquoted ``null``, ``~`` or empty value is still no value."""
     loader = yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(node)
+        if node is None:
+            return None
+        if keep_text is not None and isinstance(node, yaml.MappingNode):
+            loader.flatten_mapping(node)
+            node.value = [(key, _as_text(value) if _is_section(key, keep_text) else value) for key, value in node.value]
+        return loader.construct_document(node)
     finally:
         loader.dispose()
 
@@ -119,25 +127,8 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return node.value if isinstance(node, yaml.SequenceNode) else []
 
 
-def load_suite_yaml(path: str, is_section: Callable[[str], bool]) -> Any:
-    """Parse a suite YAML file as ``load_project_yaml`` does; what a key ``is_section`` names keeps the text written."""
-    with open(path, encoding="utf-8") as stream:
-        loader = yaml.SafeLoader(stream)
-        try:
-            node = loader.get_single_node()
-            if node is None:
-                return None
-            _ExpandedSize(path).count(node)
-            if isinstance(node, yaml.MappingNode):
-                loader.flatten_mapping(node)
-                node.value = [(key, _as_text(section) if _is_suite_section(key, is_section) else section) for key, section in node.value]
-            return loader.construct_document(node)
-        finally:
-            loader.dispose()
-
-
-def _is_suite_section(key: yaml.Node, is_section: Callable[[str], bool]) -> bool:
-    return isinstance(key, yaml.ScalarNode) and is_section(key.value)
+def _is_section(key: yaml.Node, keep_text: Callable[[str], bool]) -> bool:
+    return isinstance(key, yaml.ScalarNode) and keep_text(key.value)
 
 
 def _as_text(section: yaml.Node) -> yaml.Node:

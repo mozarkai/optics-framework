@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_suite_yaml
+from optics_framework.common.config_handler import parse_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -365,6 +365,20 @@ def yaml_section_name(key: object) -> Optional[str]:
     return _YAML_SECTIONS.get(" ".join(words).casefold())
 
 
+def parse_suite_yaml(source: Any, name: str) -> Any:
+    """Parse project YAML text or a stream as the reader does: its test cases, modules and elements keep the text written.
+
+    Discovery, ``optics generate`` and the builder page read a file that may hold a suite through this too, so a
+    value YAML cannot build as a date (``2024-02-30``) does not drop the file before the reader sees it."""
+    return parse_yaml(source, name, keep_text=lambda key: yaml_section_name(key) is not None)
+
+
+def read_suite_yaml(path: str) -> Any:
+    """The YAML file at ``path``, parsed by ``parse_suite_yaml``."""
+    with open(path, encoding="utf-8") as stream:
+        return parse_suite_yaml(stream, path)
+
+
 def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
     if not isinstance(data, dict):
@@ -586,7 +600,7 @@ class YAMLDataReader(DataReader):
         :rtype: dict
         """
         try:
-            return load_suite_yaml(file_path, lambda key: yaml_section_name(key) is not None) or {}
+            return read_suite_yaml(file_path) or {}
         except yaml.YAMLError as e:
             internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
             return {}

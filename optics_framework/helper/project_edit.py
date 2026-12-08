@@ -26,7 +26,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
+    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step, parse_suite_yaml,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
@@ -194,8 +194,8 @@ def _kinds(name: str, text: str, path: str, *, strict: bool = False) -> set[str]
     """What a file holds, as the runner tells it; unrelated invalid YAML is skipped unless a change targets it."""
     if not name.lower().endswith(".csv"):
         try:
-            parse_yaml(text, name)
-        except yaml.YAMLError as e:
+            parse_suite_yaml(text, name)
+        except (yaml.YAMLError, ValueError) as e:
             if strict:
                 raise refuse(f"{name} is not valid YAML, so the runner would read nothing from it", cause=e) from e
             return set()
@@ -545,7 +545,7 @@ class _YamlEdit:
                 continue
             try:
                 read = parse_yaml(f"{written}: x" if as_key else f"- {written}", self.name)
-            except yaml.YAMLError:
+            except (yaml.YAMLError, ValueError):
                 continue
             if read == ({value: "x"} if as_key else [value]):
                 return written
@@ -740,7 +740,7 @@ def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
                 data = parse_yaml(files[name], name)
-            except yaml.YAMLError:
+            except (yaml.YAMLError, ValueError):
                 continue
             if isinstance(data, dict):
                 yield data

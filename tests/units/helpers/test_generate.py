@@ -102,6 +102,14 @@ class TestGenerateTestFile:
         assert step in _generated_output(csv_project, framework)
 
 
+    def test_a_yaml_suite_with_a_value_yaml_cannot_build_as_a_date_is_generated(self, tmp_path):
+        _write(tmp_path, "config.yaml", CONFIG_YAML)
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES.replace("testuser", "${day}"))
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS + "  day: 2024-02-30\n")
+        generate_test_file(str(tmp_path), framework="pytest")
+        assert "2024-02-30" in _generated_output(tmp_path, "pytest")
+
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
     def test_generated_suite_uses_values_defined_during_execution(self, csv_project, monkeypatch, framework, extension):
         if framework == "robot":
