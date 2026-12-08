@@ -223,9 +223,12 @@ FIELD = '//field[@text="${price}"]'
     ({"M": [("Press Element", "${field}")]}, {"field": ("#title", "(//row)[${idxx}]")}, None),
     ({"M": [("Press Element", "${field}")]}, {"field": ("${missing}", "#title")}, None),
     ({"M": [("Press Element", "${field}")]}, {"field": "//field[@text='$${lit}']"}, None),
+    ({"Choose": [("Evaluate", "${row}", "'(//row)[1]'")], "M": [("Condition", "True", "Choose"), ("Press Element", "${row}")]},
+     {"row": "(//row)[${idxx}]"}, None),
 ], ids=["typo in a value's own name", "typo in the issue's date", "a value's own name", "a name an earlier step stores",
         "a name only a step dry run skips may define", "a typo in a later fallback value only",
-        "a first value naming no element, a later one that works", "an escaped name in a value"])
+        "a first value naming no element, a later one that works", "an escaped name in a value",
+        "a value a step dry run skips may replace as a whole"])
 def test_a_dry_run_reads_the_names_inside_an_elements_value_as_a_run_expands_them(run, device, modules, elements, reason):
     dry = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements, dry=True)
     executed = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements)

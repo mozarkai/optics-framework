@@ -356,24 +356,28 @@ def dry_run_candidates(method: Callable[..., Any], params: list[str], elements: 
 
     A run substitutes each ``${name}`` inside an expanded value before it binds it. Inside such a value, a name that is not
     defined yet but that another step of the project may define (``project_names`` counts them) reads as that step's
-    placeholder, since only the run knows whether that step runs first.
+    placeholder, since only the run knows whether that step runs first. When another step may define the param's own
+    ``${name}``, that step may replace the whole value first, so every such name inside it reads as a placeholder.
     """
     written, _ = utils.split_store_as(params)
     candidates = step_candidates(method, written, elements)
     others = project_names - Counter(names_a_step_may_define(method, params))
 
-    def deferred(value: Any) -> Any:
+    def deferred(value: Any, replaceable: bool) -> Any:
         if not isinstance(value, str):
             return value
 
         def name_or_placeholder(ref: utils.VarRef) -> str:
             name = ref.name.strip()
-            if ref.escaped or name not in others or elements.get_element(name):
+            if ref.escaped or elements.get_element(name) or not (replaceable or name in others):
                 return value[ref.start:ref.end]
             return dry_run_placeholder(name)
         return utils.substitute_vars(value, name_or_placeholder)
 
-    return [values if values == [param] else [deferred(v) for v in values] for param, values in zip(written, candidates)]
+    return [
+        values if values == [param] else [deferred(v, bool(_referenced_names(param) & others.keys())) for v in values]
+        for param, values in zip(written, candidates)
+    ]
 
 
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
