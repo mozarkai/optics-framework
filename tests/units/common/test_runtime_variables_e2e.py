@@ -170,6 +170,51 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
+SHOP = ELEMENTS | {"price": "10", "qty": "3", "stock": "5", "buyer_name": "Asha"}
+SHOP_MODULES = {"In Stock": [("Evaluate", "${ok}", "1")], "Set X": [("Evaluate", "${x}", "5")], "Is Ready": [("Evaluate", "${r}", "1")]}
+FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
+
+
+@pytest.mark.parametrize("steps, statuses, undefined", [
+    ([("Evaluate", "${total}", "${price} * ${qyt}")], FAILS_BOTH, "qyt"),
+    ([("Evaluate", "${total}", "param2=${price} * ${qyt}")], FAILS_BOTH, "qyt"),
+    ([("Evaluate", "${total}", "${total} + 1")], FAILS_BOTH, "total"),
+    ([("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Condition", "${stok} > 0", "In Stock")], FAILS_BOTH, "stok"),
+    ([("Evaluate", "${total}", "${price} * ${qty}"), ("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_name}"),
+      ("Condition", "${stock} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Evaluate", "${total}", "${price}")], PASSES_BOTH, None),
+    ([("Evaluate", "${t}", "2"), ("Evaluate", "${u}", "${t} * 2")], PASSES_BOTH, None),
+    ([("Evaluate", "param1=${n}", "param2=5"), ("Evaluate", "${m}", "${n} + 1")], PASSES_BOTH, None),
+    ([("Read Data", "input_element=${row}", "file_path=buyers.csv", "query=name == ${buyer_name}"),
+      ("Evaluate", "${same}", "'${row}' == '${row}'")], PASSES_BOTH, None),
+    ([("Condition", "True", "Set X"), ("Evaluate", "${y}", "${x} + 1")], PASSES_BOTH, None),
+    ([("Condition", "${stock} > 0", "In Stock", "${stok} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Condition", "!${stok} > 0", "In Stock")], PASSES_BOTH, None),
+    ([("Condition", "Is Ready", "In Stock")], PASSES_BOTH, None),
+    ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
+    # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
+    ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
+], ids=["evaluate", "named expression", "its own name", "read data query", "first condition", "correct names", "whole param",
+        "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
+        "only a condition branch defines it", "a later condition a run skips", "negated condition",
+        "module condition", "env source keeps its value", "escaped name"])
+def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, device, tmp_path, monkeypatch, steps, statuses, undefined):
+    (tmp_path / "buyers.csv").write_text("name,age\nAsha,30\n", encoding="utf-8")
+    monkeypatch.setenv("OPTICS_DRY_RUN_GREETING", "hello")
+    modules = SHOP_MODULES | {"M": steps}
+
+    dry = run(modules, {"TC": ["M"]}, elements=SHOP, dry=True)
+    real = run(modules, {"TC": ["M"]}, elements=SHOP)
+
+    assert dry["TC"].status == statuses[0]
+    assert statuses[1] is None or real["TC"].status == statuses[1]
+    if undefined is not None:
+        # The dry run fails with the run's own code and message.
+        assert f"Variable '{undefined}' not found" in _reasons(dry, "TC")[0]
+        assert _reasons(dry, "TC")[0] == _reasons(real, "TC")[0]
+
+
 READ = [("Get Text", "${price_label}", "store_as=price")]
 
 

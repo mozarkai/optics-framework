@@ -55,7 +55,7 @@ from optics_framework.common.events import (
 )
 from optics_framework.common.runner.step_params import (
     bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    step_arguments, step_candidates, undefined_names,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
@@ -1068,6 +1068,7 @@ class TestRunner(Runner):
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
@@ -1080,6 +1081,8 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        if undefined:
+            raise undefined[0]
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
         if module is not None:

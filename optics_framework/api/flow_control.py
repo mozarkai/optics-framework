@@ -24,7 +24,7 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -146,6 +146,66 @@ def _first_param_variable(params: list[str]) -> list[str]:
 def _loop_variables(params: list[str]) -> list[str]:
     """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
+
+
+def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str]:
+    """The condition every run of ``Condition`` evaluates, stripped: the first one that is not blank.
+
+    A run skips a blank condition and reaches a later one only when those before it are false. ``None`` when every condition
+    is blank, or when the first one that may not be is ``None``, a condition only the run knows.
+    """
+    cond = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+    return cond.strip() if cond is not None else None
+
+
+def _unknown_in_expression(ref: utils.VarRef, _expression: str) -> OpticsError:
+    """What ``Evaluate`` raises for a ``${name}`` in its expression that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+
+
+def _unknown_in_query(ref: utils.VarRef, _query: str) -> OpticsError:
+    """What ``Read Data`` raises for a ``${name}`` in its query that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name.strip()}' not found in elements for query resolution.")
+
+
+def _unknown_in_condition(ref: utils.VarRef) -> OpticsError:
+    """What resolving a condition raises for a ``${name}`` in it that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name.strip()}' not found for condition resolution.")
+
+
+def _cannot_evaluate(cond: str, error: BaseException) -> OpticsError:
+    """What ``Condition`` raises for a condition it cannot evaluate."""
+    return OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(error)}")
+
+
+def _expression(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Evaluate`` resolves every ``${name}`` in its expression, even in a branch of it that does not count."""
+    return [written.get("param2")]
+
+
+def _query(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Read Data`` resolves its query, unless an ``ENV:`` source gives one value, which it keeps without reading the query."""
+    source = written.get("file_path")
+    if not isinstance(source, str) or "${" in source or reads_environment(source):
+        return []
+    return [written.get("query", "")]
+
+
+def _first_condition(flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Condition`` evaluates its first written condition on every run (``_every_run_condition``).
+
+    A module condition resolves no names, and with ``!`` a run takes a condition it cannot evaluate as true.
+    """
+    pairs, _ = flow._split_condition_args(tuple(written.get("args", ())))  # pylint: disable=protected-access
+    first = _every_run_condition(pairs)
+    if first is None or first.startswith("!") or flow._is_module_condition(first):  # pylint: disable=protected-access
+        return []
+    return [first]
+
+
+def _unknown_in_first_condition(ref: utils.VarRef, cond: str) -> OpticsError:
+    """What every run of ``Condition`` raises for a ``${name}`` in ``cond``, its first condition, that has no value."""
+    return _cannot_evaluate(cond, _unknown_in_condition(ref))
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -437,6 +497,7 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
+    @resolves_names(_first_condition, _unknown_in_first_condition)
     @substitutes_own_vars
     def condition(self, *args: str) -> Optional[List[Any]]:
         """Evaluates conditions and executes corresponding targets.
@@ -557,7 +618,7 @@ class FlowControl:
             if invert:
                 internal_logger.debug(f"[_is_condition_true] Condition '{actual_cond}' failed, but inverting result to True.")
                 return True
-            raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+            raise _cannot_evaluate(cond, e) from e
 
     def _module_succeeds(self, module: str) -> bool:
         try:
@@ -581,7 +642,7 @@ class FlowControl:
             var_name = ref.name.strip()
             value = runner_elements.get_first(var_name)
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found for condition resolution.")
+                raise _unknown_in_condition(ref)
             alias = next(aliases)
             values[alias] = _Stored(value)
             return alias
@@ -592,6 +653,7 @@ class FlowControl:
         return resolved, values
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_query, _unknown_in_query)
     @substitutes_own_vars
     @raw_params(0)
     def read_data(
@@ -800,7 +862,7 @@ class FlowControl:
             value = runner_elements.get_first(var_name)
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
+                raise _unknown_in_query(ref, q)
             if not isinstance(value, str):
                 return str(value)
             text = value.replace("\\", "\\\\").replace("'", "\\'")
@@ -1008,6 +1070,7 @@ class FlowControl:
         return said
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_expression, _unknown_in_expression)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -1049,7 +1112,7 @@ class FlowControl:
         def replace_var(ref: utils.VarRef) -> str:
             value = runner_elements.get_first(ref.name)
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+                raise _unknown_in_expression(ref, param2)
             return str(value)
 
         return self._safe_eval(utils.substitute_vars(param2, replace_var))
