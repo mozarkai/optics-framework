@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 import yaml
@@ -44,11 +45,13 @@ def _sdk(folder):
 
 
 @pytest.mark.parametrize("run", [_live, _execute, _sdk])
-def test_a_step_that_names_an_event_passes_with_no_error_where_no_tree_is_shown(tmp_path, monkeypatch, internal_log, run):
+def test_a_step_that_names_an_event_passes_with_no_error_where_no_tree_is_shown(tmp_path, monkeypatch, internal_log, caplog, run):
     sent = []
     monkeypatch.setattr(EventSDK, "send_batch_events", lambda self, events: sent.extend(events) or True)
-    with MockTn3270Server(tn3270e=True) as mainframe:
+    with MockTn3270Server(tn3270e=True) as mainframe, caplog.at_level(logging.INFO, logger="optics.execution"):
         _project(tmp_path, mainframe.url)
         passed = run(tmp_path)
-    errors = [text for level, text in internal_log if level == "ERROR"]
-    assert (passed, errors, [event["eventName"] for event in sent]) == (True, [], ["bank_opened"])
+    executed = [(record.levelname, record.getMessage()) for record in caplog.records if record.name == "optics.execution"]
+    errors = [text for level, text in [*internal_log, *executed] if level == "ERROR"]
+    logged = [text for _, text in executed if text.startswith("Event data:") and "bank_opened" in text]
+    assert (passed, errors, [event["eventName"] for event in sent], len(logged)) == (True, [], ["bank_opened"], 1)
