@@ -83,3 +83,19 @@ def test_cases_named_in_any_script_each_keep_their_own_capture(tmp_path):
         assert name in (tmp_path / unquote(links[0])).read_text(encoding='utf-8')
     short = [unquote(_shown(report, name)[1][0]) for name, _ in cases[:6]]
     assert short == [f'{taken}-failure_{name}.html' for name, _ in cases[:6]]
+
+
+def test_an_ascii_label_that_still_fits_in_the_file_name_is_kept():
+    # failure_ plus 193 letters is 201 bytes. With the stamp and .html that is 233, which a 200-byte cap used to hash.
+    fitting = "failure_" + "A" * 193
+    stamp = "2000-01-01T00-00-00-000000"
+    assert utils.capture_file_label(fitting) == fitting
+    assert len(f"{stamp}-{fitting}.html".encode()) == 233
+
+    too_long = "A" * 400
+    shortened = utils.capture_file_label(too_long)
+    other = utils.capture_file_label(too_long[:-1] + "B")
+    assert shortened != too_long
+    assert shortened != other
+    for extension in ("html", "jpg", "xml"):
+        assert len(f"{stamp}-{shortened}.{extension}".encode()) <= 255
