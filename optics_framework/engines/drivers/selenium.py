@@ -104,6 +104,14 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
 
 
+def require_capabilities(config: dict[str, Any]) -> dict[str, Any]:
+    """The capabilities of a Selenium config; ValueError when it has none. ``optics doctor`` checks a config with it."""
+    capabilities = config.get("capabilities", {})
+    if not capabilities:
+        raise ValueError("Selenium capabilities not found in config")
+    return capabilities
+
+
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
@@ -142,10 +150,11 @@ class SeleniumDriver(DriverInterface):
             raise ValueError("Selenium driver not enabled in config")
 
         self.selenium_server_url: str = config.get("url", "http://localhost:4444/wd/hub")
-        self.capabilities = config.get("capabilities", {})
-        if not self.capabilities:
+        try:
+            self.capabilities = require_capabilities(config)
+        except ValueError:
             internal_logger.error("No capabilities found in config")
-            raise ValueError("Selenium capabilities not found in config")
+            raise
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000

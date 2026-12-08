@@ -521,6 +521,8 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
+    if driver == "selenium" and (missing := _selenium_problem(cfg)):
+        problems, fatal = [*problems, missing], True
     if driver == "playwright" and caps.get("app"):
         problems = _electron_problems(caps["app"], folder)
         fatal = bool(problems)
@@ -536,6 +538,18 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _selenium_problem(cfg: dict) -> str | None:
+    try:
+        from optics_framework.engines.drivers.selenium import require_capabilities
+    except ImportError:  # no Selenium client: the Engines section names the install
+        return None
+    try:
+        require_capabilities(cfg)
+    except ValueError as exc:
+        return f"{exc} (set capabilities.browserName: chrome or firefox)"
+    return None
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
