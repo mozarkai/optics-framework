@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from optics_framework.common.utils import escape_csv_value  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -233,7 +234,7 @@ def test_attaching_and_clearing_a_file_preserves_the_nearby_text_field(tmp_path,
     notes.write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
-        f"{attach_with},css=#attachment,{notes}",
+        f"{attach_with},css=#attachment,{escape_csv_value(str(notes))}",
         "Assert Presence,css=#attachment:valid,2",
         "Clear Element Text,css=#attachment",
         "Assert Presence,css=#attachment:invalid,2",
