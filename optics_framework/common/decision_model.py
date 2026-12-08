@@ -213,18 +213,19 @@ def _confidence(value: Any) -> float | None:
 
 
 def _why(exc: Exception) -> str:
-    return mask_secrets(exc.message if isinstance(exc, OpticsError) else str(exc) or type(exc).__name__)
+    return exc.message if isinstance(exc, OpticsError) else str(exc) or type(exc).__name__
 
 
 def _cut_note(cut: tuple[int, int] | None) -> str:
     return f" (context truncated from {cut[0]} to {cut[1]} chars)" if cut else ""
 
 
+# internal_logger masks every known secret in each record (SecretMaskingFilter), so a reason or an error is logged as is.
 def _log_decision(feature: str, decision: Decision, seconds: float, cut: tuple[int, int] | None) -> None:
     internal_logger.info(
         "Decision %s by %s: chose %s in %.2f s%s%s: %s",
         feature, decision.model, ", ".join(decision.chosen), seconds,
-        " (cached)" if decision.cached else "", _cut_note(cut), mask_secrets(decision.reason),
+        " (cached)" if decision.cached else "", _cut_note(cut), decision.reason,
     )
 
 
