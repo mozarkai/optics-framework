@@ -42,7 +42,7 @@ class _Backend(BaseHTTPRequestHandler):
     def do_POST(self):
         self.server.sign_ins.append(self.headers.get("Authorization"))
         self._reply({"token": TOKEN, "user": {"id": 7, "email": None}, "roles": ["admin", "editor"], "tags": ["a|b", "c"],
-                     "flags": [True, None], "closed": False, "notes": [], "status": "pending"})
+                     "flags": [True, None], "closed": False, "notes": [], "status": "pending", "ids": ["7"], "numbers": [7, 8]})
 
     def do_GET(self):
         self.server.authorizations.append(self.headers.get("Authorization"))
@@ -137,6 +137,10 @@ def _then(step: str) -> str:
                  id="an extracted true whole into a Condition"),
     pytest.param(_extract(value="$.user.id"), _then("Read Data,${access_token},people.csv,id == ${value};select=name"), ["Bearer Asha"],
                  id="an extracted number in a Read Data filter"),
+    pytest.param(_extract(value="$.ids"), _then("Read Data,${access_token},people.csv,id in ${value};select=name"), ["Bearer Asha"],
+                 id="an extracted list in a Read Data in filter"),
+    pytest.param(_extract(value="$.numbers"), _then("Read Data,${access_token},people.csv,id in ${value};select=name"),
+                 ["Bearer ['Asha'],['Ravi']"], id="an extracted list of numbers in a Read Data in filter"),
     pytest.param(lambda login: None, "Who Am I,Invoke API,demo.login,store_as=value\n" + _then("Evaluate,${access_token},'${value}'[0]"),
                  ["Bearer {"], id="an object kept by store_as inside quotes"),
 ])

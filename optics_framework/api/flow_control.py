@@ -211,6 +211,11 @@ def _max_loop_iterations() -> int:
     return int(raw)
 
 
+def _query_text(value: Any) -> str:
+    """A value as text inside the quotes of a Read Data query."""
+    return utils.stored_text(value).replace("\\", "\\\\").replace("'", "\\'")
+
+
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
@@ -875,9 +880,11 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
-            # A column holds text, so a value that is not text is compared as its text too.
-            text = utils.stored_text(value).replace("\\", "\\\\").replace("'", "\\'")
             quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
+            # A column holds text, so each value is compared as its text; a list outside quotes stays a list for ``in``.
+            if isinstance(value, list) and not quoted:
+                return "[" + ", ".join(f"'{_query_text(item)}'" for item in value) + "]"
+            text = _query_text(value)
             return text if quoted else f"'{text}'"
         return utils.substitute_vars(q, replacer)
 
