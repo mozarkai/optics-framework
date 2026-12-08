@@ -182,6 +182,9 @@ class AppiumServer:
             orientation = property(lambda self: server.received("orientation"),
                                    lambda self, value: server.received("set_orientation", value))
 
+            def close(self):
+                server.received("close")
+
             def quit(self):
                 server.received("quit")
 

@@ -1762,18 +1762,56 @@ class Appium(DriverInterface):
         """The rect that percentages are of: the viewport, or the app's active window."""
         return self.app_areas()[0]
 
-    @supported_on(*DESKTOP)
+    @supported_on(ANDROID, *DESKTOP)
     def window_titles(self) -> list[str]:
+        if self._active_platform() == ANDROID:
+            with self.web_context() as driver:
+                return [title for _, title in self._browser_tabs(driver)]
         windows = self._require_driver().execute_script(_XA11Y_LIST_WINDOWS)
         return [w.get("name") or "" for w in sorted(windows, key=lambda w: not w.get("active"))]
 
-    @supported_on(*DESKTOP)
+    @supported_on(ANDROID, *DESKTOP)
     def switch_window(self, title: str) -> None:
-        self._require_driver().execute_script(_XA11Y_FOCUS_WINDOW, {"name": title})
+        if self._active_platform() != ANDROID:
+            self._require_driver().execute_script(_XA11Y_FOCUS_WINDOW, {"name": title})
+            return
+        with self.web_context() as driver:
+            # On Android, switching chromedriver to a tab brings that tab to the front.
+            tab = self._tab_titled(driver, title)
+            driver.switch_to.window(tab)
+            self._attached_tabs.append(tab)
 
-    @supported_on(*DESKTOP)
+    @supported_on(ANDROID, *DESKTOP)
     def close_window(self, title: Optional[str] = None) -> None:
-        self._require_driver().execute_script(_XA11Y_CLOSE_WINDOW, {"name": title} if title else {})
+        if self._active_platform() != ANDROID:
+            self._require_driver().execute_script(_XA11Y_CLOSE_WINDOW, {"name": title} if title else {})
+            return
+        with self.web_context() as driver:
+            current = driver.current_window_handle
+            closing = self._tab_titled(driver, title) if title else current
+            driver.switch_to.window(closing)
+            driver.close()
+            if current != closing:
+                driver.switch_to.window(current)
+
+    def _browser_tabs(self, driver: WebDriver) -> list[tuple[str, str]]:
+        """Each tab of the browser on screen with its title, the tab in use first. The titles come from the DevTools
+        target list, since reading one by switching to its tab would bring that tab to the front."""
+        handles, current = driver.window_handles, driver.current_window_handle
+        tabs = [(t["targetId"], t.get("title") or "") for t in self._page_targets(driver)
+                if t.get("type") == "page" and t.get("targetId") in handles]
+        return sorted(tabs, key=lambda tab: tab[0] != current)
+
+    def _tab_titled(self, driver: WebDriver, title: str) -> str:
+        tab = next((handle for handle, shown in self._browser_tabs(driver) if shown == title), None)
+        if tab is None:
+            raise OpticsError(Code.E0201, f"No browser tab is titled '{title}'")
+        return tab
+
+    @staticmethod
+    def _page_targets(driver: WebDriver) -> list[dict[str, Any]]:
+        driver.command_executor.add_command(_CDP_EXECUTE, "POST", "/session/$sessionId/goog/cdp/execute")
+        return driver.execute(_CDP_EXECUTE, {"cmd": "Target.getTargets", "params": {}})["value"]["targetInfos"]
 
     def _visible_part(self, element: Any) -> dict:
         """The part of the element in the app window that holds it; a long text view reaches far below the screen."""
@@ -2368,8 +2406,7 @@ class Appium(DriverInterface):
         attached = self._attach_open_tab(driver, handles)
         if len(handles) < 2 or not page_url:
             return
-        driver.command_executor.add_command(_CDP_EXECUTE, "POST", "/session/$sessionId/goog/cdp/execute")
-        targets = driver.execute(_CDP_EXECUTE, {"cmd": "Target.getTargets", "params": {}})["value"]["targetInfos"]
+        targets = self._page_targets(driver)
         matches = [
             target["targetId"] for target in targets
             if target.get("url") == page_url and target.get("targetId") in handles
