@@ -266,7 +266,12 @@ class Playwright(DriverInterface):
         return operation_timeout_s + self._action_timeout_s()
 
     def _launch_budget_s(self) -> float:
-        return self._call_budget_s((self._connect_timeout_ms() + self._navigation_timeout_ms()) / 1000)
+        connect_s = self._connect_timeout_ms() / 1000
+        budget_s = self._call_budget_s(connect_s + self._navigation_timeout_ms() / 1000)
+        if self._headless_chromium() and not self._setting("channel", None):
+            # A stalled new headless uses one connect, then up to half an action to close, before the shell starts.
+            budget_s += connect_s + self._action_timeout_s() / 2
+        return budget_s
 
     def run(self, coro, timeout_s: float | None = None):
         """Run a Playwright coroutine on the shared loop, bounded by ``timeout_s`` or ``action_timeout_ms``."""
@@ -376,8 +381,7 @@ class Playwright(DriverInterface):
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
-            self._browser = await self._launch_browser(browser_type)
-            await self._open_new_context(unmask_headless=self._headless_chromium())
+            await self._open_new_context(await self._launch_browser(browser_type))
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         await self._allow_page_copies()
         self._follow_pages()
@@ -527,7 +531,8 @@ class Playwright(DriverInterface):
 
     def _launch_options(self, channel: str | None = None) -> dict:
         channel = channel or self._setting("channel", None)
-        options = {"channel": channel} if channel else {}
+        # Playwright's own launch timeout (180 s) outlasts the launch budget, so a stuck start would never fail here.
+        options = {"timeout": self._connect_timeout_ms(), **({"channel": channel} if channel else {})}
         if self._setting("browser", "chromium") != "chromium":
             return options
         # Sites block a browser that reports navigator.webdriver; Playwright's own MCP hides it the same way.
@@ -609,36 +614,53 @@ class Playwright(DriverInterface):
     def _headless_chromium(self) -> bool:
         return bool(self._setting("headless", False)) and self._setting("browser", "chromium") == "chromium"
 
-    async def _launch_browser(self, browser_type):
-        """Launch the browser. Headless Chromium runs as the new headless mode when this install has it: the old
-        headless shell names itself HeadlessChrome in its client hints, which sites read as automation."""
-        headless = self._setting("headless", False)
-        options = self._launch_options()
-        if self._headless_chromium() and "channel" not in options:
-            try:
-                return await browser_type.launch(headless=True, channel="chromium", **options)
-            except PlaywrightError as e:
-                internal_logger.warning("[Playwright] New headless Chromium did not start, so the headless shell runs instead: %s", plain(e))
-        return await browser_type.launch(headless=headless, **options)
+    async def _launch_browser(self, browser_type) -> Optional[str]:
+        """Launch the browser; return the user agent its contexts take, or None to keep its own.
 
-    async def _open_new_context(self, unmask_headless: bool = False):
+        Headless Chromium runs as new headless, whose client hints do not say HeadlessChrome, when it shows a page
+        within ``connect_timeout_ms``; on macOS it at times starts and never answers, so the headless shell runs then.
+        """
+        options = self._launch_options()
+        if not self._headless_chromium():
+            self._browser = await browser_type.launch(headless=self._setting("headless", False), **options)
+            return None
+        if "channel" not in options:
+            try:
+                return await self._start_headless(browser_type, options | {"channel": "chromium"})
+            except (PlaywrightError, OpticsError) as e:
+                browser, self._browser = self._browser, None
+                await self._close_browser(browser)
+                internal_logger.warning("[Playwright] New headless Chromium did not start, so the headless shell runs instead: %s", plain(e))
+        return await self._start_headless(browser_type, options)
+
+    async def _start_headless(self, browser_type, options: dict) -> Optional[str]:
+        """Launch headless Chromium and read its user agent, within ``connect_timeout_ms``."""
+        timeout_s = self._connect_timeout_ms() / 1000
+
+        async def start():
+            self._browser = await browser_type.launch(headless=True, **options)
+            return await self._unmasked_user_agent()
+
+        try:
+            return await asyncio.wait_for(start(), timeout_s)
+        except TimeoutError:
+            raise OpticsError(Code.E0102, f"Headless Chromium showed no page within {timeout_s:g}s") from None
+
+    async def _open_new_context(self, user_agent: Optional[str] = None):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
-        if unmask_headless and "user_agent" not in options:
-            agent = await self._unmasked_user_agent()
-            if agent:
-                options["user_agent"] = agent
+        if user_agent and "user_agent" not in options:
+            options["user_agent"] = user_agent
         self._context = await self._browser.new_context(**options)
         self.page = await self._context.new_page()
 
     async def _unmasked_user_agent(self) -> Optional[str]:
         """The browser's own user agent with "Headless" taken out of its name, or None when it never had it."""
+        # No close on failure: a probe that fails takes its browser down with it, and a close would wait on a stuck one.
         probe = await self._browser.new_context()
-        try:
-            agent = await (await probe.new_page()).evaluate("navigator.userAgent")
-        finally:
-            await probe.close()
+        agent = await (await probe.new_page()).evaluate("navigator.userAgent")
+        await probe.close()
         return agent.replace("HeadlessChrome", "Chrome") if "HeadlessChrome" in agent else None
 
     def _storage_state(self) -> dict:
