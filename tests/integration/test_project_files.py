@@ -300,22 +300,29 @@ SHOP_API = """api:
 """
 SENT = {"@STORE@": "${store_id}", "@ENDPOINT@": "/me", "@AUTH@": "${token}", "@USER@": "${user}"}
 LOGIN_THEN_ME = ("Call,Invoke API,shop.login", "Call,Invoke API,shop.me")
+EVALUATE_THEN_ME = ("Call,Evaluate,${buyer},'ava'", *LOGIN_THEN_ME)
+BRANCH_THEN_ME = ("SetBuyer,Evaluate,${buyer},'ava'", "Call,Condition,True,SetBuyer", *LOGIN_THEN_ME)
+BUYER = {"@USER@": "${buyer}"}
 
 
-@pytest.mark.parametrize(("steps", "sent", "message"), [
-    pytest.param(LOGIN_THEN_ME, {"@AUTH@": "${tokn}"}, "${tokn} is not defined in the project's elements", id="typo_in_a_header"),
-    pytest.param(LOGIN_THEN_ME, {"@ENDPOINT@": "/me/${usr}"}, "${usr} is not defined in the project's elements", id="typo_in_the_endpoint"),
-    pytest.param(LOGIN_THEN_ME, {"@USER@": "${usr}"}, "${usr} is not defined in the project's elements", id="typo_in_the_body"),
-    pytest.param(LOGIN_THEN_ME, {"@STORE@": "${stor_id}"}, "${stor_id} is not defined in the project's elements", id="typo_in_a_collection_header"),
-    pytest.param(LOGIN_THEN_ME, {}, None, id="a_name_an_earlier_step_extracts"),
-    pytest.param(("Call,Invoke API,shop.me",), {"@AUTH@": "${store_id}"}, None, id="names_in_the_elements_file"),
-    pytest.param(("Call,Invoke API,shop.login",), {"@AUTH@": "${tokn}"}, None, id="a_typo_in_an_api_no_step_invokes"),
+@pytest.mark.parametrize(("steps", "sent", "message", "runner"), [
+    pytest.param(LOGIN_THEN_ME, {"@AUTH@": "${tokn}"}, "${tokn} is not defined in the project's elements", "test_runner", id="typo_in_a_header"),
+    pytest.param(LOGIN_THEN_ME, {"@ENDPOINT@": "/me/${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_endpoint"),
+    pytest.param(LOGIN_THEN_ME, {"@USER@": "${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_body"),
+    pytest.param(LOGIN_THEN_ME, {"@STORE@": "${stor_id}"}, "${stor_id} is not defined in the project's elements", "test_runner", id="typo_in_a_collection_header"),
+    pytest.param(LOGIN_THEN_ME, {}, None, "test_runner", id="a_name_an_earlier_step_extracts"),
+    pytest.param(("Call,Invoke API,shop.me",), {"@AUTH@": "${store_id}"}, None, "test_runner", id="names_in_the_elements_file"),
+    pytest.param(("Call,Invoke API,shop.login",), {"@AUTH@": "${tokn}"}, None, "test_runner", id="a_typo_in_an_api_no_step_invokes"),
     pytest.param(
-        ("Login,Invoke API,shop.login", "Call,Condition,True,Login", "Call,Invoke API,shop.me"), {}, None,
+        ("Login,Invoke API,shop.login", "Call,Condition,True,Login", "Call,Invoke API,shop.me"), {}, None, "test_runner",
         id="a_name_only_a_step_dry_run_skips_may_extract",
     ),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "test_runner", id="a_name_an_evaluate_defines"),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "pytest", id="a_name_an_evaluate_defines_pytest_runner"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "test_runner", id="a_name_only_a_condition_branch_defines"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "pytest", id="a_name_only_a_condition_branch_defines_pytest_runner"),
 ])
-def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_path, cli, shop, steps, sent, message):
+def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_path, cli, shop, steps, sent, message, runner):
     api_file = SHOP_API.replace("@BASE@", shop)
     for placeholder, value in (SENT | sent).items():
         api_file = api_file.replace(placeholder, value)
@@ -327,7 +334,7 @@ def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_pat
 
     outcomes = []
     for command in ("dry_run", "execute"):
-        result = cli(command, str(tmp_path), "--no-use-printer")
+        result = cli(command, str(tmp_path), "--no-use-printer", "--runner", runner)
         failures = list(ET.parse(tmp_path / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
         outcomes.append((command, result.returncode == 0, any(message in f.get("message", "") for f in failures) if message else failures))
 

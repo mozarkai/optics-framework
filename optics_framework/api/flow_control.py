@@ -1162,27 +1162,29 @@ class FlowControl:
         collection = self._get_api_collection(collection_name)
         return collection, self._get_api_definition(collection, api_name, collection_name)
 
-    def _api_extracts(self, identifier: str | None) -> list[str]:
+    def _api_extracts(self, identifier: str | None, deferred: frozenset[str] | None) -> list[str]:
         """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which.
 
-        For a named API, a dry run also reads each ``${name}`` its request sends, as the run does before it sends it.
+        For a named API, a dry run that knows the ``deferred`` names also reads each ``${name}`` its request sends, as the
+        run does before it sends it; one that does not (``None``) checks only the API.
         """
         if identifier is not None:
             collection, api_def = self._api_named(identifier)
-            self._check_request_names(collection, api_def)
+            if deferred is not None:
+                self._check_request_names(collection, api_def, deferred)
             return api_def.extract_names
         apis = getattr(self.session, "apis", None)
         collections = apis.collections.values() if isinstance(apis, ApiData) else ()
         return [name for collection in collections for api in collection.apis.values() for name in api.extract_names]
 
-    def _check_request_names(self, collection: ApiCollection, api_def: ApiDefinition) -> None:
+    def _check_request_names(self, collection: ApiCollection, api_def: ApiDefinition, deferred: frozenset[str]) -> None:
         """Fail as the run does on a ``${name}`` the request sends that has no value, unless another step may define it first.
 
         The run resolves the endpoint, then the collection's and the API's headers, then the body (``_prepare_request_details``).
         """
         if self.session is None or not isinstance(self.session.elements, ElementData):
             return
-        elements, deferred = self.session.elements, test_context.dry_run_deferred_names.get()
+        elements = self.session.elements
         headers = {**collection.global_headers, **api_def.request.headers}
         for ref in _request_refs([api_def.endpoint, headers, api_def.request.body]):
             name = ref.name.strip()

@@ -260,10 +260,13 @@ def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]
     return decorator
 
 
-def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
+def checked_in_dry_run(
+    param: str, defines: Callable[[Any, str | None, frozenset[str] | None], list[str]]
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``defines(instance, value, deferred)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
-    What it raises fails the step; it returns the names the step defines.
+    ``deferred`` are the names another step may define before this one runs, which the check must not fail as undefined;
+    ``None`` when the dry run cannot tell which. What it raises fails the step; it returns the names the step defines.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
@@ -294,7 +297,7 @@ def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> l
 def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
     """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
-    unknown = defines(method.__self__, None) if defines is not None else []  # type: ignore[union-attr]
+    unknown = defines(method.__self__, None, None) if defines is not None else []  # type: ignore[union-attr]
     return [*defined_variables(method, params), *unknown]
 
 
@@ -351,17 +354,13 @@ def _known_value(
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
 
 
-def dry_run_names(method: Callable[..., Any] | None, value: str | None, deferred: Iterable[str] = ()) -> list[str]:
+def dry_run_names(method: Callable[..., Any] | None, value: str | None, deferred: Iterable[str] | None = None) -> list[str]:
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step.
 
-    The check reads the ``deferred`` names, which have no value yet but another step may define first, as known
-    (``test_context.dry_run_deferred_names``).
+    ``deferred`` are the names that have no value yet but another step may define first; ``None`` when the caller
+    cannot tell which, so the check reads no name the step's value does not hold.
     """
     _, defines = getattr(method, "_dry_run_defines", (None, None))
     if defines is None:
         return []
-    deferring = test_context.dry_run_deferred_names.set(frozenset(deferred))
-    try:
-        return defines(method.__self__, value)  # type: ignore[union-attr]
-    finally:
-        test_context.dry_run_deferred_names.reset(deferring)
+    return defines(method.__self__, value, None if deferred is None else frozenset(deferred))  # type: ignore[union-attr]
