@@ -1107,7 +1107,7 @@ class TestRunner(Runner):
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
         if store_as is not None and returns_nothing(method):
-            raise OpticsError(Code.E0403, message=f"Cannot store '{store_as}': {keyword_node.name} returns no value.")
+            raise utils.nothing_to_store(store_as)
         self._hold_placeholders(dry_run_names(method, value))
         if module is not None:
             self._dry_run_steps(module, path)
