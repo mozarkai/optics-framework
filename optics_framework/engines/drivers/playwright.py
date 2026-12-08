@@ -68,16 +68,6 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 _DRAG_STEPS = 10
 
 
-def _unused_path(target: pathlib.Path) -> pathlib.Path:
-    """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays."""
-    n = 0
-    path = target
-    while path.exists():
-        n += 1
-        path = target.with_name(f"{target.stem} ({n}){target.suffix}")
-    return path
-
-
 def _not_pressed(error: PlaywrightTimeoutError) -> NotActed:
     """The error for a press whose checks timed out before the page got anything, with what took the pointer if the log names it."""
     blocker = next((line.strip(" -") for line in reversed(str(error).splitlines()) if "intercepts pointer events" in line), None)
@@ -846,7 +836,7 @@ class Playwright(DriverInterface):
         if failure:
             self._downloads.remove(found)
             raise OpticsError(Code.E0401, message=f"The download of '{file_name}' failed: {failure}")
-        target = _unused_path(pathlib.Path(folder, file_name))
+        target = utils.unused_path(pathlib.Path(folder, file_name))
         target.parent.mkdir(parents=True, exist_ok=True)
         await found.save_as(target)
         self._downloads.remove(found)
@@ -1671,7 +1661,7 @@ class Playwright(DriverInterface):
                 if self._trace_dir is None:
                     self._trace_output.mkdir(parents=True, exist_ok=True)
                     self._trace_dir = pathlib.Path(tempfile.mkdtemp(prefix="playwright-traces-", dir=self._trace_output))
-                staged = _unused_path(self._trace_dir / "trace.zip").with_suffix(".partial")
+                staged = utils.unused_path(self._trace_dir / "trace.zip").with_suffix(".partial")
         except OSError:
             internal_logger.warning("[Playwright] Could not create the browser trace output path")
         try:
