@@ -449,7 +449,7 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
     monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: big_rows)
 
-    async def fake_start(_config, _idle_s):
+    async def fake_start(_config, _idle_s, **_):
         return expose_api.SessionResponse(
             session_id="group-1",
             status="created",

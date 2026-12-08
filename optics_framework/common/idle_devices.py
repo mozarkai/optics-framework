@@ -91,7 +91,7 @@ class IdleDevices:
             with self._locks[identifier]:
                 if identifier not in self._drivers:
                     return
-                was_left, left = left, self._left()
+                was_left, left = left, self.client_left()
                 if left and not was_left:
                     internal_logger.warning(
                         "Device %s gets no keep-alive command until the next call: no call came for a session of its start call for %s s.",
@@ -100,7 +100,7 @@ class IdleDevices:
                     self._since[identifier] = time.monotonic()
                     answers = self._answers(identifier)
 
-    def _left(self) -> bool:
+    def client_left(self) -> bool:
         """The caller set a limit, sent no call for that long, and none of its calls runs now."""
         return bool(self._left_after_s) and not self._calling and time.monotonic() - self._asked >= self._left_after_s
 

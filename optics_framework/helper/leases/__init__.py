@@ -11,7 +11,7 @@ import base64
 import importlib
 import math
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -25,8 +25,8 @@ _HTTP_TIMEOUT_S = 20.0
 class Busy(OpticsError):
     """The provider has no device free now; one may come free."""
 
-    def __init__(self, message: str):
-        super().__init__(Code.E0107, message=message)
+    def __init__(self, message: str, *, hint: Optional[str] = None):
+        super().__init__(Code.E0107, message=message, hint=hint)
 
 
 class NoMatch(OpticsError):
@@ -71,8 +71,9 @@ class Provider:
         """The capabilities ``device`` connects with in the run ``run``; None keeps the entry's own."""
         return None
 
-    def release(self, session_id: str) -> None:
-        """End a session that a device's process left open."""
+    def release(self, _session_id: str) -> bool:
+        """Confirm the session has ended."""
+        return True
 
     def describe(self, _session_id: str) -> Optional[str]:
         """What the provider gave for a session, such as the model and system of the phone."""
@@ -97,13 +98,24 @@ class WebDriverProvider(Provider):
     def account(self) -> object:
         return (self.name, self.hub, self.auth())
 
-    def release(self, session_id: str) -> None:
-        # The W3C Delete Session command: any client that holds the id may send it, not only the one that opened it.
-        status, _ = self.http("DELETE", f"{self.hub}/session/{session_id}")
+    def release(self, session_id: str) -> bool:
+        url = f"{self.hub}/session/{quote(session_id, safe='')}"
+        status, body = self.http("DELETE", url)
         if status == 0 or status >= 500:
-            status, _ = self.http("DELETE", f"{self.hub}/session/{session_id}")
-        if not (200 <= status < 300 or status == 404):
-            internal_logger.warning("Could not confirm release of session %s (HTTP %s).", session_id, status)
+            status, body = self.http("DELETE", url)
+        value = body.get("value") if isinstance(body, dict) else None
+        if isinstance(value, dict) and value.get("error") == "invalid session id":
+            return True
+        if isinstance(body, dict):
+            wire_status = body.get("status")
+            if wire_status == 6 or (status == 404 and wire_status == 13 and body.get("sessionId") == ""):
+                return True
+            if 200 <= status < 300 and wire_status in (0, None) and "value" in body:
+                return not (isinstance(value, dict) and value.get("error"))
+        if status == 204:
+            return True
+        internal_logger.warning("Could not confirm WebDriver lease release (HTTP %s).", status)
+        return False
 
     def http(self, method: str, url: str, body: Optional[dict] = None) -> tuple[int, Any]:
         """``method`` on ``url``: the status and the parsed JSON body, or the text when it is not JSON. A provider
@@ -115,9 +127,9 @@ class WebDriverProvider(Provider):
         if (auth := self.auth()) is not None:
             headers["Authorization"] = auth
         try:
-            reply = requests.request(method, url, json=body, headers=headers, timeout=_HTTP_TIMEOUT_S)
-        except requests.RequestException as error:
-            internal_logger.warning("%s %s did not answer: %s", method, url, error)
+            reply = requests.request(method, url, json=body, headers=headers, timeout=_HTTP_TIMEOUT_S, allow_redirects=False)
+        except requests.RequestException:
+            internal_logger.warning("Provider request did not answer (%s).", method)
             return 0, None
         try:
             return reply.status_code, reply.json()

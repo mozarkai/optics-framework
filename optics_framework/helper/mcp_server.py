@@ -56,7 +56,7 @@ from optics_framework.common.agent_core import (
 from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common.http_guard import allowed_hosts, cors_origins, current_caller, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -78,7 +78,7 @@ from optics_framework.common.session_manager import Session
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
-from optics_framework.helper import feedback, updates
+from optics_framework.helper import feedback, remote_leases, updates
 from optics_framework.helper.abort import MissingExtraError
 from optics_framework.common.optics_home import optics_home
 from optics_framework.helper.version import VERSION
@@ -305,11 +305,14 @@ class _Call:
         return f" {ran}Step {self.step} was still running."
 
 
+_Owner = str | tuple[str, str]
+
+
 @dataclass
 class _Slot:
     session: AgentSession
     shot: Callable[[], Awaitable[bytes]]
-    owner: str = ""
+    owner: _Owner = ""
     unsupported: frozenset[str] = frozenset()
     group: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -322,7 +325,7 @@ class _Slot:
 class _Ended:
     """What an ended session leaves to its owner: the steps it recorded and why it ended."""
 
-    owner: str
+    owner: _Owner
     steps: dict[str, Any]
     why: str
     secrets: frozenset[str] = frozenset()
@@ -358,9 +361,18 @@ def _caller() -> str:
     return get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "")
 
 
+def _lease_owner() -> tuple[str, str] | None:
+    caller = current_caller()
+    return (caller, _caller()) if caller is not None else None
+
+
+def _same_caller(owner: _Owner) -> bool:
+    return owner == _caller() or owner == _lease_owner()
+
+
 def _owned(sid: str) -> _Slot | None:
     slot = _STATES.get(sid)
-    return slot if slot is not None and slot.owner == _caller() else None
+    return slot if slot is not None and _same_caller(slot.owner) else None
 
 
 def _reply(lines: list[str], is_error: bool = False, images: Sequence[Any] = (), cut: bool = True) -> Any:
@@ -440,7 +452,7 @@ def _with_hints(fail: Fail, action: Action) -> Fail:
     )
 
 
-def _remote(owner: str) -> bool:
+def _remote(owner: _Owner) -> bool:
     """An HTTP caller has an MCP session id; a stdio server has one local caller with none."""
     return bool(owner)
 
@@ -533,7 +545,7 @@ def _slot_secrets(sid: str, slot: _Slot) -> set[str]:
 
 def _caller_secrets() -> set[str]:
     """Every secret value the caller's sessions, open or ended, have held."""
-    known = {secret for ended in _ENDED.values() if ended.owner == _caller() for secret in ended.secrets}
+    known = {secret for ended in _ENDED.values() if _same_caller(ended.owner) for secret in ended.secrets}
     for sid, slot in _STATES.items():
         if _owned(sid) is slot:
             known |= _slot_secrets(sid, slot)
@@ -562,6 +574,8 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
         except HTTPException as exc:
             if exc.status_code == 404:
                 return
+            if error_parts(exc)[0] == "E0103":
+                raise
             internal_logger.warning("Ending MCP session %s: %s", sid, exc.detail)
     await asyncio.to_thread(expose_api.session_manager.terminate_session, sid)
 
@@ -571,7 +585,7 @@ async def _sweep() -> None:
     lease = _idle_lease_s()
     if not lease:
         return
-    now, caller = time.monotonic(), _caller()
+    now = time.monotonic()
 
     def waits(slot: _Slot) -> bool:
         return now - slot.last_used > lease and not slot.lock.locked() and not slot.busy
@@ -581,12 +595,15 @@ async def _sweep() -> None:
         return [other for other in _STATES.values() if other.group == slot.group] if slot.group else [slot]
 
     def idle(slot: _Slot) -> bool:
-        return slot.owner != caller and all(map(waits, together(slot)))
+        return not _same_caller(slot.owner) and all(map(waits, together(slot)))
 
     # Ending a session waits for its driver, so each pick reads the sessions again: a call that came in that time has its session in use.
     while (sid := next((sid for sid, slot in _STATES.items() if idle(slot)), None)) is not None:
         internal_logger.info("Ending MCP session %s after %d s idle", sid, lease)
-        await _end(sid, why=f"It ended after {lease} s idle.")
+        try:
+            await _end(sid, why=f"It ended after {lease} s idle.")
+        except HTTPException:
+            internal_logger.warning("MCP idle session cleanup is awaiting provider confirmation.")
 
 
 def _lease_note() -> str:
@@ -597,7 +614,7 @@ def _lease_note() -> str:
 
 def _ended_for_caller(sid: str) -> _Ended | None:
     ended = _ENDED.get(sid) or (None if _remote(_caller()) else _load_saved(sid))
-    return ended if ended is not None and ended.owner == _caller() else None
+    return ended if ended is not None and _same_caller(ended.owner) else None
 
 
 def _unknown_session(sid: str) -> Fail:
@@ -630,7 +647,7 @@ def _only_session() -> str:
         return open_ids[0]
     if open_ids:
         raise Fail("session_required", f"{len(open_ids)} sessions are open: {', '.join(open_ids)}.")
-    ended = [s for s, e in _ENDED.items() if e.owner == _caller()]
+    ended = [s for s, e in _ENDED.items() if _same_caller(e.owner)]
     raise _unknown_session(ended[-1]) if ended else Fail("unknown_session", "No session is open.")
 
 
@@ -725,7 +742,8 @@ async def _new_slot(sid: str) -> _Slot:
     agent.recorder.existing = session.elements.elements
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
     unsupported = frozenset(catalog.keys() - keywords.keys())
-    return _Slot(agent, shot, owner=_caller(), unsupported=unsupported, group=session.group.session_id if session.device else "")
+    owner = _lease_owner() if getattr(session.group, "on_close", None) else None
+    return _Slot(agent, shot, owner=owner or _caller(), unsupported=unsupported, group=session.group.session_id if session.device else "")
 
 
 def _head(action: Action, row: Row | None) -> str:
@@ -1139,6 +1157,7 @@ class _Device(BaseModel):
     """What one session drives: the target the call itself names, or one entry of ``devices`` with its ``values``."""
     model_config = ConfigDict(extra="forbid")
 
+    lease: str | None = None
     driver: str = "appium"
     app: str = ""
     url: str = ""
@@ -1192,6 +1211,7 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
     try:
         response = await expose_api.start_session(
             config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
+            local_project_path=config.project_path if expose_api.server_reads_allowed else None,
         )
     except HTTPException as exc:
         code, message = error_parts(exc)
@@ -1210,8 +1230,8 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
 async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionResponse) -> Any:
     """A slot for each session the start call made, then the first screen of each."""
     started = response.devices or {"": response}
-    await _sweep()
     try:
+        await _sweep()
         for device in started.values():
             _STATES[device.session_id] = await _new_slot(device.session_id)
     except BaseException:
@@ -1220,7 +1240,14 @@ async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionRe
             _STATES.pop(device.session_id, None)
         await _end(response.session_id)
         raise
-    shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
+    try:
+        shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
+    except BaseException:
+        if any(device.lease is not None for device in devices.values()):
+            for device in started.values():
+                _STATES.pop(device.session_id, None)
+            await asyncio.shield(asyncio.to_thread(expose_api.session_manager.terminate_session, response.session_id))
+        raise
     if not response.devices:
         return shown[0]
     budget = (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - len(shown)) // len(shown)
@@ -1250,6 +1277,16 @@ async def _start_each(own: _Device, devices: dict[str, dict[str, Any]], engines:
         entries = TypeAdapter(dict[str, _Device]).validate_python(devices)
     except ValidationError as exc:
         return _failure_reply(Fail("invalid_params", f"devices: {invalid_fields(exc, devices)}"))
+    if any(entry.lease is not None for entry in entries.values()):
+        if (len(entries) != 1 or any(entry.model_fields_set - {"lease", "values"} for entry in entries.values())
+                or own.driver != "appium" or own.app or own.url or own.capabilities or own.elements_sources is not None
+                or any(value is not None for value in engines.values())):
+            return _failure_reply(Fail("invalid_params", "A lease start accepts one device with a profile name and optional values."))
+        config = expose_api.SessionConfig(devices={
+            name: {"lease": entry.lease, "values": entry.values} for name, entry in entries.items()
+        }, **fields)
+        await _sweep()
+        return await _start(entries, config)
     each = {name: entry.over(own).launched() for name, entry in entries.items()}
     return await _start(each, *_devices_config(each, engines, **fields))
 
@@ -1290,7 +1327,7 @@ def _add_resources(mcp: "FastMCP") -> None:
     @mcp.resource("optics://keywords", mime_type="application/json")
     def keywords_catalog() -> list[dict[str, str]]:
         """The keywords ``run_keyword`` runs as {keyword, params, about}; with one session open, only what it supports."""
-        open_slots = [slot for slot in _STATES.values() if slot.owner == _caller()]
+        open_slots = [slot for slot in _STATES.values() if _same_caller(slot.owner)]
         unsupported = open_slots[0].unsupported if len(open_slots) == 1 else frozenset()
         return [_keyword_row(name, fn) for name, fn in sorted(_reachable().items()) if name not in unsupported]
 
@@ -1408,6 +1445,9 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         settled = await _settle(slot)
         try:
             await _end(sid, why="It was ended by terminate_session.")
+        except HTTPException as exc:
+            code, message = error_parts(exc)
+            return _failure_reply(Fail(error_kind(code), message, code=code))
         finally:
             if settled:
                 slot.lock.release()
@@ -1602,6 +1642,7 @@ def run_mcp_server(
         _STATES.clear()
         _ENDED.clear()
         expose_api.session_manager.terminate_all()
+        remote_leases.retry_pending_releases()
         expose_api.server_reads_allowed = False
     if transport == "stdio" and not drain_console_logs():
         # The listener is stuck writing to an unread stderr while holding the stdout

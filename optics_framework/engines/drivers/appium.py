@@ -20,10 +20,12 @@ from appium.webdriver.errorhandler import MobileErrorHandler
 from selenium.common import WebDriverException
 from selenium.webdriver.remote.errorhandler import ErrorHandler
 from selenium.common.exceptions import (
+    InvalidArgumentException,
     InvalidElementStateException,
     InvalidSelectorException,
     InvalidSessionIdException,
     NoSuchWindowException,
+    SessionNotCreatedException,
     TimeoutException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
@@ -409,6 +411,7 @@ class Appium(DriverInterface):
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None) -> None:
         self.driver: Optional[WebDriver] = None
+        self._managed_create = test_context.managed_appium_create.get()
         if event_sdk is None:
             internal_logger.debug("No EventSDK instance provided to Appium driver.")
             raise OpticsError(Code.E0101, message="Appium driver requires an EventSDK instance.")
@@ -587,6 +590,8 @@ class Appium(DriverInterface):
             self.appium_server_url, self.CONNECTION_TIMEOUT
         )
         try:
+            if self._managed_create is not None:
+                self._managed_create()
             self.driver = webdriver.Remote(
                 command_executor, options=options, client_config=client_config
             )  # type: ignore
@@ -604,6 +609,9 @@ class Appium(DriverInterface):
                 self.driver.switch_to.context(self.NATIVE_CONTEXT)
             return new_session_id
         except Exception as e:
+            refused = test_context.driver_session_refused.get()
+            if refused is not None and isinstance(e, (SessionNotCreatedException, InvalidArgumentException)):
+                refused()
             internal_logger.debug(f"Failed to create new Appium session: {e}")
             self.driver = None
             raise OpticsError(Code.E0102, message=self._session_error(e), cause=e) from e
@@ -631,6 +639,8 @@ class Appium(DriverInterface):
         Returns:
             str: The session ID of the running Appium session.
         """
+        if self._managed_create is not None and self.driver is not None:
+            raise OpticsError(Code.E0106, "Start a new Optics lease to replace a provider session.")
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
@@ -1036,6 +1046,10 @@ class Appium(DriverInterface):
 
     def terminate(self, event_name: Optional[str] = None) -> None:
         """End the Appium session if active."""
+        if self.driver and self._managed_create is not None:
+            # The lease owner confirms DELETE with the provider and retains the ID on failure.
+            self.driver.command_executor.close()
+            self.driver = None
         if self.driver:
 
             current_session_id = self.driver.session_id

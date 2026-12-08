@@ -14,10 +14,11 @@ import hashlib
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer, model_validator
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -30,11 +31,11 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
-from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
+from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached, RETRY_AFTER_S
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import fallback, locator_routes, test_context
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
+from optics_framework.common.config_handler import Config, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
@@ -44,12 +45,12 @@ from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64,
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
-from optics_framework.helper import builder
+from optics_framework.helper import builder, remote_leases
 from optics_framework.helper.execute import discover_templates
 from optics_framework.helper.version import VERSION
 
 session_manager = SessionManager()
-_launches: set[asyncio.Future] = set()  # app launches still running, which shutdown must outlast
+_driver_tasks: set[asyncio.Future] = set()  # driver launches and releases that shutdown must outlast
 
 
 @asynccontextmanager
@@ -57,18 +58,47 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     _max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
     session_manager.limit = max_sessions()
+    reaper = asyncio.create_task(_expire_idle_leases())
     try:
         yield
     finally:
+        reaper.cancel()
+        await asyncio.gather(reaper, return_exceptions=True)
         # a launch keeps running in its thread after its request is cancelled, so its driver opens late
-        await asyncio.gather(*_launches, return_exceptions=True)
+        await asyncio.gather(*_driver_tasks, return_exceptions=True)
         await asyncio.to_thread(session_manager.terminate_all)
+        await asyncio.to_thread(remote_leases.retry_pending_releases)
+
+
+async def _expire_idle_leases() -> None:
+    idle = env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S)
+    if not idle:
+        return
+    while True:
+        await asyncio.sleep(min(idle, RETRY_AFTER_S))
+        for group in session_manager.sessions.copy().values():
+            if group.expire_remote_lease and group.idle.client_left():
+                await _expire_idle_group(group)
+
+
+async def _expire_idle_group(group: Session) -> None:
+    for device in list(group.devices.values()):
+        async with device.request_lock:
+            if group.idle.client_left():
+                await _settle_remote_stop(group.session_id)
+
+
+async def _settle_remote_stop(session_id: str) -> Optional[bool]:
+    cleanup = asyncio.create_task(asyncio.to_thread(session_manager.terminate_session, session_id))
+    _driver_tasks.add(cleanup)
+    cleanup.add_done_callback(_driver_tasks.discard)
+    return await asyncio.shield(cleanup)
 
 
 def _note_client(request: Request) -> None:
     """A request that names a session shows that its client is there, so the devices of its start call stay open."""
     session = session_manager.get_session(request.path_params.get("session_id", ""))
-    if session is not None:
+    if session is not None and (not session.group.expire_remote_lease or _caller_session(session.session_id)):
         session.group.idle.asked()
 
 
@@ -412,13 +442,21 @@ class DeviceSources(BaseModel):
     """One device of a start call's ``devices`` block: its own sources, as a config.yaml entry lists them, and its values."""
     model_config = ConfigDict(extra="forbid")
 
-    driver_sources: _SourceList
+    driver_sources: _SourceList = []
+    lease: Optional[str] = None
     elements_sources: Optional[_SourceList] = None
     text_detection: Optional[_SourceList] = None
     image_detection: Optional[_SourceList] = None
     permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
     popup_rules: Optional[List[Dict[str, Any]]] = None
     values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server
+
+
+    @model_validator(mode="after")
+    def _direct_requires_driver_sources(self) -> "DeviceSources":
+        if self.lease is None and "driver_sources" not in self.model_fields_set:
+            raise ValueError("A direct device requires driver_sources.")
+        return self
 
 
 class SessionConfig(BaseModel):
@@ -496,9 +534,26 @@ class SessionConfig(BaseModel):
             KEY_IMAGE_DETECTION: image,
         }
 
+    def lease_profile(self) -> Optional[tuple[str, remote_leases.RemoteProfile]]:
+        leased = [(name, entry) for name, entry in self.devices.items() if entry.lease is not None]
+        if not leased:
+            return None
+        name, entry = leased[0]
+        if (len(self.devices) != 1 or entry.model_fields_set - {"lease", "values"}
+                or self.driver_sources or self.elements_sources or self.text_detection or self.image_detection
+                or self.appium_url is not None or self.appium_config is not None or self.permissions):
+            raise OpticsError(Code.E0503, "A lease start accepts one device with a profile name and optional values.")
+        caller = current_caller()
+        if caller is None:
+            raise HTTPException(status_code=403, detail="A device lease requires a named API token.")
+        profile = remote_leases.profile_for(cast(str, entry.lease), caller)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Device lease profile not found.")
+        return name, profile
+
     def device_entries(self) -> Dict[str, Dict[str, Any]]:
         """The ``devices`` block as ``Config`` takes it; each source passes the checks of a top-level source."""
-        entries = {identifier: device.model_dump(exclude_none=True) for identifier, device in self.devices.items()}
+        entries = {identifier: device.model_dump(exclude={"lease"}, exclude_none=True) for identifier, device in self.devices.items()}
         for entry in entries.values():
             entry.update({kind: [self._normalize_item(item) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
         return entries
@@ -699,9 +754,9 @@ def _caller_session(session_id: str) -> Optional[Session]:
     return session
 
 
-def _reserve_session(caller: Optional[str]) -> Optional[str]:
+def _reserve_session(caller: Optional[str], leased: bool = False) -> Optional[str]:
     """Count a session the caller is starting; when the caller already runs its limit, count nothing and say why."""
-    if not _REST_REQUEST.get():
+    if not (_REST_REQUEST.get() or leased):
         return None
     limit = _max_sessions_per_caller()
     with _owners_lock:
@@ -716,9 +771,9 @@ def _reserve_session(caller: Optional[str]) -> Optional[str]:
     return None
 
 
-def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
+def _settle_session(caller: Optional[str], session_id: Optional[str], leased: bool = False) -> None:
     """Turn the caller's reservation into the session it started, or drop it when the start failed."""
-    if not _REST_REQUEST.get():
+    if not (_REST_REQUEST.get() or leased):
         return
     with _owners_lock:
         _starting[caller] -= 1
@@ -726,14 +781,45 @@ def _settle_session(caller: Optional[str], session_id: Optional[str]) -> None:
             _session_owners[session_id] = caller
 
 
-async def _abandon_start(creating: asyncio.Future, caller: Optional[str]) -> None:
+def _assemble_leased(profile: remote_leases.RemoteProfile, config: Any, **kwargs: Any) -> tuple[str, remote_leases.Reservation]:
+    lease = profile.reserve()
+    marker = test_context.managed_appium_create.set(lease.creating)
+    try:
+        sid = session_manager.create_session(config, on_close=lease.close, **kwargs)
+        return sid, lease
+    except BaseException:
+        lease.close()
+        lease.finish_open()
+        raise
+    finally:
+        test_context.managed_appium_create.reset(marker)
+
+
+async def _open_leased(session_id: str, lease: remote_leases.Reservation) -> SessionResponse:
+    marker = test_context.driver_session_opened.set(lease.opened)
+    rejected = test_context.driver_session_refused.set(lease.refused)
+    try:
+        return await _open(session_id, True)
+    except Exception:
+        raise OpticsError(Code.E0102, "The approved device could not start.") from None
+    finally:
+        test_context.driver_session_refused.reset(rejected)
+        test_context.driver_session_opened.reset(marker)
+        await asyncio.to_thread(lease.finish_open)
+
+
+async def _abandon_start(creating: asyncio.Future, caller: Optional[str], leased: bool = False) -> None:
     """End the session a start opens after its request is gone, then give the caller's place back."""
     try:
         late = (await asyncio.gather(creating, return_exceptions=True))[0]
-        if isinstance(late, str):
+        if isinstance(late, tuple):
+            session_id, lease = late
+            await asyncio.to_thread(lease.finish_open)
+            await asyncio.to_thread(session_manager.terminate_session, session_id)
+        elif isinstance(late, str):
             await asyncio.to_thread(session_manager.terminate_session, late)
     finally:
-        _settle_session(caller, None)
+        _settle_session(caller, None, leased)
 
 
 async def _end_after(launch: Optional[asyncio.Future], session_id: str) -> None:
@@ -799,14 +885,16 @@ def _prepare_self_heal_engine(session: Session) -> None:
     "/v1/sessions/start",
     response_model=SessionResponse,
     responses={
-        400: {"description": "Invalid API data in session config"},
-        404: {"description": "Session ended before the app launched"},
+        400: {"description": "Invalid session configuration"},
+        403: {"description": "A device lease requires a named API token"},
+        404: {"description": "Session or approved profile not found"},
         429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
+        499: {"description": "Caller disconnected during lease admission"},
         500: {"description": "Session creation or app launch failed"},
         503: {"description": "The server is draining or holds its session limit; retry after Retry-After"},
     },
 )
-async def create_session(config: SessionConfig):
+async def create_session(config: SessionConfig, request: Request = None):
     """
     Create a new Optics session with the provided configuration.
     Returns the session ID if successful.
@@ -820,11 +908,39 @@ async def create_session(config: SessionConfig):
     call for ``OPTICS_SERVE_CLIENT_IDLE_S`` seconds (default 900, ``0`` for no limit), that stops until
     the next request, so the device's server can end a session that its client left.
     """
-    return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
+    idle = env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S)
+    if request is None or not any(entry.lease is not None for entry in config.devices.values()):
+        return await start_session(config, idle)
+    start = asyncio.create_task(start_session(config, idle))
+    disconnected = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        await asyncio.wait((start, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected.done():
+            if start.done() and not start.cancelled() and start.exception() is None:
+                await _end_after(None, start.result().session_id)
+            raise HTTPException(status_code=499, detail="The caller disconnected during device admission.")
+        response = start.result()
+        group = session_manager.get_session(response.session_id)
+        if group is not None:
+            group.idle.asked()
+            group.expire_remote_lease = True
+        return response
+    finally:
+        disconnected.cancel()
+        if not start.done():
+            start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
 
 
-async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
-    """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
+async def _wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def start_session(
+    config: SessionConfig, client_idle_s: float = 0, *, local_project_path: Optional[str] = None,
+) -> SessionResponse:
+    """Start a session. Only a local adapter can supply the directory of image templates."""
     server_state.refuse_new_session()
     try:
         _warn_on_start(config)
@@ -836,9 +952,15 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
         ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
-        if config.project_path and not server_reads_allowed:
+        if config.project_path and local_project_path is None:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
-        devices = config.device_entries()
+        selected = config.lease_profile()
+        profile = selected[1] if selected else None
+        if selected:
+            name, profile = selected
+            devices = {name: profile.entry(name, str(uuid.uuid4()), config.devices[name].values)}
+        else:
+            devices = config.device_entries()
         session_config = config_from({
             "remote_caller": not server_reads_allowed,
             "driver_sources": driver_sources,
@@ -847,7 +969,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "image_detection": image_detection,
             "llm_models": llm_models,
             "ai_self_heal": ai_self_heal,
-            "project_path": config.project_path,
+            "project_path": local_project_path,
             "log_level": LOG_LEVEL_DEBUG,
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
@@ -856,22 +978,10 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "permissions": config.permissions,
             "devices": devices,
         })
-        templates = (
-            discover_templates(config.project_path) if config.project_path else None
-        )
+        templates = discover_templates(local_project_path) if local_project_path else None
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        caller = current_caller()
-        try:
-            refused = _reserve_session(caller)
-        except OpticsError as e:
-            internal_logger.error("Refusing a session start: %s", e)
-            raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
-        if refused:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
-        creating = asyncio.ensure_future(asyncio.to_thread(
-            session_manager.create_session,
-            session_config,
+        assembly = dict(
             test_cases=None,
             modules=modules,
             elements=elements,
@@ -879,47 +989,66 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             templates=templates,
             devices=list(devices),
             left_after_s=client_idle_s,
-        ))
-        try:
-            session_id = await asyncio.shield(creating)
-        except BaseException:
-            # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
-            await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller)))
-            raise
-        # Owned before the launch below, which runs as this caller.
-        _settle_session(caller, session_id)
-        launch: Optional[asyncio.Future] = None
-        try:
-            reconfigure_logging(session_config)
-            of_devices = {
-                f"{identifier}.{kind}": sources
-                for identifier, entry in devices.items() for kind, sources in entry.items() if kind in SOURCE_KINDS
-            }
-            internal_logger.info(
-                "Created session %s with sources: %s",
-                session_id,
-                _loggable({**normalized, **of_devices})
-            )
-            if session_config.ai_self_heal:
-                await _prepare_self_heal(session_id)
-            launch = asyncio.ensure_future(_open(session_id, bool(devices)))
-            _launches.add(launch)
-            launch.add_done_callback(_launches.discard)
-            return await asyncio.shield(launch)
-        except BaseException:
-            # The caller never gets this id, so nothing else can end the session.
-            await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
-            raise
+        )
+        sources = "approved device profile" if profile else _loggable({
+            **normalized,
+            **{f"{identifier}.{kind}": sources for identifier, entry in devices.items()
+               for kind, sources in entry.items() if kind in SOURCE_KINDS},
+        })
+        return await _start_owned_session(session_config, profile, assembly, sources)
     except HTTPException:
         raise
     except SessionLimitReached as e:
         raise session_limit_reached(e.limit) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        headers = {"Retry-After": str(RETRY_AFTER_S)} if e.code == Code.E0107 else None
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True), headers=headers) from e
     except Exception as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
+
+
+async def _start_owned_session(
+    session_config: Config, profile: Optional[remote_leases.RemoteProfile],
+    assembly: dict[str, Any], sources: Any,
+) -> SessionResponse:
+    caller = current_caller()
+    try:
+        refused = _reserve_session(caller, profile is not None)
+    except OpticsError as e:
+        internal_logger.error("Refusing a session start: %s", e)
+        raise HTTPException(status_code=500, detail="The server's session limit is misconfigured") from e
+    if refused:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=refused)
+    assemble = (partial(_assemble_leased, profile, session_config) if profile
+                else partial(session_manager.create_session, session_config))
+    creating = asyncio.create_task(asyncio.to_thread(assemble, **assembly))
+    try:
+        created = await asyncio.shield(creating)
+    except BaseException:
+        # A cancelled request leaves the thread opening the session, so its place stays taken until that ends.
+        await asyncio.shield(asyncio.ensure_future(_abandon_start(creating, caller, profile is not None)))
+        raise
+    session_id, lease = created if isinstance(created, tuple) else (created, None)
+    # Owned before the launch below, which runs as this caller.
+    _settle_session(caller, session_id, lease is not None)
+    launch: Optional[asyncio.Future] = None
+    try:
+        reconfigure_logging(session_config)
+        internal_logger.info("Created session %s with sources: %s", session_id, sources)
+        if session_config.ai_self_heal:
+            await _prepare_self_heal(session_id)
+        launch = asyncio.ensure_future(_open_leased(session_id, lease) if lease else _open(session_id, bool(assembly["devices"])))
+        _driver_tasks.add(launch)
+        launch.add_done_callback(_driver_tasks.discard)
+        return await asyncio.shield(launch)
+    except BaseException:
+        # The caller never gets this id, so nothing else can end the session.
+        if lease and launch is None:
+            await asyncio.to_thread(lease.finish_open)
+        await asyncio.shield(asyncio.ensure_future(_end_after(launch, session_id)))
+        raise
 
 
 def _normalize_param_value(name: str, val: str | List[str], is_list_param: bool = False) -> List[str]:
@@ -1870,6 +1999,15 @@ async def delete_session(session_id: str):
     session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    if session.group.on_close is not None:
+        async with session.request_lock:
+            pending = await _settle_remote_stop(session_id)
+        with _owners_lock:
+            _session_owners.pop(session.group.session_id, None)
+        if pending:
+            error = OpticsError(Code.E0103, "Provider cleanup is awaiting confirmation.")
+            raise HTTPException(error.status_code, detail=error.to_payload(include_status=True))
+        return TerminationResponse()
     kill_request = ExecuteRequest(
         mode=MODE_KEYWORD,
         keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,

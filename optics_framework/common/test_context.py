@@ -15,6 +15,8 @@ step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=Non
 devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
+driver_session_refused: ContextVar[Any] = ContextVar("driver_session_refused", default=None)
+managed_appium_create: ContextVar[Any] = ContextVar("managed_appium_create", default=None)
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
 
 
