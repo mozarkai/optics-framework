@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Swipe</title>
+  <style>
+    body { margin: 0; width: 3000px; height: 3000px; }
+    #pane { position: fixed; right: 0; bottom: 0; width: 200px; height: 200px; overflow: auto; }
+    #pane div { width: 2000px; height: 2000px; }
+    #offsets { position: fixed; left: 0; bottom: 0; margin: 0; }
+  </style>
+</head>
+<body>
+  <!-- Fixed in a corner, so a swipe at a point of the page never lands on the pane, wherever the page has scrolled. -->
+  <div id="pane"><div>Swipe me</div></div>
+  <p id="offsets"><span id="page"></span> <span id="screens"></span> <span id="inner"></span></p>
+  <script>
+    // Each offset as a text a step can wait for: the page in pixels and in percent of a screen, and the pane.
+    const pane = document.getElementById("pane");
+    const show = () => {
+      document.getElementById("page").textContent = `Page ${scrollX} ${scrollY}`;
+      document.getElementById("screens").textContent =
+        `Screens ${Math.round(100 * scrollX / innerWidth)}% ${Math.round(100 * scrollY / innerHeight)}%`;
+      document.getElementById("inner").textContent = `Pane ${pane.scrollLeft} ${pane.scrollTop}`;
+    };
+    document.addEventListener("scroll", show, true);
+    show();
+  </script>
+</body>
+</html>
