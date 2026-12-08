@@ -83,8 +83,26 @@ def _worker_of(log_path: pathlib.Path, client_port: int) -> Optional[int]:
     return None
 
 
+def _until_both_workers_answer(port: int, log_path: pathlib.Path) -> None:
+    """Wait until two workers have answered, so no connection the test holds waits for the second one to start: uvicorn
+    closes a kept-alive connection that has been idle for 5 s."""
+    seen: set[int] = set()
+    deadline = time.monotonic() + WAIT_S
+    while len(seen) < 2:
+        assert time.monotonic() < deadline, f"no request reached a second worker: {sorted(seen)}"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REPLY_S)
+        try:
+            assert _health(conn) == 200
+            pid = _worker_of(log_path, conn.sock.getsockname()[1])
+        finally:
+            conn.close()
+        assert pid is not None, log_path.read_text(errors="replace")[-4000:]
+        seen.add(pid)
+
+
 def _a_connection_to_each_worker(port: int, log_path: pathlib.Path) -> dict[int, http.client.HTTPConnection]:
     """Kept-alive connections, one held by each of the two workers, found by the pid in the access log."""
+    _until_both_workers_answer(port, log_path)
     held: dict[int, http.client.HTTPConnection] = {}
     deadline = time.monotonic() + WAIT_S
     while len(held) < 2:
