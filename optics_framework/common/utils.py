@@ -1061,6 +1061,31 @@ def save_interactable_elements(elements, output_dir):
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
+    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
+    repeated: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj and not repeated:
+                repeated.append(key)
+            obj[key] = value
+        return obj
+    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
+    parsed = json.loads(text, object_pairs_hook=once, **options)
+    if repeated:
+        key = f"'{repeated[0]}'" if show_key else "a key"
+        raise OpticsError(code, message=(
+            f"{name}: {key} is written twice in one object; only the last would be read. "
+            "Rename one, or merge them into one entry."
+        ))
+    return parsed
+
+
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
     env_config = os.environ.get("TEST_SESSION_ENV_VARIABLES")

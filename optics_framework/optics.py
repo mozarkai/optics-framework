@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
+from optics_framework.common.utils import parse_json, walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
@@ -28,7 +28,6 @@ from optics_framework.common.config_handler import (
     config_from,
     is_devices_block,
     load_project_yaml,
-    parse_json,
     parse_yaml,
     resolve_config_file,
 )

@@ -14,7 +14,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, parse_json, promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -778,28 +778,3 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
-
-
-def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
-    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
-
-    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
-    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
-    repeated: list[str] = []
-
-    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        obj: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in obj and not repeated:
-                repeated.append(key)
-            obj[key] = value
-        return obj
-    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
-    parsed = json.loads(text, object_pairs_hook=once, **options)
-    if repeated:
-        key = f"'{repeated[0]}'" if show_key else "a key"
-        raise OpticsError(code, message=(
-            f"{name}: {key} is written twice in one object; only the last would be read. "
-            "Rename one, or merge them into one entry."
-        ))
-    return parsed

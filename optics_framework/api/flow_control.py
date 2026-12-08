@@ -16,7 +16,8 @@ import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
-from optics_framework.common.config_handler import ConfigHandler, parse_json
+from optics_framework.common.config_handler import ConfigHandler
+from optics_framework.common.utils import parse_json
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
