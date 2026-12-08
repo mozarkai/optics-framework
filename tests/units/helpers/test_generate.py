@@ -188,6 +188,11 @@ driver_sources:
           Authorization: "Bearer raw-bearer-token"
           X-Hub-Key: "${HUB_KEY}"
         api_key_env: HUB_API_KEY
+text_detection:
+  - googlevision:
+      enabled: true
+      capabilities:
+        credentials_path: /keys/service-account.json
 elements_sources:
   - appium_find_element:
       enabled: true
@@ -203,6 +208,7 @@ elements_sources:
         assert "${HUB_TOKEN}" in code
         assert "${HUB_KEY}" in code
         assert "HUB_API_KEY" in code
+        assert "/keys/service-account.json" in code
         assert "resolve_config_file" in code
         assert "Redacted secret value(s)" in caplog.text
 

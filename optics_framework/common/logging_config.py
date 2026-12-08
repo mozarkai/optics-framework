@@ -113,6 +113,12 @@ class LoggingManager:
         self.junit_handler = None
 
 SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
+# These plurals also count or list ordinary things (max_tokens, the keys of a map, pins on a map), so they name secrets
+# only right after a word that names a credential (api_keys, refreshTokens).
+_QUALIFIED_PLURALS = frozenset({"tokens", "keys", "pins", "auths", "bearers"})
+_CREDENTIAL_QUALIFIERS = frozenset({"api", "access", "refresh", "id", "oauth", "session", "private", "signing", "ssh", "client"})
+# Not "passes", which counts test results.
+_SECRET_PLURALS = frozenset(f"{word}s" for word in SECRET_NAME_WORDS - {"pass"}) - _QUALIFIED_PLURALS
 # Shorter values, like otp_length=6, would mask digits all over the log.
 MIN_SECRET_LENGTH = 4
 _active_secrets: ContextVar[set[str] | None] = ContextVar("_active_secrets", default=None)
@@ -138,8 +144,12 @@ def is_secret_name(name: str | None) -> bool:
         return False
     # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
     split = re.sub(_WORD_BOUNDARY, "_", name)
-    words = re.split(r"[^a-z0-9]+", split.lower())
-    return any(word in SECRET_NAME_WORDS for word in words)
+    words = [word for word in re.split(r"[^a-z0-9]+", split.lower()) if word]
+    if any(word in SECRET_NAME_WORDS for word in words):
+        return True
+    # A plural names a secret only as the last word: before another word it describes that word (credentials_path).
+    *_, before, last = ["", "", *words]
+    return last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS)
 
 
 def use_secrets(secrets: set[str]) -> None:

@@ -57,9 +57,11 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
         ("https://u:pa#ss@hub.example.com/wd/hub", "https://u:****@hub.example.com/wd/hub"),
         ("https://hub.example.com/wd/hub?api_key=rawkey&page=1", "https://hub.example.com/wd/hub?api_key=****&page=1"),
         ("https://hub.example.com/wd/hub?token=alpha;omega", "https://hub.example.com/wd/hub?token=****"),
+        # A plural that also counts or lists ordinary things names no secret on its own, nor one before another word.
+        ("https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2", "https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2"),
     ],
 )
-def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url, expected):
+def test_mask_secrets_masks_url_credentials_and_only_secret_named_params(raw_url, expected):
     assert mask_secrets(raw_url) == expected
 
 
