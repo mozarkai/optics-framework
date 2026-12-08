@@ -51,6 +51,23 @@ def refuse_host_clipboard(config: Any, driver: Any) -> None:
         )
 
 
+def refuse_unscoped_logs(config: Any, driver: Any) -> bool:
+    """Refuse a remote caller a log source that holds other apps' or tabs' lines; return whether to read its own lines only.
+
+    A fallback chain is checked whole, since a read the first driver refuses moves on to the next."""
+    if not _is_remote(config):
+        return False
+    drivers = driver.instances if isinstance(driver, InstanceFallback) else [driver]
+    for each in drivers:
+        if each.supports("read_logs") and (reason := each.unscoped_logs()):
+            raise OpticsError(
+                Code.E0501,
+                f"A remote session reads only the logs of its own app or browser; {reason}",
+                hint="Read these logs from a project run (optics execute) or a local stdio MCP server.",
+            )
+    return True
+
+
 def _local_scheme(target: Any) -> str | None:
     """The scheme of a URL that opens a local resource of the browser's machine, else None."""
     if not isinstance(target, str):

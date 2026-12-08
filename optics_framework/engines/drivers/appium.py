@@ -2574,17 +2574,17 @@ class Appium(DriverInterface):
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
 
     @supported_on(*MOBILE)
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         """logcat on Android, Android TV included, and the system and crash logs on iOS, as the Appium server captured
         them; each read hands out only the lines that came after the last one, so they are kept here."""
         driver = self._require_driver()
         platform = self._active_platform()
         if platform not in LOG_TYPES:
             raise OpticsError(Code.E0105, message="Get Logs needs a session whose platformName is Android or iOS.")
-        self._logs.drain(lambda: self._device_logs(driver, platform))
+        self._logs.drain(lambda: self._device_logs(driver, platform, own_only))
         return self._logs.read(since_last_call)
 
-    def _device_logs(self, driver: WebDriver, platform: str) -> list[LogRecord]:
+    def _device_logs(self, driver: WebDriver, platform: str, own_only: bool) -> list[LogRecord]:
         """Every log type the platform has that the server can read; E0105 when it can read none of them."""
         records: list[LogRecord] = []
         refused: list[str] = []
@@ -2595,7 +2595,7 @@ class Appium(DriverInterface):
                 raise_if_session_dead(e)
                 refused.append(f"{kind}: {e.msg}")
                 continue
-            records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()]))
+            records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()], own_only))
         if len(refused) == len(LOG_TYPES[platform]):
             raise OpticsError(Code.E0105, message=(
                 f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
@@ -2605,9 +2605,17 @@ class Appium(DriverInterface):
             internal_logger.debug(f"[Get Logs] Skipped a log type the server could not read: {reason}")
         return records
 
-    def _app_lines(self, kind: str, records: list[LogRecord]) -> list[LogRecord]:
+    def _app_lines(self, kind: str, records: list[LogRecord], own_only: bool) -> list[LogRecord]:
         """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
         app = self._own_app() if kind == "logcat" else None
         if not app:
             return records
-        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, own_only)
+
+    def unscoped_logs(self) -> Optional[str]:
+        platform = self._active_platform()
+        if platform == self.PLATFORM_IOS:
+            return "the iOS system and crash logs hold every app on the device"
+        if platform == self.PLATFORM_ANDROID and not self._own_app():
+            return "the session names no app (appium:appPackage), so logcat holds every app on the device"
+        return None

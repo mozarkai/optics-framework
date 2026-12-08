@@ -671,6 +671,35 @@ async def test_mcp_filters_elements_by_types_named_in_one_string():
             await client.call_tool("terminate_session", {"session_id": session_id})
 
 
+@pytest.mark.parametrize(("context", "status", "says"), [
+    ("existing", 400, "context: existing reads the console of every tab"),
+    ("new", 200, "checkout failed"),
+])
+def test_serve_gives_a_remote_caller_the_console_of_its_own_context_only(
+        monkeypatch, fixture_site, remote_headless_chromium, context, status, says):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"url": remote_headless_chromium, "capabilities": {"context": context}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        action = f"/v1/sessions/{started.json()['session_id']}/action"
+        try:
+            for keyword, params in (("Launch App", [f"{fixture_site}/console.html"]), ("Assert Presence", ["Console ready"])):
+                ran = client.post(action, json={"mode": "keyword", "keyword": keyword, "params": params})
+                assert ran.status_code == 200, ran.text
+            read = client.post(action, json={"mode": "keyword", "keyword": "Get Logs", "params": ["error"]})
+        finally:
+            client.delete(f"/v1/sessions/{started.json()['session_id']}/stop")
+
+    assert read.status_code == status, read.text
+    assert says in read.text
+
+
 async def test_mcp_session_offers_unique_locators_for_the_suite():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

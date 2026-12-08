@@ -2,7 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from optics_framework.common.caller_policy import refuse_unscoped_logs
 from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import use_secrets
 from optics_framework.common.session_logs import select_logs
@@ -22,6 +24,22 @@ def test_browser_logs_are_offered_for_the_browser_the_session_runs(configured, r
         driver.driver = SimpleNamespace(capabilities={"browserName": running})
 
     assert driver.supports("read_logs") is supported
+
+
+def _chrome_with(options):
+    return SeleniumDriver({"capabilities": {"browserName": "chrome", "goog:chromeOptions": options}},
+                          event_sdk=EventSDK(ConfigHandler(Config())))
+
+
+def test_a_remote_caller_reads_the_log_of_its_own_chrome_but_not_of_one_it_attached_to():
+    remote = Config(remote_caller=True)
+    attached = _chrome_with({"debuggerAddress": "127.0.0.1:9222"})
+
+    assert refuse_unscoped_logs(remote, _chrome_with({"args": ["--headless=new"]})) is True
+    with pytest.raises(OpticsError) as caught:
+        refuse_unscoped_logs(remote, attached)
+    assert caught.value.code == Code.E0501
+    assert "debuggerAddress" in str(caught.value)
 
 
 class _Browser:
