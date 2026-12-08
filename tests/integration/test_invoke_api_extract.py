@@ -133,6 +133,8 @@ def _then(step: str) -> str:
                  id="a number read by its bare name in an expression"),
     pytest.param(_extract(value="$.closed"), "Who Am I,Condition,value,Yes,No\n" + _BRANCHES, ["Bearer no"],
                  id="a false read by its bare name in a Condition"),
+    pytest.param(_extract(value="$.flags[0]"), "Who Am I,Condition,${value},Yes,No\n" + _BRANCHES, ["Bearer yes"],
+                 id="an extracted true whole into a Condition"),
     pytest.param(_extract(value="$.user.id"), _then("Read Data,${access_token},people.csv,id == ${value};select=name"), ["Bearer Asha"],
                  id="an extracted number in a Read Data filter"),
     pytest.param(lambda login: None, "Who Am I,Invoke API,demo.login,store_as=value\n" + _then("Evaluate,${access_token},'${value}'[0]"),
