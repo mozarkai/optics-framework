@@ -3,20 +3,26 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import errno
 import importlib
+import importlib.util
 import json
 import os
+import pkgutil
 import platform
 import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+import threading
+import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
 import requests
+import numpy as np
 import yaml
 from pydantic import TypeAdapter, ValidationError
 from rich.cells import cell_len
@@ -65,6 +71,18 @@ _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
 _USB_SCREEN = "usb screenshot"
+_BOARD_SOUND = "audio: airhand"
+_HOST_SOUND = "audio: host_sound"
+_CONFIG_AUDIO = "config: audio"
+_SPEECH_KINDS = ("speech_to_text", "text_to_speech")
+# Engines whose self-check downloads nothing and calls no server.
+_TRIED_ENGINES = frozenset({"faster_whisper", "kokoro", "system_voice"})
+_WHISPER_MB = {"tiny": 75, "base": 145, "small": 484, "medium": 1530, "large-v3": 3090, "turbo": 1620}
+_KOKORO_MB = 120
+_SELF_CHECK_PHRASE = "Testing one two three"
+_LEVEL_S = 1.0
+_OPEN_WAIT_S = 5.0
+_REPLUG = "Replug the dongle, then run doctor again."
 _ANY_DRIVER_SOURCES = frozenset({"camera_screenshot", "usb_screenshot"})
 _XA11Y_DRIVER = "xa11y driver"
 _XA11Y_PACKAGE = "appium-xa11y-driver"
@@ -505,7 +523,7 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
     for driver, cfg in sorted(drivers.items()):
         rows.append(_source_row(driver, sources))
         rows.append(_settings_row(driver, cfg, folder))
-    return rows
+    return rows + _audio_config_rows(stack)
 
 
 def _appium_platforms() -> Any:
@@ -687,8 +705,8 @@ def _airhand() -> Any:
         return None
 
 
-def check_ble(caps: Any) -> list[Check]:
-    """The dongle the ble driver opens, and whether a paired device holds an encrypted link to it."""
+def check_ble(caps: Any, sound: bool = False) -> list[Check]:
+    """The dongle the ble driver opens, whether a paired device holds an encrypted link to it, and with ``sound`` its sound links."""
     airhand = _airhand()
     # The settings row reports capabilities that are not a mapping.
     if airhand is None or not isinstance(caps, dict):
@@ -696,24 +714,27 @@ def check_ble(caps: Any) -> list[Check]:
     serial, port = caps.get("serial"), caps.get("port")
     if serial is not None and port is not None:
         return []
+    unchecked = [Check(_BOARD_SOUND, "info", "not checked, because the board did not open")] if sound else []
     try:
         dongle = airhand.Dongle(serial, port=port)
     except ValueError as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml.")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml."), *unchecked]
     except airhand.DongleLost as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the ESP32; airhand list shows the boards that are plugged in.")]
+        return [_lost_dongle_row(exc), *unchecked]
     except airhand.WrongFirmware as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Run: airhand setup")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Run: airhand setup"), *unchecked]
     with dongle:
         try:
             status = dongle.status()
         except airhand.AirhandError as exc:
-            return [Check(_BLE_DONGLE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
+            return [Check(_BLE_DONGLE, "warn", str(exc), _REPLUG), *unchecked]
         rows = [Check(_BLE_DONGLE, "ok", dongle.identity)]
         try:
             hosts = dongle.hosts()
         except airhand.AirhandError as exc:
-            return rows + [Check(_BLE_DEVICE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
+            return rows + [Check(_BLE_DEVICE, "warn", str(exc), _REPLUG), *unchecked]
+        if sound:
+            rows.append(_board_sound_row(airhand, dongle, hosts))
     if hosts:
         rows.append(Check(_BLE_HOSTS, "ok", ", ".join(_host_label(h) for h in hosts)))
     host_row = _host_row(caps.get("host"), hosts)
@@ -750,6 +771,220 @@ def _host_row(host: Any, hosts: "list[airhand.Host]") -> Check | None:
     except airhand.Refused as exc:
         return Check(_BLE_HOSTS, "fail", str(exc), "Pair the device with airhand once, or fix capabilities.host.")
     return None
+
+
+def _lost_dongle_row(exc: Exception) -> Check:
+    """The dongle row when the board did not open; a board that a session holds is left to that session."""
+    if isinstance(exc.__cause__, OSError) and exc.__cause__.errno == errno.EAGAIN:
+        return Check(_BLE_DONGLE, "warn", "a running session or another program holds the board, so doctor does not open it",
+                     "Stop that session, then run optics doctor again to check the board.")
+    return Check(_BLE_DONGLE, "warn", str(exc), "Plug in the ESP32; airhand list shows the boards that are plugged in.")
+
+
+def _board_sound_row(airhand: Any, dongle: "airhand.Dongle", hosts: "list[airhand.Host]") -> Check:
+    """The phone's media and hands-free links to the board, the call channel, and one second of what the board hears."""
+    try:
+        links = dongle.audio_status()
+        heard = _board_level(dongle) if links.get("a2dp", "idle") != "idle" or links.get("hfp", "idle") != "idle" else ""
+    except airhand.WrongFirmware as exc:
+        return Check(_BOARD_SOUND, "warn", str(exc), "Run: airhand setup")
+    except airhand.AirhandError as exc:
+        return Check(_BOARD_SOUND, "warn", str(exc), _REPLUG)
+    media, voice = links.get("a2dp", "idle"), links.get("hfp", "idle")
+    detail = (f"media link {media}, hands-free link {voice}, call channel {'open' if voice == 'audio' else 'closed'}"
+              f", call {links.get('call', 'unknown')}" + (f"; {heard}" if heard else ""))
+    phone = next((h for h in hosts if h.connected), None)
+    peer = links.get("peer", "none")
+    if media == voice == "idle":
+        return Check(_BOARD_SOUND, "warn", detail, "In the phone's Bluetooth settings, select airhand audio, and turn on media audio and calls for it.")
+    if phone is not None and peer.casefold() != phone.address.casefold():
+        return Check(_BOARD_SOUND, "warn", f"{detail}; the sound links are with {peer}, not with {phone.name or phone.address}",
+                     "Turn off Bluetooth on the other device, or set capabilities.host to the phone under test.")
+    if media == "idle":
+        return Check(_BOARD_SOUND, "warn", f"{detail}; the phone plays from its own speaker",
+                     "In the phone's Bluetooth settings, select airhand audio, and turn on media audio for it.")
+    if voice == "idle":
+        return Check(_BOARD_SOUND, "warn", f"{detail}; Speak, the assistant and calls cannot run",
+                     "In the phone's Bluetooth settings, select airhand audio, and turn on calls for it.")
+    return Check(_BOARD_SOUND, "ok", f"{detail}; with {phone.name or phone.address if phone else peer}")
+
+
+def _board_level(dongle: "airhand.Dongle") -> str:
+    clip = dongle.record(_LEVEL_S, wait_for_audio_s=_LEVEL_S)
+    return _level(np.frombuffer(clip.pcm, dtype="<i2") / 32768, "the phone plays nothing now")
+
+
+def _level(samples: np.ndarray, quiet: str) -> str:
+    peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
+    return f"peak {20 * np.log10(peak):.0f} dBFS in {_LEVEL_S:g} s" if peak > 0 else quiet
+
+
+def _audio_config_rows(stack: dict) -> list[Check]:
+    """Problems in the audio part of config.yaml that stop the session or the audio step."""
+    sources = _enabled_entries(stack.get("audio_sources"))
+    if not sources:
+        return []
+    rows = [_unknown_engine_row("audiosources", "audio_sources", name) for name in sources]
+    rows += [_unknown_engine_row(kind, kind, name) for kind in _SPEECH_KINDS for name in _enabled_entries(stack.get(kind))]
+    if "airhand" in sources and "ble" not in _drivers(stack):
+        rows.append(Check(_CONFIG_AUDIO, "fail", "the airhand audio source records through the board of the ble driver, and no ble driver is enabled",
+                          "Enable ble under driver_sources, or use host_sound."))
+    caps = (sources.get("host_sound") or {}).get("capabilities") or {}
+    if "host_sound" in sources and not (caps.get("input") or caps.get("output")):
+        rows.append(Check(_CONFIG_AUDIO, "fail", "host_sound has no capabilities.input and no capabilities.output",
+                          "Set capabilities.input to hear the device and capabilities.output to speak to it."))
+    rows = [row for row in rows if row is not None]
+    return rows or [Check(_CONFIG_AUDIO, "ok", ", ".join(sources))]
+
+
+def _unknown_engine_row(package: str, section: str, name: str) -> Check | None:
+    known = _engine_names(package)
+    if name in known:
+        return None
+    return Check(_CONFIG_AUDIO, "fail", f"{section} has no entry named '{name}'; the names are: {', '.join(known)}",
+                 f"Correct the {section} entry in config.yaml.")
+
+
+def _engine_names(package: str) -> list[str]:
+    folder = importlib.import_module(f"optics_framework.engines.{package}")
+    return sorted(module.name for module in pkgutil.iter_modules(folder.__path__))
+
+
+def check_audio(stack: dict) -> list[Check]:
+    """host_sound's devices and level, and the speech engines that the audio keywords of the stack use."""
+    sources = _enabled_entries(stack.get("audio_sources"))
+    if not sources:
+        return []
+    caps = (sources.get("host_sound") or {}).get("capabilities") or {}
+    rows = [_host_sound_row(caps)] if caps.get("input") or caps.get("output") else []
+    return rows + _speech_rows(stack)
+
+
+def _host_sound_row(caps: dict) -> Check:
+    if importlib.util.find_spec("sounddevice") is None:
+        return Check(_HOST_SOUND, "warn", "the sounddevice package is not installed", "optics setup --install host_sound")
+    from optics_framework.engines.audiosources.host_sound import HostSound
+
+    try:
+        HostSound(config={"capabilities": caps})
+    except OpticsError as exc:
+        if isinstance(exc.__cause__, OSError):
+            return Check(_HOST_SOUND, "warn", exc.message, "Install the PortAudio library of the system, then run doctor again.")
+        return Check(_HOST_SOUND, "fail", exc.message, "Set capabilities.input and capabilities.output to names from this list.")
+    if not caps.get("input"):
+        return Check(_HOST_SOUND, "ok", f"output '{caps['output']}' found; doctor plays nothing")
+    output = f"; output '{caps['output']}' found" if caps.get("output") else ""
+    allow = ("Allow the microphone for your terminal in System Settings > Privacy & Security > Microphone."
+             if sys.platform == "darwin" else "Unmute the input, or check its cable.")
+    recorded: list[Any] = []
+    # macOS holds the open until the user answers its microphone prompt, which no one may see.
+    worker = threading.Thread(target=lambda: recorded.append(_record_input(caps["input"])), daemon=True)
+    worker.start()
+    worker.join(_OPEN_WAIT_S)
+    if not recorded:
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' did not open in {_OPEN_WAIT_S:g} s{output}", allow)
+    if isinstance(recorded[0], Exception):
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' did not open: {recorded[0]}{output}",
+                     "Stop the session or the program that uses it, then run doctor again.")
+    heard = _level(recorded[0], "")
+    if not heard:
+        return Check(_HOST_SOUND, "warn", f"the input '{caps['input']}' gives only zeros{output}", allow)
+    return Check(_HOST_SOUND, "ok", f"input '{caps['input']}': {heard}{output}")
+
+
+def _record_input(name: str) -> np.ndarray | Exception:
+    import sounddevice
+
+    try:
+        rate = int(sounddevice.query_devices(name, "input")["default_samplerate"])
+        return sounddevice.rec(int(_LEVEL_S * rate), samplerate=rate, channels=1, dtype="float32", device=name, blocking=True)[:, 0]
+    except sounddevice.PortAudioError as exc:
+        return exc
+
+
+def _speech_rows(stack: dict) -> list[Check]:
+    """The text-to-speech row, then the speech-to-text row, which transcribes the speech that the first one made."""
+    voice_name, voice_cfg = _first_engine(stack, "text_to_speech")
+    voice_row, speech = _engine_row("text_to_speech", voice_name, voice_cfg, _make_speech)
+    speech_name, speech_cfg = _first_engine(stack, "speech_to_text")
+    speech_row, _ = _engine_row("speech_to_text", speech_name, speech_cfg, lambda engine: _transcribe(engine, speech))
+    return [row for row in (voice_row, speech_row) if row is not None]
+
+
+def _first_engine(stack: dict, kind: str) -> tuple[str, dict | None]:
+    """The engine the audio keywords use: the first enabled one, else the default, which has no configuration."""
+    from optics_framework.api.audio_keyword import DEFAULT_ENGINES
+
+    return next(iter(_enabled_entries(stack.get(kind)).items()), (DEFAULT_ENGINES[kind], None))
+
+
+def _engine_row(kind: str, name: str, cfg: dict | None, run: Any) -> tuple[Check | None, Any]:
+    """A row for one speech engine: installed, its model present, and the result of ``run`` on the engine where that is cheap.
+
+    None for a name that no engine has, which the config rows report."""
+    if name not in _engine_names(kind):
+        return None, None
+    row = f"audio: {kind.replace('_', ' ')}"
+    label = name if cfg is not None else f"{name} (the default)"
+    backend = next((engine for engine in ALL_ENGINES.values() if engine.extra == name), None)
+    if backend is not None and not backend.installed():
+        return Check(row, "warn", f"{label}: {backend.packages[0]} is not installed", f"optics setup --install {name}"), None
+    if name not in _TRIED_ENGINES:
+        return Check(row, "info", f"{label}: doctor does not try it"), None
+    caps = (cfg or {}).get("capabilities") or {}
+    missing = _missing_model(name, caps)
+    if missing:
+        return Check(row, "info", f"{label}: {missing}"), None
+    from optics_framework.common.factories import SpeechToTextFactory, TextToSpeechFactory
+
+    factory = SpeechToTextFactory if kind == "speech_to_text" else TextToSpeechFactory
+    try:
+        engine = factory.get_driver([{name: cfg or {}}]).instances[0]
+        detail, result = run(engine)
+    except OpticsError as exc:
+        return Check(row, "warn", f"{label}: {exc.message}", exc.hint or f"Correct {kind} in config.yaml."), None
+    return Check(row, "ok", f"{label}: {detail}"), result
+
+
+def _missing_model(name: str, caps: dict) -> str:
+    """What the first speech step downloads, when the engine's model is not on this computer yet."""
+    if name == "kokoro":
+        from optics_framework.common.optics_home import optics_home
+        from optics_framework.engines.text_to_speech.kokoro import MODEL, VOICES
+
+        if all(os.path.exists(os.path.join(optics_home(), "kokoro", file)) for file, _ in (MODEL, VOICES)):
+            return ""
+        return f"its model is not on this computer; the first Speak downloads it (about {_KOKORO_MB} MB)"
+    if name != "faster_whisper":
+        return ""
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    model = caps.get("model", "base")
+    if model not in _WHISPER_MB:
+        return ""
+    try:
+        download_model(model, local_files_only=True)
+    except LocalEntryNotFoundError:
+        return f"the '{model}' model is not on this computer; the first speech step downloads it (about {_WHISPER_MB[model]} MB)"
+    return ""
+
+
+def _make_speech(engine: Any) -> tuple[str, tuple[np.ndarray, int]]:
+    started = time.monotonic()
+    samples, rate = engine.synthesize(_SELF_CHECK_PHRASE)
+    return f"made {len(samples) / rate:.1f} s of speech in {time.monotonic() - started:.1f} s", (samples, rate)
+
+
+def _transcribe(engine: Any, speech: tuple[np.ndarray, int] | None) -> tuple[str, None]:
+    """What the engine hears in the speech of the voice row, else in one second of silence."""
+    samples, rate = speech or (np.zeros(16000, dtype=np.float32), 16000)
+    started = time.monotonic()
+    heard = engine.transcribe(samples, rate)
+    took = time.monotonic() - started
+    if speech is None:
+        return f"read one second of silence in {took:.1f} s", None
+    return f"heard '{heard}' for '{_SELF_CHECK_PHRASE}' in {took:.1f} s", None
 
 
 def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check]:
@@ -848,6 +1083,10 @@ def _required_rows(stack: dict) -> set[str]:
     required.update(name for driver, names in _DRIVER_ROW_NAMES.items() if driver in drivers for name in names)
     if "appium" in drivers:
         required.update((_APPIUM_SERVER, *_target_rows().get(_appium_platform(stack), ())))
+    sources = _enabled_entries(stack.get("audio_sources"))
+    required.update(f"audio: {name}" for name in sources)
+    if sources:
+        required.update(f"audio: {kind.replace('_', ' ')}" for kind in _SPEECH_KINDS if _enabled_entries(stack.get(kind)))
     return required
 
 
@@ -1004,14 +1243,19 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     bluetooth: list[Check] = []
     usb_only: list[Check] = []
     mainframe: list[Check] = []
+    audio: list[Check] = []
     for identifier, stack in stacks.items():
         tn3270 = _enabled_entries(stack.get("driver_sources")).get("tn3270")
         if isinstance(tn3270, dict):
             mainframe.extend(_named(identifier, row) for row in check_mainframe(tn3270))
         ble_caps = _enabled_caps(stack, "driver_sources", "ble")
         rows = check_usb_screen(_enabled_caps(stack, "elements_sources", "usb_screenshot"), ble_caps)
-        target, rows = (usb_only, rows) if ble_caps is None else (bluetooth, check_ble(ble_caps) + rows)
-        target.extend(_named(identifier, row) for row in rows)
+        if ble_caps is not None:
+            rows = check_ble(ble_caps, sound=_enabled_caps(stack, "audio_sources", "airhand") is not None) + rows
+        board = [row for row in rows if row.name == _BOARD_SOUND]
+        target = usb_only if ble_caps is None else bluetooth
+        target.extend(_named(identifier, row) for row in rows if row not in board)
+        audio.extend(_named(identifier, row) for row in board + check_audio(stack))
     sections = [
         ("Mobile", check_mobile(host, port) + [_appium_row(*address) for address in others]),
         ("Desktop", list(dict.fromkeys(desktop_rows))),
@@ -1019,6 +1263,7 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
         ("Bluetooth", bluetooth),
         ("Screen over USB", usb_only),
         ("Mainframe", mainframe),
+        ("Audio", audio),
     ]
     return [section for section in sections if section[1]]
 

@@ -41,6 +41,7 @@ _SOURCE_GROUP_TITLES = {
 }
 
 _CAPABILITIES_KEY = "      capabilities:"
+_ENABLED = "      enabled: true"
 _BLE_PLATFORMS = ["ios", "android", "macos", "windows", "linux"]
 
 _PLATFORMS_BY_DOMAIN = {
@@ -94,6 +95,41 @@ def _detected_dongle() -> str:
     return found[0] if len(found) == 1 else ""
 
 
+def _sound_devices() -> tuple[list[str], list[str], list[str]] | None:
+    """This computer's sound inputs, its outputs, and its default input and output; None when it cannot list them."""
+    try:
+        import sounddevice
+    except (ImportError, OSError):
+        return None
+    devices = sounddevice.query_devices()
+    names = [[device["name"] for device in devices if device[f"max_{kind}_channels"] > 0] for kind in ("input", "output")]
+    if not any(names):
+        return None
+    defaults = [devices[index]["name"] if index >= 0 else "none" for index in sounddevice.default.device]
+    return list(dict.fromkeys(names[0])), list(dict.fromkeys(names[1])), defaults
+
+
+def _ask_audio(answers: dict) -> None:
+    ways = ["no", "board", "computer"] if answers["platform"] == "bluetooth" else ["no", "computer"]
+    answers["audio"] = _ask("Hear and speak to the device?", choices=ways, default="no")
+    if answers["audio"] != "computer":
+        return
+    if answers.get("sound_input") or answers.get("sound_output"):
+        return
+    found = _sound_devices()
+    if found is None:
+        heard = _ask("Sound input (empty: none)", default="").strip()
+        spoken = _ask("Sound output (empty: none)", default="").strip()
+    else:
+        inputs, outputs, (heard, spoken) = found
+        heard = _ask("Sound input", choices=[*inputs, "none"], default=heard if heard in inputs else "none")
+        spoken = _ask("Sound output", choices=[*outputs, "none"], default=spoken if spoken in outputs else "none")
+        heard, spoken = ("" if name == "none" else name for name in (heard, spoken))
+    answers["sound_input"], answers["sound_output"] = heard, spoken
+    if not (heard or spoken):
+        answers["audio"] = "no"
+
+
 def _ask_mainframe(answers: dict) -> None:
     answers["tn3270_url"] = _ask("TN3270 host URL (tn3270:// or tn3270s://)", default="tn3270://127.0.0.1:3270")
     answers["tn3270_model"] = _ask(
@@ -135,7 +171,7 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
 
     Question order (stable — callers' tests rely on it): platform (unless
     ``platform`` is given), then only that platform's fields, then the shared
-    OCR / log-level questions."""
+    OCR and log-level questions and, except for mainframe, the audio questions."""
     platform = platform or ask_platform(domain)
     answers: dict = {"platform": platform}
     if platform == "desktop":
@@ -183,6 +219,8 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
     answers["log_level"] = _ask(
         "Log level", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         default="INFO")
+    if platform != "mainframe":
+        _ask_audio(answers)
     return answers
 
 
@@ -393,6 +431,45 @@ def _vision_sections(answers: dict) -> list[str]:
     ]
 
 
+def _hears(answers: dict) -> bool:
+    return answers.get("audio") == "board" or bool(answers.get("audio") == "computer" and answers.get("sound_input"))
+
+
+def _speaks(answers: dict) -> bool:
+    return answers.get("audio") == "board" or bool(answers.get("audio") == "computer" and answers.get("sound_output"))
+
+
+def _voice() -> str:
+    """macOS has a voice of its own; elsewhere kokoro makes the speech."""
+    return "system_voice" if sys.platform == "darwin" else "kokoro"
+
+
+def audio_extras(answers: dict) -> list[str]:
+    """The ``optics setup --install`` names that the audio answers need."""
+    needed = {
+        "host_sound": answers.get("audio") == "computer",
+        "faster_whisper": _hears(answers),
+        "kokoro": _speaks(answers) and _voice() == "kokoro",
+    }
+    return [name for name, wanted in needed.items() if wanted]
+
+
+def _audio_sections(answers: dict) -> list[str]:
+    if answers.get("audio") == "board":
+        source = ["  # The phone's media sound and calls, through the board of the ble driver.", "  - airhand:", _ENABLED]
+    elif _hears(answers) or _speaks(answers):
+        devices = [f"        {kind}: {_quote(answers[f'sound_{kind}'])}" for kind in ("input", "output") if answers.get(f"sound_{kind}")]
+        source = ["  # A sound device of this computer.", ocr_entry("host_sound"), _ENABLED, _CAPABILITIES_KEY, *devices]
+    else:
+        return []
+    lines = ["audio_sources:", *source, ""]
+    if _hears(answers):
+        lines += ["speech_to_text:", ocr_entry("faster_whisper"), _ENABLED, _CAPABILITIES_KEY, "        language: en", ""]
+    if _speaks(answers):
+        lines += ["text_to_speech:", ocr_entry("kokoro") if _voice() == "kokoro" else "  - system_voice:", _ENABLED, ""]
+    return lines
+
+
 def render_project_config(answers: dict) -> str:
     """Purely render commented ``config.yaml`` text with one platform enabled and other entries disabled as reference."""
     platform = answers.get("platform")
@@ -405,6 +482,7 @@ def render_project_config(answers: dict) -> str:
         *_driver_sources_section(answers, driver),
         *_elements_sources_section(driver, answers),
         *_vision_sections(answers),
+        *_audio_sections(answers),
         f"log_level: {answers.get('log_level') or 'INFO'}",
         "json_log: true",
         "file_log: true",

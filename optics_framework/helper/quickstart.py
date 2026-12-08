@@ -5,6 +5,7 @@ import types
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
+from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 from optics_framework.helper import (doctor, execute, initialize, onboarding,
                                      project_config)
@@ -36,6 +37,8 @@ _TEMPLATE_DOMAINS = {
     "two_browsers": "web",
     "ble_camera": "bluetooth",
     "ble_usb": "bluetooth",
+    "ble_assistant": "bluetooth",
+    "ble_voice_menu": "bluetooth",
     "mac_local": "desktop",
     "mac_cloud": "desktop",
     "windows_cloud": "desktop",
@@ -128,18 +131,17 @@ def _ask_domain() -> str:
         default="mobile")
 
 
-def _offer_engine_install(token: str | None) -> None:
-    """Offer to install engines for a ``setup`` bundle/engine token; failures warn and continue."""
-    if token is None:
-        return
-    requests, invalid = resolve_engines([token])
+def _offer_engine_install(*tokens: str | None) -> None:
+    """Offer to install engines for ``setup`` bundle or engine tokens; failures warn and continue."""
+    wanted = [token for token in tokens if token]
+    requests, invalid = resolve_engines(wanted)
     if invalid or not requests:
         return
     names = ", ".join(sorted({req.engine.name for req in requests}))
     onboarding.blank_line()
     if not Confirm.ask(f"Install {names} now?", default=True):
         _console.print(f"No problem — install later with:  "
-                       f"optics setup --install {token}")
+                       f"optics setup --install {' '.join(wanted)}")
         return
     success, message = install_extras(requests)
     _console.print(message)
@@ -176,6 +178,11 @@ def _choose_template() -> str | None:
     return None if index == 0 else options[index]
 
 
+def _hears(config_path: str) -> bool:
+    """Whether the config has audio_sources: a sample with sound keeps its config unless the user says otherwise."""
+    return "audio_sources" in (load_project_yaml(config_path) or {})
+
+
 def _build_config(project_path: str, template: str | None, domain: str, platform: str) -> None:
     """Run config Q&A constrained to ``domain``, confirming before overwriting a template's working ``config.yaml``."""
     config_path = os.path.join(project_path, "config.yaml")
@@ -187,7 +194,7 @@ def _build_config(project_path: str, template: str | None, domain: str, platform
         # config almost always needs replacing; the browser sample runs as shipped.
         if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or (fits and not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain not in ("web", "mainframe"))):
+            "with your own answers?", default=domain not in ("web", "mainframe") and not _hears(config_path))):
             _console.print(f"Keeping the template's config at {config_path}.")
             return
     answers = project_config.prompt_project_config(domain=domain, platform=platform)
@@ -196,3 +203,6 @@ def _build_config(project_path: str, template: str | None, domain: str, platform
     _console.print(f"Wrote [bold]{written}[/bold]")
     if answers.get("ocr") and answers["ocr_engine"] not in installed_local_engines():
         _offer_engine_install(answers["ocr_engine"])
+    missing = [req.engine.extra for req in resolve_engines(project_config.audio_extras(answers))[0] if not req.engine.installed()]
+    if missing:
+        _offer_engine_install(*missing)
