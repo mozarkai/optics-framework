@@ -561,8 +561,12 @@ class FlowControl:
         """
         internal_logger.debug(f"[_EVALUATE_CONDITIONS] pairs={pairs}, else_target={else_target}")
         for idx, (cond, target) in enumerate(pairs):
-            # A whole ${name} that holds a value, not text, is true or false as that value is.
-            cond_str = cond.strip() if isinstance(cond, str) else str(bool(cond))
+            if not isinstance(cond, str):
+                # A whole ${name} that holds a value, not text, is true or false as that value is, and names no module.
+                if cond:
+                    return self.execute_module(target)
+                continue
+            cond_str = cond.strip()
             execution_logger.info(f"Evaluating condition: '{cond_str}'")
             if not cond_str:
                 continue
