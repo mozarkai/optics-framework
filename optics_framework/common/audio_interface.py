@@ -15,6 +15,10 @@ class AudioSink(Protocol):
         """``channel`` can or cannot carry sound from ``at``. A link that is up and sends nothing is silence."""
 
 
+class CannotPlay(Exception):
+    """This source sent nothing to the device and cannot now, so the next source may."""
+
+
 class AudioSourceInterface(ABC):
     """Records from one device. A source that only raises ``NotImplementedError`` in ``listen`` is skipped."""
 
@@ -23,6 +27,10 @@ class AudioSourceInterface(ABC):
     @abstractmethod
     def listen(self, sink: AudioSink) -> None:
         """Start to send the device's sound to ``sink``, and go on until ``close``."""
+
+    def play(self, samples: np.ndarray, rate: int) -> None:
+        """Play mono ``samples`` into the device, and return when the last of them is sent."""
+        raise NotImplementedError(f"{self.NAME} does not play")
 
     @abstractmethod
     def close(self) -> None:

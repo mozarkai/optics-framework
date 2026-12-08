@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.audio_interface import AudioSourceInterface, CannotPlay
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
@@ -142,13 +142,21 @@ class Timeline:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self._acted: tuple[str | None, float] | None = None
+        self._spoke: tuple[str | None, object, float] | None = None
 
     def acted(self, test_case: str | None) -> None:
         self._acted = (test_case, self.clock())
 
-    def since(self, test_case: str | None) -> float | None:
-        """The start of the last acting step of ``test_case``; None when it has none yet."""
-        return self._acted[1] if self._acted and self._acted[0] == test_case else None
+    def spoke(self, test_case: str | None, device: object) -> None:
+        """The run's speech to ``device`` ends now, so the reply of that device starts here."""
+        self._spoke = (test_case, device, self.clock())
+
+    def since(self, test_case: str | None, device: object = None) -> float | None:
+        """Where the sound to judge starts: the end of the speech to ``device`` when that was the last action, else the start of the last acting step of ``test_case``; None when it has none yet."""
+        acted = self._acted[1] if self._acted and self._acted[0] == test_case else None
+        if self._spoke and self._spoke[:2] == (test_case, device) and (acted is None or acted <= self._spoke[2]):
+            return self._spoke[2]
+        return acted
 
 
 class SessionAudio:
@@ -160,7 +168,7 @@ class SessionAudio:
         self.recording: AudioSourceInterface | None = None
 
     def start(self) -> None:
-        """Start to record, once. A source that cannot record leaves the work to the next one."""
+        """Start to record, once. A source that cannot record leaves the work to the next one; with none, the device only plays."""
         if self.recording is not None:
             return
         for source in self.sources:
@@ -170,8 +178,23 @@ class SessionAudio:
                 continue
             self.recording = source
             return
-        names = ", ".join(source.NAME for source in self.sources)
-        raise OpticsError(Code.E0501, message=f"No audio source of this device can record ({names})")
+
+    def play(self, samples: np.ndarray, rate: int, source: str = "") -> str:
+        """Play into the device through the first source that can (only ``source`` when it is given), and return its name."""
+        refused = []
+        for candidate in self.sources:
+            if source and candidate.NAME != source:
+                continue
+            try:
+                candidate.play(samples, rate)
+            except (NotImplementedError, CannotPlay) as error:
+                refused.append(f"{candidate.NAME}: {error}")
+                continue
+            return candidate.NAME
+        raise OpticsError(
+            Code.E0401,
+            message="No audio source can play into this device" + (f" ({'; '.join(refused)})" if refused else f": it has no source named '{source}'"),
+        )
 
     def close(self) -> None:
         for source in self.sources:

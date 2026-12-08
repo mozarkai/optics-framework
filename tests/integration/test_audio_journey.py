@@ -1,4 +1,5 @@
 """A project listens to its device through the airhand board: the ble driver and the audio source on airhand's own fake board."""
+import shutil
 import sys
 import threading
 import time
@@ -14,6 +15,8 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake dongle
 from airhand import _dongle  # noqa: E402
 from airhand.testing import FakeDongle  # noqa: E402
 
+from optics_framework.common.error import OpticsError  # noqa: E402
+from optics_framework.common.speech_match import holds  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 RATE = 16000
@@ -30,7 +33,7 @@ def noise(seconds: float) -> np.ndarray:
     return (np.random.default_rng(7).standard_normal(int(seconds * RATE)) * 3000).astype("<i2")
 
 
-def project(folder, port) -> str:
+def project(folder, port, steps) -> str:
     (folder / "test_cases").mkdir()
     (folder / "modules").mkdir()
     (folder / "config.yaml").write_text(
@@ -41,6 +44,10 @@ def project(folder, port) -> str:
         "elements_sources: []\n"
         "audio_sources:\n"
         "  - airhand: {enabled: true}\n"
+        "speech_to_text:\n"
+        "  - faster_whisper: {enabled: true, capabilities: {language: en}}\n"
+        "text_to_speech:\n"
+        "  - system_voice: {enabled: true}\n"
         "json_log: false\n"
     )
     with wave.open(str(folder / "chime.wav"), "wb") as file:
@@ -49,19 +56,24 @@ def project(folder, port) -> str:
         file.setframerate(RATE)
         file.writeframes(chime().tobytes())
     (folder / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nHear the device,Listen\n")
-    (folder / "modules" / "modules.csv").write_text(
-        "module_name,module_step,param_1,param_2,param_3\n"
-        "Listen,Press By Percentage,50,50,\n"
-        "Listen,Assert Sound,chime.wav,0.6,3\n"
-        "Listen,Assert Silence,0.5,3,\n"
-    )
+    (folder / "modules" / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + steps)
     return str(folder)
 
 
+def failed_steps(folder) -> dict:
+    report = ET.parse(folder / "execution_output" / "junit_output.xml")
+    return {kw.get("name"): kw.get("code") for kw in report.iter("kw") if kw.get("code") and kw.get("name") != "Listen"}
+
+
+SOUNDS = "Listen,Press By Percentage,50,50,\nListen,Assert Sound,chime.wav,0.6,3\nListen,Assert Silence,0.5,3,\n"
+
+
 def play(fake: FakeDongle, samples: np.ndarray) -> None:
+    start = time.monotonic()
     for at in range(0, len(samples), 256):
         fake.inject_audio(samples[at:at + 256].tobytes(), sample_rate=RATE, source="hfp")
-        time.sleep(256 / RATE)
+        # A board streams by its own clock: a sleep that runs long must not make the sound late.
+        time.sleep(max(0.0, start + (at + 256) / RATE - time.monotonic()))
 
 
 def chime_then_silence(fake: FakeDongle) -> None:
@@ -99,10 +111,65 @@ def test_a_suite_hears_what_the_device_plays_after_its_last_action(monkeypatch, 
 
     threading.Thread(target=device, daemon=True).start()
     try:
-        passed = run_project(project(tmp_path, fake.port), use_printer=False)
+        passed = run_project(project(tmp_path, fake.port, SOUNDS), use_printer=False)
     finally:
         fake.unplug()
 
-    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")
-    failures = {kw.get("name"): kw.get("code") for kw in report.iter("kw") if kw.get("code") and kw.get("name") != "Listen"}
-    assert (passed, failures) == (failed_step is None, {failed_step: code} if failed_step else {})
+    assert (passed, failed_steps(tmp_path)) == (failed_step is None, {failed_step: code} if failed_step else {})
+
+
+TALK = (
+    "Listen,Speak,What is my balance?,,\n"
+    "Listen,Assert Speech,balance is five hundred rupees,all,20\n"
+    "Listen,Speak,Thank you,,\n"
+    "Listen,Get Speech,20,store_as=reply,\n"
+    "Listen,Speak,${reply},,\n"
+)
+
+
+@pytest.fixture(scope="module")
+def engines():
+    """The local recogniser and the system voice; the journey that talks is skipped where one of them is missing."""
+    pytest.importorskip("faster_whisper")
+    if shutil.which("say") is None:
+        pytest.skip("the system voice needs macOS say")
+    from optics_framework.engines.speech_to_text.faster_whisper import FasterWhisper
+    from optics_framework.engines.text_to_speech.system_voice import SystemVoice
+    try:
+        return FasterWhisper({"capabilities": {"language": "en"}}), SystemVoice()
+    except OpticsError as error:
+        pytest.skip(f"the speech model did not load: {error}")
+
+
+@pytest.mark.parametrize("balance, failed", [
+    ("five hundred", {}),
+    ("nine hundred", {"Assert Speech": "E0207"}),
+])
+def test_a_suite_talks_to_the_device_and_hears_what_it_says(monkeypatch, tmp_path, engines, balance, failed):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    recogniser, voice = engines
+    fake = FakeDongle(hfp_state="audio")
+    replies = [f"Your balance is {balance} rupees.", "You are welcome. Goodbye."]
+
+    def device() -> None:
+        heard = 0
+        for reply in replies:
+            got = heard
+            while got == heard or got != len(fake.tx_audio):
+                if not fake.plugged:
+                    return
+                got = len(fake.tx_audio)
+                time.sleep(0.4)
+            heard = got
+            samples, rate = voice.synthesize(reply)
+            play(fake, (np.interp(np.arange(0, len(samples), rate / RATE), np.arange(len(samples)), samples) * 32767).astype("<i2"))
+
+    threading.Thread(target=device, daemon=True).start()
+    try:
+        passed = run_project(project(tmp_path, fake.port, TALK), use_printer=False)
+        said = recogniser.transcribe(np.frombuffer(bytes(fake.tx_audio), dtype="<i2") / 32768, fake.hfp_rate)
+    finally:
+        fake.unplug()
+
+    spoken = ["what is my balance"] if failed else ["what is my balance", "thank you", "you are welcome", "goodbye"]
+    assert (passed, failed_steps(tmp_path), [phrase for phrase in spoken if not holds(said, phrase)]) == (not failed, failed, []), said

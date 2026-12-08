@@ -1215,6 +1215,35 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.audio_keyword.assert_silence(duration, timeout, source)
 
+    @keyword("Speak")
+    def speak(self, speech: str, source: str = "") -> None:
+        """Say words to the device, or play a WAV file of the project into it."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.speak(speech, source)
+
+    @keyword("Assert Speech")
+    @fallback_params
+    def assert_speech(
+        self,
+        phrases: fallback_str,
+        rule: str = "all",
+        timeout: str = "15",
+        last: str = "",
+        source: str = "",
+    ) -> None:
+        """Assert that the device said the phrases since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_speech(cast(str, phrases), rule, timeout, last, source)
+
+    @keyword("Get Speech")
+    def get_speech(self, timeout: str = "30", last: str = "", source: str = "") -> str:
+        """Get the words that the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        return self.audio_keyword.get_speech(timeout, last, source)
+
     @keyword("Assert Visibility")
     @renamed_params(timeout_str="timeout")
     @fallback_params

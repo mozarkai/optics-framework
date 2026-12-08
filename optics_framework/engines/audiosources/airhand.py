@@ -5,7 +5,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from optics_framework.common.audio_interface import AudioSink, AudioSourceInterface
+from optics_framework.common.audio_interface import AudioSink, AudioSourceInterface, CannotPlay
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
@@ -16,6 +16,8 @@ except ImportError:  # pragma: no cover - the ble driver, which this source need
 
 CHANNELS = ("media", "call")
 RETRY_S = 1.0
+# The phone opens its voice channel for a call or an assistant in less than this.
+VOICE_CHANNEL_WAIT_S = 3.0
 
 
 class Airhand(AudioSourceInterface):
@@ -35,6 +37,17 @@ class Airhand(AudioSourceInterface):
     def listen(self, sink: AudioSink) -> None:
         self._thread = threading.Thread(target=self._record, args=(sink,), name="airhand-audio", daemon=True)
         self._thread.start()
+
+    def play(self, samples: np.ndarray, rate: int) -> None:
+        pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        try:
+            lost = self._driver.sound_board().play(pcm, sample_rate=rate, wait_s=VOICE_CHANNEL_WAIT_S)
+        except airhand.HostUnavailable as error:
+            raise CannotPlay(str(error)) from error
+        except (airhand.AirhandError, OSError) as error:
+            raise OpticsError(Code.E0401, message="The board stopped while it sent the speech", cause=error) from error
+        if lost:
+            internal_logger.warning("The board could not send %d blocks of the speech", lost)
 
     def close(self) -> None:
         self._stop.set()
