@@ -355,3 +355,12 @@ def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
     return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
+
+
+def returns_nothing(method: Callable[..., Any]) -> bool:
+    """Whether a keyword is declared ``-> None``: a run never has a value to keep under its ``store_as``."""
+    try:
+        annotation = inspect.signature(method).return_annotation
+    except (TypeError, ValueError):
+        return False
+    return annotation is None or annotation is type(None) or annotation == "None"

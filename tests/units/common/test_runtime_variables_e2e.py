@@ -170,6 +170,24 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
+@pytest.mark.parametrize("steps, stored", [
+    ([("Sleep", "0", "store_as=waited")], "waited"),
+    ([("Validate Element", "Backpack", "store_as=seen")], "seen"),
+    ([("Press Element", "${title_label}", "store_as=${pressed}")], "pressed"),
+    ([("Get Text", "${price_label}", "store_as=price")], None),
+    ([("Evaluate", "${total}", "1 + 1", "store_as=sum")], None),
+    ([("Sleep", "0"), ("Press Element", "${title_label}")], None),
+], ids=["sleep", "validate element", "press element", "get text", "evaluate", "no store_as"])
+def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_does(run, device, steps, stored):
+    dry = run({"M": steps}, {"TC": ["M"]}, dry=True)
+    real = run({"M": steps}, {"TC": ["M"]})
+
+    assert (dry["TC"].status, real["TC"].status) == (("FAIL", "FAIL") if stored else ("PASS", "PASS"))
+    if stored:
+        assert f"Cannot store '{stored}'" in _reasons(dry, "TC")[0]
+        assert f"Cannot store '{stored}'" in _reasons(real, "TC")[0]
+
+
 READ = [("Get Text", "${price_label}", "store_as=price")]
 
 
