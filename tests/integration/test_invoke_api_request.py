@@ -63,6 +63,17 @@ _JSON = "application/json"
 _FORM = "application/x-www-form-urlencoded"
 
 
+class _Unquoted(str):
+    """Text the API file writes without quotes, as a person types it, so YAML guesses its type."""
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+_Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(dumper.resolve(yaml.ScalarNode, text, (True, False)), text))
+
+
 # A bytes body is compared as sent; a mapping or list as the JSON it parses to; None means no body went.
 @pytest.mark.parametrize(("collection_headers", "request_fields", "sent_headers", "sent_body"), [
     pytest.param({}, {"body": {"sku": "A1"}}, {"Content-Type": _JSON}, {"sku": "A1"}, id="mapping_body"),
@@ -102,10 +113,14 @@ _FORM = "application/x-www-form-urlencoded"
     # The request's Content-Type replaces the collection's whatever their case, and decides how the body is filled.
     pytest.param({"content-type": "text/plain"}, {"headers": {"Content-Type": _JSON}, "body": '{"note": "${note}"}'},
                  {"Content-Type": _JSON}, rb'{"note": "a\"b"}', id="request_content_type_replaces_the_collections"),
-    # YAML reads 2 and true as a number and a boolean; a header is text.
-    pytest.param({"X-Retry": 3}, {"headers": {"X-Api-Version": 2, "X-Dry-Run": True}, "body": {"sku": "A1"}},
-                 {"Content-Type": _JSON, "X-Retry": "3", "X-Api-Version": "2", "X-Dry-Run": "true"}, {"sku": "A1"},
-                 id="number_and_boolean_headers"),
+    # A header goes as the file writes it, where unquoted YAML would read a number, a boolean or a date
+    # (1.10 as 1.1, 0123 as 83, 12:30 as 750, yes as true).
+    *(pytest.param({}, {"headers": {"X-Value": _Unquoted(text)}, "body": {"sku": "A1"}}, {"X-Value": text}, {"sku": "A1"},
+                   id=f"unquoted_header_{label}")
+      for label, text in [("integer", "2"), ("true", "true"), ("decimal", "1.10"), ("leading_zero", "0123"),
+                          ("clock_time", "12:30"), ("yes", "yes"), ("exponent", "1.0e+3")]),
+    pytest.param({"X-Since": _Unquoted("2026-12-24")}, {"body": {"sku": "A1"}}, {"X-Since": "2026-12-24"}, {"sku": "A1"},
+                 id="unquoted_date_collection_header"),
     # Unquoted, YAML reads these as a date and a timestamp.
     pytest.param({}, {"body": {"checkin": datetime.date(2026, 12, 24), "at": [datetime.datetime(2026, 12, 24, 9, 30)]}},
                  {"Content-Type": _JSON}, {"checkin": "2026-12-24", "at": ["2026-12-24T09:30:00"]}, id="date_and_timestamp_body"),
@@ -133,14 +148,48 @@ def test_a_mapping_body_json_cannot_hold_stops_the_step(tmp_path, backend, value
     assert (failure is not None and failure.get("code"), backend.received) == ("E0403", [])
 
 
+# A header is text wherever the file writes it, an alias shared with the body and a merge key included, and the
+# body that alias reaches is still JSON, so its 1.10 is a number.
+def test_a_header_reached_through_an_alias_or_a_merge_key_goes_as_written(tmp_path, backend):
+    _write_project(tmp_path, f"""\
+x-json-post: &json_post
+  method: POST
+  headers:
+    X-Api-Version: &version 1.10
+api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{backend.server_port}
+      apis:
+        order:
+          name: Create order
+          endpoint: /orders
+          request:
+            <<: *json_post
+            body:
+              version: *version
+          expected_result:
+            expected_status: 201
+""")
+
+    assert run_project(str(tmp_path), use_printer=False) is True
+    [(headers, raw)] = backend.received
+    assert (headers.get("X-Api-Version"), json.loads(raw)) == ("1.10", {"version": 1.1})
+
+
 def _project(tmp_path, port: int, collection_headers: dict, request_fields: dict) -> None:
     order = {"name": "Create order", "endpoint": "/orders", "request": {"method": "POST", **request_fields},
              "expected_result": {"expected_status": 201}}
     collection = {"name": "Shop", "base_url": f"http://127.0.0.1:{port}", "global_headers": collection_headers, "apis": {"order": order}}
+    _write_project(tmp_path, yaml.dump({"api": {"collections": {"shop": collection}}}, Dumper=_Dumper))
+
+
+def _write_project(tmp_path, api_yaml: str) -> None:
     (tmp_path / "test_cases").mkdir()
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
-    (tmp_path / "api.yaml").write_text(yaml.safe_dump({"api": {"collections": {"shop": collection}}}))
+    (tmp_path / "api.yaml").write_text(api_yaml)
     (tmp_path / "elements.csv").write_text(
         'Element_Name,Element_ID\nqty,2\npath,C:\\\\new\nfield,remark\nnote,"a""b"\nreply,"x"", ""role"": ""admin"\n'
         'order,"{""sku"": ""A1""}"\n'

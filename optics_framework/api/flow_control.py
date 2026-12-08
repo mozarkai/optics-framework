@@ -19,7 +19,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData, HeaderValue
+from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
@@ -1308,22 +1308,15 @@ class FlowControl:
         return full_url, headers, payload
 
     @staticmethod
-    def _merged_headers(*layers: Mapping[str, HeaderValue]) -> dict[str, str]:
+    def _merged_headers(*layers: Mapping[str, str]) -> dict[str, str]:
         """One header per name in any case, a later layer's replacing an earlier one's, as the server receives them."""
         merged: dict[str, str] = {}
         for layer in layers:
             for name, value in layer.items():
                 for same in [key for key in merged if key.lower() == name.lower()]:
                     del merged[same]
-                merged[name] = FlowControl._header_text(value)
+                merged[name] = value
         return merged
-
-    @staticmethod
-    def _header_text(value: HeaderValue) -> str:
-        """YAML reads ``2`` and ``true`` as a number and a boolean, and a header is text."""
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        return str(value)
 
     @staticmethod
     def _content_type_name(headers: Mapping[str, str]) -> str | None:
