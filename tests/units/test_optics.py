@@ -123,3 +123,9 @@ def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(
     optics.long_press_element("Groceries", duration="2.5", index="1", event_name="held")
     optics.drag_element(["Milk", "Groceries"], ["Archive", "Done"], target_index="1", event_name="moved")
     assert (phone.holds, phone.drags, phone.named) == ([((50, 40), 2.5)], [((50, 20), (50, 80))], ["held", "moved"])
+
+
+def test_get_text_reads_an_elements_next_locator_when_only_ocr_finds_the_first(tmp_path):
+    phone = Phone([Node("Total", (50, 50), ocr=True), Node("Amount", (50, 70), value="$12")])
+    optics = optics_over(action_keyword=phone_keywords(phone, tmp_path, ocr=True).action_keyword)
+    assert optics.get_text(["Total", "Amount"]) == "$12"

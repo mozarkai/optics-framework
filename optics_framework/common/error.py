@@ -504,8 +504,8 @@ class ElementNotFound(OpticsError):
 class NotActed(OpticsError):
     """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
 
-    def __init__(self, message: str, cause: Optional[BaseException] = None):
-        super().__init__(Code.E0201, message=message, cause=cause)
+    def __init__(self, message: str, cause: Optional[BaseException] = None, hint: Optional[str] = None):
+        super().__init__(Code.E0201, message=message, cause=cause, hint=hint)
 
 
 def undefined_element(name: str) -> OpticsError:

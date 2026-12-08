@@ -525,6 +525,8 @@ class ActionKeyword:
         aoi: Tuple[str, str, str, str] = ("0", "0", "100", "100"),
         allow_covered: bool = False,
         value: str | None = None,
+        heal: bool = True,
+        begin: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -532,7 +534,7 @@ class ActionKeyword:
         each successful locate value in strategy-priority order (XPath -> text -> OCR ->
         image); the first call that returns without raising wins. When no strategy yields
         a result, or every ``act`` call raises, AI self-heal gets one chance before
-        E0201/X0201 is raised.
+        E0201/X0201 is raised; with ``heal`` off it is raised at once.
 
         ``intent_args`` are the keyword's action parameters (everything after the
         element, minus locate-tuning params); they feed the self-heal breadcrumbs.
@@ -541,6 +543,7 @@ class ActionKeyword:
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
+        ``begin=False`` keeps the popup step open, for a keyword that locates again within one step.
         """
         self.strategy_manager.require_screen()
         aoi_x = _parse_aoi_param(aoi[0], 0)
@@ -554,10 +557,11 @@ class ActionKeyword:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value,
+                    heal=heal,
                 )
 
-        return self._popup_step(func_name, element, attempt)
+        return self._popup_step(func_name, element, attempt, begin=begin)
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
@@ -741,7 +745,8 @@ class ActionKeyword:
             Code.X0201,
             message=f"{element_label(element)} is on the screen, but {_keyword_name(func_name)} failed on it",
             cause=error,
-            hint="Make sure that no other element covers it and that it is enabled.",
+            # An act that names its own next step (Get Text on an OCR match) knows better than this general guess.
+            hint=None if getattr(error, "own_hint", None) else "Make sure that no other element covers it and that it is enabled.",
         )
 
     def _start_popup_run(self) -> None:
@@ -1689,23 +1694,30 @@ class ActionKeyword:
         :param aoi_y: Y percentage of Area of Interest top-left corner (0-100). Default: 0.
         :param aoi_width: Width percentage of Area of Interest (0-100). Default: 100.
         :param aoi_height: Height percentage of Area of Interest (0-100). Default: 100.
-        :return: The text from the element or None for an OCR or image match.
+        :return: The text from the element. An OCR or image match carries no text, so it fails like a miss and the
+            element's next locator is tried.
         """
-        def act(located: Any) -> Optional[str]:
-            if located is None:
-                internal_logger.error('get_text: located is None, element could not be found.')
-                return None
+        def act(located: Any) -> Tuple[Optional[str]]:
             if isinstance(located, tuple):
                 text = getattr(located, "text", None)
                 if text is None:
-                    internal_logger.error('Get Text is not supported for coordinate-based (vision) results.')
-                return text
-            return self.driver.get_text_element(located)
+                    raise NotActed(
+                        f"Get Text cannot read text from where OCR or an image match found {element_label(element)}",
+                        hint="Give the element a locator that a page source finds, such as an XPath, an id or a CSS selector.",
+                    )
+                return (text,)
+            return (self.driver.get_text_element(located),)
 
-        return self._locate_and_act(
-            element, "get_text", act,
-            index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True,
-        )
+        def read(again: bool) -> Optional[Tuple[Optional[str]]]:
+            return self._locate_and_act(
+                element, "get_text", act,
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=not again, begin=not again,
+            )
+
+        # A heal returns no read (no heal keyword reads text), so read the healed screen once more, with no heal, in
+        # the same popup step, so a popup that came back during the heal counts toward that step's limit.
+        found = read(again=False) or read(again=True)
+        return found[0]
 
     def sleep(self, duration: str) -> None:
         """

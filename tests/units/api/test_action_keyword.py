@@ -1,8 +1,11 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
 import pytest
 
-from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
+from optics_framework.common import test_context
+from optics_framework.common.error import Code, OpticsError, explain
+from optics_framework.common.popup_guard import PopupRun
+from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
+from tests.units.popup_helpers import rule
 GROCERIES, DONE = (50, 20), (50, 80)
 
 
@@ -104,6 +107,59 @@ class TestDirections:
         phone, action = keywords(Node("Terms", (50, 50), web=True))
         getattr(action, method)(*args)
         assert phone.swipes == moved
+
+
+class TestGetText:
+    @pytest.mark.parametrize(("node", "element", "options"), [
+        pytest.param(Node("Total", (50, 50), ocr=True), "Total", {"ocr": True}, id="a text only OCR reads"),
+        pytest.param(Node("Total", (50, 50)), "Total", {"ocr": True, "camera": True}, id="a camera project"),
+        pytest.param(Node("Total", (50, 50), image="total.png"), "total.png", {"images": True}, id="an image template"),
+    ])
+    def test_a_match_that_carries_no_text_fails_instead_of_reading_nothing(self, keywords, node, element, options):
+        _, action = keywords(node, **options)
+        with pytest.raises(OpticsError) as refused:
+            action.get_text(element)
+        assert (refused.value.code, explain(refused.value).hint) == (
+            Code.X0201, "Give the element a locator that a page source finds, such as an XPath, an id or a CSS selector.")
+
+    DONE = {"action": "done", "reason": "Total is on the screen."}
+
+    @pytest.mark.parametrize("reply", [
+        pytest.param(DONE, id="a heal that says the goal is met"),
+        pytest.param({"action": "keyword", "keyword": "press_element", "params": ["Total"], "completed": True,
+                      "reason": "press it"}, id="a heal that presses the element"),
+    ])
+    def test_a_heal_that_reads_no_text_does_not_pass_the_read(self, keywords, reply):
+        _, action = keywords(Node("Total", (50, 50), ocr=True), ocr=True, llm=ScriptedModel(reply))
+        with pytest.raises(OpticsError) as refused:
+            action.get_text("Total")
+        assert refused.value.code == Code.X0201
+
+    def test_the_text_of_an_element_that_a_heal_brings_onto_the_screen(self, keywords):
+        scroll = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": True, "reason": "reveal"}
+        _, action = keywords(Node("Feed", (50, 50)), below=[Node("Amount", (50, 70), value="$12")], llm=ScriptedModel(scroll, self.DONE))
+        assert action.get_text("Amount") == "$12"
+
+    def test_a_popup_that_comes_back_during_the_heal_counts_toward_the_same_step(self, keywords):
+        def rate_us():
+            return Layer([Node("Rate Us", (50, 10)), Node("Maybe Later", (10, 20), closes=True)], hides=False)
+
+        class PopupDuringHeal(ScriptedModel):
+            def generate(self, *args, **kwargs):
+                phone.layers[:] = [rate_us()]
+                return super().generate(*args, **kwargs)
+
+        token = test_context.popup_run.set(PopupRun(id="run1"))
+        try:
+            phone, action = keywords(Node("Total", (50, 50), ocr=True), ocr=True, llm=PopupDuringHeal(self.DONE),
+                                     rules=(rule(max_per_step=1, max_per_run=2),))
+            phone.layers.append(rate_us())
+            with pytest.raises(OpticsError) as stopped:
+                action.get_text("Total")
+        finally:
+            test_context.popup_run.reset(token)
+        assert (stopped.value.code, stopped.value.message) == (
+            Code.E0407, "Popup 'Rate Us' came back too often (step 1/1, run 1/2)")
 
 
 class TestDragElement:
