@@ -1257,6 +1257,14 @@ def _has_failed_results(results: Any) -> bool:
     )
 
 
+def _shares_a_selection(cases: list[str]) -> bool:
+    """True when an include of one case could select another: a wildcard, or two names that read the same."""
+    if any("*" in name or "?" in name for name in cases):
+        return True
+    normalized = [" ".join(name.split()).casefold() for name in cases]
+    return len(set(normalized)) != len(normalized)
+
+
 def _store_may_change(runner: BaseRunner) -> bool:
     """True when any step of any module may define a ``${name}``, so one test case could read another's value."""
     shapes = keyword_shapes()
@@ -1460,7 +1468,7 @@ def _parallel_dry_run(args: RunnerArgs) -> bool:
             node = node.next
         # A repeat renames its cases, which a worker's own run would not select; cases that share a
         # store must keep their order, and a device only exists in the parent's run.
-        if args.device is not None or args.repeat > 1 or _store_may_change(runner) or len(cases) < 2:
+        if args.device is not None or args.repeat > 1 or _shares_a_selection(cases) or _store_may_change(runner) or len(cases) < 2:
             cleaned = True  # the run cleans itself up, as the sequential path does
             return not _has_failed_results(run_until_stopped(runner.execute()))
         initial = dict(runner.elements_data.elements)

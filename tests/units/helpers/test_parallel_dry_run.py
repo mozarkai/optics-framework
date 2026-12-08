@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET  # nosec B405
+
+import pytest
 from pathlib import Path
 
 from optics_framework.common.runner.event_stream import OutputMode
@@ -121,3 +123,20 @@ def test_worker_file_logs_are_appended_to_the_runs_own_in_share_order(tmp_path):
 
     assert (tmp_path / "out" / "internal_logs.log").read_text(encoding="utf-8") == "first\nsecond\n"
     assert (tmp_path / "out" / "execution_logs.log").read_text(encoding="utf-8") == "FIRST\nSECOND\n"
+
+
+@pytest.mark.parametrize("second", ["login", "Login?"], ids=["same name in another case", "wildcard"])
+def test_ambiguous_case_names_run_in_order(tmp_path, monkeypatch, second):
+    from optics_framework.helper import execute as execute_module
+
+    project = _project(
+        tmp_path,
+        {"Module A": [("Press Element", "element_0")], "Module B": [("Press Element", "element_1")]},
+        {"Login": ["Module A"], second: ["Module B"]},
+    )
+
+    def no_workers(*_args, **_kwargs):
+        raise AssertionError("an include of one case could select another, so no workers may start")
+
+    monkeypatch.setattr(execute_module.multiprocessing, "get_context", no_workers)
+    assert _run(project, jobs=2) is True
