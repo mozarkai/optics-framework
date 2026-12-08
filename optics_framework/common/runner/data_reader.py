@@ -342,15 +342,16 @@ def _header_keys(written: list[str], source: str) -> list[str]:
     while written and not written[-1].strip():
         written = written[:-1]
     keys = [column_key(h) for h in written]
-    first: dict[str, str] = {}
-    for text, key in zip(written, keys):
+    first: dict[str, int] = {}
+    for index, key in enumerate(keys):
         if key in first:
+            earlier = first[key]
             raise OpticsError(Code.E0503, message=(
-                f'{source} has two columns named "{first[key].strip()}" and "{text.strip()}", which read as one. '
-                "Rename or remove one of them."
+                f'{source} has two columns named "{written[earlier].strip()}" and "{written[index].strip()}" '
+                f"(columns {earlier + 1} and {index + 1}), which read as one. Rename or remove one of them."
             ))
         if key:
-            first[key] = text
+            first[key] = index
     taken = set(keys)
     left = ""
     for index, key in enumerate(keys):

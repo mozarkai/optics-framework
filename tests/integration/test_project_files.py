@@ -271,9 +271,16 @@ def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
     pytest.param("elements.csv", TWO_ELEMENTS.replace("\nEight,", "\n,"),
                  "row 3 holds a locator but no Element_Name", id="blank_element_name"),
     pytest.param("modules.csv", "module_name,module_step,Param-1,param_1\nPress Seven,Press Element,${Seven},\n",
-                 'has two columns named "Param-1" and "param_1"', id="two_headers_that_name_one_column"),
+                 'has two columns named "Param-1" and "param_1" (columns 3 and 4)', id="two_headers_that_name_one_column"),
+    pytest.param("test_cases.csv", "test_case,test_step,Test_Step\n",
+                 'has two columns named "test_step" and "Test_Step" (columns 2 and 3)', id="two_step_headers_with_no_rows"),
+    pytest.param("elements.csv", "element_name,element_id,Element_ID\n",
+                 'has two columns named "element_id" and "Element_ID" (columns 2 and 3)', id="two_locator_headers_with_no_rows"),
+    pytest.param("error_definitions.csv", "error_code,match_string,MATCH_STRING\n",
+                 'has two columns named "match_string" and "MATCH_STRING" (columns 2 and 3)',
+                 id="two_error_definition_headers_with_no_rows"),
 ])
-def test_a_row_missing_its_name_or_step_stops_the_run(project, dry_run, monkeypatch, name, content, problem):
+def test_a_project_csv_that_would_drop_a_cell_stops_the_run(project, dry_run, monkeypatch, name, content, problem):
     monkeypatch.setenv("COLUMNS", "400")
     (project / "elements.csv").write_text(TWO_ELEMENTS)
     (project / name).write_text(content)
