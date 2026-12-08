@@ -270,11 +270,11 @@ class FlowControl:
         if self.session is None:
             raise OpticsError(Code.E0501, message="FlowControl.session is not set. Please assign a valid session instance before using FlowControl.")
 
-    def _resolve_param(self, param: str) -> str:
+    def _resolve_param(self, param: str, as_text: Callable[[Any], str] = str) -> str:
         """Resolve ${variable} references from session.elements, always returning a scalar (first value if list)."""
         if self.session is None:
             raise OpticsError(Code.E0702, message="Session is None in resolve_param.")
-        return resolve_scalar_param(self.session, param)
+        return resolve_scalar_param(self.session, param, as_text)
 
     def _get_validated_module_def(self, module_name: str) -> List[Tuple[str, List]]:
         """Validate session and modules, return the module definition or raise."""
@@ -874,9 +874,8 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
-            if not isinstance(value, str):
-                return str(value)
-            text = value.replace("\\", "\\\\").replace("'", "\\'")
+            # A column holds text, so a value that is not text is compared as its text too.
+            text = utils.stored_text(value).replace("\\", "\\\\").replace("'", "\\'")
             quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
             return text if quoted else f"'{text}'"
         return utils.substitute_vars(q, replacer)
@@ -1089,6 +1088,7 @@ class FlowControl:
         :param param1: Variable name to store the result under, e.g. ``${result}``.
         :param param2: Expression to evaluate; ``${var}`` refs are substituted first,
             then run through a restricted eval (arithmetic, comparisons, ternary).
+            A whole ``${var}`` that holds a value that is not text is the result as it is.
         :return: The evaluated result (also stored as a string in session.elements).
         """
         self._ensure_session()
@@ -1096,7 +1096,7 @@ class FlowControl:
             raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         var_name = self._extract_variable_name(param1)
         runner_elements = self._get_or_create_session_elements()
-        result = self._compute_expression(param2)
+        result = self._compute_expression(param2) if isinstance(param2, str) else param2
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
@@ -1333,8 +1333,8 @@ class FlowControl:
         return data
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
-        """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
-        value = self._resolve_param(f"${{{ref.name}}}")
+        """The value of ``${name}``, a list or an object as JSON, masked from now on when ``name`` reads as a secret, whatever field it fills."""
+        value = self._resolve_param(f"${{{ref.name}}}", utils.stored_text)
         if is_secret_name(ref.name):
             self._remember_secrets({value}, MIN_SECRET_LENGTH)
         return value

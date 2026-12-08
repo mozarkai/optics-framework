@@ -36,7 +36,7 @@ def bind_params(name: str, method: Callable, positional: List[Any], keywords: Di
         ) from e
 
 
-def is_keyword_param(param: str) -> bool:
+def is_keyword_param(param: Any) -> bool:
     """
     Checks if a parameter string is in key=value format.
 
@@ -45,7 +45,7 @@ def is_keyword_param(param: str) -> bool:
     :return: True if the parameter is in key=value format, False otherwise.
     :rtype: bool
     """
-    if param.startswith(("/", "//", "(")):
+    if not isinstance(param, str) or param.startswith(("/", "//", "(")):
         return False
     # Must have a single = that is not part of ==, !=, <=, >=
     return bool(re.search(r'(?<![=!<>])=(?!=)', param))
@@ -73,7 +73,7 @@ def _split_params_with_slots(
                 named_slots[key] = i
                 continue
         # Only spaces: a value's escaped line break or tab is input, such as the Return that ends a typed row.
-        positional.append(param.strip(" "))
+        positional.append(param.strip(" ") if isinstance(param, str) else param)
         pos_slots.append(i)
     return positional, keywords, pos_slots, named_slots
 
@@ -139,7 +139,8 @@ def name_locators(
         if not name:
             continue
         for value in locators(name) or []:
-            names.setdefault(value, name)
+            if isinstance(value, str):
+                names.setdefault(value, name)
     test_context.element_names.set(names)
 
 
@@ -220,7 +221,7 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
     return args, kwargs
 
 
-def resolve_scalar_param(session: Any, param: str) -> str:
+def resolve_scalar_param(session: Any, param: str, as_text: Callable[[Any], str] = str) -> str:
     """
     Resolve a `${name}` reference from `session.elements`, returning its first value as a string.
 
@@ -243,7 +244,7 @@ def resolve_scalar_param(session: Any, param: str) -> str:
         raise undefined_element(var_name)
     if not value:
         raise OpticsError(Code.E0201, message=f"{param} has no value in the project's elements")
-    return str(value[0])
+    return as_text(value[0])
 
 
 def renamed_params(**old_to_new: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:

@@ -221,7 +221,7 @@ def store_result(elements: ElementStore, name: str, result: Any) -> str:
     require_store_name(name)
     if result is None:
         raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
-    value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
+    value = stored_text(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
     return value
@@ -1712,3 +1712,8 @@ def walk_project(folder_path: str):
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
         yield root, dirs, files
+
+
+def stored_text(value: Any) -> str:
+    """A value as the text ``store_as`` keeps and a request or a data query is sent: an object or a list as JSON."""
+    return json.dumps(value) if isinstance(value, (dict, list)) else str(value)
