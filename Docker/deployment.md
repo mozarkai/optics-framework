@@ -134,7 +134,7 @@ docker build -f Docker/mcp/prod/Dockerfile -t optics-mcp-prod .
 docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp-prod optics-mcp-prod
 ```
 
-The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. Each session belongs to the MCP connection that started it, whatever its token; `OPTICS_MAX_SESSIONS_PER_CALLER` limits the REST API only. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
+The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. Each session belongs to the MCP connection that started it. BrowserStack leases also belong to the named caller and count toward `OPTICS_MAX_SESSIONS_PER_CALLER`, when set. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
 
 #### Vision Backend Selection
 Same as the REST API images: use `--build-arg VISION_BACKEND=...` (`easyocr`, `google-vision`, or `pytesseract`).
@@ -205,3 +205,57 @@ When `start_session` targets Appium on the host machine:
   "capabilities": { "...": "..." }
 }
 ```
+
+
+## Lease an approved BrowserStack device over REST or MCP
+
+Set `OPTICS_REMOTE_LEASE_PROFILES` to the path of a trusted YAML file on the server. Set
+`OPTICS_API_TOKENS` with one named token per caller. Restart the server after changing the profile file.
+
+```yaml
+accounts:
+  app-team: 1
+profiles:
+  android-qa:
+    account: app-team
+    callers: [alice, bob]
+    device:
+      lease:
+        provider: browserstack
+      driver_sources:
+        - appium:
+            enabled: true
+            url: https://hub-cloud.browserstack.com/wd/hub
+            capabilities:
+              platformName: Android
+              appium:app: ${BROWSERSTACK_APP}
+              bstack:options:
+                userName: ${BROWSERSTACK_USERNAME}
+                accessKey: ${BROWSERSTACK_ACCESS_KEY}
+                deviceName: ${BROWSERSTACK_DEVICE}
+                osVersion: ${BROWSERSTACK_OS_VERSION}
+                appiumVersion: ${BROWSERSTACK_APPIUM_VERSION}
+```
+
+Send the same `devices` object to REST `POST /v1/sessions/start` or MCP `start_session`.
+
+```json
+{"devices":{"phone":{"lease":"android-qa"}}}
+```
+
+Use the returned device's Optics session ID to run keywords. Stop it with REST
+`DELETE /v1/sessions/{session_id}/stop` or MCP `terminate_session`. A lease start accepts
+one device and optional per-device `values`. Its capabilities, app, endpoints and
+credentials come from the profile. The server reads secret references from the operator file.
+
+Group profiles that draw on the same provider capacity under the same account budget.
+One Optics server process coordinates its own starts, including those still creating
+a provider session. Run a single worker for each budget. Coordinate other workers and
+independent jobs separately. BrowserStack can queue competing starts after a plan observation.
+
+A busy account returns `E0107` (REST 503 with `Retry-After`). Unavailable provider observations
+return `E0102`. An unconfirmed release returns `E0103` and keeps the reservation. Optics retries
+known deletes on later admissions and during graceful shutdown. A create with an uncertain
+outcome and no backend ID holds its reservation for the life of the process. Reconcile
+it in BrowserStack before restarting, because Optics has no backend ID to delete. Queued
+and idle session expiry depend on the provider.

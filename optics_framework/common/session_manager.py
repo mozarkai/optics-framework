@@ -112,10 +112,16 @@ def _end(session: "Session") -> None:
     _release(session.session_id, session._session_dir)
 
 
-def _end_group(group: "Session") -> None:
-    group.idle.stop()
-    for part in [*group.devices.values(), group]:
-        _end(part)
+def _end_group(group: "Session") -> Optional[bool]:
+    pending = None
+    try:
+        group.idle.stop()
+        for part in [*group.devices.values(), group]:
+            _end(part)
+    finally:
+        if group.on_close is not None:
+            pending = group.on_close()
+    return pending
 
 
 class SessionHandler(ABC):
@@ -180,6 +186,8 @@ class Session:
                  open_devices: bool = True,
                  reports: bool = True):
         self.session_id = session_id
+        self.expire_remote_lease = False
+        self.on_close: Optional[Callable[[], bool]] = None
         self.devices: Dict[str, "Session"] = {}
         self.group: "Session" = self
         self.device: Optional[str] = None
@@ -318,7 +326,8 @@ class SessionManager(SessionHandler):
                        error_definitions: Optional[ErrorDefinitions] = None,
                        open_devices: bool = True,
                        devices: Sequence[str] = (),
-                       left_after_s: float = 0) -> str:
+                       left_after_s: float = 0,
+                       on_close: Optional[Callable[[], bool]] = None) -> str:
         """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers.
 
         With ``left_after_s``, a device that waits is not kept open while the caller sent no call for that long.
@@ -336,6 +345,7 @@ class SessionManager(SessionHandler):
         session: Optional[Session] = None
         try:
             session = Session(session_id, own_config, test_cases, *shared)
+            session.on_close = on_close
             for identifier in devices:
                 session.devices[identifier] = _device_session(session, identifier, config, shared)
             session.idle.watch({
@@ -373,7 +383,7 @@ class SessionManager(SessionHandler):
         devices = (device for group in list(self.sessions.values()) for device in list(group.devices.values()))  # NOSONAR
         return next((device for device in devices if device.session_id == session_id), None)
 
-    def terminate_session(self, session_id: str) -> None:
+    def terminate_session(self, session_id: str) -> Optional[bool]:
         """Ends a session and what it holds. The ID of one device ends that device, and the last device ends the rest."""
         # One call at a time takes a session out: two calls for the devices of one start call cannot each see the other still there.
         with self._leaving:
@@ -391,7 +401,7 @@ class SessionManager(SessionHandler):
             group.idle.forget(session.device)
             _end(session)
             return
-        _end_group(group)
+        return _end_group(group)
 
     def terminate_all(self) -> None:
         """Terminates every session, and each one still opening once it opens; one failing does not spare the rest."""
