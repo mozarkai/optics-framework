@@ -201,8 +201,8 @@ def test_a_secret_read_data_reads_is_masked_in_every_log_line(run, tmp_path, mon
     assert "Other9Secret!" not in logs
 
 
-@pytest.mark.parametrize("name", ["password1", "OTPCode"])
-def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
+@pytest.mark.parametrize("name", ["password1", "OTPCode", "passwords", "api_keys", "refreshTokens"])
+def test_a_secret_name_with_digits_an_acronym_or_a_plural_is_masked(run, tmp_path, name):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
     assert "bob@example.com" not in _logs(tmp_path)
