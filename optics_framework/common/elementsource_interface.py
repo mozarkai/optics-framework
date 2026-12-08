@@ -11,16 +11,18 @@ class ScreenPoint(tuple):
     covered: bool
     enabled: bool | None
     checked: bool | None
+    bounds: dict | None
 
     def __new__(
         cls, x: int, y: int, *, text: str | None = None, covered: bool = False,
-        enabled: bool | None = None, checked: bool | None = None,
+        enabled: bool | None = None, checked: bool | None = None, bounds: dict | None = None,
     ) -> "ScreenPoint":
         point = super().__new__(cls, (x, y))
         point.text = text
         point.covered = covered
         point.enabled = enabled
         point.checked = checked
+        point.bounds = bounds
         return point
 
 
