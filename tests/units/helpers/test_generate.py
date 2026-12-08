@@ -422,6 +422,16 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "https://app.example.com/cb#access_token=raw-token&state=${STATE}&expires_in=3600",
+            "https://app.example.com/cb#access_token=****&state=${STATE}&expires_in=3600",
+        ),
+        ("https://h/#tab=1?token=raw-token", "https://h/#tab=1?token=****"),
+        ("${BASE:-https://h/#tab=1}?token=raw-token", "${BASE:-https://h/#tab=1}?token=****"),
+        ("https://h/#x=${A:-?token=raw-token}", "https://h/#x=${A:-?token=****}"),
+        ("https://h/?q=1#f=${A:-x&password=raw-pass}", "https://h/?q=1#f=${A:-x&password=****}"),
+        ("${U:-https://h/#cb=${P:-z?api_key=raw-key}}", "${U:-https://h/#cb=${P:-z?api_key=****}}"),
+        ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
