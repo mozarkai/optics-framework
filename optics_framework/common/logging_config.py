@@ -298,20 +298,35 @@ _ESCAPES: tuple[Callable[[str], str], ...] = (
     lambda text: json.dumps(text)[1:-1],
     lambda text: _json_escaped(text).replace("<", "\\u003C"),
     lambda text: repr(text)[1:-1],
+    # Python escapes an apostrophe only when the text around it also holds a double quote, as a logged error does.
+    lambda text: repr(text + '"')[1:-2],
 )
 
 
 # As requests writes a URL, as a form body or a query string encodes a value (a space as ``+``), and as one part of a URL.
 _URL_ESCAPES: tuple[Callable[[str], str], ...] = (requote_uri, quote_plus, functools.partial(quote, safe=""))
-# As XML and HTML write text, and an attribute: ElementTree, lxml and UiAutomator escape ``"``, a browser's outerHTML
-# only ``&`` and ``"``, and serializers differ in how they write each quote.
+_PERCENT_TRIPLET = re.compile(r"%[0-9A-F]{2}")
+# As XML and HTML write text and an attribute, one table per writer; an attribute holds a tab, line feed or carriage
+# return only as a reference.
+_TEXT_ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+_ATTRIBUTE_ENTITIES = _TEXT_ENTITIES | {'"': "&quot;"}
+_DECIMAL_CONTROL_REFS = {"\t": "&#9;", "\n": "&#10;", "\r": "&#13;"}
+_HEX_CONTROL_REFS = {"\t": "&#x9;", "\n": "&#xA;", "\r": "&#xD;"}
 _ENTITIES: tuple[dict[int, str], ...] = tuple(str.maketrans(table) for table in (
-    {"&": "&amp;", "<": "&lt;", ">": "&gt;"},
-    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"},
-    {"&": "&amp;", '"': "&quot;"},
-    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;"},
-    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;"},
-    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"},
+    _TEXT_ENTITIES,  # XML and HTML text
+    {"&": "&amp;", "<": "&lt;"},  # text from a writer that escapes only what XML requires
+    _TEXT_ENTITIES | {"\r": "&#13;"},  # lxml text
+    _TEXT_ENTITIES | {"\r": "&#xD;"},  # canonical XML text
+    _ATTRIBUTE_ENTITIES,  # an attribute: ElementTree, lxml, UiAutomator
+    _ATTRIBUTE_ENTITIES | _DECIMAL_CONTROL_REFS,  # libxml2, lxml, UiAutomator's KXmlSerializer, minidom
+    _ATTRIBUTE_ENTITIES | {"\t": "&#09;", "\n": "&#10;", "\r": "&#13;"},  # ElementTree
+    _ATTRIBUTE_ENTITIES | _HEX_CONTROL_REFS,  # .NET
+    {"&": "&amp;", "<": "&lt;", '"': "&quot;"} | _HEX_CONTROL_REFS,  # canonical XML attribute
+    {"&": "&amp;", '"': "&quot;"},  # a browser's outerHTML
+    _TEXT_ENTITIES | {'"': "&quot;", "'": "&#x27;"},  # Python's html.escape
+    _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"},  # Go's html.EscapeString
+    _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"} | _HEX_CONTROL_REFS,  # Go's xml.EscapeText
+    _TEXT_ENTITIES | {'"': "&quot;", "'": "&apos;"},  # XML that escapes every quote
 ))
 
 
@@ -319,14 +334,16 @@ _ENTITIES: tuple[dict[int, str], ...] = tuple(str.maketrans(table) for table in 
 def _written_forms(secret: str) -> frozenset[str]:
     """``secret`` as typed, and every way a log line can print it escaped: as a JSON string holds it, with and without
     its non-ASCII and ``<`` escaped, as a Python string does, each of those escaped once more (a stored JSON response a
-    request log prints as Python), as a URL and a form body encode it, and as a page source's XML or HTML writes it."""
+    request log prints as Python), as a URL and a form body encode it, with upper- or lowercase hex digits, and as a page
+    source's XML or HTML writes it."""
     once = {escape(secret) for escape in _ESCAPES}
     forms = {secret, *once, *(escape(form) for form in once for escape in _ESCAPES)}
     forms.update(secret.translate(table) for table in _ENTITIES)
     for escape in _URL_ESCAPES:
         # A lone surrogate cannot be written as UTF-8, so no URL holds it; every other form still masks it.
         with suppress(UnicodeEncodeError):
-            forms.add(escape(secret))
+            url = escape(secret)
+            forms.update((url, _PERCENT_TRIPLET.sub(lambda triplet: triplet.group().lower(), url)))
     return frozenset(forms)
 
 
