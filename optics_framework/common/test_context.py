@@ -16,6 +16,8 @@ devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
+# The names a dry run's check of the step in progress reads as known though they have no value yet: another step may define them first.
+dry_run_deferred_names: ContextVar[frozenset[str]] = ContextVar("dry_run_deferred_names", default=frozenset())
 
 
 def observe_nested_step(module: str, index: int, keyword: str):

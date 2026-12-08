@@ -351,7 +351,17 @@ def _known_value(
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
 
 
-def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
-    """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
+def dry_run_names(method: Callable[..., Any] | None, value: str | None, deferred: Iterable[str] = ()) -> list[str]:
+    """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step.
+
+    The check reads the ``deferred`` names, which have no value yet but another step may define first, as known
+    (``test_context.dry_run_deferred_names``).
+    """
     _, defines = getattr(method, "_dry_run_defines", (None, None))
-    return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
+    if defines is None:
+        return []
+    deferring = test_context.dry_run_deferred_names.set(frozenset(deferred))
+    try:
+        return defines(method.__self__, value)  # type: ignore[union-attr]
+    finally:
+        test_context.dry_run_deferred_names.reset(deferring)
