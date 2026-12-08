@@ -749,11 +749,12 @@ class FlowControl:
                 # If the parsed JSON is a scalar (not list/dict), return as string
                 if not isinstance(json_data, (list, dict)):
                     return pd.DataFrame(), str(json_data)
-                normalized_data = self._normalize_json_data(json_data)
-                return pd.json_normalize(normalized_data), None
+                return _json_rows(self._normalize_json_data(json_data), f"environment variable '{env_var}'"), None
             except json.JSONDecodeError:
                 # Fall through to CSV parsing
                 pass
+            except OpticsError:
+                raise
             except Exception as e:
                 internal_logger.error(f"[READ_DATA] Unexpected error occurred: {e}")
                 raise OpticsError(Code.E0501, message=f"Unexpected error while loading environment variable '{env_var}': {e}", cause=e)
@@ -803,7 +804,10 @@ class FlowControl:
         if ext == '.csv':
             return self._load_csv_file(file_path)
         elif ext == '.json':
-            return self._load_json_file(file_path)
+            try:
+                return self._load_json_file(file_path)
+            except json.JSONDecodeError as e:
+                raise OpticsError(Code.E0501, message=f"'{file_path}' is not valid JSON: {plain(e)}", cause=e)
         else:
             internal_logger.error(f"[READ_DATA] Unsupported file extension: {ext}")
             raise OpticsError(Code.E0501, message=f"Unsupported file extension: {ext}")
@@ -842,7 +846,7 @@ class FlowControl:
                     break
             if isinstance(json_data, dict):
                 json_data = [json_data]
-        return pd.json_normalize(json_data)
+        return _json_rows(json_data, f"'{file_path}'")
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
@@ -1806,3 +1810,13 @@ def _send_api_request(
             cookies = requests.cookies.RequestsCookieJar()
         current_url = next_url
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _json_rows(data: Any, source: str) -> pd.DataFrame:
+    """The rows of JSON that Read Data reads: a list of objects, one row each."""
+    if not isinstance(data, list) or not all(row is None or isinstance(row, dict) for row in data):
+        raise OpticsError(
+            Code.E0501,
+            message=f"Read Data cannot read the JSON of {source} as rows: write a list of objects, or an object that holds one.",
+        )
+    return pd.json_normalize(data)
