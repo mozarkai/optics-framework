@@ -79,6 +79,15 @@ from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE
 
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
+# Chrome on Android draws a page's alert, confirm and prompt over the tab, in the native tree; the page cannot be
+# reached until it is answered, and chromedriver loses it once the session goes native, so it is answered there.
+_CHROME_ID = "com.android.chrome:id/"
+_CHROME_JS_DIALOG = _CHROME_ID + "tab_modal_dialog_container"
+# Chrome draws the dialog shortly after the tap that opens it (Chrome 158 on Android 16: 0.34-0.40 s), and a look into
+# the page before then makes Chrome drop the tab; so a tap on a Chrome page waits about twice that for one.
+_CHROME_DIALOG_SHOW_S = 0.8
+_CHROME_DIALOG_POLL_S = 0.1
+_IDLE_SETTING = "waitForIdleTimeout"
 
 _CDP_EXECUTE = "opticsExecuteCdp"
 # A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
@@ -439,6 +448,8 @@ class Appium(DriverInterface):
         self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
+        self._dialog_answer: tuple[bool, str | None] = (False, None)
+        self._dialog_message: str | None = None
 
     def _require_driver(self) -> WebDriver:
         """Helper to ensure self.driver is initialized, else raise error."""
@@ -2133,6 +2144,7 @@ class Appium(DriverInterface):
         coor_x, coor_y = int(coor_x), int(coor_y)
         internal_logger.debug(f"Pressing at coordinates: ({coor_x}, {coor_y})")
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
+        self._await_chrome_dialog()
 
     @supported_on(*POINTER)
     def press_percentage_coordinates(
@@ -2258,7 +2270,62 @@ class Appium(DriverInterface):
                     cause=e,
                 ) from e
 
+    @supported_on(ANDROID)
+    def handle_dialogs(self, accept: bool, text: Optional[str] = None) -> None:
+        """Answer the alert, confirm and prompt dialogs of a page in Chrome as said, from the next look into a page."""
+        self._dialog_answer = (accept, text)
+
+    @supported_on(ANDROID)
+    def dialog_message(self) -> Optional[str]:
+        """The message of the last page dialog; one still open in Chrome is answered first."""
+        self._answer_chrome_dialog(self._require_driver())
+        return self._dialog_message
+
+    def _await_chrome_dialog(self) -> None:
+        """After a tap on a Chrome page this session reads, wait for a dialog the tap opens and answer it."""
+        driver = self._require_driver()
+        chrome = self.ANDROID_BROWSER_PACKAGES["chrome"]
+        if (driver.session_id, chrome) not in self._known_web_contexts or driver.current_package != chrome:
+            return
+        # Each lookup would first wait for the screen to idle (1 s by default), longer than the dialog takes to come.
+        idle = driver.get_settings().get(_IDLE_SETTING)
+        driver.update_settings({_IDLE_SETTING: 0})
+        try:
+            deadline = time.monotonic() + _CHROME_DIALOG_SHOW_S
+            while not self._answer_chrome_dialog(driver) and time.monotonic() < deadline:
+                time.sleep(_CHROME_DIALOG_POLL_S)
+        finally:
+            if idle is not None:
+                driver.update_settings({_IDLE_SETTING: idle})
+
+    def _answer_chrome_dialog(self, driver: WebDriver) -> bool:
+        """Answer the page dialog Chrome shows, as Handle Dialogs last said (dismiss until then), keep its message, and
+        say whether there was one.
+        A tab-modal dialog counts only with a message and no field but Chrome's prompt field, so a sign-in box or
+        another dialog of Chrome's own is left alone."""
+        dialogs = driver.find_elements(AppiumBy.ID, _CHROME_JS_DIALOG)
+        if not dialogs:
+            return False
+        dialog = dialogs[0]
+        message = "\n".join(e.text for e in dialog.find_elements(AppiumBy.ID, _CHROME_ID + "message_paragraph"))
+        fields = dialog.find_elements(AppiumBy.CLASS_NAME, "android.widget.EditText")
+        prompts = dialog.find_elements(AppiumBy.ID, _CHROME_ID + "js_modal_dialog_prompt")
+        ok = dialog.find_elements(AppiumBy.ID, _CHROME_ID + "positive_button")
+        if not message or not ok or len(fields) != len(prompts):
+            return False
+        accept, text = self._dialog_answer
+        if accept and text is not None and prompts:
+            prompts[0].clear()
+            prompts[0].send_keys(text)
+        # An alert has only OK, which is how it is dismissed.
+        cancel = dialog.find_elements(AppiumBy.ID, _CHROME_ID + "negative_button")
+        (ok[0] if accept or not cancel else cancel[0]).click()
+        self._dialog_message = message
+        internal_logger.info("[Appium] %s page dialog: %s", "Accepting" if accept else "Dismissing", message)
+        return True
+
     def _enter_android_web_context(self, driver: WebDriver) -> None:
+        self._answer_chrome_dialog(driver)
         package = driver.current_package
         if not self._reenter_web_context(driver, package):
             context, page_url, app_webviews = self._foreground_web_context(driver, package)

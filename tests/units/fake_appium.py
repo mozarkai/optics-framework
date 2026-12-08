@@ -44,6 +44,12 @@ class Element:
     def send_keys(self, text):
         self.server.received("send_keys", self.node.get("bounds"), text)
 
+    def clear(self):
+        self.server.received("clear", self.node.get("bounds"))
+
+    def find_elements(self, by, value):
+        return [Element(self.server, node) for node in self.node.xpath("." + AppiumServer.xpath(by, value))]
+
     def click(self):
         self.server.received("click", self.node.get("bounds"))
 
@@ -86,16 +92,22 @@ class AppiumServer:
     def commands(self, *names):
         return [entry for entry in self.log if entry[0] in names]
 
-    def nodes(self, by, value):
+    @staticmethod
+    def xpath(by, value):
+        if by == AppiumBy.ID:
+            return f"//*[@resource-id='{value}']"
         if by == AppiumBy.CLASS_NAME:
-            value = f"//*[@class='{value}']"
-        elif by == AppiumBy.ACCESSIBILITY_ID:
-            value = f"//*[@name='{value}']"
-        elif by == AppiumBy.CSS_SELECTOR:
+            return f"//*[@class='{value}']"
+        if by == AppiumBy.ACCESSIBILITY_ID:
+            return f"//*[@name='{value}']"
+        if by == AppiumBy.CSS_SELECTOR:
             if not value.startswith("#"):
                 raise NotImplementedError(f"the fake page finds CSS ids only, not {value!r}")
-            value = f"//*[@id='{value[1:]}']"
-        return [Element(self, node) for node in etree.fromstring(self.page.encode()).getroottree().xpath(value)]
+            return f"//*[@id='{value[1:]}']"
+        return value
+
+    def nodes(self, by, value):
+        return [Element(self, node) for node in etree.fromstring(self.page.encode()).getroottree().xpath(self.xpath(by, value))]
 
     @property
     def remote(self):
@@ -157,6 +169,12 @@ class AppiumServer:
 
             def get_window_size(self):
                 return server.received("get_window_size") or {"width": 1000, "height": 2000}
+
+            def get_settings(self):
+                return server.received("get_settings") or {"waitForIdleTimeout": 1000}
+
+            def update_settings(self, settings):
+                server.received("update_settings", settings)
 
             def press_keycode(self, keycode, metastate=None):
                 server.received("press_keycode", keycode)
