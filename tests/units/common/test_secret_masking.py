@@ -59,6 +59,10 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
         ("https://hub.example.com/wd/hub?token=alpha;omega", "https://hub.example.com/wd/hub?token=****"),
         # An OAuth implicit flow returns the token in the fragment.
         ("https://app.example.com/cb#access_token=ya29.a0Af&expires_in=3600", "https://app.example.com/cb#access_token=****&expires_in=3600"),
+        # Another parameter's value is searched too, and a secret's value runs to the next & or #, ? and = included.
+        ("https://h/#tab=1?token=rawtok", "https://h/#tab=1?token=****"),
+        ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
+        ("https://h/?%74oken=rawtok&page=1", "https://h/?%74oken=****&page=1"),
         # A plural that also counts or lists ordinary things names no secret on its own, nor one before another word.
         ("https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2", "https://h/v1?max_tokens=4096&keys=id,name&pins=3&secrets_count=2"),
     ],

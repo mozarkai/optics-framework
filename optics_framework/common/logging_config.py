@@ -15,7 +15,7 @@ from rich.logging import RichHandler
 from pydantic import BaseModel
 from requests.utils import requote_uri
 from typing import Any, Optional, Tuple
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 from pathlib import Path
 
 SENSITIVE_PREFIX = "@:"
@@ -130,9 +130,9 @@ _MAX_UNSCOPED_SECRETS = 256
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
-# A parameter of a query or of a fragment, where an OAuth implicit flow returns its token. The name excludes every
-# delimiter a match can start at, so a failed match never rescans.
-_QUERY_PARAM = re.compile(r"([?&;#]([^=&;?#\s'\"<>]+)=)([^&\s'\"<>#]+)")
+# The name excludes every delimiter a match can start at, so a failed match never rescans.
+_PARAM_KEY = re.compile(r"[?&;#]([^=&;?#\s'\"<>]+)=")
+_PARAM_VALUE = re.compile(r"[^&\s'\"<>#]+")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
@@ -246,7 +246,7 @@ def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     for secret in ordered:
         text = text.replace(secret, "****")
     text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = _QUERY_PARAM.sub(_mask_secret_param, text)
+    text = mask_secret_url_params(text, _PARAM_VALUE, lambda _value: "****")
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
 
@@ -376,8 +376,19 @@ def mask_secret_values(value: Any) -> Any:
     return value
 
 
-def _mask_secret_param(param: re.Match[str]) -> str:
-    return f"{param.group(1)}****" if is_secret_name(param.group(2)) else param.group(0)
+def mask_secret_url_params(text: str, value_pattern: re.Pattern[str], mask: Callable[[re.Match[str]], str]) -> str:
+    """``text`` with the value of each secret-named ``name=value`` parameter after ``?``, ``&``, ``;`` or ``#`` (a
+    fragment, where an OAuth implicit flow returns its token) replaced by ``mask(value)``, ``value`` being where
+    ``value_pattern`` matches at the value's start. The search goes on inside the value of a parameter that names no
+    secret, so ``#tab=1?token=x`` and ``?next=${A:-?token=x}`` still find ``token``."""
+    parts: list[str] = []
+    done = pos = 0
+    while key := _PARAM_KEY.search(text, pos):
+        pos = key.end()
+        if is_secret_name(unquote(key.group(1))) and (value := value_pattern.match(text, pos)):
+            parts += (text[done:pos], mask(value))
+            done = pos = value.end()
+    return "".join(parts) + text[done:]
 
 
 _held_records: ContextVar[list | None] = ContextVar("_held_records", default=None)
