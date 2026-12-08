@@ -325,6 +325,24 @@ def _kill_on_long(run, farm, kills):
     return killed
 
 
+def test_a_home_relative_output_path_keeps_the_report_and_each_device_s_captures_under_home(tmp_path, cli, farm, monkeypatch):
+    # The farm's Chromes started before home moved: a Chrome launched with another USERPROFILE refuses to start.
+    home, folder = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    folder.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.chdir(tmp_path)
+    _project(folder, _farm_config(farm) + "execution_output_path: ~/runs\n", [("Open", "Open Store"), ("Rider Check", "Is Rider")])
+    assert cli("execute", str(folder), "--on", "PH1", "PH2").returncode == 1
+    runs = home / "runs"
+    root = ET.parse(runs / "junit_output.xml").getroot()  # nosec B314
+    captured = {device: sorted(path.name.split("-")[-1] for path in (runs / device).glob("*-failure_*")) for device in farm}
+    assert (sorted(suite.get("device") for suite in root.iter("testsuite")), captured) == (["PH1", "PH2"], {
+        device: [f"failure_Rider Check_{device}.html", f"failure_Rider Check_{device}.jpg"] for device in farm})
+    assert [path for path in (tmp_path, folder) if (path / "~").exists()] == []
+
+
 @pytest.mark.parametrize(("arguments", "kills", "code"), [
     (["--split"], 1, 0),
     (["--split"], 2, 1),
