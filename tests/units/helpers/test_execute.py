@@ -78,6 +78,44 @@ class TestYamlSectionKeys:
             assert report.count(f'<testcase name="{name}"') == 1
 
 
+class TestYamlModuleStepIsText:
+    """A YAML module step YAML does not read as text stops the run, so no written step is skipped."""
+
+    @staticmethod
+    def _project(tmp_path, steps: str):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheckout,Check Total\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(f"Modules:\n  Check Total:\n    - Evaluate ${{total}} 1\n{steps}")
+
+    @pytest.mark.parametrize("step, refused", [
+        ("    - Evaluate ${label} \"'Total: 5' == ${total}\"\n", "which YAML reads as a mapping"),
+        ("    - [Sleep, 1]\n", "which YAML reads as a list"),
+        ("    - \"${keyword} 1\"\n", "names no keyword or module"),
+    ], ids=["colon space", "flow list", "no keyword"])
+    def test_a_step_that_is_not_one_step_of_text_stops_the_run(self, tmp_path, capsys, monkeypatch, step, refused):
+        monkeypatch.setenv("COLUMNS", "300")
+        self._project(tmp_path, step)
+        project = str(tmp_path)
+
+        with pytest.raises(SystemExit) as stopped:
+            execute_module.run_project(project, use_printer=False)
+
+        assert stopped.value.code == 1
+        err = capsys.readouterr().err
+        assert "Cannot start: E0503" in err
+        assert "module 'Check Total' has the step" in err
+        assert refused in err
+        assert not (tmp_path / "execution_output" / "junit_output.xml").exists()
+
+    def test_the_step_in_quotes_runs(self, tmp_path):
+        self._project(tmp_path, "    - \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n")
+
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
+        assert report.count('<kw name="Evaluate" status="PASS"') == 2
+
+
 class TestPartialConfigIsNamed:
 
     @pytest.mark.parametrize("config_text, warned", [

@@ -383,9 +383,25 @@ def yaml_items(written: object) -> list:
     return [item for item in items if item is not None] if isinstance(items, list) else []
 
 
-def yaml_steps(written: object) -> list[str]:
-    """A YAML module's steps, written as a list or as one string; empty items are dropped."""
-    return [step for item in yaml_items(written) if (step := str(item).strip())]
+def yaml_steps(written: object, where: str) -> list[str]:
+    """A YAML module's steps, written as a list or as one string; empty items are dropped.
+
+    YAML reads an unquoted step that holds ``": "`` as a mapping (``- Assert Text ${el} Total: 5``),
+    and one that starts with ``[`` or ``{`` as a list or a mapping. The step's text cannot be
+    rebuilt from either, so such an item is refused, never run as something else or dropped.
+    """
+    steps = []
+    for item in yaml_items(written):
+        if isinstance(item, (dict, list)):
+            shape = "mapping" if isinstance(item, dict) else "list"
+            raise OpticsError(
+                Code.E0503,
+                message=f"{where} has the step {item!r}, which YAML reads as a {shape}, not as one step.",
+                hint="Put the whole step in quotes, for example - \"Assert Text ${total} Total: 5\".",
+            )
+        if step := str(item).strip():
+            steps.append(step)
+    return steps
 
 
 def modules_from_rows(rows: list) -> dict:
@@ -611,20 +627,28 @@ class YAMLDataReader(DataReader):
         return test_cases
 
     def _process_module_steps(
-        self, steps: List[str], module_names: Optional[Set[str]] = None
+        self, steps: List[str], module_names: Optional[Set[str]] = None, *, where: str
     ) -> List[Tuple[str, List[str]]]:
         """
         Process a list of module steps into a list of (keyword, params) tuples.
 
-        :param steps: List of step strings.
+        :param steps: List of non-empty step strings.
         :param module_names: Names defined in the same file, passed through to the step parser.
+        :param where: The file and module the steps belong to, for the error of a step that names nothing.
         :return: List of (keyword, params) tuples.
         """
         module_steps = []
         for step in steps:
             keyword, params = parse_module_step(step, module_names)
-            if keyword:
-                module_steps.append((keyword, params))
+            if not keyword:
+                # A step whose first word holds a `${...}` names no keyword; skipping it would
+                # let the module pass without the check it was written to make.
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"{where} has the step {step!r}, which names no keyword or module before its first ${{...}}.",
+                    hint="Start the step with its keyword, for example - Evaluate ${total} 1 + 1.",
+                )
+            module_steps.append((keyword, params))
         return module_steps
 
     def read_modules(
@@ -648,11 +672,13 @@ class YAMLDataReader(DataReader):
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
         modules = {}
         for name, written in entries:
-            name, steps = str(name).strip(), yaml_steps(written)
+            name = str(name).strip()
+            where = f"{file_path}: module '{name}'"
+            steps = yaml_steps(written, where)
             if not name or not steps:
                 internal_logger.warning(f"Warning: Module '{name}' is empty or invalid")
                 continue
-            modules[name] = self._process_module_steps(steps, known_modules)
+            modules[name] = self._process_module_steps(steps, known_modules, where=where)
         return modules
 
     def read_module_names(self, file_path: str) -> Set[str]:
