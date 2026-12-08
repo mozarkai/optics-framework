@@ -414,7 +414,7 @@ class Optics:
                 session.connect()
             owners = list(session.devices.items()) if devices else [(None, session)]
             self._targets = {
-                identifier: _Target(identifier, own, build_keywords(own), session.idle)
+                identifier: _Target(identifier, own, build_keywords(own, device=own.driver is not None), session.idle)
                 for identifier, own in owners
             }
         except BaseException:
