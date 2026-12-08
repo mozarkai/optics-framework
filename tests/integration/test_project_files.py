@@ -112,6 +112,18 @@ elements_sources:
     assert dry_run(project).returncode == 0
 
 
+def test_test_cases_run_in_folder_and_file_name_order(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / "test_cases.csv").unlink()
+    for folder, case in [("account", "login"), ("account", "signup"), ("shop", "cart"), ("shop", "checkout")]:
+        (project / folder).mkdir(exist_ok=True)
+        (project / folder / f"{case}.csv").write_text(f"test_case,test_step\n{case},Press Seven\n")
+
+    assert dry_run(project).returncode == 0
+    junit = ET.parse(project / "execution_output" / "junit_output.xml")  # nosec B314
+    assert [case.get("name") for case in junit.iter("testcase")] == ["login", "signup", "cart", "checkout"]
+
+
 
 API_FILE = """api:
   collections:
