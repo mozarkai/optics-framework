@@ -282,13 +282,24 @@ def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_p
     ([("Run Loop", "Body", "${user}", "a|b", "${role}", "c|d")], None),
     ([("Evaluate", "${count}", "2"), ("Run Loop", "Body", "${count}")], None),
     ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}")], None),
+    ([("Run Loop", "Body", "${user}", "${vals}")], None),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}", "user", "${users}")],
+     Code.E0403.value),
+    ([("Evaluate", "${users}", "'a|b'"), ("Run Loop", "Body", "${user}", "${users}", "${role}")], Code.E0403.value),
+    ([("Run Loop", "Body", "${user}", "${vals}", "${role}")], Code.E0403.value),
+    ([("Execute Module", "Other"), ("Run Loop", "Body", "${user}", "a|b", "user", "c|d")], Code.E0403.value),
 ], ids=["no count or variables", "a variable twice", "an empty variable", "a variable without values",
-        "variable pairs", "a count only the run knows", "values only the run knows"])
+        "variable pairs", "a count only the run knows", "values only the run knows", "values from elements",
+        "a variable twice over values only the run knows", "a variable without values after values only the run knows",
+        "a variable without values after values from elements", "a variable twice that another loop also sets"])
 def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, steps, code):
     fails_the_pytest_session = runner == "pytest" and code is not None
+    modules = {"Body": [("Press Element", "#body")], "Loop": steps}
+    if ("Execute Module", "Other") in steps:  # a module whose own loop sets ${user} too
+        modules["Other"] = [("Run Loop", "Body", "${user}", "x|y")]
     with pytest.raises(OpticsError, match="Pytest execution failed") if fails_the_pytest_session else nullcontext():
-        run({"Body": [("Press Element", "#body")], "Loop": steps}, {"TC": ["Loop"]}, dry=True, runner=runner)
+        run(modules, {"TC": ["Loop"]}, elements=ELEMENTS | {"vals": "a|b"}, dry=True, runner=runner)
 
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
-    step = report.find(".//kw[@name='Run Loop']")
+    step = report.findall(".//kw[@name='Run Loop']")[-1]  # the loop's own, after one the module it runs holds
     assert (step.get("status"), step.get("code")) == ("FAIL" if code else "PASS", code)

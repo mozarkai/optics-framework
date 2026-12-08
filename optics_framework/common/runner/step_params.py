@@ -260,14 +260,17 @@ def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]
     return decorator
 
 
-def checked_in_dry_run(param: str, defines: Callable[[Any, Any], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def checked_in_dry_run(param: str, defines: Callable[[Any, Any], list[str]], written: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
     For a ``*args`` param the value is the tuple of every value the step gives it, ``()`` for none.
+    A ``written`` check reads only what the step writes, such as how many values it gives and the names at raw
+    positions, so it always gets the params as written, bound to the signature, whatever names they reference.
     What it raises fails the step; it returns the names the step defines.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         func._dry_run_defines = (param, defines)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        func._dry_run_reads_written = written  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
@@ -337,6 +340,8 @@ def dry_run_value(
     holds a dry run's placeholder.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
+    if param is not None and getattr(method, "_dry_run_reads_written", False):
+        return _written_value(method, param, params)
     return _known_value(method, param, params, elements, project_names)
 
 
@@ -344,9 +349,11 @@ def written_dry_run_value(method: Callable[..., Any] | None, params: list[str]) 
     """The value of the param a keyword checks, for a dry run that keeps no names the steps define (the pytest runner's).
 
     The value as written, or ``None`` when a param of the step holds a ``${name}`` that the runner resolves
-    before the keyword gets it, since only the run knows its value then.
+    before the keyword gets it, since only the run knows its value then. A ``written`` check always gets it.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
+    if param is not None and getattr(method, "_dry_run_reads_written", False):
+        return _written_value(method, param, params)
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None
@@ -357,6 +364,15 @@ def written_dry_run_value(method: Callable[..., Any] | None, params: list[str]) 
     if any("${" in value for value in resolved):
         return None
     return _bound_param(signature, param, positional, keywords)
+
+
+def _written_value(method: Callable[..., Any] | None, param: str, params: list[str]) -> Any:
+    """``param`` as the step writes it, bound to the keyword's signature; ``None`` when the params do not bind."""
+    signature = readable_signature(method)
+    if signature is None:
+        return None
+    written, _ = utils.split_store_as(params)
+    return _bound_param(signature, param, *split_params_by_signature(method, written))
 
 
 def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:

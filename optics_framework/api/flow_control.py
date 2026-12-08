@@ -298,7 +298,7 @@ class FlowControl:
     def _loop_variable_names(self, args: Tuple[str, ...] | None) -> List[str]:
         """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs.
 
-        A dry run passes ``None`` when only the run knows the args, and that checks nothing.
+        It reads only what is written, so a dry run passes the args as written; ``None``, when they do not bind, checks nothing.
         """
         if args is None or len(args) == 1:
             return []
@@ -313,7 +313,7 @@ class FlowControl:
 
     @runs_module("target")
     @defines_variables(_loop_variables)
-    @checked_in_dry_run("args", _loop_variable_names)
+    @checked_in_dry_run("args", _loop_variable_names, written=True)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
