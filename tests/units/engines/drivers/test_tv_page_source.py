@@ -71,17 +71,24 @@ def live(page, xpath) -> list:
            }""", xpath)
 
 
+class TvDriver:
+    """A TV session's driver as the UI helper uses it: its page source is the snapshot of the page."""
+
+    def __init__(self, page):
+        self.page = page
+
+    def page_source(self) -> str:
+        return page_source(run_script(self.page))
+
+    def is_web_ui(self) -> bool:
+        return True
+
+    def is_web_page(self) -> bool:
+        return True
+
+
 def tv_helper(page) -> UIHelper:
-    helper = UIHelper.__new__(UIHelper)
-
-    def read():
-        source = page_source(run_script(page))
-        helper.tree = etree.ElementTree(etree.fromstring(source.encode("utf-8")))
-        helper.root = helper.tree.getroot()
-        return source, "ts"
-
-    helper.get_page_source = read
-    return helper
+    return UIHelper(TvDriver(page))
 
 
 def run_script(page):
@@ -103,9 +110,7 @@ def test_chromedrivers_html_is_not_xml_but_the_snapshot_is(browser_page):
 
 
 def test_every_element_xpath_finds_its_own_node_in_the_dom(browser_page):
-    helper = UIHelper.__new__(UIHelper)
-    helper.get_page_source = lambda: (page_source(run_script(browser_page)), "ts")
-    elements = helper.get_interactive_elements()
+    elements = tv_helper(browser_page).get_interactive_elements()
 
     assert {"Home", "Search", "Movie 1", "Movie 11", "Play", "Search titles", "Watch now!", "Edge"} <= {
         element["text"] for element in elements}

@@ -26,7 +26,7 @@ _DEFAULT_NAME = "my-optics-project"
 
 # Playwright needs only a browser, so a web user reaches a passing test with no
 # hardware at all.
-_DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera"}
+_DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera", "mainframe": "mainframe"}
 
 # The engine a domain installs, when the domain is not itself a `setup` bundle.
 _INSTALL_TOKEN = {"desktop": "appium"}
@@ -40,15 +40,17 @@ _TEMPLATE_DOMAINS = {
     "mobile_web": "mobile",
     "browser": "web",
     "browser_profile": "web",
+    "two_browsers": "web",
     "ble_camera": "bluetooth",
     "ble_usb": "bluetooth",
     "mac_local": "desktop",
     "mac_cloud": "desktop",
     "windows_cloud": "desktop",
+    "mainframe": "mainframe",
 }
 
-# The config editor has no TV platform, so its answers would replace these with a phone's settings.
-_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv"}
+# The config editor has no TV platform and no devices block, so its answers would replace these with one phone's or browser's settings.
+_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "two_browsers"}
 
 
 def run_quickstart() -> None:
@@ -141,7 +143,7 @@ def _suggest_free_name(base_path: str, name: str) -> str:
 def _ask_domain() -> str:
     onboarding.blank_line()
     return Prompt.ask(
-        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth"],
+        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth", "mainframe"],
         default="mobile")
 
 
@@ -221,7 +223,7 @@ def _build_config(project_path: str, template: str | None, domain: str) -> None:
         # config almost always needs replacing; the browser sample runs as shipped.
         if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain != "web"):
+            "with your own answers?", default=domain not in ("web", "mainframe")):
             _console.print(f"Keeping the template's config at {config_path}.")
             return
     answers = project_config.prompt_project_config(domain=domain)

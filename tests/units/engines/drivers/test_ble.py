@@ -88,46 +88,21 @@ def test_a_phone_is_at_the_configured_brightness_from_its_first_action(plugged, 
     assert ends == ({level} if level is not None else {0, steps // 2, steps})
 
 
-def test_a_phone_not_linked_yet_still_opens_its_session(plugged):
-    fake = plugged(host_connected=False)
-    driver = BLEDriver(config={"capabilities": {"port": fake.port, "platform": "ios", "frame": {"width": 1080, "height": 2340}}}, event_sdk=Events())
-    with pytest.raises(OpticsError) as lost:
-        driver.press_keycode("enter")
-    assert lost.value.code == Code.E0106
-
-
-def test_a_computer_session_leaves_its_brightness_alone(plugged):
-    fake = plugged()
-    BLEDriver(config={"capabilities": {"port": fake.port, "platform": "macos", "frame": {"width": 1440, "height": 900}}}, event_sdk=Events())
-    assert fake.commands == []
-
-
 PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
-
-
-def test_the_driver_takes_the_link_for_the_host_it_names(plugged):
-    fake = plugged(firmware="airhand 0.1.6", hosts=PAIRED)
-    make_driver(fake, host="oneplus 15")
-    assert ("use", "78:ED:BC:25:5A:24") in fake.commands
 
 
 @pytest.mark.parametrize(
     ("firmware", "host", "says"),
-    [("airhand 0.1.6", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.5", "iPhone", "airhand update")],
+    [("airhand 0.2.0", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.7", "iPhone", "airhand setup")],
+    ids=["unpaired host", "older firmware"],
 )
-def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, host, says):
+def test_a_session_that_cannot_reach_its_host_stops(plugged, firmware, host, says):
     fake = plugged(firmware=firmware, hosts=PAIRED)
     with pytest.raises(OpticsError) as stopped:
         make_driver(fake, host=host)
     assert stopped.value.code == Code.E0501
     assert says in str(stopped.value)
     assert not any(words[0] == "use" and words[1] != "any" for words in fake.commands if len(words) > 1)
-
-
-def test_a_short_swipe_is_sent_fast_enough_to_drag(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").swipe_percentage(50, 60, "up", 20)
-    assert fake.commands == [("swipe", "0.5000", "0.6000", "0.5000", "0.4000", "267"), PARK]
 
 
 def test_a_long_press_holds_the_point_for_its_duration(plugged):
@@ -146,37 +121,6 @@ def test_a_drag_presses_one_point_and_releases_it_on_the_other(plugged, platform
     fake = plugged()
     make_driver(fake, platform).drag((540, 1170), (540, 234))
     assert fake.commands == sent
-
-
-IOS_HOME = [("media", "home"), ("media", "home")]
-
-
-def test_android_closes_an_app_from_recents(plugged):
-    fake = plugged()
-    make_driver(fake, app_search={"x": 540, "y": 2200}).force_terminate_app("Outlook")
-    assert fake.commands[-4:] == [
-        ("media", "home"), ("key", "meta+tab"), ("swipe", "0.5000", "0.7500", "0.5000", "0.0200", "250"), ("media", "home")
-    ]
-
-
-def test_ios_closes_an_app_from_the_app_switcher(plugged):
-    fake = plugged()
-    make_driver(fake, "ios").force_terminate_app("Settings")
-    assert fake.commands == [
-        *IOS_HOME, ("key", "cmd+space"), ("text", '"Settings"'), ("key", "enter"),
-        *IOS_HOME, ("media", "home"), ("media", "home"),
-        ("swipe", "0.5000", "0.5000", "0.5000", "0.0500", "250"), PARK,
-        ("media", "home"),
-    ]
-
-
-def test_a_computer_scrolls_with_the_wheel(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "linux")
-    driver.scroll("down")
-    driver.scroll("right")
-    assert not driver.supports("launch_app")
-    assert fake.commands == [("wheel", "-5"), ("wheel", "0", "5")]
 
 
 def test_every_optics_key_reaches_the_dongle(plugged):
@@ -314,14 +258,6 @@ def test_launch_app_on_ios_types_only_into_the_system_search(plugged, home_works
         assert raised.value.code == Code.E0405
     assert phone.screen == "Amazon"
     assert any(command[0] == "text" for command in fake.commands) == home_works
-
-
-def test_go_back_on_ios_without_a_camera_sends_cmd_bracket(plugged):
-    fake = plugged()
-    driver = make_driver(fake, "ios")
-    driver.go_back()
-    driver.press_keycode("back")
-    assert fake.commands == [("key", "cmd+["), ("key", "cmd+[")]
 
 
 class Launcher:

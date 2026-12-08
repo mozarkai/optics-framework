@@ -68,6 +68,7 @@ class PopupIO:
     screenshot: Callable[[], Any]
     save_image: Callable[[Any, str], Optional[str]]
     save_text: Callable[[str, str], Optional[str]]
+    key: Optional[Callable[[str], None]] = None
 
 
 class PopupEvent(BaseModel):
@@ -240,7 +241,7 @@ class PopupGuard:
         self._screen = None
         stop, described = rule.then == "stop_run", acted or self._describe(rule)
         seen = replace(seen, action=described)
-        if acted is None or not self._gone(rule):
+        if acted is None or not self._gone(rule, screen.chained_page_id()):
             return end(
                 Verdict.STOP, Code.E0408, f"Popup '{rule.name}' is still on screen after '{described}'", stop_run=stop,
                 evidence=replace(seen, images=[before, self._save(self._io.screenshot(), "after")], source=True, gone=False),
@@ -268,6 +269,10 @@ class PopupGuard:
                 self._io.back()
             elif action.type == "alert":
                 self._io.alert(action.target or "")
+            elif action.type == "key":
+                if self._io.key is None:
+                    return None
+                self._io.key(action.target or "")
             else:
                 return None
         except Exception as e:  # noqa: BLE001 - an action that fails leaves the popup up and the caller reports that
@@ -308,18 +313,27 @@ class PopupGuard:
         self._io.tap_at(*point)
         return True
 
-    def _gone(self, rule: PopupRule) -> bool:
-        """True once a readable screen no longer matches the rule; waits up to ``GONE_TIMEOUT`` for that."""
+    def _gone(self, rule: PopupRule, before_page: Optional[str] = None) -> bool:
+        """True once a readable screen no longer matches the rule, or a chained-page driver moves to another screen."""
         deadline = self._clock() + GONE_TIMEOUT
         while True:
             self._screen = None
             screen = self._read()
-            if screen.readable and screen.matches(rule.detect) is None:
+            if screen.readable and self._dismissed(screen, rule, before_page):
                 self._screen = None
                 return True
             if self._clock() >= deadline:
                 return False
             self._sleep(GONE_POLL)
+
+    @staticmethod
+    def _dismissed(screen: PopupScreen, rule: PopupRule, before_page: Optional[str]) -> bool:
+        if screen.matches(rule.detect) is None:
+            return True
+        if before_page is None:
+            return False
+        after_page = screen.chained_page_id()
+        return bool(after_page and after_page != before_page)
 
     @staticmethod
     def _describe(rule: PopupRule) -> str:

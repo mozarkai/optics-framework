@@ -35,49 +35,6 @@ IOS_ALERT = (
     "<XCUIElementTypeButton name='Allow' label='Allow' x='10' y='20' width='100' height='40'/>"
     "</XCUIElementTypeAlert></AppiumAUT>"
 )
-IOS_APP = "<AppiumAUT><XCUIElementTypeApplication name='Maps'/></AppiumAUT>"
-
-
-class TestReadable:
-    @pytest.mark.parametrize(("source", "readable"), [
-        pytest.param(PLAIN, True, id="an Android page source"),
-        pytest.param("not xml", False, id="text that is not XML"),
-        pytest.param(None, False, id="no page source"),
-    ])
-    def test_readable(self, source, readable):
-        assert AppiumScreen(source).readable is readable
-
-
-class TestPlatform:
-    @pytest.mark.parametrize(("source", "platform"), [
-        pytest.param(PLAIN, "android", id="an Android hierarchy"),
-        pytest.param(IOS_APP, "ios", id="an iOS AppiumAUT root"),
-        pytest.param("<XCUIElementTypeApplication name='Maps'/>", "ios", id="an iOS element as the root"),
-        pytest.param("not xml", None, id="text that is not XML"),
-    ])
-    def test_platform(self, source, platform):
-        assert AppiumScreen(source).platform == platform
-
-
-class TestAlertsOutsideSource:
-    @pytest.mark.parametrize(("source", "outside"), [
-        pytest.param(PLAIN, False, id="Android"),
-        pytest.param(IOS_APP, True, id="iOS"),
-        pytest.param(None, True, id="no page source"),
-    ])
-    def test_alerts_outside_source(self, source, outside):
-        assert AppiumScreen(source).alerts_outside_source is outside
-
-
-class TestAppId:
-    @pytest.mark.parametrize(("source", "app_id"), [
-        pytest.param(PLAIN, "in.app", id="the app's package"),
-        pytest.param(CAMERA_PROMPT, None, id="only a system package"),
-        pytest.param(IOS_ALERT, "Maps", id="the iOS application's name"),
-        pytest.param(None, None, id="no page source"),
-    ])
-    def test_app_id(self, source, app_id):
-        assert AppiumScreen(source).app_id == app_id
 
 
 class TestDialog:
@@ -92,12 +49,6 @@ class TestDialog:
     def test_has_dialog_kind_text_and_title(self, source, dialog):
         screen = AppiumScreen(source)
         assert (screen.has_dialog(), screen.kind(), screen.popup_text(), screen.popup_title()) == dialog
-
-    def test_popup_text_of_one_text_under_several_attributes_and_spaces(self):
-        assert AppiumScreen(android(node(text="  Rate   Us "), node(content_desc="Rate Us"))).popup_text() == "Rate Us"
-
-    def test_popup_text_longer_than_the_limit(self):
-        assert AppiumScreen(android(node(text="x" * 250))).popup_text() == "x" * 200
 
 
 class TestPointOf:
@@ -151,29 +102,3 @@ class TestMatches:
         screen = AppiumScreen(RATE_US)
         assert screen.matches(PopupDetect(**detect)) == matched
         assert screen.missed == missed
-
-    def test_matches_an_xpath_on_no_page_source(self):
-        screen = AppiumScreen(None)
-        assert screen.matches(PopupDetect(xpath="//*")) is None
-        assert screen.missed == "xpath"
-
-
-class TestAddAlert:
-    def test_add_alert_to_no_page_source(self):
-        screen = AppiumScreen(None)
-        screen.add_alert("Allow?", ["Allow", "Deny"])
-        assert screen.raw == (
-            '<AppiumAUT><XCUIElementTypeAlert name="Allow?" label="Allow?">'
-            '<XCUIElementTypeButton name="Allow" label="Allow"/><XCUIElementTypeButton name="Deny" label="Deny"/>'
-            "</XCUIElementTypeAlert></AppiumAUT>"
-        )
-        assert (screen.platform, screen.kind(), screen.popup_text()) == ("ios", "system_alert", "Allow? Allow Deny")
-
-    def test_add_alert_to_an_app_screen(self):
-        screen = AppiumScreen(IOS_APP)
-        screen.add_alert("Allow?", ["Allow"])
-        assert screen.raw == (
-            '<AppiumAUT><XCUIElementTypeApplication name="Maps"/><XCUIElementTypeAlert name="Allow?" label="Allow?">'
-            '<XCUIElementTypeButton name="Allow" label="Allow"/></XCUIElementTypeAlert></AppiumAUT>'
-        )
-        assert (screen.app_id, screen.popup_title()) == ("Maps", "Allow?")

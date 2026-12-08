@@ -5,6 +5,8 @@ from typing import (
     List,
     Any,
     Callable,
+    NamedTuple,
+    NoReturn,
     TypeVar,
     cast,
     get_type_hints,
@@ -16,20 +18,23 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.utils import walk_project
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
     ConfigHandler,
     DependencyConfig,
     config_from,
+    is_devices_block,
     load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
+from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.common.session_manager import SessionManager
-from optics_framework.api.keywords import build_keywords
+from optics_framework.common.session_manager import Session, SessionManager
+from optics_framework.api.keywords import Keywords, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -100,35 +105,61 @@ def _normalize_fallback_values(name: str, val: Any) -> List[str]:
 
 
 def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
     @wraps(func)
     def wrapper(self, *args, **kwargs):
-        sig = inspect.signature(func)
-        bound = sig.bind(self, *args, **kwargs)
+        target = self._target()
+        if target is None:
+            return func(self, *args, **kwargs)
+        use_secrets(target.session.elements.secrets)
+        bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
-
-        fallback_keys = _extract_fallback_keys(func)
-        fallback_lists: Dict[str, List[str]] = {
-            k: _normalize_fallback_values(k, bound.arguments[k])
-            for k in fallback_keys
-            if bound.arguments.get(k) is not None
-        }
-        non_fallback: Dict[str, Any] = {
-            k: bound.arguments[k]
-            for k in sig.parameters
-            if k not in fallback_keys and k != "self"
-        }
-        keys = list(fallback_lists.keys())
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
+        fallback_lists = {
+            k: _normalize_fallback_values(k, call_args[k])
+            for k in _extract_fallback_keys(func)
+            if call_args.get(k) is not None
+        }
+        fallback_lists = {k: utils.with_known_values(target.session.elements, values) for k, values in fallback_lists.items()}
+        keys = list(fallback_lists)
         element_pool = fallback_lists.get("element")
 
         def attempt(combo: tuple[str, ...]) -> Any:
             if element_pool and len(element_pool) > 1:
                 fallback.bind_alternatives("element", element_pool)
-            return func(self, **{**call_args, **dict(zip(keys, combo)), **non_fallback})
+            return func(self, **{**call_args, **dict(zip(keys, combo))})
 
         return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
 
     return wrapper
+
+
+class _Target(NamedTuple):
+    """What a keyword acts on: one device of a devices block, or the one session of a config without one (``device`` None)."""
+    device: Optional[str]
+    session: Session
+    keywords: Keywords
+    idle: IdleDevices
+
+
+class _OnDevice:
+    """The keywords of one device of a devices block; the device gets no keep-alive command while one of them runs."""
+
+    def __init__(self, keywords: Any, target: _Target) -> None:
+        self._keywords = keywords
+        self._target = target
+
+    def __getattr__(self, name: str) -> Any:
+        found = getattr(self._keywords, name)
+        if not callable(found):
+            return found
+
+        @wraps(found)
+        def call(*args: Any, **kwargs: Any) -> Any:
+            use_secrets(self._target.session.elements.secrets)
+            with self._target.idle.busy(self._target.device):
+                return found(*args, **kwargs)
+        return call
 
 
 @library(scope="GLOBAL")
@@ -147,13 +178,73 @@ class Optics:
         self.config_handler: Optional[ConfigHandler] = None
         self.session_manager = SessionManager()
         self.config = None
-        self.app_management = None
-        self.action_keyword = None
-        self.verifier = None
         self.session_id = None
-        self.flow_control = None
+        self._targets: Dict[Optional[str], _Target] = {}
+        self._device: Optional[str] = None
         if config is not None:
             self.setup(config)
+
+    @property
+    def app_management(self) -> Any:
+        return self._keyword_object("app_management")
+
+    @property
+    def action_keyword(self) -> Any:
+        return self._keyword_object("action_keyword")
+
+    @property
+    def verifier(self) -> Any:
+        return self._keyword_object("verifier")
+
+    @property
+    def flow_control(self) -> Any:
+        return self._keyword_object("flow_control")
+
+    def _keyword_object(self, kind: str) -> Any:
+        target = self._target()
+        if target is None:
+            return None
+        found = getattr(target.keywords, kind)
+        return found if found is None or target.device is None else _OnDevice(found, target)
+
+    def _target(self) -> Optional[_Target]:
+        """What the next keyword acts on: the device Use Device chose, else the only one; None before setup."""
+        if not self._targets or None in self._targets:
+            return self._targets.get(None)
+        devices = [device for device in self._targets if device is not None]
+        if self._device is None and len(devices) > 1:
+            raise OpticsError(Code.E0501, message=(
+                f"This setup has devices {', '.join(devices)}: act on one with optics.device('{devices[0]}') "
+                "or the keyword Use Device."))
+        return self._targets[self._device or devices[0]]
+
+    def _known_device(self, identifier: str) -> str:
+        if not self._targets:
+            raise OpticsError(Code.E0101, message=INVALID_SETUP)
+        if identifier not in self._targets:
+            devices = [device for device in self._targets if device is not None]
+            raise OpticsError(Code.E0501, message=(
+                f"This setup has devices {', '.join(devices)}, and no device {identifier}." if devices
+                else f"This setup has no devices block, so it has no device {identifier}."))
+        return identifier
+
+    def _shared_store(self) -> ElementData:
+        """The store every device reads; a write goes through a device, which refuses a name of a device's own values."""
+        return next(iter(self._targets.values())).session.elements
+
+    def _sessions(self) -> List[Session]:
+        """The session of the setup and the session of each of its devices."""
+        session = self.session_manager.sessions[self.session_id]
+        return [session, *session.devices.values()]
+
+    def device(self, identifier: str) -> "OpticsDevice":
+        """The keywords of one device of the config's devices block: ``optics.device("PH1").press_element("Sign in")``."""
+        return OpticsDevice(self, self._known_device(identifier))
+
+    @keyword("Use Device")
+    def use_device(self, identifier: str) -> None:
+        """The keywords after this one act on ``identifier``, a device of the config's devices block."""
+        self._device = self._known_device(identifier)
 
     def _parse_config_string(self, config_string: str) -> Dict[str, Any]:
         """
@@ -207,27 +298,6 @@ class Optics:
             for item in config_list
             for key, value in item.items()
         ]
-
-    def _resolve_param(self, param: Any) -> Any:
-        """
-        If param is a string of the form ${...}, resolve it using session elements (with fallback).
-        If the resolved value is a list, return the list (for fallback attempts). Otherwise, return as is.
-        """
-        var_name = utils.whole_var_name(param)
-        if var_name is None:
-            return [param]  # Always return as list for uniformity
-        if not self.session_id or self.session_id not in self.session_manager.sessions:
-            raise ValueError(INVALID_SETUP)
-        session = self.session_manager.sessions[self.session_id]
-        if hasattr(session, "elements") and session.elements:
-            values = session.elements.get_element(var_name)
-            if values is None:
-                raise ValueError(f"Element not found for variable: {param}")
-            # If single value, wrap in list for fallback logic
-            if isinstance(values, list):
-                return values
-            return [values]
-        raise ValueError("Session does not have an elements store.")
 
     @keyword("Setup")
     def setup(
@@ -301,16 +371,15 @@ class Optics:
         :return: TemplateData containing image name to path mappings.
         :rtype: TemplateData
         """
-        project_dir = Path(project_path)
         template_data = TemplateData()
 
         # Common image extensions
         image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
 
-        # Recursively find all image files
-        for image_file in project_dir.rglob("*"):
-            if image_file.is_file() and image_file.suffix.lower() in image_extensions:
-                template_data.add_template(image_file.name, str(image_file))
+        for root, _dirs, files in walk_project(project_path):
+            for name in files:
+                if Path(name).suffix.lower() in image_extensions:
+                    template_data.add_template(name, os.path.join(root, name))
         return template_data
 
     def _initialize_session_and_keywords(self) -> None:
@@ -322,6 +391,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        devices = list(self.config.devices)
         try:
             self.session_id = self.session_manager.create_session(
                 self.config,
@@ -332,17 +402,24 @@ class Optics:
                 templates=self.discover_templates(self.config.project_path)
                 if self.config.project_path
                 else None,
+                devices=devices,
             )
         except Exception as e:
             internal_logger.error(f"Failed to create session: {e}")
             raise ValueError(f"Failed to create session: {e}") from e
 
         session = self.session_manager.sessions[self.session_id]
-        keywords = build_keywords(session)
-        self.action_keyword = keywords.action_keyword
-        self.app_management = keywords.app_management
-        self.verifier = keywords.verifier
-        self.flow_control = keywords.flow_control
+        try:
+            if devices:
+                session.connect()
+            owners = list(session.devices.items()) if devices else [(None, session)]
+            self._targets = {
+                identifier: _Target(identifier, own, build_keywords(own), session.idle)
+                for identifier, own in owners
+            }
+        except BaseException:
+            self.quit()
+            raise
 
     @keyword("Setup From File")
     def setup_from_file(self, config_file_path: str) -> None:
@@ -380,9 +457,13 @@ class Optics:
             ValueError: If required keys are missing or invalid.
         """
         required_keys = ["driver_sources", "elements_sources"]
+        # Each device of a devices block has its own sources.
+        devices = is_devices_block(config.get("devices"))
 
         for key in required_keys:
             if key not in config:
+                if devices:
+                    continue
                 raise ValueError(f"Missing required configuration key: {key}")
 
             if not isinstance(config[key], list):
@@ -390,32 +471,37 @@ class Optics:
 
     @keyword("Add Element")
     def add_element(self, name: str, value: Any) -> None:
-        """Add or update an element in the current session."""
+        """Add a value to an element; every device reads it, unless the element is one of a device's own values."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
-        session = self.session_manager.sessions[self.session_id]
-        if hasattr(session, "elements") and session.elements:
-            session.elements.add_element(name, value)
-        else:
-            raise ValueError("Session does not have an elements store.")
+        self._shared_store().add_element(name, value)
+
+    @keyword("Store Element")
+    def store_element(self, name: str, value: Any) -> Any:
+        """Store ``value`` under ``name`` (replacing any previous value), matching a runner step's ``store_as``."""
+        if not self.session_id or self.session_id not in self.session_manager.sessions:
+            raise ValueError(INVALID_SETUP)
+        if callable(value):
+            with holding_logs_for_secret(name):
+                value = value()
+                utils.store_result(self._shared_store(), name, value)
+            return value
+        utils.store_result(self._shared_store(), name, value)
+        return value
 
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:
-        """Get the value of an element by name from the current session."""
-        if not self.session_id or self.session_id not in self.session_manager.sessions:
+        """The values of an element, as the device in use reads them."""
+        target = self._target()
+        if target is None:
             raise ValueError(INVALID_SETUP)
-        session = self.session_manager.sessions[self.session_id]
-        if hasattr(session, "elements") and session.elements:
-            return session.elements.get_element(name)
-        else:
-            raise ValueError(f"Session does not have an element '{name}' stored.")
+        return target.session.elements.get_element(name)
 
     @keyword("Add API")
     def add_api(self, api_data: str | dict) -> None:
-        """Add or update an API definition in the current session by fully replacing session.apis."""
+        """Replace the API definitions of the session, and of each of its devices."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
-        session = self.session_manager.sessions[self.session_id]
         if isinstance(api_data, str):
             if not os.path.isabs(api_data):
                 project_path = getattr(self.config, "project_path", None)
@@ -432,7 +518,9 @@ class Optics:
             api_data_content = api_data.get("api", api_data)
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        session.apis = ApiData(**api_data_content)
+        apis = ApiData(**api_data_content)
+        for session in self._sessions():
+            session.apis = apis
 
     @keyword("Add Testcase")
     def add_testcase(self, testcase: Any) -> None:
@@ -461,7 +549,7 @@ class Optics:
         self,
         source: Dict[str, Dict[str, str]] | ErrorDefinitions,
     ) -> None:
-        """Load user-defined error strings onto the active session.
+        """Load user-defined error strings onto the active session and each of its devices.
 
         Accepts a raw dict ``{code: {match_string, description, severity}}`` or
         an :class:`ErrorDefinitions` model.  Repeated calls merge into the
@@ -478,9 +566,12 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
-        session = self.session_manager.sessions[self.session_id]
-        if session.error_definitions is None:
-            session.error_definitions = ErrorDefinitions()
+        sessions = self._sessions()
+        definitions = sessions[0].error_definitions
+        if definitions is None:
+            definitions = ErrorDefinitions()
+            for session in sessions:
+                session.error_definitions = definitions
 
         if isinstance(source, ErrorDefinitions):
             raw = source.get_all()
@@ -491,7 +582,7 @@ class Optics:
                 "add_error_definitions: source must be a dict or ErrorDefinitions instance"
             )
         for code, meta in raw.items():
-            session.error_definitions.add_error(
+            definitions.add_error(
                 code,
                 match_string=meta.get("match_string", ""),
                 description=meta.get("description", ""),
@@ -500,11 +591,12 @@ class Optics:
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
-        """Add popup rules to the active session; a rule replaces the earlier one of the same name."""
+        """Add popup rules to the active session and each of its devices; a rule replaces the earlier one of the same name."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
-        config = self.session_manager.sessions[self.session_id].config
-        config.popup_rules = merge_popup_rules(config.popup_rules, parse_popup_rules(rules, "add_popup_rules"))
+        added = parse_popup_rules(rules, "add_popup_rules")
+        for session in self._sessions():
+            session.config.popup_rules = merge_popup_rules(session.config.popup_rules, added)
 
     @keyword("Get Popup Events")
     def get_popup_events(self) -> List[Dict[str, Any]]:
@@ -548,9 +640,10 @@ class Optics:
             detect_errors_in_text,
         )
 
-        if not self.session_id or self.session_id not in self.session_manager.sessions:
+        target = self._target()
+        if target is None:
             return []
-        session = self.session_manager.sessions[self.session_id]
+        session = target.session
         error_defs = getattr(session, "error_definitions", None)
         if not error_defs or not error_defs.get_all():
             return []
@@ -560,7 +653,8 @@ class Optics:
                 session.optics.get_text_detection(),
                 session.optics.get_image_detection(),
             )
-            page_source, _ts = sm.capture_pagesource()
+            with target.idle.busy(target.device):
+                page_source, _ts = sm.capture_pagesource()
             searchable = extract_visible_text(page_source)
             return detect_errors_in_text(
                 searchable,
@@ -641,11 +735,12 @@ class Optics:
         )
 
     @keyword("Get App Version")
-    def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
+    @fallback_params
+    def get_app_version(self, app_package: Optional[fallback_str] = None) -> Optional[str]:
         """Get the application version."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=app_package)
+        return self.app_management.get_app_version(app_package=cast(Optional[str], app_package))
 
     @keyword("Get Window Titles")
     def get_window_titles(self) -> list[str]:
@@ -1103,11 +1198,12 @@ class Optics:
         )
 
     @keyword("Go Back")
-    def go_back(self, event_name: Optional[str] = None) -> None:
+    @fallback_params
+    def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
-        self.action_keyword.go_back(event_name=event_name)
+        self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Rotate Device")
     def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
@@ -1480,7 +1576,7 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
 
@@ -1491,7 +1587,7 @@ class Optics:
             - "inputs": Only input/text field elements
             - "images": Only image elements
             - "text": Only text elements
-            Can be combined: ["buttons", "inputs"]
+            Can be combined: ["buttons", "inputs"], or as one string: "buttons,inputs"
         :param compact: When True, return only actionable elements (folded labels,
             with an ``act`` list) plus read-only text, as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.
@@ -1533,14 +1629,12 @@ class Optics:
     @keyword("Read Data")
     @fallback_params
     def read_data(
-        self, element: fallback_str, source: fallback_str, query: fallback_str = ""
+        self, element: str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
-        """Read data from a specified source."""
+        """Read data from a specified source; ``element`` names where it is stored, so a held ``${name}`` stays as written."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(
-            cast(str, element), cast(str, source), cast(str, query)
-        )
+        return self.flow_control.read_data(element, cast(str, source), cast(str, query))
 
     @keyword("Run Loop")
     def run_loop(self, target: str, *args: str) -> Any:
@@ -1555,6 +1649,20 @@ class Optics:
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
         return self.flow_control.condition(*args)
+
+    @keyword("Wait For Devices")
+    def wait_for_devices(self, point: str, timeout: str = "60") -> None:
+        """Wait until every device of a pool run reaches this point."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        self.flow_control.wait_for_devices(point, timeout)
+
+    @keyword("Check Across Devices")
+    def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
+        """Check a value from every device of a pool run against one rule."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        return self.flow_control.check_across_devices(value, rule, timeout)
 
     @keyword("Evaluate")
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -1579,10 +1687,8 @@ class Optics:
             try:
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
-                self.app_management = None
-                self.action_keyword = None
-                self.verifier = None
-                self.flow_control = None
+                self._targets = {}
+                self._device = None
             except Exception as e:
                 internal_logger.error(
                     f"Failed to terminate session {self.session_id}: {e}"
@@ -1600,3 +1706,41 @@ class Optics:
     ) -> None:
         """Clean up on context exit."""
         self.quit()
+
+
+class OpticsDevice(Optics):
+    """One device of an ``Optics`` setup with a devices block, from ``optics.device("PH1")``.
+
+    It holds nothing of its own: it acts on the device of that name in the current setup of its ``Optics``."""
+
+    def __init__(self, owner: Optics, identifier: str) -> None:  # NOSONAR - the state is the owner's, so there is none to set up
+        self._owner = owner
+        self._identifier = identifier
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["_owner"], name)
+
+    def _target(self) -> Optional[_Target]:
+        return self._targets[self._known_device(self._identifier)] if self._targets else None
+
+    def device(self, identifier: str) -> "OpticsDevice":
+        return self._owner.device(identifier)
+
+    def _whole_setup(self, method: str) -> NoReturn:
+        raise OpticsError(Code.E0501, message=(
+            f"{method} acts on every device: call it on the Optics object, not on optics.device('{self._identifier}')."))
+
+    def setup(self, *args: Any, **kwargs: Any) -> NoReturn:
+        self._whole_setup("setup")
+
+    def setup_from_file(self, *args: Any, **kwargs: Any) -> NoReturn:
+        self._whole_setup("setup_from_file")
+
+    def use_device(self, *args: Any, **kwargs: Any) -> NoReturn:
+        self._whole_setup("use_device")
+
+    def quit(self) -> NoReturn:
+        self._whole_setup("quit")
+
+    def __enter__(self) -> NoReturn:
+        self._whole_setup("with")

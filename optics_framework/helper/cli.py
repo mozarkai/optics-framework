@@ -106,6 +106,7 @@ class GenerateArgs(BaseModel):
     framework: str = "pytest"
     output_file: str|None = None
     keep_secrets: bool = False
+    on: list[str] | None = None
 
     def __init__(self, **data):
         super().__init__(**data)
@@ -137,6 +138,7 @@ class GenerateCommand(Command):
             action="store_true",
             help="Keep literal secrets in generated config instead of redacting to '****' (unsafe; prefer ${ENV_VAR})",
         )
+        _add_on_argument(parser, "Write the code that runs the suite on this device of the devices block in config.yaml.")
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -147,12 +149,14 @@ class GenerateCommand(Command):
             output_file=args.output,
             framework=args.framework,
             keep_secrets=args.keep_secrets,
+            on=args.on,
         )
         generate_framework_code(
             generate_args.project_path,
             generate_args.framework,
             generate_args.output_file,
             keep_secrets=generate_args.keep_secrets,
+            on=generate_args.on,
         )
 
 class ServerArgs(BaseModel):
@@ -463,6 +467,13 @@ def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
+    parser.add_argument(
+        "--on", nargs="+", action="extend", metavar="DEVICE",
+        help=f"{purpose} Matching ignores case and accepts * and ? wildcards.",
+    )
+
+
 class DryRunArgs(BaseModel):
     """Arguments for the dry_run command."""
     folder_path: str
@@ -470,6 +481,7 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
 
 
 class DryRunCommand(Command):
@@ -488,6 +500,7 @@ class DryRunCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_on_argument(parser, "Check the suite for these devices of the devices block in config.yaml; none is opened or leased.")
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
@@ -497,7 +510,20 @@ class DryRunCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
         )
+        if dry_run_args.on:
+            from optics_framework.helper.device_pool import dry_run_pool_main
+
+            dry_run_pool_main(
+                dry_run_args.folder_path,
+                dry_run_args.on,
+                include=dry_run_args.include,
+                exclude=dry_run_args.exclude,
+                output=dry_run_args.output,
+                runner=dry_run_args.runner,
+            )
+            return
         from optics_framework.helper.execute import dryrun_main
 
         dryrun_main(
@@ -516,6 +542,9 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    on: list[str] | None = None
+    split: bool = False
+    repeat: int = 1
 
 
 class ExecuteCommand(Command):
@@ -534,7 +563,20 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        _add_on_argument(
+            parser, "Run the suite on these devices of the devices block in config.yaml, at once. "
+            "Each device's own run goes to execution_output/<device>/.")
+        parser.add_argument(
+            "--split",
+            action="store_true",
+            help="With --on, share the test cases out across the devices instead of running each on every device.",
+        )
+        parser.add_argument(
+            "--repeat", type=int, default=1, metavar="N",
+            help="Run each selected test case N times, sharing the N attempts across any devices selected by --on.",
+        )
         parser.set_defaults(func=self.execute)
+        self.parser = parser
 
     def execute(self, args):
         execute_args = ExecuteArgs(
@@ -543,7 +585,28 @@ class ExecuteCommand(Command):
             output=args.output,
             include=args.include,
             exclude=args.exclude,
+            on=args.on,
+            split=args.split,
+            repeat=args.repeat,
         )
+        if execute_args.repeat < 1:
+            self.parser.error("--repeat requires a positive integer.")
+        if execute_args.split and not execute_args.on:
+            self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if execute_args.on:
+            from optics_framework.helper.device_pool import pool_main
+
+            pool_main(
+                execute_args.folder_path,
+                execute_args.on,
+                execute_args.split,
+                include=execute_args.include,
+                exclude=execute_args.exclude,
+                output=execute_args.output,
+                runner=execute_args.runner,
+                repeat=execute_args.repeat,
+            )
+            return
         from optics_framework.helper.execute import execute_main
 
         execute_main(
@@ -552,6 +615,7 @@ class ExecuteCommand(Command):
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            repeat=execute_args.repeat,
         )
 
 
@@ -571,9 +635,9 @@ class LiveCommand(Command):
             nargs="?",
             default=None,
             help=(
-                "Path to a project folder containing a config.yaml (with exactly one enabled "
-                "driver_sources entry — appium/selenium/playwright — and at least one enabled "
-                "elements_sources) plus elements. Defaults to the current directory."
+                "Path to a project folder containing a config.yaml (with one enabled "
+                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and elements_sources, "
+                "or no enabled driver for API/flow-only projects) plus elements. Defaults to the current directory."
             ),
         )
         parser.set_defaults(func=self.execute)

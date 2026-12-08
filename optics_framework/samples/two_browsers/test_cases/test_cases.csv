@@ -1,0 +1,5 @@
+test_case,test_step,device
+Two Readers Share An Article,Search My Topic,first
+Two Readers Share An Article,Search My Topic,second
+Two Readers Share An Article,Remember The Article,first
+Two Readers Share An Article,Search The Remembered Article,second

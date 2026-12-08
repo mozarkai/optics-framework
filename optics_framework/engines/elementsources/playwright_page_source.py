@@ -10,6 +10,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
+from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
 
 
@@ -119,8 +120,9 @@ BOUNDS_JS = r"""
             const option = el.selectedOptions[0];
             return option ? {value: option.text.trim().slice(0, 80)} : {};
         }
-        if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' || !el.value) return {};
-        return type === 'password' ? {filled: true} : {value: String(el.value).slice(0, 2000)};
+        if ((el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') || !el.value) return {};
+        const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+        return type === 'password' || auto.includes('password') ? {filled: true} : {value: String(el.value).slice(0, 2000)};
     };
     return xpaths.map((xp) => {
         if (!xp) return null;
@@ -752,7 +754,7 @@ class WebDomInspector:
             return text
         attrs = node.attrib or {}
         for key in ("aria-label", "title", "alt", "placeholder", "value"):
-            if key == "value" and (self._is_web_toggle(node) or (attrs.get("type") or "").lower() == "password"):
+            if key == "value" and (self._is_web_toggle(node) or utils.is_password_field(attrs)):
                 continue  # a checkbox/radio value is a form payload and a password value a secret, not a label
             val = (attrs.get(key) or "").strip()
             if val:
@@ -826,7 +828,7 @@ class WebDomInspector:
         rid = node.attrib.get("id")
         if rid:
             extra["resource-id"] = rid
-        if extra["class"] == "input" and (node.attrib.get("type") or "").lower() == "password":
+        if extra["class"] == "input" and utils.is_password_field(node.attrib):
             extra["password"] = True
         entry = {"text": label, "bounds": bounds, "act": actions, "extra": extra}
         if locator:
@@ -1270,9 +1272,11 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             "[PlaywrightPageSource] Page source fetched, length=%d",
             len(html)
         )
-        self.tree = etree.HTML(html)
+        self.tree, html = masked_page(html)
         self.root = self.tree
         self._frames = read_frames(self.driver, page) if self.tree is not None else []
+        for _, document in self._frames:
+            mask_passwords(document)
         if self._frames:
             html = html_with_frames(page, self.tree, self._frames)
         return html, str(timestamp)
@@ -1485,6 +1489,14 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 exc_info=True
             )
             raise ElementNotFound(original_element, cause=e) from e
+
+    def count(self, element: str) -> Optional[int]:
+        self._require_page()
+        if utils.determine_element_type(element) == "Image":
+            return None
+        _, resolved = self._resolve_optics_element(element)
+        from optics_framework.engines.drivers import playwright_locator
+        return playwright_locator.count(self.driver, resolved, exact=self._strict_element_match())
 
     # ---------------------------------------------------------
     # Assertions

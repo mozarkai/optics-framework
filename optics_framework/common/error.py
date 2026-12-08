@@ -35,6 +35,8 @@ class Code(StrEnum):
     E0104 = "E0104"
     E0105 = "E0105"
     E0106 = "E0106"
+    E0107 = "E0107"
+    E0108 = "E0108"
     W0104 = "W0104"
 
     # Element location issue
@@ -125,6 +127,10 @@ _SPECS = (
      "Use a different keyword on this platform."),
     (Code.E0106, Category.DRIVER, 500, "The driver session ended",
      "The device or the driver server stopped the session. Examine the device, then run again."),
+    (Code.E0107, Category.DRIVER, 503, "No device of the provider was free in time",
+     "Other runs use the plan's parallel sessions. Raise lease.wait_s in config.yaml, or run when they are free."),
+    (Code.E0108, Category.DRIVER, 400, "The provider has no device that the entry asks for",
+     "Widen the device selector of the entry in config.yaml to devices the provider lists."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
     (Code.E0201, Category.ELEMENT, 404, "The element is not on the screen", _NOT_FOUND_HINT),
     (Code.X0201, Category.ELEMENT, 500, "The element was not found with any of its locators", _NOT_FOUND_HINT),
@@ -493,6 +499,13 @@ class ElementNotFound(OpticsError):
         if not errors or not all(isinstance(e, ElementNotFound) and e.specific is None for e in errors):
             return None
         return ElementNotFound.describe(tuple(locator for e in errors for locator in e.locators))
+
+
+class NotActed(OpticsError):
+    """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
+
+    def __init__(self, message: str, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0201, message=message, cause=cause)
 
 
 def undefined_element(name: str) -> OpticsError:

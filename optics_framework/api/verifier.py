@@ -589,7 +589,7 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
 
@@ -597,7 +597,8 @@ class Verifier:
         as \\n, tabs as \\t, etc.) so output can be pasted into elements.csv or similar.
         On Appium sources, element bounds are returned in the screenshot's pixel space.
 
-        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]).
+        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]), or one string
+            naming them, comma-separated (e.g., "buttons,inputs").
         :param compact: When True, return only actionable elements (labels folded in,
             with an ``act`` list) plus standalone visible text (``act: []``), as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}`` (``loc``: a web
@@ -607,6 +608,9 @@ class Verifier:
         :return: A list of interactive elements.
         """
         compact = utils.to_bool(compact)
+        if isinstance(filter_config, str):
+            # A test step or MCP call passes a string, which the sources would read one letter at a time.
+            filter_config = [name.strip() for name in filter_config.split(",") if name.strip()]
         screenshot_np = self._safe_capture_screenshot_np() if self._bounds_need_screenshot() else None
         elements = self._collect_interactive_elements(filter_config, screenshot_np, compact=compact)
         if compact:

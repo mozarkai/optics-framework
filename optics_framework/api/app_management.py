@@ -7,7 +7,7 @@ from optics_framework.common.caller_policy import refuse_local_resource
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.session_logs import LogRecord, check_log_options, select_logs
-from optics_framework.common.strategies import StrategyManager
+from optics_framework.common.strategies import StrategyManager, changing_screen
 
 _WINDOW_POLL_S = 0.25
 
@@ -46,10 +46,17 @@ class AppManagement:
             # raise ValueError(f"Driver '{builder.driver_config}' could not be initialized.")
             return
         text_detection = builder.get_text_detection()
-        screen = StrategyManager(builder.get_element_source(), text_detection, builder.get_image_detection(), annotate_assertions=False)
-        read = screen.get_interactive_elements if screen.sees_screen and text_detection is not None else None
+        sources = builder.get_element_source()
+        image_detection = builder.get_image_detection()
         for driver in self.driver.instances:
-            driver.attach_screen(read)
+            owned = InstanceFallback([source for source in sources.instances if getattr(source, "driver", None) is driver])
+            screen = StrategyManager(owned, text_detection, image_detection, annotate_assertions=False)
+
+            def read(screen=screen):
+                with changing_screen():
+                    return screen.get_interactive_elements()
+
+            driver.attach_screen(read if screen.sees_screen and text_detection is not None else None)
 
     def initialise_setup(self) -> None:
         """

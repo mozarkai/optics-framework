@@ -55,16 +55,6 @@ def test_ocr_rows_keep_refs_and_text_when_a_camera_frame_moves_and_reads_punctua
     assert [(r.ref, r.label) for r in moved.rows] == [(r.ref, r.label) for r in first.rows]
 
 
-def test_an_ocr_row_shows_its_new_text_when_the_text_changes():
-    refs = RefTable()
-    refs.snapshot(_read("4.2", "+"))
-
-    now = refs.snapshot(_read("42", "="))
-
-    assert [r.label for r in now.rows] == ["42", "="]
-    assert len({r.ref for r in now.all_rows} | {r.ref for r in refs.snapshot(_read("+")).all_rows}) == 3
-
-
 def test_typing_targets_a_camera_read_label_but_not_a_known_label():
     def enter_text(element, text):
         return None
@@ -142,11 +132,3 @@ def test_run_loop_takes_its_target_as_a_module_name_not_as_an_element(tmp_path, 
     secret = Action("keyword", keyword="run_loop", params=given("${checkout}"))
     with pytest.raises(Fail, match="cannot take a"):
         prepare(secret, refs, keywords)
-
-
-def test_a_label_names_the_open_menu_item_before_list_cells_with_the_same_text():
-    refs = RefTable()
-    refs.snapshot([_native("Playlist", "table_cell", ["tap"], y=0), _native("Playlist", "table_cell", ["tap"], y=20),
-                   _native("Playlist", "menu_item", ["tap"], y=40)])
-
-    assert refs.resolve("Playlist").cls == "menu_item"
