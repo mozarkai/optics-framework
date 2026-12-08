@@ -76,7 +76,8 @@ class TestValidateProject:
     @pytest.mark.parametrize("config", [
         project_config.render_project_config(IOS_ANSWERS),
         DEVICES_CONFIG,
-    ], ids=["a project", "a devices project"])
+        "devices: {PH1: {driver_sources: [{appium: {enabled: true}}], values: {pin: 1234}}}\n",
+    ], ids=["a project", "a devices project", "a devices block that the config refuses"])
     def test_a_misspelled_key_warns_with_the_key_it_resembles(self, tmp_path, config):
         rows = doctor.validate_project(_write_config(tmp_path, raw=config + "log_levle: DEBUG\nelement_sources: []\n"))
         keys = [row for row in rows if row.name == "config: keys"]
