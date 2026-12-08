@@ -5,10 +5,13 @@ import re
 
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementNotInteractableException,
     InvalidSessionIdException,
+    NoAlertPresentException,
     NoSuchElementException,
     NoSuchWindowException,
     TimeoutException,
+    UnexpectedAlertPresentException,
     WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
@@ -30,6 +33,13 @@ from optics_framework.common.error import Code, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+
+# The commands that answer a dialog, or end the session, which closes it: a dialog open when one runs is left to it.
+_DIALOG_COMMANDS = frozenset({
+    Command.W3C_GET_ALERT_TEXT, Command.W3C_ACCEPT_ALERT, Command.W3C_DISMISS_ALERT, Command.W3C_SET_ALERT_VALUE, Command.QUIT,
+})
+# A page can open a dialog from the answer to the last; one command answers at most this many before it fails.
+_DIALOGS_PER_COMMAND = 10
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -110,6 +120,8 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_site: Optional[str] = None
         self.initialized = True
         self._logs = SessionLog()
+        self._dialog_answer: tuple[bool, str | None] = (False, None)
+        self._dialog_message: str | None = None
 
     def start_session(
         self,
@@ -127,6 +139,9 @@ class SeleniumDriver(DriverInterface):
         self._logs = SessionLog()
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
+        # The W3C default, "dismiss and notify", dismisses a dialog and fails the next command: kept open, a dialog is
+        # answered as Handle Dialogs said (_answer_dialogs). A behaviour the capabilities set is the server's to apply.
+        all_caps.setdefault("unhandledPromptBehavior", "ignore")
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         options = self._get_browser_options(browser_name_val)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
@@ -138,6 +153,7 @@ class SeleniumDriver(DriverInterface):
                 command_executor=self.selenium_server_url,
                 options=options
             )
+            self._answer_dialogs(self.driver)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -208,6 +224,56 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         return self.driver
+
+    def handle_dialogs(self, accept: bool, text: Optional[str] = None) -> None:
+        self._dialog_answer = (accept, text)
+
+    def dialog_message(self) -> Optional[str]:
+        """The message of the last dialog; one still open is answered first, as the next command would answer it."""
+        if self.driver is not None:
+            self._answer(self.driver, None)
+        return self._dialog_message
+
+    def _answer_dialogs(self, driver: webdriver.Remote) -> None:
+        """Answer each dialog that a command finds open, then run the command: the server refuses a command while a
+        dialog is open, before it runs any of it, so running it again does it once. Elements send through
+        ``driver.execute`` too, so every command of the session is covered."""
+        send = driver.execute
+
+        def execute(command: str, params: Optional[dict] = None) -> Any:
+            for _ in range(_DIALOGS_PER_COMMAND):
+                try:
+                    return send(command, params)
+                except UnexpectedAlertPresentException as e:
+                    if command in _DIALOG_COMMANDS:
+                        raise
+                    self._answer(driver, e.alert_text)
+            return send(command, params)
+
+        driver.execute = execute
+
+    def _answer(self, driver: webdriver.Remote, seen: Optional[str]) -> None:
+        """Answer the open dialog as Handle Dialogs last said (dismiss until then) and keep its message. ``seen`` is the
+        message a refused command reported, kept when the server already answered the dialog itself."""
+        accept, text = self._dialog_answer
+        try:
+            alert = driver.switch_to.alert
+            message = alert.text
+        except NoAlertPresentException:
+            if seen is not None:
+                self._dialog_message = seen
+            return
+        self._dialog_message = message
+        internal_logger.info("[Selenium] %s dialog: %s", "Accepting" if accept else "Dismissing", message)
+        with suppress(NoAlertPresentException):
+            if not accept:
+                alert.dismiss()
+                return
+            if text is not None:
+                # Only a prompt has a field; an alert or a confirm is accepted without the text.
+                with suppress(ElementNotInteractableException):
+                    alert.send_keys(text)
+            alert.accept()
 
     def connect(self) -> Optional[tuple[str, str]]:
         self.start_session()
