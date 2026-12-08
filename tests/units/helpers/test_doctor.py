@@ -104,3 +104,10 @@ class TestValidateProject:
         assert reason in executed.stdout + executed.stderr
         assert checked.returncode == 1, checked.stdout
         assert reason in checked.stdout
+
+    def test_selenium_settings_fail_without_capabilities_on_a_machine_without_the_selenium_client(self, tmp_path, monkeypatch):
+        """The rule is about config.yaml, so a machine without the client still fails the row, as doctor --check reports config faults."""
+        monkeypatch.setitem(sys.modules, "selenium", None)
+        rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=SELENIUM_WITHOUT_CAPABILITIES))}
+        assert rows["config: selenium settings"].status == "fail"
+        assert "Selenium capabilities not found in config" in rows["config: selenium settings"].detail

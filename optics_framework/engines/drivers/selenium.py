@@ -39,6 +39,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.engines.drivers._selenium_config import require_capabilities
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -102,14 +103,6 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     if _SeleniumClientConfig is not None:
         kwargs["client_config"] = _SeleniumClientConfig(remote_server_addr=server_url)
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
-
-
-def require_capabilities(config: dict[str, Any]) -> dict[str, Any]:
-    """The capabilities of a Selenium config; ValueError when it has none. ``optics doctor`` checks a config with it."""
-    capabilities = config.get("capabilities", {})
-    if not capabilities:
-        raise ValueError("Selenium capabilities not found in config")
-    return capabilities
 
 
 class SeleniumDriver(DriverInterface):

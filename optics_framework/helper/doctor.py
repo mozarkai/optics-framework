@@ -541,10 +541,8 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
 
 
 def _selenium_problem(cfg: dict) -> str | None:
-    try:
-        from optics_framework.engines.drivers.selenium import require_capabilities
-    except ImportError:  # no Selenium client: the Engines section names the install
-        return None
+    from optics_framework.engines.drivers._selenium_config import require_capabilities
+
     try:
         require_capabilities(cfg)
     except ValueError as exc:
