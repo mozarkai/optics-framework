@@ -144,11 +144,10 @@ def _written_selectors(element: str) -> tuple[str, ...]:
 
 
 def _refused_part(written: tuple[str, ...], message: str) -> str | None:
-    """The written selector a syntax error names. The browser quotes the part it refused, without its ``css=`` or
-    ``xpath=`` prefix, so a bad ``frame=`` step is told from a bad locator and from a guess beside them."""
+    """The written selector a syntax error names. A chain is split at ``>>`` first, so ``css=button >> css=]`` is
+    quoted as ``]``; the selector returned is the written one that step belongs to, not a guess beside it."""
     for part in written:
-        body = re.sub(r"^\s*(css|xpath)=", "", part, flags=re.IGNORECASE)
-        if f"'{body}'" in message or f'"{body}"' in message:
+        if any(_quoted(message, body) for body in _selector_bodies(part)):
             return part
     return None
 
@@ -373,6 +372,74 @@ async def frame_view(frame: Any) -> FrameView | None:
             return None
         view = view.child(box)
     return view
+
+
+_ENGINE_NAME = re.compile(r"^[A-Za-z_0-9+\-:*]+$")
+
+
+def _selector_steps(selector: str) -> tuple[str, ...]:
+    """The ``>>`` steps Playwright parses, leaving a ``>>`` inside quotes in its step.
+
+    The scan follows ``parseSelectorString``: a backslash skips the next character, ``"``, ``'`` and backticks quote,
+    and a ``text=`` step keeps its quotes so they do not hide a later separator.
+    """
+    if ">>" not in selector:
+        stripped = selector.strip()
+        return (stripped,) if stripped else ()
+    steps: list[str] = []
+    quote: str | None = None
+    start = 0
+    index = 0
+    while index < len(selector):
+        char = selector[index]
+        if char == "\\" and index + 1 < len(selector):
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "\"'`" and not _text_step_holds_quotes(selector[start:index]):
+            quote = char
+            index += 1
+            continue
+        if char == ">" and selector.startswith(">>", index):
+            steps.append(selector[start:index].strip())
+            index += 2
+            start = index
+            continue
+        index += 1
+    steps.append(selector[start:].strip())
+    return tuple(step for step in steps if step)
+
+
+def _text_step_holds_quotes(prefix: str) -> bool:
+    """Whether ``prefix`` is a ``text=`` step that has already started, so a quote in it is text, not a string."""
+    match = re.match(r"^\s*text\s*=(.*)$", prefix)
+    return bool(match and match.group(1))
+
+
+def _step_body(step: str) -> str:
+    """The text Playwright parses for one step, which is what a syntax error quotes."""
+    step = step.strip()
+    eq = step.find("=")
+    if eq > 0 and _ENGINE_NAME.fullmatch(step[:eq].strip()):
+        return step[eq + 1:]
+    return step
+
+
+def _selector_bodies(selector: str) -> tuple[str, ...]:
+    """Every text a syntax error may quote for ``selector``: the whole of it, and each ``>>`` step."""
+    bodies = [_step_body(selector)]
+    if ">>" in selector:
+        bodies.extend(_step_body(step) for step in _selector_steps(selector))
+    return tuple(dict.fromkeys(body for body in bodies if body))
+
+
+def _quoted(message: str, text: str) -> bool:
+    """Whether ``message`` quotes ``text`` exactly, as Playwright and the browsers do."""
+    return f"'{text}'" in message or f'"{text}"' in message
 
 
 async def on_iframe(frame: Any, script: str) -> Any | None:

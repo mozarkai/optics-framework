@@ -536,13 +536,20 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
 @pytest.mark.parametrize("step, refused", [
     # An action reports the refused selector too, not a miss that popup handling and self-heal would take on.
     ("Press Element,css=form[=sign-in]", "css=form[=sign-in]"),
+    # Playwright splits a chain at >> and quotes only the step it refused.
+    ("Press Element,css=button >> css=]", "css=button >> css=]"),
+    ("Is Element,css=button >> css=],invisible,1", "css=button >> css=]"),
+    # A chain the browser accepts, and a value only guessed to be one, are still a miss.
+    ("Is Element,css=button >> css=#not-on-the-page,invisible,1", None),
+    ("Is Element,button >> ],invisible,1", None),
     # A frame step the browser refuses is named, whether the locator after it is text or a written selector.
     ("Press Element,frame=css=iframe[=bad] >> Pay now", "css=iframe[=bad]"),
     ("Press Element,frame=css=iframe[=bad] >> css=button", "css=iframe[=bad]"),
     ("Is Element,frame=css=iframe[=bad] >> Pay now,invisible,1", "css=iframe[=bad]"),
     ("Press Element,frame=#checkout >> css=button[=x]", "css=button[=x]"),
     ("Press Element,frame=#checkout >> Pay now", None),
-], ids=["action with broken css", "broken frame then text", "broken frame then css", "broken frame checked gone",
+], ids=["action with broken css", "broken chain pressed", "broken chain checked gone", "chain that misses",
+        "guessed chain", "broken frame then text", "broken frame then css", "broken frame checked gone",
         "broken css in a frame", "frame and text"])
 def test_a_refused_selector_in_an_action_or_a_frame_step_names_that_selector(tmp_path, step, refused):
     project = _project(tmp_path, [f"Launch App,{(FIXTURE / 'frames.html').as_uri()}", step])
