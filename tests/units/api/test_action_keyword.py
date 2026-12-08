@@ -119,6 +119,24 @@ class TestGetText:
         assert (refused.value.code, explain(refused.value).hint) == (
             Code.X0201, "Give the element a locator that a page source finds, such as an XPath, an id or a CSS selector.")
 
+    DONE = {"action": "done", "reason": "Total is on the screen."}
+
+    @pytest.mark.parametrize("reply", [
+        pytest.param(DONE, id="a heal that says the goal is met"),
+        pytest.param({"action": "keyword", "keyword": "press_element", "params": ["Total"], "completed": True,
+                      "reason": "press it"}, id="a heal that presses the element"),
+    ])
+    def test_a_heal_that_reads_no_text_does_not_pass_the_read(self, keywords, reply):
+        _, action = keywords(Node("Total", (50, 50), ocr=True), ocr=True, llm=ScriptedModel(reply))
+        with pytest.raises(OpticsError) as refused:
+            action.get_text("Total")
+        assert refused.value.code == Code.X0201
+
+    def test_the_text_of_an_element_that_a_heal_brings_onto_the_screen(self, keywords):
+        scroll = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": True, "reason": "reveal"}
+        _, action = keywords(Node("Feed", (50, 50)), below=[Node("Amount", (50, 70), value="$12")], llm=ScriptedModel(scroll, self.DONE))
+        assert action.get_text("Amount") == "$12"
+
 
 class TestDragElement:
     @pytest.mark.parametrize(("nodes", "options"), [
