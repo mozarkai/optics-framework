@@ -170,6 +170,13 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert device.calls == []
 
 
+def test_a_dry_run_counts_a_name_evaluate_defines_by_a_named_param(run):
+    results = run({"M": [("Evaluate", "param1=${total}", "param2=1 + 1"), ("Press Element", "//row[@n='${total}']")]},
+                  {"TC": ["M"]}, dry=True)
+
+    assert results["TC"].status == "PASS"
+
+
 READ = [("Get Text", "${price_label}", "store_as=price")]
 
 

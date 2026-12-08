@@ -283,11 +283,31 @@ def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
     )
 
 
+def _in_signature_order(method: Callable[..., Any], written: list[str]) -> list[str]:
+    """The written values laid out by parameter, so a name written as ``param1=${n}`` sits where ``${n}`` would."""
+    signature = readable_signature(method)
+    if signature is None:
+        return written
+    positional, keywords = split_params_by_signature(method, written)
+    try:
+        bound = signature.bind(*positional, **keywords).arguments
+    except TypeError:
+        # The step's own call refuses these params when it runs.
+        return written
+    ordered: list[str] = []
+    for param in signature.parameters.values():
+        if param.name not in bound:
+            break
+        value = bound[param.name]
+        ordered.extend(value if param.kind is param.VAR_POSITIONAL else [value])
+    return ordered
+
+
 def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
     """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
     written, store_as = utils.split_store_as(params)
     declared = getattr(method, "_defined_variables", None)
-    names = [name for name in declared(written) if name] if declared is not None else []
+    names = [name for name in declared(_in_signature_order(method, written)) if name] if declared is not None else []
     return [*names, store_as] if store_as else names
 
 
