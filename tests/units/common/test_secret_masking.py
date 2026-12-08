@@ -97,9 +97,20 @@ def test_a_secret_no_url_can_hold_is_masked_without_failing_the_log_call():
         ("it's <\"x\">1", "<p>it&#x27;s &lt;&quot;x&quot;&gt;1</p>", "<p>****</p>"),
         ("it's <\"x\">1", "<p>it&#39;s &lt;&#34;x&#34;&gt;1</p>", "<p>****</p>"),
         ("it's <\"x\">1", "<p>it&apos;s &lt;&quot;x&quot;&gt;1</p>", "<p>****</p>"),
+        ("it's <\"x\">1", "<p>it's &lt;\"x\">1</p>", "<p>****</p>"),
+        ("pa\tss\r\nword", '<node text="pa&#9;ss&#13;&#10;word"/>', '<node text="****"/>'),
+        ("pa\tss\r\nword", '<node text="pa&#09;ss&#13;&#10;word"/>', '<node text="****"/>'),
+        ("pa\tss\r\nword", '<node text="pa&#x9;ss&#xD;&#xA;word"/>', '<node text="****"/>'),
+        ("pa\r\nss<1", "<p>pa&#13;\nss&lt;1</p>", "<p>****</p>"),
+        ("pa\r\nss<1", "<p>pa&#xD;\nss&lt;1</p>", "<p>****</p>"),
+        ('a>b\tc"1', '<node text="a>b&#x9;c&quot;1"/>', '<node text="****"/>'),
+        ("it's\tx1", "<p>it&#39;s&#x9;x1</p>", "<p>****</p>"),
+        ("my secret/x", "GET https://h/x?q=my%20secret%2fx", "GET https://h/x?q=****"),
     ],
     ids=["query string", "form body", "url part", "android page source", "xml text", "xml attribute", "html attribute",
-         "html escape", "numeric references", "xml apos"],
+         "html escape", "numeric references", "xml apos", "xml text with a raw >", "attribute line breaks",
+         "elementtree attribute line breaks", "hex attribute line breaks", "lxml text carriage return",
+         "canonical xml text", "canonical xml attribute", "go xml escape", "lowercase url escape"],
 )
 def test_a_secret_is_masked_as_a_url_a_form_and_xml_or_html_write_it(secret, line, masked):
     lines: list[str] = []
