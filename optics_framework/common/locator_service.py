@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from optics_framework.api import Verifier
 from optics_framework.common import locator_checks
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import use_secrets
+from optics_framework.common.logging_config import (
+    SENSITIVE_PREFIX,
+    is_secret_name,
+    use_secrets,
+)
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import Session
 
@@ -154,13 +158,29 @@ def _saved(session: Session, name: str) -> list[str]:
     return saved
 
 
+def _is_secret_target(
+    session: Session,
+    element_name: str | None,
+    saved: list[str],
+    target: locator_checks.Target,
+) -> bool:
+    if is_secret_name(element_name):
+        return True
+    secrets = session.elements.secrets
+    if target.label and target.label in secrets:
+        return True
+    return any(
+        val in secrets or val.removeprefix(SENSITIVE_PREFIX) in secrets for val in saved
+    )
+
+
 def _target(
     manager: Any,
     rows: list[dict],
     body: LocatorCheck,
     saved: list[str],
     *,
-    force_secret: bool = False,
+    session: Session | None = None,
 ) -> locator_checks.Target:
     point = body.at
     for locator in saved or ([body.locator] if body.locator else []):
@@ -175,7 +195,10 @@ def _target(
     target = locator_checks.target_at(rows, point) if point is not None else None
     if target is None:
         raise _refused(Code.E0201, "No element on the screen is where that points.")
-    if (body.secret or force_secret) and not target.secret:
+    force_secret = body.secret or (
+        session is not None and _is_secret_target(session, body.element, saved, target)
+    )
+    if force_secret and not target.secret:
         target = locator_checks.Target(
             target.row, target.box, locator_checks.REDACTED, target.cls, True
         )
@@ -217,13 +240,12 @@ def check(
     looks = body.planned()
     manager = session.optics.build(Verifier).strategy_manager
     saved = _saved(session, body.element) if body.element else []
-    is_secret = bool(body.element and body.element in session.elements.secrets)
     target = _target(
         manager,
         manager.get_interactive_elements(),
         body,
         saved,
-        force_secret=is_secret,
+        session=session,
     )
     shared = sharing if sharing is not None else sharing_sessions(session)
     image = _image_name(manager, target, shared)

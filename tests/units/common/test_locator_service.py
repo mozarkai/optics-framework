@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common import locator_checks, locator_service
+from optics_framework.common import locator_checks, locator_service, utils
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange
@@ -18,6 +18,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import ApiData, ElementData, ModuleData
+from optics_framework.common.session_manager import Session
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.helper.live import LiveController, parse_locator_command
 from optics_framework.optics import Optics, _Target
@@ -214,6 +215,8 @@ def _make_session(
     elements: ElementData | None = None,
     driver: _ScreenDriver | None = None,
     driverless: bool = False,
+    device: str | None = None,
+    idle: IdleDevices | None = None,
 ) -> Any:
     drv = None if driverless else (driver or _ScreenDriver())
     source = (
@@ -239,6 +242,7 @@ def _make_session(
     cfg = Config(save_captures=False, halt_duration=0)
     session = SimpleNamespace(
         session_id="s1",
+        device=device,
         driver=drv,
         optics=_OpticsStub(),
         elements=elements if elements is not None else ElementData(),
@@ -248,20 +252,25 @@ def _make_session(
         config_handler=ConfigHandler(cfg),
         inline_templates={},
         devices={},
-        on_device=lambda fn, *args, **kwargs: fn(*args, **kwargs),
+        idle=idle if idle is not None else IdleDevices(),
     )
     session.group = session
+    session.on_device = Session.on_device.__get__(session, Session)
     return session
 
 
 def _make_optics_over(session: Any, *, multi_device: bool = False) -> Optics:
     optics = Optics()
     optics.session_id = session.session_id
-    idle = IdleDevices()
+    idle = session.group.idle
     kw = build_keywords(session, device=False)
     if multi_device:
-        session2 = _make_session(SAMPLE_ROWS)
+        session.device = "PH1"
+        session2 = _make_session(SAMPLE_ROWS, device="PH2", idle=idle)
         session2.session_id = "s2"
+        session2.group = session
+        session.devices = {"PH1": session, "PH2": session2}
+        idle.watch({"PH1": [session.driver], "PH2": [session2.driver]})
         optics._targets = {
             "PH1": _Target("PH1", session, kw, idle),
             "PH2": _Target("PH2", session2, kw, idle),
@@ -372,23 +381,51 @@ def test_check_errors_on_missing_element_missing_target_and_driverless_session()
     assert no_driver.value.code == Code.E0501
 
 
-def test_check_redacts_explicit_secret_and_session_secret_element():
+def test_check_redacts_secret_flag_stored_secret_values_and_filters_saved_text():
+    pin_rows = [
+        {
+            "text": "4819",
+            "label": "4819",
+            "cls": "div",
+            "bounds": [10, 10, 110, 50],
+            "xpath": '//div[@data-qa="pin-display"]',
+            "extra": {"tag": "div", "id": "pin-id", "data-qa": "pin-display"},
+        }
+    ]
     el_data = ElementData()
-    el_data.add_element("pin_button", 'css=[data-qa="pay-btn"]')
-    el_data.secrets.add("pin_button")
+    el_data.add_element("pay_btn", 'css=[data-qa="pay-btn"]')
+    el_data.add_element("pay_btn", "Pay now")
+    el_data.add_element("pay_btn", "TEXT_ONLY:Pay now")
+    el_data.add_element("pay_btn", "pay.png")
     session = _make_session(elements=el_data)
 
     by_flag = locator_service.check(
-        session, locator_service.LocatorCheck(at=(60, 30), secret=True)
+        session, locator_service.LocatorCheck(element="pay_btn", secret=True)
     )
-    by_secret_el = locator_service.check(
-        session, locator_service.LocatorCheck(element="pin_button")
+    assert by_flag["target"]["label"] == locator_checks.REDACTED
+    assert {c["kind"] for c in by_flag["candidates"]}.isdisjoint(
+        {"text", "ocr", "image"}
+    )
+    saved_locators = [c["locator"] for c in by_flag["candidates"] if c.get("saved")]
+    assert saved_locators == ['css=[data-qa="pay-btn"]']
+
+    pin_elements = ElementData()
+    utils.store_result(pin_elements, "secret_pin", "4819")
+    pin_session = _make_session(rows=pin_rows, elements=pin_elements)
+
+    by_stored_secret = locator_service.check(
+        pin_session, locator_service.LocatorCheck(element="secret_pin")
+    )
+    by_secret_screen_value = locator_service.check(
+        pin_session, locator_service.LocatorCheck(at=(60, 30))
     )
 
-    for report in (by_flag, by_secret_el):
+    for report in (by_stored_secret, by_secret_screen_value):
         assert report["target"]["label"] == locator_checks.REDACTED
-        kinds = {c["kind"] for c in report["candidates"]}
-        assert kinds.isdisjoint({"text", "ocr", "image"})
+        assert {c["kind"] for c in report["candidates"]}.isdisjoint(
+            {"text", "ocr", "image"}
+        )
+        assert not any("4819" in c["locator"] for c in report["candidates"])
 
 
 def test_optics_sdk_check_locators_works_single_and_multi_device():
@@ -402,13 +439,16 @@ def test_optics_sdk_check_locators_works_single_and_multi_device():
     assert report["target"]["label"] == "Pay now"
     assert report["candidates"][report["order"][0]]["survived"] == 3
 
-    multi = _make_optics_over(session, multi_device=True)
-    with pytest.raises(OpticsError) as ambiguous:
-        multi.check_locators(locator="Pay now")
-    assert ambiguous.value.code == Code.E0501
+    multi = _make_optics_over(_make_session(), multi_device=True)
+    try:
+        with pytest.raises(OpticsError) as ambiguous:
+            multi.check_locators(locator="Pay now")
+        assert ambiguous.value.code == Code.E0501
 
-    routed = multi.device("PH1").check_locators(locator="Pay now")
-    assert routed["target"]["label"] == "Pay now"
+        routed = multi.device("PH1").check_locators(locator="Pay now")
+        assert routed["target"]["label"] == "Pay now"
+    finally:
+        multi._targets["PH1"].idle.stop()
 
 
 @pytest.mark.parametrize(
@@ -431,6 +471,21 @@ def test_optics_sdk_check_locators_works_single_and_multi_device():
             'xpath=//button[@data-qa="pay-btn"]',
             {"locator": 'xpath=//button[@data-qa="pay-btn"]', "secret": False},
         ),
+        (
+            'xpath=//button[@aria-label="Pay  now"]',
+            {"locator": 'xpath=//button[@aria-label="Pay  now"]', "secret": False},
+        ),
+        (
+            'xpath=//button[@aria-label="Pay --secret now"]',
+            {
+                "locator": 'xpath=//button[@aria-label="Pay --secret now"]',
+                "secret": False,
+            },
+        ),
+        (
+            '"--secret" --looks reread',
+            {"locator": "--secret", "looks": "reread", "secret": False},
+        ),
     ],
     ids=[
         "saved-element",
@@ -438,6 +493,9 @@ def test_optics_sdk_check_locators_works_single_and_multi_device():
         "unquoted-text-timeout",
         "quoted-text-looks",
         "xpath-locator",
+        "xpath-double-space",
+        "xpath-embedded-flag",
+        "quoted-flag-literal",
     ],
 )
 def test_parse_locator_command_parses_targets_and_flags(raw, expected):

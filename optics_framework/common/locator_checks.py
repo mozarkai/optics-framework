@@ -317,7 +317,12 @@ def candidates_for(target: Target, saved: Sequence[str] = (), ocr: bool = False,
 
     A secret field gets no OCR or image candidate: either would carry what the field shows.
     """
-    found: list[Candidate] = [Candidate(locator, _kind_of(locator, target.label), saved=True) for locator in saved]
+    found: list[Candidate] = [
+        candidate
+        for locator in saved
+        for candidate in (Candidate(locator, _kind_of(locator, target.label), saved=True),)
+        if not (target.secret and candidate.kind in (Kind.TEXT, Kind.OCR, Kind.IMAGE))
+    ]
     found.extend(_own_candidates(target))
     if not target.secret:
         if ocr and target.label:

@@ -1645,8 +1645,7 @@ class Optics:
             timeout_s=timeout_s,
             secret=secret,
         )
-        with target.idle.busy(target.device):
-            return target.session.on_device(locator_service.check, target.session, body)
+        return target.session.on_device(locator_service.check, target.session, body)
 
     @keyword("Invoke API")
     @fallback_params

@@ -1768,10 +1768,43 @@ _LOCATORS_USAGE = (
 )
 
 
-def _strip_outer_quotes(token: str) -> str:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
-        return token[1:-1]
-    return token
+def _tokenize_locator_args(arg: str) -> List[Tuple[str, bool]]:
+    """Split ``arg`` on unquoted whitespace while keeping quoted spans intact.
+
+    Returns ``(token, outer_quoted)`` pairs; outer quotes are stripped only when
+    the entire token is wrapped in matching quotes, while embedded attribute
+    quotes (e.g. ``xpath=//button[@aria-label="Pay  now"]``) are preserved verbatim.
+    """
+    tokens: List[Tuple[str, bool]] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    for ch in arg:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+        elif ch.isspace():
+            if buf:
+                tokens.append(_finalize_locator_token("".join(buf)))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if quote is not None:
+        raise OpticsError(Code.E0403, message="Invalid /locators arguments: No closing quotation")
+    if buf:
+        tokens.append(_finalize_locator_token("".join(buf)))
+    return tokens
+
+
+def _finalize_locator_token(raw: str) -> Tuple[str, bool]:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        inner = raw[1:-1]
+        if raw[0] not in inner:
+            return inner, True
+    return raw, False
 
 
 def _parse_timeout_flag(raw: str) -> float:
@@ -1781,21 +1814,37 @@ def _parse_timeout_flag(raw: str) -> float:
         raise OpticsError(Code.E0403, message=f"--timeout must be a number, got {raw!r}.") from exc
 
 
-def _read_flag_value(tokens: List[str], idx: int, flag: str, hint: str) -> Tuple[str, int]:
-    tok = tokens[idx]
+def _read_flag_value(tokens: List[Tuple[str, bool]], idx: int, flag: str, hint: str) -> Tuple[str, int]:
+    tok, _ = tokens[idx]
     if "=" in tok:
         return tok.split("=", 1)[1], idx + 1
     if idx + 1 >= len(tokens):
         raise OpticsError(Code.E0403, message=f"{flag} requires {hint}. {_LOCATORS_USAGE}")
-    return tokens[idx + 1], idx + 2
+    return tokens[idx + 1][0], idx + 2
+
+
+def _apply_locator_flag(
+    tokens: List[Tuple[str, bool]], idx: int, result: Dict[str, Any]
+) -> Optional[int]:
+    tok, quoted = tokens[idx]
+    if quoted or not tok.startswith("--"):
+        return None
+    if tok == "--secret":
+        result["secret"] = True
+        return idx + 1
+    if tok == "--looks" or tok.startswith("--looks="):
+        result["looks"], next_idx = _read_flag_value(tokens, idx, "--looks", "a value")
+        return next_idx
+    if tok == "--timeout" or tok.startswith("--timeout="):
+        raw, next_idx = _read_flag_value(tokens, idx, "--timeout", "a number")
+        result["timeout_s"] = _parse_timeout_flag(raw)
+        return next_idx
+    raise OpticsError(Code.E0403, message=f"Unknown option {tok!r}. {_LOCATORS_USAGE}")
 
 
 def parse_locator_command(arg: str) -> Dict[str, Any]:
     """Parse ``/locators`` arguments into keyword arguments for :meth:`LiveController.check_locators`."""
-    try:
-        tokens = [_strip_outer_quotes(t) for t in shlex.split(arg, posix=False)]
-    except ValueError as exc:
-        raise OpticsError(Code.E0403, message=f"Invalid /locators arguments: {exc}") from exc
+    tokens = _tokenize_locator_args(arg)
     if not tokens:
         raise OpticsError(Code.E0403, message=_LOCATORS_USAGE)
 
@@ -1804,19 +1853,11 @@ def parse_locator_command(arg: str) -> Dict[str, Any]:
 
     i = 0
     while i < len(tokens):
-        tok = tokens[i]
-        if tok == "--secret":
-            result["secret"] = True
-            i += 1
-        elif tok == "--looks" or tok.startswith("--looks="):
-            result["looks"], i = _read_flag_value(tokens, i, "--looks", "a value")
-        elif tok == "--timeout" or tok.startswith("--timeout="):
-            raw, i = _read_flag_value(tokens, i, "--timeout", "a number")
-            result["timeout_s"] = _parse_timeout_flag(raw)
-        elif tok.startswith("--"):
-            raise OpticsError(Code.E0403, message=f"Unknown option {tok!r}. {_LOCATORS_USAGE}")
+        next_idx = _apply_locator_flag(tokens, i, result)
+        if next_idx is not None:
+            i = next_idx
         else:
-            target_parts.append(tok)
+            target_parts.append(tokens[i][0])
             i += 1
 
     target = " ".join(target_parts).strip()
