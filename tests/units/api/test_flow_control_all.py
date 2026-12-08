@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.api.flow_control import FlowControl
+from optics_framework.api.flow_control import FlowControl, _loop_iterations
 from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
@@ -300,3 +300,30 @@ def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, mon
     monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
     assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
     assert flow_control.session.elements.get_first("secret_pw") == secret_value
+
+
+@pytest.mark.parametrize(("count", "iterations"), [("3", 3), (" 3 ", 3), ("+3", 3), ("1", 1)])
+def test_a_loop_count_that_is_a_whole_number_of_at_least_one_is_read(count, iterations):
+    assert _loop_iterations(count) == iterations
+
+
+@pytest.mark.parametrize(("count", "message"), [
+    ("abc", "Expected an integer for loop count, got 'abc'."),
+    ("3.0", "Expected an integer for loop count, got '3.0'."),
+    ("", "Expected an integer for loop count, got ''."),
+    ("0", "Iteration count must be at least 1."),
+    ("-2", "Iteration count must be at least 1."),
+])
+def test_a_loop_count_that_is_not_a_whole_number_of_at_least_one_is_refused(count, message):
+    with pytest.raises(OpticsError) as refused:
+        _loop_iterations(count)
+
+    assert (refused.value.code, refused.value.message) == (Code.E0403, message)
+
+
+@pytest.mark.parametrize("count", ["abc", "0"])
+def test_run_loop_refuses_the_counts_a_dry_run_refuses(flow_control, count):
+    with pytest.raises(OpticsError) as refused:
+        flow_control.run_loop("Any", count)
+
+    assert refused.value.code == Code.E0403
