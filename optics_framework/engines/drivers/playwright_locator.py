@@ -3,6 +3,7 @@
 import contextlib
 import json
 import math
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -129,11 +130,27 @@ def _unaliased(element: str) -> str:
     return element
 
 
-def _selector_of(element: str) -> str:
-    """The locator ``element`` names inside its ``frame=`` steps, with its alias written out."""
+def _written_selectors(element: str) -> tuple[str, ...]:
+    """The parts of ``element`` written as selectors a browser parses, its ``frame=`` steps first, then its locator.
+
+    Only these may fail with E0205 when the page refuses their syntax; a part only guessed to be CSS stays a miss.
+    """
+    parts = []
     while step := _frame_step(element.strip()):
+        parts.append(_unaliased(step[0].strip()))
         element = step[1]
-    return _unaliased(element.strip())
+    parts.append(_unaliased(element.strip()))
+    return tuple(part for part in parts if utils.is_written_selector(part))
+
+
+def _refused_part(written: tuple[str, ...], message: str) -> str | None:
+    """The written selector a syntax error names. The browser quotes the part it refused, without its ``css=`` or
+    ``xpath=`` prefix, so a bad ``frame=`` step is told from a bad locator and from a guess beside them."""
+    for part in written:
+        body = re.sub(r"^\s*(css|xpath)=", "", part, flags=re.IGNORECASE)
+        if f"'{body}'" in message or f'"{body}"' in message:
+            return part
+    return None
 
 
 def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
@@ -156,10 +173,10 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
 
 def _nth_match(
     locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
-    written: str | None = None,
+    written: tuple[str, ...] = (),
 ) -> tuple[Any | None, int]:
-    """The ``index``-th match of ``locator`` and the matches counted. ``written`` is the selector when the
-    element was written as one: the page refusing its syntax then fails with E0205."""
+    """The ``index``-th match of ``locator`` and the matches counted. ``written`` holds the parts of the element
+    written as selectors (``_written_selectors``): the page refusing the syntax of one fails with E0205 naming it."""
     try:
         if not visible_only:
             count = run(locator.count())
@@ -172,8 +189,8 @@ def _nth_match(
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
-        if written is not None and any(sign in str(e) for sign in _SELECTOR_SYNTAX_ERRORS):
-            raise utils.refused_selector(written, e) from e
+        if any(sign in str(e) for sign in _SELECTOR_SYNTAX_ERRORS) and (refused := _refused_part(written, str(e))):
+            raise utils.refused_selector(refused, e) from e
         return None, 0  # a guess the page cannot parse (plain text read as CSS) matches nothing
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
 
@@ -252,8 +269,7 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
     seen = 0
-    selector = _selector_of(element)
-    written = selector if utils.is_written_selector(selector) else None
+    written = _written_selectors(element)
     for scope in _frames(page, element, visible_only, run):
         framed = scope is not page or _frame_step(element.strip()) is not None
         options = candidates(scope, element, exact=exact)
@@ -266,7 +282,7 @@ def _first_in_frames(
 
 def _first_match(
     options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
-    written: str | None = None,
+    written: tuple[str, ...] = (),
 ) -> tuple[Any | None, int]:
     counted = 0
     for locator in options:
