@@ -6,10 +6,11 @@
   <svg id="close" role="img" aria-label="Close map" width="40" height="40" style="cursor: pointer">
     <circle cx="20" cy="20" r="18" fill="crimson"/>
   </svg>
-  <svg aria-label="Zoom controls" width="240" height="48">
-    <foreignObject width="240" height="48">
+  <svg aria-label="Zoom controls" width="360" height="48">
+    <foreignObject width="360" height="48">
       <button type="button" onclick="said('Zoomed in')">Zoom in</button>
       <zoom-reset></zoom-reset>
+      <clippath id="clip" style="cursor: pointer">Clip map</clippath>
     </foreignObject>
   </svg>
   <svg aria-label="Map key" width="240" height="40">
@@ -20,6 +21,8 @@
   <script>
     const said = (text) => { document.querySelector('#result').textContent = text; };
     document.querySelector('#close').addEventListener('click', () => said('Map closed'));
+    // An HTML element that a foreignObject holds, named like the SVG element clipPath.
+    document.querySelector('#clip').addEventListener('click', () => said('Map clipped'));
     // An element whose open shadow root holds `html`; a click on what it holds says `text`.
     const shadowed = (name, html, text) => customElements.define(name, class extends HTMLElement {
       connectedCallback() {

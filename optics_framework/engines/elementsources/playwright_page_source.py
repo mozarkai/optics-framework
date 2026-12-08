@@ -442,6 +442,17 @@ _SVG_NAMES = {name.lower(): name for name in (
 )}
 
 
+def _local_name(node: etree.Element) -> str:
+    """``node``'s local name in the browser: an SVG element's gets back the capitals lxml dropped, while the HTML a
+    foreignObject holds keeps the lowercase name the HTML parser gave it, even one an SVG element also has."""
+    for parent in node.iterancestors():
+        if parent.tag == "foreignobject":
+            return node.tag
+        if parent.tag in ("svg", "math"):
+            break
+    return _SVG_NAMES.get(node.tag, node.tag)
+
+
 def _name_test(node: etree.Element) -> str:
     """The xpath step that names ``node``'s tag in the browser.
 
@@ -452,7 +463,7 @@ def _name_test(node: etree.Element) -> str:
     if _is_shadow_root(node):
         return node.tag
     if node.tag in ("svg", "math") or any(parent.tag in ("svg", "math") for parent in node.iterancestors()):
-        return f"*[local-name()='{_SVG_NAMES.get(node.tag, node.tag)}']"
+        return f"*[local-name()='{_local_name(node)}']"
     return node.tag
 
 
