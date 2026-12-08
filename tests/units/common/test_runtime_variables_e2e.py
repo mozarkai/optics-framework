@@ -78,8 +78,12 @@ def device(monkeypatch):
 def run(tmp_path, device):
     def run(modules, tests, elements=ELEMENTS, dry=False, runner="test_runner", output=None):
         (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+        # A tuple value is an element's fallback values, in Element_ID, Element_ID_2, ...
+        values = {k: (v,) if isinstance(v, str) else v for k, v in elements.items()}
+        extra = [f"Element_ID_{i}" for i in range(2, max(map(len, values.values()), default=1) + 1)]
         (tmp_path / "elements.csv").write_text(
-            "Element_Name,Element_ID\n" + "".join(f"{k},{v}\n" for k, v in elements.items()), encoding="utf-8")
+            ",".join(["Element_Name", "Element_ID", *extra]) + "\n"
+            + "".join(",".join([k, *(_cell(v) for v in vs)]) + "\n" for k, vs in values.items()), encoding="utf-8")
         width = max(len(step) for steps in modules.values() for step in steps) - 1
         rows = [",".join(["module_name", "module_step"] + [f"param_{i}" for i in range(1, width + 1)])]
         for name, steps in modules.items():
@@ -95,6 +99,10 @@ def run(tmp_path, device):
         args = RunnerArgs(folder_path=str(tmp_path), runner=runner, use_printer=False, output=output)
         return asyncio.run(runner_cls(args).execute())
     return run
+
+
+def _cell(value):
+    return '"' + value.replace('"', '""') + '"' if "," in value or '"' in value else value
 
 
 def _reasons(results, test_case):
@@ -199,6 +207,32 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=ELEMENTS | {"target": target}, dry=True)
 
     assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
+FIELD = '//field[@text="${price}"]'
+
+
+@pytest.mark.parametrize("modules, elements, reason", [
+    ({"M": [("Press Element", "${row}")]}, {"row": "(//row)[${idxx}]", "idx": "1"},
+     "Variable '${idxx}' in '(//row)[${idxx}]' is not defined."),
+    ({"M": [("Date Evaluate", "${next}", "${start}", "+1 day")]}, {"start": "04/25/${yaer}", "year": "2025"},
+     "Variable '${yaer}' in '04/25/${yaer}' is not defined."),
+    ({"M": [("Press Element", "${row}")]}, {"row": "(//row)[${idx}]", "idx": "1"}, None),
+    ({"M": [*READ, ("Press Element", "${field}")]}, {"field": FIELD}, None),
+    ({"Set": READ, "M": [("Condition", "True", "Set"), ("Press Element", "${field}")]}, {"field": FIELD}, None),
+    ({"M": [("Press Element", "${field}")]}, {"field": ("#title", "(//row)[${idxx}]")}, None),
+    ({"M": [("Press Element", "${field}")]}, {"field": ("${missing}", "#title")}, None),
+    ({"M": [("Press Element", "${field}")]}, {"field": "//field[@text='$${lit}']"}, None),
+], ids=["typo in a value's own name", "typo in the issue's date", "a value's own name", "a name an earlier step stores",
+        "a name only a step dry run skips may define", "a typo in a later fallback value only",
+        "a first value naming no element, a later one that works", "an escaped name in a value"])
+def test_a_dry_run_reads_the_names_inside_an_elements_value_as_a_run_expands_them(run, device, modules, elements, reason):
+    dry = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements, dry=True)
+    executed = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements)
+
+    expected = "PASS" if reason is None else "FAIL"
+    assert (dry["TC"].status, executed["TC"].status) == (expected, expected)
+    assert reason is None or (reason in _reasons(dry, "TC")[0] and reason in _reasons(executed, "TC")[0])
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])

@@ -351,6 +351,31 @@ def _known_value(
     return value if isinstance(value, str) and not holds_dry_run_placeholder(value, elements) else None
 
 
+def dry_run_candidates(method: Callable[..., Any], params: list[str], elements: ElementData, project_names: Counter[str]) -> List[List[Any]]:
+    """The values a run's fallback ladder tries for each param, as ``step_candidates`` expands them, for a dry run to bind.
+
+    A run substitutes each ``${name}`` inside an expanded value before it binds it. Inside such a value, a name that is not
+    defined yet but that another step of the project may define (``project_names`` counts them) reads as that step's
+    placeholder, since only the run knows whether that step runs first.
+    """
+    written, _ = utils.split_store_as(params)
+    candidates = step_candidates(method, written, elements)
+    others = project_names - Counter(names_a_step_may_define(method, params))
+
+    def deferred(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+
+        def name_or_placeholder(ref: utils.VarRef) -> str:
+            name = ref.name.strip()
+            if ref.escaped or name not in others or elements.get_element(name):
+                return value[ref.start:ref.end]
+            return dry_run_placeholder(name)
+        return utils.substitute_vars(value, name_or_placeholder)
+
+    return [values if values == [param] else [deferred(v) for v in values] for param, values in zip(written, candidates)]
+
+
 def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[str]:
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
