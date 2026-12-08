@@ -496,8 +496,8 @@ def resolves_names(
 def undefined_names(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
 ) -> list[OpticsError]:
-    """What every run raises for each ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that no
-    other step of the project may define; read before the step defines its own names. An escaped one is a literal.
+    """What every run raises for the first ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that
+    no other step of the project may define, or nothing; read before the step defines its own names. An escaped one is a literal.
     """
     texts, undefined = getattr(method, "_resolves_names", (None, None))
     signature = readable_signature(method) if texts is not None else None
@@ -511,10 +511,10 @@ def undefined_names(
         # Params the keyword cannot take fail the step's own check.
         return []
     others = project_names - Counter(names_a_step_may_define(method, params))
-    return [
-        undefined(ref, text)  # type: ignore[misc]
-        for text in texts(method.__self__, arguments)  # type: ignore[union-attr]
-        if isinstance(text, str)
-        for ref in utils.var_refs(text)
-        if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others
-    ]
+    for text in texts(method.__self__, arguments):  # type: ignore[union-attr]
+        if not isinstance(text, str):
+            continue
+        for ref in utils.var_refs(text):
+            if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others:
+                return [undefined(ref, text)]  # type: ignore[misc]
+    return []
