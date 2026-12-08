@@ -16,11 +16,9 @@ _SELENIUM_CONFIG = {
 
 _SELENIUM_UNSUPPORTED_CALLS = (
     pytest.param("get_app_version", lambda d: d.get_app_version(), id="get_app_version"),
-    pytest.param("press_keycode", lambda d: d.press_keycode("ENTER"), id="press_keycode"),
     pytest.param("swipe", lambda d: d.swipe(10, 20, "right", 50), id="swipe"),
     pytest.param("swipe_percentage", lambda d: d.swipe_percentage(10, 20, "right", 50), id="swipe_percentage"),
     pytest.param("swipe_element", lambda d: d.swipe_element(object(), "right", 50), id="swipe_element"),
-    pytest.param("get_driver_session_id", lambda d: d.get_driver_session_id(), id="get_driver_session_id"),
 )
 
 
@@ -46,12 +44,10 @@ class TestSeleniumUnsupportedCapabilities:
         driver = _make_selenium_driver()
         built = phone_keywords(Phone((Node("Card", (60, 80)),)), tmp_path)
         excluded = (
-            built.action_keyword.press_keycode,
             built.action_keyword.swipe,
             built.action_keyword.swipe_by_percentage,
             built.action_keyword.swipe_from_element,
             built.app_management.get_app_version,
-            built.app_management.get_driver_session_id,
         )
         assert all(not runs_on(keyword, driver.supports) for keyword in excluded)
 

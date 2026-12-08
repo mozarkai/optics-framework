@@ -150,6 +150,23 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_journey_presses_keys_by_their_web_names(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'keys.html').as_uri()}",
+        "Press Keycode,ArrowDown",
+        "Assert Presence,Last key: ArrowDown",
+        "Press Keycode,esc",
+        "Assert Presence,Panel closed",
+        "Press Keycode,Control+a",
+        "Assert Presence,Last key: Control+a",
+        "Press Keycode,Shift+Tab",
+        "Assert Presence,Last key: Shift+Tab",
+        "Press Keycode,KEYCODE_ENTER",
+        "Assert Presence,Last key: Enter",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
     (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [

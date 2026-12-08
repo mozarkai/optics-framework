@@ -158,24 +158,6 @@ class Playwright(DriverInterface):
         return snapshot.outerHTML;
     }"""
 
-    _SPECIAL_KEYS = {
-        SpecialKey.ENTER: "Enter",
-        SpecialKey.TAB: "Tab",
-        SpecialKey.BACKSPACE: "Backspace",
-        SpecialKey.SPACE: "Space",
-        SpecialKey.ESCAPE: "Escape",
-        SpecialKey.LEFT: "ArrowLeft",
-        SpecialKey.RIGHT: "ArrowRight",
-        SpecialKey.UP: "ArrowUp",
-        SpecialKey.DOWN: "ArrowDown",
-        SpecialKey.INSERT: "Insert",
-        SpecialKey.DELETE: "Delete",
-        SpecialKey.HOME: "Home",
-        SpecialKey.END: "End",
-        SpecialKey.PAGE_UP: "PageUp",
-        SpecialKey.PAGE_DOWN: "PageDown",
-        **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-    }
 
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
@@ -186,11 +168,6 @@ class Playwright(DriverInterface):
     # Playwright's device profiles by name, read from its driver the first time one is needed before a launch.
     _DEVICES: dict | None = None
 
-    _KEY_ALIASES = {
-        "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
-        "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
-        "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
-    }
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
@@ -1084,7 +1061,7 @@ class Playwright(DriverInterface):
     @network_action
     def press_keycode(self, keycode: str, event_name=None):
         """Press a key by its web name, such as Escape, Enter, ArrowDown or Control+A."""
-        self.run(self._press_key(self._web_key(keycode)))
+        self.run(self._press_key(utils.web_key(keycode)))
 
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
@@ -1146,33 +1123,19 @@ class Playwright(DriverInterface):
             return keyboard.press(self._key_name(text))
         return keyboard.type(utils.strip_sensitive_prefix(str(text)))
 
-    def _web_key(self, keycode) -> str:
-        """The Playwright name of ``keycode``; case, ``<...>``, ``_`` and an Android ``KEYCODE_`` prefix are ignored."""
-        if len(str(keycode)) == 1:
-            return str(keycode)
-        name = str(keycode).strip().strip("<>")
-        if len(name) == 1 or "+" in name:
-            return name
-        folded = name.upper().removeprefix("KEYCODE_").replace("_", "").lower()
-        folded = self._KEY_ALIASES.get(folded, folded)
-        try:
-            return self._SPECIAL_KEYS[SpecialKey(folded)]
-        except (ValueError, KeyError):
-            return name
-
     async def _press_key(self, key: str):
         try:
             await self.page.keyboard.press(key)
         except PlaywrightError as e:
             if "Unknown key" not in str(e):
                 raise
-            names = ", ".join(sorted(set(self._SPECIAL_KEYS.values())))
+            names = ", ".join(sorted(set(utils.WEB_KEYS.values())))
             raise OpticsError(Code.E0403, f"Unknown key {key!r}; use a web key name: {names}, or a character") from None
 
     def _key_name(self, key: SpecialKey) -> str:
-        if key not in self._SPECIAL_KEYS:
+        if key not in utils.WEB_KEYS:
             self._unsupported(f"<{key.value}>")
-        return self._SPECIAL_KEYS[key]
+        return utils.WEB_KEYS[key]
 
     @network_action
     def clear_text(self, event_name=None):
