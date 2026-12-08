@@ -4,7 +4,6 @@ from typing import Any, Optional
 from urllib.parse import unquote_plus
 
 import requests
-from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.logging_config import is_secret_name
 
@@ -101,11 +100,3 @@ def received_secrets(response: requests.Response, body: Any) -> set[str]:
         for piece in (piece for header in set_cookies for piece in header.split(",")):
             found |= cookie_value(piece.split(";", 1)[0])
     return found
-
-
-def read_quietly(data: Any, path: str) -> list[Any]:
-    """What ``path`` matches, or nothing when it does not parse; the extract itself reports that."""
-    try:
-        return [match.value for match in jsonpath_parse(path if path.lstrip().startswith("$") else f"$.{path}").find(data)]
-    except Exception:
-        return []

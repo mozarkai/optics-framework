@@ -14,7 +14,6 @@ import json
 import csv
 import pandas as pd
 from io import StringIO
-from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
@@ -1536,7 +1535,7 @@ class FlowControl:
         # Before any extract logs what it read, as an earlier one may hold a later one's value.
         for name, path in extract_paths.items():
             if is_secret_name(name):
-                self._remember_secrets(http_secrets.named_texts(http_secrets.read_quietly(response_data, path)), MIN_SECRET_LENGTH)
+                self._remember_secrets(http_secrets.named_texts(_extract_matches_quietly(response_data, path)), MIN_SECRET_LENGTH)
         for element_name, path in extract_paths.items():
             self._extract_and_store_single_value(response_data, element_name, path)
 
@@ -1600,16 +1599,28 @@ class FlowControl:
 
     def _extract_from_json(self, data: Any, element_name: str, path: str) -> Any:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
-        expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
-            matches = jsonpath_parse(expression).find(data)
+            matches = _extract_matches(data, path)
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' matched nothing in the response.")
-        if matches[0].value is None:
+        if matches[0] is None:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' is null in the response.")
-        return matches[0].value
+        return matches[0]
+
+
+def _extract_matches(data: Any, path: str) -> list[Any]:
+    """What an extract's ``path`` matches: JSONPath, or the bare ``a.b`` form."""
+    return expression.jsonpath_matches(data, path if path.lstrip().startswith("$") else f"$.{path}")
+
+
+def _extract_matches_quietly(data: Any, path: str) -> list[Any]:
+    """What ``_extract_matches`` reads, or nothing when the path does not parse; the extract itself reports that."""
+    try:
+        return _extract_matches(data, path)
+    except Exception:
+        return []
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:
