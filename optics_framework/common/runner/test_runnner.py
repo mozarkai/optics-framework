@@ -1109,8 +1109,7 @@ class TestRunner(Runner):
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
         if undefined:
-            ref, text = undefined[0]
-            raise OpticsError(Code.E0403, message=f"Variable '${{{ref.name}}}' in '{text}' is not defined.")
+            raise undefined[0]
         refuse_store_as_without_value(method, store_as)
         self._hold_placeholders(dry_run_names(method, value))
         if module is not None:
