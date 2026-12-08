@@ -4,7 +4,7 @@ import ast
 import itertools
 import operator
 import re
-from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
+from urllib.parse import urlparse, parse_qsl, quote_plus, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -15,7 +15,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1178,7 +1178,7 @@ class FlowControl:
         internal_logger.debug(
             f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
-        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout, follow_redirects=api_def.request.follow_redirects)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
             self._process_response(response, api_def)
@@ -1240,12 +1240,18 @@ class FlowControl:
         """Constructs the full request URL, headers, and body."""
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
+        resolved_params = self._resolve_placeholders(api_def.request.params)
+        if resolved_params:
+            full_url = _append_query_params(full_url, resolved_params)
 
         headers = {**collection.global_headers, **api_def.request.headers}
         resolved_headers = self._resolve_placeholders(headers)
 
         body = self._resolve_placeholders(api_def.request.body)
-        self._remember_secrets(self._sent_secrets(resolved_headers, body), self.LEARNED_SECRET_MIN_LENGTH)
+        self._remember_secrets(
+            self._sent_secrets(resolved_headers, body, resolved_params),
+            self.LEARNED_SECRET_MIN_LENGTH,
+        )
         return full_url, resolved_headers, body
 
     def _resolve_placeholders(self, data: Any) -> Any:
@@ -1265,9 +1271,7 @@ class FlowControl:
             self._remember_secrets({value}, MIN_SECRET_LENGTH)
         return value
 
-    def _execute_request(
-        self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None,
-    ) -> requests.Response:
+    def _execute_request(self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None, *, follow_redirects: bool = True) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
@@ -1284,9 +1288,7 @@ class FlowControl:
                 api_har_file_path = os.path.join(api_log_dir, "api_details.har")
 
             start_time = datetime.now(timezone.utc)
-            response = _send_api_request(
-                config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
-            )
+            response = _send_api_request(config_handler.config, method, url, headers, body, 30 if timeout is None else timeout, follow_redirects=follow_redirects)
             time_taken = response.elapsed.total_seconds() * 1000
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
@@ -1351,9 +1353,11 @@ class FlowControl:
         return set() if text is None else {text}
 
     @staticmethod
-    def _sent_secrets(headers: dict, body: Any) -> set[str]:
+    def _sent_secrets(headers: dict, body: Any, params: Mapping[str, Any] | None = None) -> set[str]:
         """What a request sends under a secret-looking key, and its cookies."""
         found = {*FlowControl._secret_texts(headers), *FlowControl._secret_texts(body)}
+        if params:
+            found |= FlowControl._secret_texts(dict(params))
         for name, value in headers.items():
             if name.lower() == "cookie":
                 for pair in str(value).split(";"):
@@ -1398,7 +1402,13 @@ class FlowControl:
         elements = self._get_or_create_session_elements()
         for value in values:
             if len(value) >= min_length:
-                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
+                elements.secrets.update({
+                    value,
+                    repr(value)[1:-1],
+                    json.dumps(value)[1:-1],
+                    requests.utils.requote_uri(value),
+                    quote_plus(value),
+                })
         use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
@@ -1464,14 +1474,15 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
+                    {"name": k, "value": mask_secrets(v) if k.lower() == "location" else v}
+                    for k, v in safe_resp_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
                     "text": response.text,
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": mask_secrets(response.headers.get("Location", "")),
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },
@@ -1616,6 +1627,31 @@ class FlowControl:
         return matches[0].value
 
 
+def _format_query_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _param_pairs(key: Any, value: Any) -> list[tuple[str, str]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return [(str(key), _format_query_scalar(value))]
+    return [(str(key), _format_query_scalar(item)) for item in value if item is not None]
+
+
+def _append_query_params(url: str, params: Mapping[str, Any]) -> str:
+    """Percent-encode ``params`` and append them to ``url`` before any fragment."""
+    pairs = [pair for key, value in params.items() for pair in _param_pairs(key, value)]
+    if not pairs:
+        return url
+    encoded = urlencode(pairs)
+    parsed = urlsplit(url)
+    query = f"{parsed.query}&{encoded}" if parsed.query else encoded
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+
+
 def _join_api_url(base_url: str, endpoint: str) -> str:
     """Join a relative API endpoint onto ``base_url`` with a single slash, preserving full HTTP(S) overrides."""
     if endpoint.lower().startswith(("http://", "https://")):
@@ -1678,9 +1714,16 @@ def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     return {"json": body}
 
 
-def _send_api_request(
-    config: Any, method: str, url: str, headers: dict, body: Any, timeout: int,
-) -> requests.Response:
+def _hop_timeout(url: str, hop: int, timeout: int, deadline: float) -> float:
+    if hop == 0:
+        return float(timeout)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
+    return remaining
+
+
+def _send_api_request(config: Any, method: str, url: str, headers: dict, body: Any, timeout: int, *, follow_redirects: bool = True) -> requests.Response:
     """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
     current_url, current_method, current_headers, current_body = url, method, dict(headers), body
     cookies = requests.cookies.RequestsCookieJar()
@@ -1688,9 +1731,7 @@ def _send_api_request(
     deadline = time.monotonic() + timeout
     addresses = refuse_private_target(config, current_url)
     for hop in range(_MAX_API_REDIRECTS + 1):
-        hop_timeout: float = timeout if hop == 0 else deadline - time.monotonic()
-        if hop > 0 and hop_timeout <= 0:
-            raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
+        hop_timeout = _hop_timeout(url, hop, timeout, deadline)
         with open_api_session(config, addresses, cookies) as session:
             response = session.request(
                 current_method,
@@ -1701,7 +1742,7 @@ def _send_api_request(
                 **_sent_body(current_body, current_headers),
             )
             cookies = session.cookies
-        location = _redirect_location(response)
+        location = _redirect_location(response) if follow_redirects else None
         if location is None:
             if history:
                 response.history = history
