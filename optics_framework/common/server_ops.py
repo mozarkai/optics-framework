@@ -150,3 +150,15 @@ class DrainingServer(uvicorn.Server):
                     "Send SIGTERM again to stop now.", active, self._timeout_s,
                 )
         return await super().on_tick(counter)
+
+
+def rest_event_capacity() -> int:
+    """Unread events retained per REST session, configured by the server operator."""
+    raw = os.environ.get("OPTICS_REST_EVENT_CAPACITY", "1024")
+    try:
+        capacity = int(raw)
+    except ValueError as error:
+        raise ValueError("OPTICS_REST_EVENT_CAPACITY must be an integer from 1 to 100000.") from error
+    if not 1 <= capacity <= 100_000:
+        raise ValueError("OPTICS_REST_EVENT_CAPACITY must be an integer from 1 to 100000.")
+    return capacity

@@ -308,6 +308,8 @@ The server gives the agent 11 tools: `start_session`, `observe`, `tap`, `type_te
 
 </details>
 
+REST execution events retain at most 1,024 unread entries per session by default. Set the server environment variable `OPTICS_REST_EVENT_CAPACITY` (1–100,000) to change this limit. API callers cannot raise the operator's capacity. The oldest unread events are discarded on overflow; SSE clients receive a named `overflow` event with a JSON `dropped` count before the next retained event. HTTP keyword requests do not wait for SSE consumers. Closing the session stops its stream by the next heartbeat.
+
 ## Keywords
 
 In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they are in snake case (`press_element`).
