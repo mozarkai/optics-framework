@@ -1,8 +1,11 @@
 """ActionKeyword on a fake phone: the real strategies over a fake driver and element source."""
 import pytest
 
+from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError, explain
-from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
+from optics_framework.common.popup_guard import PopupRun
+from tests.units.fakes import Layer, Node, Phone, ScriptedModel, phone_keywords
+from tests.units.popup_helpers import rule
 GROCERIES, DONE = (50, 20), (50, 80)
 
 
@@ -136,6 +139,27 @@ class TestGetText:
         scroll = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": True, "reason": "reveal"}
         _, action = keywords(Node("Feed", (50, 50)), below=[Node("Amount", (50, 70), value="$12")], llm=ScriptedModel(scroll, self.DONE))
         assert action.get_text("Amount") == "$12"
+
+    def test_a_popup_that_comes_back_during_the_heal_counts_toward_the_same_step(self, keywords):
+        def rate_us():
+            return Layer([Node("Rate Us", (50, 10)), Node("Maybe Later", (10, 20), closes=True)], hides=False)
+
+        class PopupDuringHeal(ScriptedModel):
+            def generate(self, *args, **kwargs):
+                phone.layers[:] = [rate_us()]
+                return super().generate(*args, **kwargs)
+
+        token = test_context.popup_run.set(PopupRun(id="run1"))
+        try:
+            phone, action = keywords(Node("Total", (50, 50), ocr=True), ocr=True, llm=PopupDuringHeal(self.DONE),
+                                     rules=(rule(max_per_step=1, max_per_run=2),))
+            phone.layers.append(rate_us())
+            with pytest.raises(OpticsError) as stopped:
+                action.get_text("Total")
+        finally:
+            test_context.popup_run.reset(token)
+        assert (stopped.value.code, stopped.value.message) == (
+            Code.E0407, "Popup 'Rate Us' came back too often (step 1/1, run 1/2)")
 
 
 class TestDragElement:

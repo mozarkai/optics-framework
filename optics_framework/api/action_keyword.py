@@ -526,6 +526,7 @@ class ActionKeyword:
         allow_covered: bool = False,
         value: str | None = None,
         heal: bool = True,
+        begin: bool = True,
     ) -> Any:
         """Locate ``element`` through the strategy ladder and run ``act`` on it.
 
@@ -542,6 +543,7 @@ class ActionKeyword:
 
         With popup rules set, a rule that checks before each step runs first, also before each retry, and a lookup
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
+        ``begin=False`` keeps the popup step open, for a keyword that locates again within one step.
         """
         self.strategy_manager.require_screen()
         aoi_x = _parse_aoi_param(aoi[0], 0)
@@ -559,7 +561,7 @@ class ActionKeyword:
                     heal=heal,
                 )
 
-        return self._popup_step(func_name, element, attempt)
+        return self._popup_step(func_name, element, attempt, begin=begin)
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
@@ -1706,14 +1708,15 @@ class ActionKeyword:
                 return (text,)
             return (self.driver.get_text_element(located),)
 
-        def read(heal: bool) -> Optional[Tuple[Optional[str]]]:
+        def read(again: bool) -> Optional[Tuple[Optional[str]]]:
             return self._locate_and_act(
                 element, "get_text", act,
-                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=heal,
+                index=index, aoi=(aoi_x, aoi_y, aoi_width, aoi_height), allow_covered=True, heal=not again, begin=not again,
             )
 
-        # A heal returns no read (no heal keyword reads text), so read the healed screen once more, with no heal.
-        found = read(heal=True) or read(heal=False)
+        # A heal returns no read (no heal keyword reads text), so read the healed screen once more, with no heal, in
+        # the same popup step, so a popup that came back during the heal counts toward that step's limit.
+        found = read(again=False) or read(again=True)
         return found[0]
 
     def sleep(self, duration: str) -> None:
