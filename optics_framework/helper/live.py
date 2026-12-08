@@ -1273,6 +1273,7 @@ class LiveController:
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
             sounds=self.session.audio is not None,
+            decider=self.session.optics.get_decider(),
         )
         return self._nl_agent
 
