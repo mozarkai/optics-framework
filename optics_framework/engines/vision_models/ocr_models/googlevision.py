@@ -16,6 +16,8 @@ class GoogleVisionHelper(TextInterface):
     specific reference text.
     """
 
+    runs_locally = False  # each read is a call to a remote service
+
     def __init__(self, config=None):
         """Use ``capabilities.api_key`` or the service account file in ``capabilities.credentials_path``, else Application Default Credentials."""
         caps = (config or {}).get("capabilities") or {}

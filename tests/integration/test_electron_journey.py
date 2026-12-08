@@ -10,6 +10,7 @@ pytest.importorskip("playwright.async_api")
 pytest.importorskip("websockets")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
+from optics_framework.optics import Optics  # noqa: E402
 
 pytestmark = pytest.mark.black_box
 
@@ -124,3 +125,17 @@ def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_runnin
     exported = (tmp_path / "execution_output" / "downloads" / "field-notes.csv").read_text()
     assert exported == "title,tag,archived\nFlight times,Work,true\n"
     assert _running_fixture() == []
+
+
+def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_server):
+    sdk = Optics()
+    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app(mock_api_server)
+        sdk.execute_script("fetch('/openapi.json?old').then(r => r.text())")
+        sdk.execute_main_script(
+            """electron.BrowserWindow.getFocusedWindow().webContents.executeJavaScript("fetch('/openapi.json?new').then(r => r.text())")"""
+        )
+        assert sdk.wait_for_response("/openapi.json")["url"].endswith("?new")
+    finally:
+        sdk.quit()

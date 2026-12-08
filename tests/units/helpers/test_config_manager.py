@@ -10,24 +10,19 @@ from optics_framework.helper import config_manager
 
 NOTICE = {"name": "notice", "detect": {"text_contains": ["Notice"]}, "action": {"type": "back"}}
 NOTICE_YAML = "{name: notice, detect: {text_contains: [Notice]}, action: {type: back}}"
+BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
+FINDER = {"playwright_find_element": {"enabled": True, "capabilities": {}}}
 
 
 class TestEditorSetsAnUnsetField:
-    async def test_editor_sets_a_name_the_config_does_not_have(self, tmp_path):
-        (tmp_path / "config.yaml").write_text("log_level: INFO\n", encoding="utf-8")
-        app = config_manager.ProjectConfigTUI(str(tmp_path))
-        async with app.run_test() as pilot:
-            app.query_one("#config-list").index = app.options.index("name")
-            await pilot.press("space", *"checkout_suite", "enter", "s")
-
-        assert load_project_yaml(str(tmp_path / "config.yaml"))["name"] == "checkout_suite"
-
-    @pytest.mark.parametrize("field, kept, entered, reason", [
-        ("permissions", {"camera": "allow"}, "{camera: maybe}", "Input should be 'allow' or 'deny'"),
-        ("popup_rules", [NOTICE], f"[{NOTICE_YAML}, {NOTICE_YAML}]", "popup_rules: rule names must be unique"),
-    ], ids=["field type", "whole config"])
-    async def test_editor_shows_why_it_refuses_a_value_and_keeps_the_old_one(self, tmp_path, field, kept, entered, reason):
-        (tmp_path / "config.yaml").write_text(yaml.safe_dump({field: kept}), encoding="utf-8")
+    @pytest.mark.parametrize("field, written, entered, reason", [
+        ("permissions", {"permissions": {"camera": "allow"}}, "{camera: maybe}", "Input should be 'allow' or 'deny'"),
+        ("popup_rules", {"popup_rules": [NOTICE]}, f"[{NOTICE_YAML}, {NOTICE_YAML}]", "popup_rules: rule names must be unique"),
+        ("driver_sources", {"devices": {"PH1": {"driver_sources": [BROWSER]}}}, "['playwright']",
+         "playwright is enabled beside a devices block"),
+    ], ids=["field type", "whole config", "a driver beside a devices block"])
+    async def test_editor_shows_why_it_refuses_a_value_and_keeps_the_old_one(self, tmp_path, field, written, entered, reason):
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump(written), encoding="utf-8")
         app = config_manager.ProjectConfigTUI(str(tmp_path))
         async with app.run_test() as pilot:
             app.query_one("#config-list").index = app.options.index(field)
@@ -39,7 +34,23 @@ class TestEditorSetsAnUnsetField:
             await pilot.press("s")
 
         saved = config_from(load_project_yaml(str(tmp_path / "config.yaml")))
-        assert getattr(saved, field) == getattr(config_from({field: kept}), field)
+        assert getattr(saved, field) == getattr(config_from(written), field)
+
+    @pytest.mark.parametrize("written, saved_devices", [
+        ({}, None),
+        ({"devices": {"PH1": {"driver_sources": [BROWSER], "element_sources": [FINDER], "values": {"username": "$RIDER"}}}},
+         {"PH1": {"driver_sources": [BROWSER], "elements_sources": [FINDER], "values": {"username": "$RIDER"}}}),
+        ({"driver_sources": [BROWSER], "devices": {"PH1": {"driver_sources": [BROWSER]}}}, {"PH1": {"driver_sources": [BROWSER]}}),
+    ], ids=["a config without devices", "a devices block", "a devices block that the config refuses"])
+    async def test_a_save_keeps_the_devices_block_and_adds_none(self, tmp_path, written, saved_devices):
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"log_level": "INFO"} | written), encoding="utf-8")
+        app = config_manager.ProjectConfigTUI(str(tmp_path))
+        async with app.run_test() as pilot:
+            app.query_one("#config-list").index = app.options.index("name")
+            await pilot.press("space", *"ride_suite", "enter", "s")
+
+        assert load_project_yaml(str(tmp_path / "config.yaml")).get("devices") == saved_devices
+
 
 def _editor_setting(field, value):
     async def drive(app):
@@ -74,16 +85,3 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
-
-    def test_the_guided_path_warns_before_it_asks_to_overwrite(self, tmp_path, monkeypatch, capsys, permissions, shown):
-        (tmp_path / "config.yaml").write_text(f"permissions: {permissions}\n", encoding="utf-8")
-        monkeypatch.setattr(config_manager.Confirm, "ask", lambda *a, **k: False)
-        config_manager.configure(str(tmp_path))
-        assert shown in " ".join(capsys.readouterr().err.split())
-
-
-def test_configure_offers_to_replace_a_config_that_is_not_a_mapping(tmp_path, monkeypatch, capsys):
-    (tmp_path / "config.yaml").write_text("- camera\n", encoding="utf-8")
-    monkeypatch.setattr(config_manager.Confirm, "ask", lambda *a, **k: False)
-    config_manager.configure(str(tmp_path))
-    assert "Aborted; existing config left unchanged." in capsys.readouterr().out

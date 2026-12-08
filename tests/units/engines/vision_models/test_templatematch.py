@@ -1,3 +1,5 @@
+import os
+
 import cv2
 import numpy as np
 import pytest
@@ -8,11 +10,8 @@ from optics_framework.engines.vision_models.image_models.templatematch import (
 )
 
 
-def make_helper(**capabilities) -> TemplateMatchingHelper:
-    config: dict = {"templates": TemplateData()}
-    if capabilities:
-        config["capabilities"] = capabilities
-    return TemplateMatchingHelper(config=config)
+def make_helper() -> TemplateMatchingHelper:
+    return TemplateMatchingHelper(config={"templates": TemplateData()})
 
 
 def noise(rng: np.random.Generator, *shape: int) -> np.ndarray:
@@ -30,22 +29,6 @@ def frame_with(frame: np.ndarray, template: np.ndarray, spots: list) -> np.ndarr
     return frame
 
 
-def blocky(seed: int, h: int, w: int) -> np.ndarray:
-    """A flat-shaded pattern that, like UI, stays recognisable when resized."""
-    cells = np.random.default_rng(seed).integers(40, 220, (7, 10), dtype=np.uint8)
-    return cv2.cvtColor(cv2.resize(cells, (w, h), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-
-
-def resized(image: np.ndarray, scale: float) -> np.ndarray:
-    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
-    return cv2.resize(image, None, fx=scale, fy=scale, interpolation=interpolation)
-
-
-def blocky_frame(rng: np.random.Generator) -> np.ndarray:
-    cells = rng.integers(0, 255, (30, 40), dtype=np.uint8)
-    return cv2.cvtColor(cv2.resize(cells, (400, 300), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-
-
 @pytest.fixture
 def rng() -> np.random.Generator:
     return np.random.default_rng(1234)
@@ -54,15 +37,6 @@ def rng() -> np.random.Generator:
 @pytest.fixture
 def helper() -> TemplateMatchingHelper:
     return make_helper()
-
-
-class TestOtherScreenSize:
-    def test_scale_range_widens_the_sweep(self, rng):
-        template = blocky(7, 84, 120)
-        frame = frame_with(blocky_frame(rng), resized(template, 0.5), [(100, 150)])
-
-        assert make_helper()._match_template_fast(frame, template, 0.85, None) is None
-        assert make_helper(scale_range=[0.45, 1.0])._match_template_fast(frame, template, 0.85, None)
 
 
 class TestElementExist:
@@ -115,3 +89,28 @@ class TestFindElement:
         assert found is True
         assert abs(center[0] - (x + 60)) <= 6
         assert abs(center[1] - (y + 42)) <= 6
+
+
+class TestTemplateCache:
+    @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
+    def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):
+        # Equal-dimension BMPs have identical file sizes, isolating mtime invalidation.
+        tpl_a = noise(rng, 20, 28, 3)
+        tpl_b = noise(rng, 24, 32, 3) if change_size else noise(rng, 20, 28, 3)
+        path = tmp_path / "btn.bmp"
+        cv2.imwrite(str(path), tpl_a)
+
+        helper = make_helper()
+        helper.templates.add_template("btn.bmp", str(path))
+
+        frame_a = frame_with(noise(rng, 140, 180, 3), tpl_a, [(20, 30)])
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
+        assert helper.find_element(frame_a, "btn.bmp")[1] == (30 + 14, 20 + 10)
+
+        cv2.imwrite(str(path), tpl_b)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
+        expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
+        assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center

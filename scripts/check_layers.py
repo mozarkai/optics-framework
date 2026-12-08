@@ -15,33 +15,37 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
-        "common.xpath_index", "helper.version", "helper.abort", "helper.environment",
+        "common.xpath_index", "common.poll_wait", "common.text_match", "helper.version", "helper.abort", "helper.environment",
     )),
     ("utils", ("common.utils",)),
     ("project model", (
-        "common.config_handler", "common.models", "common.expression", "common.permissions",
+        "common.config_handler", "common.models", "common.expression", "common.permissions", "common.device_checks",
         "common.runner.step_params", "helper.case_selection",
     )),
     ("event contract", ("common.events",)),
     ("report", (
         "common.Junit_eventhandler", "common.eventSDK", "common.execution_tracer", "common.error_detection",
-        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream",
+        "common.keyword_outcome", "common.runner.printers", "common.runner.event_stream", "helper.pool_report",
     )),
-    ("drivers", ("engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen")),
+    ("drivers", (
+        "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen", "common.page_masking",
+        "common.session_logs", "common.network_capture", "common.idle_devices",
+    )),
     ("locator pipeline", (
-        "common.strategies", "common.text_match", "common.elementsource_interface", "common.image_interface",
+        "common.strategies", "common.ocr_probe", "common.elementsource_interface", "common.image_interface",
         "common.text_interface", "engines.elementsources.", "engines.vision_models.",
     )),
     ("agent kernel", (
-        "common.agent_core", "common.screen_snapshot", "common.nl_agent", "common.step_curation",
+        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation",
         "common.llm_interface", "engines.llm_models.",
     )),
     ("session assembly", ("common.session_manager", "common.optics_builder", "common.factories", "common.base_factory")),
     ("recovery", ("common.fallback", "common.popup_guard", "common.ai_self_heal")),
     ("keyword API", ("api.", "common.runner.keyword_register")),
     ("project reader", ("common.runner.data_reader",)),
-    ("execution engine", ("common.execution", "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.http_guard", "")),
+    ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
+                          "common.runner.test_runnner", "helper.execute")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
 )
 
 

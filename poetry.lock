@@ -1084,6 +1084,19 @@ torch = "*"
 torchvision = ">=0.5"
 
 [[package]]
+name = "ebcdic"
+version = "2.0.1"
+description = "Additional EBCDIC codecs"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"tn3270\" or extra == \"mainframe\" or extra == \"all\""
+files = [
+    {file = "ebcdic-2.0.1-py3-none-any.whl", hash = "sha256:645034983a6f4837f0e46e4bfe59d67de0b19e7c4294d33beebe74565cdefae6"},
+    {file = "ebcdic-2.0.1.tar.gz", hash = "sha256:3a1bedfbeee76cab2d7e4de62409ac015cd7afb25d590fe1546105c32a065cf1"},
+]
+
+[[package]]
 name = "email-validator"
 version = "2.3.0"
 description = "A robust email address syntax and deliverability validation library."
@@ -3348,14 +3361,14 @@ numpy = {version = ">=2", markers = "python_version >= \"3.9\""}
 
 [[package]]
 name = "opentelemetry-api"
-version = "1.45.1"
+version = "1.45.3"
 description = "OpenTelemetry Python API"
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "opentelemetry_api-1.45.1-py3-none-any.whl", hash = "sha256:b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb"},
-    {file = "opentelemetry_api-1.45.1.tar.gz", hash = "sha256:aa38ed19bcc084ba42782a73255b3582283eced7ad6dddbd6695189e69adfb75"},
+    {file = "opentelemetry_api-1.45.3-py3-none-any.whl", hash = "sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf"},
+    {file = "opentelemetry_api-1.45.3.tar.gz", hash = "sha256:3b8b2769fffe5118a310c93639da9c02cbbcfde488866c721b0e7bc0d67a4ab5"},
 ]
 
 [package.dependencies]
@@ -3674,6 +3687,24 @@ identify = ">=1.0.0"
 nodeenv = ">=0.11.1"
 pyyaml = ">=5.1"
 virtualenv = ">=20.10.0"
+
+[[package]]
+name = "prometheus-client"
+version = "0.26.0"
+description = "Python client for the Prometheus monitoring system."
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"metrics\""
+files = [
+    {file = "prometheus_client-0.26.0-py3-none-any.whl", hash = "sha256:fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6"},
+    {file = "prometheus_client-0.26.0.tar.gz", hash = "sha256:04a91bcf94e2cf74a44a1a874d651a2e853ed354b6e822f3b7487751465d5c2b"},
+]
+
+[package.extras]
+aiohttp = ["aiohttp"]
+django = ["django"]
+twisted = ["twisted"]
 
 [[package]]
 name = "prompt-toolkit"
@@ -5652,6 +5683,21 @@ xml = ["lxml"]
 zarr = ["fsspec", "kerchunk", "zarr (>=3.2.0)"]
 
 [[package]]
+name = "tnz"
+version = "0.6.8"
+description = "Telnet-3270 to Z tool and library"
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"tn3270\" or extra == \"mainframe\" or extra == \"all\""
+files = [
+    {file = "tnz-0.6.8-py3-none-any.whl", hash = "sha256:5a87bef383e7bff2057df99c19cbf986021f60de72176ff9458ab6a17704b647"},
+]
+
+[package.extras]
+full = ["ebcdic"]
+
+[[package]]
 name = "tomli-w"
 version = "1.2.0"
 description = "A lil' TOML writer"
@@ -6417,7 +6463,7 @@ files = [
 h11 = ">=0.16.0,<1"
 
 [extras]
-all = ["airhand", "anthropic", "appium-python-client", "easyocr", "google-auth", "google-cloud-vision", "google-genai", "onnxruntime", "openai", "pillow", "playwright", "pyobjc-framework-vision", "pytesseract", "rapidocr", "selenium", "websockets"]
+all = ["airhand", "anthropic", "appium-python-client", "easyocr", "ebcdic", "google-auth", "google-cloud-vision", "google-genai", "onnxruntime", "openai", "pillow", "playwright", "pyobjc-framework-vision", "pytesseract", "rapidocr", "selenium", "tnz", "websockets"]
 anthropic = ["anthropic"]
 appium = ["appium-python-client"]
 apple-vision = ["pyobjc-framework-vision"]
@@ -6426,17 +6472,20 @@ easyocr = ["easyocr"]
 gemini = ["google-genai"]
 google-vision = ["google-auth", "google-cloud-vision"]
 llm = ["anthropic", "google-genai", "openai"]
+mainframe = ["ebcdic", "tnz"]
 mcp = ["fastmcp"]
+metrics = ["prometheus-client"]
 mobile = ["appium-python-client"]
 openai = ["openai"]
 playwright = ["playwright", "websockets"]
 pytesseract = ["pillow", "pytesseract"]
 rapidocr = ["onnxruntime", "rapidocr"]
 selenium = ["selenium"]
+tn3270 = ["ebcdic", "tnz"]
 vision = ["easyocr", "google-auth", "google-cloud-vision", "onnxruntime", "pillow", "pyobjc-framework-vision", "pytesseract", "rapidocr"]
 web = ["playwright", "selenium", "websockets"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "2af878d3138e6c14629b17ff19f366e9a34f0c756fcbc212e3698b247a0a02ab"
+content-hash = "a4cb7adb895507c317b413d4ccb73a5d487417272000361475c0d1d609d3f583"
