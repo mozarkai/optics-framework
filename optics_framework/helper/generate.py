@@ -22,7 +22,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
-from optics_framework.common.models import DeviceStep, parse_popup_rules
+from optics_framework.common.models import DeviceStep, ModuleData, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
@@ -1179,6 +1179,18 @@ def _redact_config_value(value: Any, name: str, path: str, redacted: List[str]) 
     return value
 
 
+def _capture_selenium_responses(config: Config) -> None:
+    """Turn on response capture in each Selenium entry, as ``optics execute`` does for a project that waits for a
+    response: the generated code adds the modules only after its session has started. A value set in the
+    capabilities stays."""
+    holders = [config, *(entry for entry in _devices(config).values() if isinstance(entry, dict))]
+    for holder in holders:
+        for source in holder.get("driver_sources") or []:
+            entry = source.get("selenium") if isinstance(source, dict) else None
+            if isinstance(entry, dict):
+                entry["capabilities"] = {"capture_responses": True, **(entry.get("capabilities") or {})}
+
+
 def generate_test_file(
     folder_path: str,
     framework: str = "pytest",
@@ -1237,6 +1249,8 @@ def generate_test_file(
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
+    if ModuleData(modules=modules).calls("wait_for_response"):
+        _capture_selenium_responses(config)
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))

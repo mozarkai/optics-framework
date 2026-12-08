@@ -1,0 +1,243 @@
+"""The Selenium driver's WebDriver BiDi source for Wait For Response, without a browser."""
+import base64
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+pytest.importorskip("selenium")
+
+import selenium  # noqa: E402
+
+from optics_framework.common.error import Code, OpticsError  # noqa: E402
+from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
+from optics_framework.engines.drivers.selenium_network import (  # noqa: E402
+    BidiNetworkSource,
+    _headers,
+    _is_fetch_or_xhr,
+    has_bidi_network,
+)
+
+ORDERS = "http://shop.test/api/orders"
+CAPTURING = {"browserName": "chrome", "capture_responses": True}
+
+
+class _Network:
+    """The BiDi network module of a session: its handlers, and the bodies the source read or let go."""
+
+    def __init__(self):
+        self.handlers = {}
+        self.read = []
+        self.dropped = []
+
+    def add_data_collector(self, data_types, max_encoded_data_size):
+        return {"collector": "collector-1"}
+
+    def add_event_handler(self, event, callback):
+        self.handlers[event] = callback
+
+    def get_data(self, data_type, collector, request, disown):
+        self.read.append(request)
+        return {"bytes": {"type": "base64", "value": base64.b64encode(b'{"n": 1}').decode()}}
+
+    def disown_data(self, data_type, collector, request):
+        self.dropped.append(request)
+
+
+class _Contexts:
+    def __init__(self):
+        self.handlers = {}
+        self.events_before_reply = []
+
+    def add_event_handler(self, event, callback):
+        self.handlers[event] = callback
+
+    def get_tree(self, max_depth=None):
+        """The browser sends the events it had before its reply."""
+        while self.events_before_reply:
+            self.events_before_reply.pop(0)()
+        return {"contexts": []}
+
+
+@pytest.fixture
+def session():
+    driver = SimpleNamespace(
+        network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        execute_script=lambda script: time.time() * 1000,  # the browser's Date.now(), on this machine's clock
+    )
+    source = BidiNetworkSource()
+    source.attach(driver)
+    yield source, driver
+    source.detach()
+
+
+def _request(request_id, url=ORDERS, **fields):
+    return {"request": request_id, "url": url, "method": "GET", "goog:resourceType": "Fetch", **fields}
+
+
+def _sent(request_id, context="window", **fields):
+    return {"context": context, "redirectCount": 0, "request": _request(request_id, **fields)}
+
+
+def _completed(request_id, context="window", status=200, **fields):
+    headers = [{"name": "Content-Type", "value": {"type": "string", "value": "application/json"}}]
+    return {**_sent(request_id, context, **fields), "response": {"url": ORDERS, "status": status, "headers": headers}}
+
+
+def test_a_completion_handled_before_its_start_is_still_captured(session):
+    source, driver = session
+    handlers = driver.network.handlers
+    source.capture.action_started()
+    # Selenium runs each event's callback on a thread of its own, so the two can arrive in either order.
+    handlers["response_completed"](_completed("r1"))
+    handlers["before_request_sent"](_sent("r1"))
+
+    response = source.wait("window", "/api/orders", None, None, 2)
+
+    assert (response["status"], response["body"]) == (200, {"n": 1})
+    assert driver.network.read == ["r1"]
+
+
+def test_an_action_waits_for_the_events_the_browser_sent_before_it(session):
+    source, driver = session
+    handlers = driver.network.handlers
+    # The last action's request is still on its way to Selenium when the next action begins.
+    on_the_way = [
+        lambda: handlers["before_request_sent"](_sent("r1")),
+        lambda: handlers["response_completed"](_completed("r1")),
+    ]
+    driver.browsing_context.events_before_reply = on_the_way
+    source.action_started()
+    for arrive in on_the_way:  # what no round trip waited for comes after the cut-off
+        arrive()
+
+    with pytest.raises(OpticsError) as caught:
+        source.wait("window", "/api/orders", None, None, 0.3)
+    assert caught.value.code == Code.E0401
+
+
+@pytest.mark.parametrize(("stamped_s", "claimed"), [(-1, False), (1, True)], ids=["before the action", "after it"])
+def test_the_browsers_stamp_decides_whether_a_late_request_counts(session, stamped_s, claimed):
+    source, driver = session
+    handlers = driver.network.handlers
+    stamp = time.time() * 1000 + stamped_s * 1000
+    source.action_started()
+    # Chrome stamps a request when the page makes it, and its events can come after the next action began.
+    handlers["before_request_sent"]({**_sent("r1"), "timestamp": stamp})
+    handlers["response_completed"]({**_completed("r1"), "timestamp": stamp + 5})
+
+    if claimed:
+        assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+    else:
+        with pytest.raises(OpticsError) as caught:
+            source.wait("window", "/api/orders", None, None, 0.3)
+        assert caught.value.code == Code.E0401
+        assert driver.network.dropped == ["r1"]
+
+
+def test_a_frames_request_counts_for_its_window(session):
+    source, driver = session
+    driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})
+    source.capture.action_started()
+    driver.network.handlers["before_request_sent"](_sent("r1", context="frame"))
+    driver.network.handlers["response_completed"](_completed("r1", context="frame"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+
+
+def test_a_page_load_is_not_captured_and_its_body_is_let_go(session):
+    source, driver = session
+    source.capture.action_started()
+    page = {"goog:resourceType": "Document"}
+    driver.network.handlers["before_request_sent"](_sent("r1", **page))
+    driver.network.handlers["response_completed"](_completed("r1", **page))
+
+    with pytest.raises(OpticsError) as caught:
+        source.wait("window", "/api/orders", None, None, 0.3)
+
+    assert caught.value.code == Code.E0401
+    assert driver.network.dropped == ["r1"]
+
+
+def test_a_closed_window_drops_its_responses(session):
+    source, driver = session
+    driver.browsing_context.handlers["context_created"]({"context": "tab", "parent": None})
+    source.capture.action_started()
+    driver.network.handlers["before_request_sent"](_sent("r1", context="tab"))
+    driver.browsing_context.handlers["context_destroyed"]({"context": "tab", "parent": None})
+    driver.network.handlers["response_completed"](_completed("r1", context="tab"))
+
+    with pytest.raises(OpticsError):
+        source.wait("tab", "/api/orders", None, None, 0.3)
+    assert driver.network.dropped == ["r1"]
+
+
+@pytest.mark.parametrize(("request_fields", "captured"), [
+    ({"goog:resourceType": "Fetch"}, True),
+    ({"goog:resourceType": "XHR"}, True),
+    ({"goog:resourceType": "EventSource", "destination": ""}, False),
+    ({"goog:resourceType": "Ping", "destination": "", "initiatorType": "fetch"}, False),
+    # Firefox has no resource type: fetch() and XMLHttpRequest have an empty destination.
+    ({"destination": "", "initiatorType": "fetch"}, True),
+    ({"destination": "", "initiatorType": "xmlhttprequest"}, True),
+    ({"destination": "", "initiatorType": "beacon"}, False),
+    ({"destination": "document", "initiatorType": None}, False),
+], ids=["chrome fetch", "chrome xhr", "chrome event source", "chrome beacon", "firefox fetch", "firefox xhr",
+        "firefox beacon", "firefox page"])
+def test_only_fetch_and_xhr_requests_are_captured(request_fields, captured):
+    assert _is_fetch_or_xhr(request_fields) is captured
+
+
+def test_header_names_are_lowercased_and_repeated_headers_joined():
+    response = {"headers": [
+        {"name": "Content-Type", "value": {"type": "string", "value": "application/json"}},
+        {"name": "Vary", "value": {"type": "string", "value": "Accept"}},
+        {"name": "vary", "value": {"type": "base64", "value": base64.b64encode(b"Origin").decode()}},
+    ]}
+
+    assert _headers(response) == {"content-type": "application/json", "vary": "Accept, Origin"}
+
+
+@pytest.mark.parametrize(("version", "supported"), [("4.43.0", False), ("4.44.0", True), ("4.51.0", True)])
+def test_bidi_network_needs_selenium_4_44(monkeypatch, version, supported):
+    monkeypatch.setattr(selenium, "__version__", version)
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
+
+    assert has_bidi_network() is supported
+    assert driver.supports("wait_for_response") is supported
+    assert driver._get_browser_options("chrome").enable_bidi is supported
+
+
+def test_an_older_selenium_raises_e0105_naming_the_version_it_needs(monkeypatch):
+    monkeypatch.setattr(selenium, "__version__", "4.43.0")
+    source = BidiNetworkSource()
+    source.attach(SimpleNamespace())
+
+    with pytest.raises(OpticsError) as caught:
+        source.wait("window", "/api/orders", None, None, 1)
+
+    assert caught.value.code == Code.E0105
+    assert "selenium 4.44 or later" in str(caught.value)
+    assert "4.43.0 is installed" in str(caught.value)
+
+
+def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
+    from selenium.common.exceptions import WebDriverException
+
+    class _ClassicOnly:
+        current_window_handle = "window"
+
+        @property
+        def network(self):
+            raise WebDriverException("Unable to find url to connect to from capabilities")
+
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
+    driver.driver = _ClassicOnly()
+    driver._network_source.attach(driver.driver)
+
+    assert driver.supports("wait_for_response") is False
+    with pytest.raises(OpticsError) as caught:
+        driver.wait_for_response("/api/orders", None, None, 1)
+    assert caught.value.code == Code.E0105
+    assert "WebDriver BiDi" in str(caught.value)

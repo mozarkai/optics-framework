@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -66,6 +67,9 @@ elements_sources:
 """
 
 
+SELENIUM = "selenium: {enabled: true, url: http://localhost:4444, capabilities: {browserName: chrome%s}}"
+
+
 def _write(folder: Path, name: str, content: str) -> Path:
     path = folder / name
     path.write_text(content, encoding="utf-8")
@@ -100,6 +104,31 @@ class TestGenerateTestFile:
         _write(csv_project, "elements.csv", CSV_ELEMENTS + "length,30\n")
         generate_test_file(str(csv_project), framework=framework)
         assert step in _generated_output(csv_project, framework)
+
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize(("config", "waits", "captures"), [
+        pytest.param(f"driver_sources:\n  - {SELENIUM % ''}\n", True, ["true"], id="a module waits for a response"),
+        pytest.param(f"driver_sources:\n  - {SELENIUM % ', capture_responses: false'}\n", True, ["false"],
+                     id="the capabilities turn it off"),
+        pytest.param(f"driver_sources:\n  - {SELENIUM % ''}\n", False, [], id="no module waits"),
+        pytest.param("driver_sources:\n  - playwright: {enabled: true, capabilities: {headless: true}}\n", True, [],
+                     id="another driver"),
+        pytest.param(f"devices:\n  PH1:\n    driver_sources:\n      - {SELENIUM % ''}\n"
+                     f"  PH2:\n    driver_sources:\n      - {SELENIUM % ''}\n", True, ["true", "true"],
+                     id="each device"),
+    ])
+    def test_selenium_captures_responses_when_a_module_waits_for_one(self, csv_project, framework, config, waits,
+                                                                    captures):
+        # the generated code adds the modules after its session starts, so its config must turn capture on itself
+        _write(csv_project, "config.yaml", config)
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\nLoad orders,Launch App,about:blank,\n"
+               + ("Load orders,Wait For Response,/api/orders,timeout=2\n" if waits else ""))
+        cases = "Orders,Load orders,PH1\nOrders,Load orders,PH2\n" if "devices" in config else "Orders,Load orders\n"
+        _write(csv_project, "test_cases.csv", f"test_case,test_step{',device' if 'devices' in config else ''}\n{cases}")
+        generate_test_file(str(csv_project), framework=framework)
+        written = re.findall(r"""['"]capture_responses['"]:\s?(\w+)""", _generated_output(csv_project, framework))
+        assert [value.lower() for value in written] == captures
 
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])

@@ -1,42 +1,84 @@
 """Fixtures that several integration modules share."""
+import os
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 
 import pytest
 
+from tests.integration.network_shop import serve_shop
 
-@pytest.fixture(scope="module")
-def server_url():
-    """A chromedriver WebDriver server on a free port, for the Selenium journeys."""
-    selenium_manager = pytest.importorskip("selenium.webdriver.common.selenium_manager")
-    try:
-        chromedriver = selenium_manager.SeleniumManager().binary_paths(["--browser", "chrome", "--offline"])["driver_path"]
-    except Exception as e:
-        pytest.skip(f"chromedriver is not installed: {e}")
-    if not chromedriver:
-        pytest.skip("chromedriver is not installed")
+
+# Each browser's capabilities for a headless window. geckodriver gets Firefox's headless switch from
+# MOZ_HEADLESS in its environment instead.
+WEBDRIVER_BROWSERS = {
+    "chrome": {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}},
+    "edge": {"browserName": "MicrosoftEdge", "ms:edgeOptions": {"args": ["--headless=new"]}},
+    "firefox": {"browserName": "firefox"},
+}
+# The browsers the Selenium network journeys run on, as OPTICS_TEST_PLAYWRIGHT_ENGINES picks Playwright's.
+SELENIUM_BROWSERS = os.environ.get("OPTICS_TEST_SELENIUM_BROWSERS", "chrome").split(",")
+
+
+def _free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+        return probe.getsockname()[1]
+
+
+@contextmanager
+def _webdriver_server(browser):
+    """The WebDriver server of ``browser`` (a Selenium Manager name) on a free port, or a skip when it is not installed."""
+    selenium_manager = pytest.importorskip("selenium.webdriver.common.selenium_manager")
+    try:
+        found = selenium_manager.SeleniumManager().binary_paths(["--browser", browser, "--offline"])
+    except Exception as e:
+        pytest.skip(f"The {browser} WebDriver server is not installed: {e}")
+    if not found.get("driver_path"):
+        pytest.skip(f"The {browser} WebDriver server is not installed")
+    port = _free_port()
+    if browser == "firefox":
+        # geckodriver serves at the root, opens its own BiDi port and finds a Firefox Selenium Manager downloaded only through --binary.
+        command = [found["driver_path"], f"--port={port}", f"--websocket-port={_free_port()}"]
+        if found.get("browser_path"):
+            command.append(f"--binary={found['browser_path']}")
+        url = f"http://127.0.0.1:{port}"
+    else:
+        command = [found["driver_path"], f"--port={port}", "--url-base=/wd/hub"]
+        url = f"http://127.0.0.1:{port}/wd/hub"
     server = subprocess.Popen(
-        [chromedriver, f"--port={port}", "--url-base=/wd/hub"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        command, env={**os.environ, "MOZ_HEADLESS": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         for _ in range(50):
             if server.poll() is not None:
-                pytest.skip(f"chromedriver exited with code {server.returncode} before it opened port {port}")
+                pytest.skip(f"The {browser} WebDriver server exited with code {server.returncode} before it opened port {port}")
             with socket.socket() as ready:
                 if ready.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.2)
         else:
-            pytest.skip(f"chromedriver did not open port {port} within 10 s")
-        yield f"http://127.0.0.1:{port}/wd/hub"
+            pytest.skip(f"The {browser} WebDriver server did not open port {port} within 10 s")
+        yield url
     finally:
         server.kill()
         server.wait()
+
+
+@pytest.fixture(scope="module")
+def server_url():
+    """A chromedriver WebDriver server on a free port, for the Selenium journeys."""
+    with _webdriver_server("chrome") as url:
+        yield url
+
+
+@pytest.fixture(scope="module", params=SELENIUM_BROWSERS)
+def browser_server(request):
+    """The WebDriver server of each browser in SELENIUM_BROWSERS (chrome, edge, firefox), with the capabilities that
+    open it headless."""
+    with _webdriver_server(request.param) as url:
+        yield url, {**WEBDRIVER_BROWSERS[request.param], "timeouts": {"pageLoad": 30000}}
 
 
 @pytest.fixture
@@ -51,3 +93,10 @@ def servers(monkeypatch):
         return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
     monkeypatch.setattr(appium_webdriver, "Remote", remote)
     return servers
+
+
+@pytest.fixture
+def shop():
+    """The local HTTP shop for the network journeys, fresh for each test."""
+    with serve_shop() as url:
+        yield url

@@ -265,6 +265,9 @@ class Session:
         self._template_resolver = SessionTemplateResolver(self)
 
         enabled_driver_configs = _get_enabled_config_list(self.config, "driver_sources")
+        if modules is not None and modules.calls("wait_for_response"):  # Selenium captures responses only when asked
+            enabled_driver_configs = [{name: {**entry, "capture_responses": True} for name, entry in item.items()}
+                                      for item in enabled_driver_configs]
         enabled_element_configs = _get_enabled_config_list(self.config, "elements_sources")
         enabled_text_configs = _get_enabled_config_list(self.config, "text_detection")
         enabled_image_configs = _get_enabled_config_list(self.config, "image_detection")
