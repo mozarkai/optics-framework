@@ -75,7 +75,8 @@ fastmcp = { version = ">=4.0.0,<5.0.0", optional = true }
 prometheus-client = { version = ">=0.20.0,<1.0.0", optional = true }
 faster-whisper = { version = ">=1.2,<2.0", optional = true }
 sounddevice = { version = ">=0.5,<1.0", optional = true }
-# kokoro-onnx declares no support for Python 3.14 yet.
+# kokoro-onnx declares no support for Python 3.14 yet. It installs phonemizer and espeak-ng, which are GPL-3.0:
+# they come only with this extra, and the docs say so.
 kokoro-onnx = { version = ">=0.6.1,<0.7", optional = true, python = "<3.14" }
 
 [tool.poetry.extras]

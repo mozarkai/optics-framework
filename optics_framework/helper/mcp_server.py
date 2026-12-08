@@ -155,7 +155,7 @@ _DOCS_PAGES = {
     "unsupported": "docs/reference/keywords/index.md",
     "other": "docs/reference/errors.md",
 }
-_KEYWORD_PAGES = {"ActionKeyword": "actions", "AppManagement": "app", "Verifier": "verification"}
+_KEYWORD_PAGES = {"ActionKeyword": "actions", "AppManagement": "app", "Verifier": "verification", "AudioKeyword": "audio"}
 # Failures where Optics itself may be at fault, so its maintainers want to hear about them.
 _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
@@ -1035,14 +1035,14 @@ async def _observe_screen(
     return _reply([*heard, *_observed(snap, query, scale)], images=[Image(data=jpeg, format="jpeg").to_image_content()])
 
 
-def _heard(session: Session) -> list[str]:
+def _heard(session: Session | None) -> list[str]:
     """One line on the sound the device made since the last acting step, when the session records it."""
-    if session.audio.recording is None:
+    if session is None or session.audio is None or session.audio.recording is None:
         return []
     recorder = session.audio.recorder
     start = session.group.timeline.since(test_context.current_test_case.get(), session)
     clip = recorder.clip(recorder.started if start is None else start, recorder.clock() - LAG_S)
-    loud = int((sound_match.levels_dbfs(clip.samples, clip.rate) > sound_match.SILENCE_DBFS).sum()) * sound_match.LEVEL_BLOCK_S
+    loud = int((sound_match.levels_dbfs(clip.samples, clip.rate) > clip.quiet_dbfs).sum()) * sound_match.LEVEL_BLOCK_S
     deaf = sum(end - begin for begin, end in clip.gaps)
     parts = [f"{loud:.1f} s of sound, and get_speech gives the words in it"] if loud else []
     if deaf >= LAG_S:
@@ -1228,6 +1228,8 @@ class _Device(BaseModel):
     capabilities: dict[str, Any] = {}
     elements_sources: list[str | dict[str, Any]] | None = None
     audio_sources: list[str | dict[str, Any]] = []
+    speech_to_text: list[str | dict[str, dict[str, Any]]] | None = None
+    text_to_speech: list[str | dict[str, dict[str, Any]]] | None = None
     values: dict[str, str] = {}
 
     def launched(self) -> "_Device":
@@ -1242,7 +1244,8 @@ class _Device(BaseModel):
     def config(self, **fields: Any) -> tuple[expose_api.SessionConfig, list[str]]:
         """The start request of this device alone, and where its setup steps are."""
         capabilities = _session_caps(self.driver, self.app, self.capabilities)
-        config = _session_config(self.driver, self.url, capabilities, self.elements_sources, audio_sources=self.audio_sources, **fields)
+        own = {kind: engines for kind in ("speech_to_text", "text_to_speech") if (engines := getattr(self, kind)) is not None}
+        config = _session_config(self.driver, self.url, capabilities, self.elements_sources, audio_sources=self.audio_sources, **{**fields, **own})
         return config, _setup_lines(self.driver, capabilities)
 
 
@@ -1493,7 +1496,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         text_to_speech: Annotated[list[str | dict[str, dict[str, Any]]], Field(description="Omit for system_voice.")] = [],  # noqa: B006
         devices: Annotated[dict[str, dict[str, Any]], Field(description=(
             'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
-            "elements_sources, audio_sources, adds to capabilities, and gives values: {name: text} it reads as ${name}."
+            "elements_sources, audio_sources, speech_to_text, text_to_speech, adds to capabilities, and gives values: {name: text} it reads as ${name}."
         ))] = {},  # noqa: B006
     ) -> Any:
         own = _Device(

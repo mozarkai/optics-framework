@@ -346,7 +346,7 @@ class Optics:
         template_data = TemplateData()
 
         # Common image extensions
-        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
+        image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".wav"}
 
         for root, _dirs, files in walk_project(project_path):
             for name in files:
@@ -1198,29 +1198,31 @@ class Optics:
     def assert_sound(
         self,
         sound: fallback_str,
-        threshold: str = "0.6",
-        timeout: str = "15",
-        last: str = "",
-        source: str = "",
+        threshold: fallback_str = "0.6",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
     ) -> float:
         """Assert that the device played the known sound since the last action; returns the score."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.audio_keyword.assert_sound(cast(str, sound), threshold, timeout, last, source)
+        return self.audio_keyword.assert_sound(*(cast(str, value) for value in (sound, threshold, timeout, last, source)))
 
     @keyword("Assert Silence")
-    def assert_silence(self, duration: str = "2", timeout: str = "15", source: str = "") -> None:
+    @fallback_params
+    def assert_silence(self, duration: fallback_str = "2", timeout: fallback_str = "15", source: fallback_str = "") -> None:
         """Assert that the device becomes silent, and stays silent, after this step starts."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.assert_silence(duration, timeout, source)
+        self.audio_keyword.assert_silence(cast(str, duration), cast(str, timeout), cast(str, source))
 
     @keyword("Speak")
-    def speak(self, speech: str, source: str = "") -> None:
+    @fallback_params
+    def speak(self, speech: fallback_str, source: fallback_str = "") -> None:
         """Say words to the device, or play a WAV file of the project into it."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.speak(speech, source)
+        self.audio_keyword.speak(cast(str, speech), cast(str, source))
 
     @keyword("Start Assistant")
     def start_assistant(self) -> None:
@@ -1230,11 +1232,12 @@ class Optics:
         self.audio_keyword.start_assistant()
 
     @keyword("Dial")
-    def dial(self, number: str) -> None:
+    @fallback_params
+    def dial(self, number: fallback_str) -> None:
         """Start a call from the device with the headset command."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.dial(number)
+        self.audio_keyword.dial(cast(str, number))
 
     @keyword("Answer Call")
     def answer_call(self) -> None:
@@ -1251,40 +1254,43 @@ class Optics:
         self.audio_keyword.end_call()
 
     @keyword("Send Tones")
-    def send_tones(self, digits: str) -> None:
+    @fallback_params
+    def send_tones(self, digits: fallback_str) -> None:
         """Press keypad keys in the device's call."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.send_tones(digits)
+        self.audio_keyword.send_tones(cast(str, digits))
 
     @keyword("Assert Speech")
     @fallback_params
     def assert_speech(
         self,
         phrases: fallback_str,
-        rule: str = "all",
-        timeout: str = "15",
-        last: str = "",
-        source: str = "",
+        rule: fallback_str = "all",
+        timeout: fallback_str = "15",
+        last: fallback_str = "",
+        source: fallback_str = "",
     ) -> str:
         """Assert that the device said the phrases since the last action; returns what it said."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.audio_keyword.assert_speech(cast(str, phrases), rule, timeout, last, source)
+        return self.audio_keyword.assert_speech(*(cast(str, value) for value in (phrases, rule, timeout, last, source)))
 
     @keyword("Assert Speech Means")
-    def assert_speech_means(self, statement: str, timeout: str = "30", last: str = "", source: str = "") -> None:
+    @fallback_params
+    def assert_speech_means(self, statement: fallback_str, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> None:
         """Assert that an LLM judges the statement true of what the device said since the last action."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.assert_speech_means(statement, timeout, last, source)
+        self.audio_keyword.assert_speech_means(*(cast(str, value) for value in (statement, timeout, last, source)))
 
     @keyword("Get Speech")
-    def get_speech(self, timeout: str = "30", last: str = "", source: str = "") -> str:
+    @fallback_params
+    def get_speech(self, timeout: fallback_str = "30", last: fallback_str = "", source: fallback_str = "") -> str:
         """Get the words that the device said since the last action."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        return self.audio_keyword.get_speech(timeout, last, source)
+        return self.audio_keyword.get_speech(cast(str, timeout), cast(str, last), cast(str, source))
 
     @keyword("Assert Visibility")
     @renamed_params(timeout_str="timeout")

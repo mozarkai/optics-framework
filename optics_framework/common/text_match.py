@@ -108,7 +108,7 @@ def _slots(text: str) -> list[int]:
     return slots
 
 
-def _spans(text: str) -> Iterable[tuple[int, int]]:
+def token_spans(text: str) -> Iterable[tuple[int, int]]:
     """A token is a word, or one character of an unspaced script or punctuation, with its combining marks."""
     end = 0
     while end < len(text):
@@ -131,7 +131,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     step = (right - left) / len(text)
     slots = _slots(text)
     tokens = []
-    for order, (start, end) in enumerate(_spans(text)):
+    for order, (start, end) in enumerate(token_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
         tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens

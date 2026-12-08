@@ -308,9 +308,12 @@ class BLEDriver(DriverInterface):
         deadline = time.monotonic() + HEADSET_WAIT_S
         while True:
             with _mapped():
-                state = self._dongle.audio_status().get(field, "")
+                status = self._dongle.audio_status()
+            state = status.get(field, "")
             if state in wanted:
                 return
+            if status.get("hfp") == "idle":
+                raise OpticsError(Code.E0109, message="The phone's hands-free link to the board dropped")
             if time.monotonic() >= deadline:
                 raise OpticsError(Code.E0405, message=f"{failure}: its {field} state is '{state}'")
             time.sleep(0.2)

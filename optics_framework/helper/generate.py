@@ -121,6 +121,8 @@ _CONFIG_SECTIONS = {
     "popup_rules": [],
     "permissions": {},
 }
+# Settings the generated file keeps only when the project sets them: the LLM and what hears and speaks to the device.
+_KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
 _PYTEST_RESERVED = frozenset(
     {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
      "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
@@ -297,6 +299,7 @@ def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
 def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
     """The copy of ``config``, the project's config.yaml, in the generated pytest file."""
     sections = {key: config.get(key) or empty for key, empty in _CONFIG_SECTIONS.items()}
+    sections.update({key: config[key] for key in _KEPT_SETTINGS if config.get(key)})
     devices = _written_devices(elements, config)
     if devices:
         sections["devices"] = devices
@@ -668,7 +671,7 @@ class RobotGenerator(TestFrameworkGenerator):
             transformed["text_detection"] = sanitized.get('text_detection', [])
         if sanitized.get('execution_output_path'):
             transformed["execution_output_path"] = sanitized.get('execution_output_path')
-        for key in ("popup_rules", "permissions"):
+        for key in ("popup_rules", "permissions", *_KEPT_SETTINGS):
             if sanitized.get(key):
                 transformed[key] = sanitized[key]
         devices = _written_devices(elements, sanitized)
@@ -1003,11 +1006,13 @@ def _put_on_device(test_cases: TestCases, config: Config, on: List[str]) -> tupl
         raise ValueError(f"Cannot generate: devices.{device} leases its devices, and only optics execute --on leases one.")
     steps_on_device = {case: [DeviceStep(step, device) for step in steps] for case, steps in test_cases.items()}
     on_device = {**config, "devices": {device: devices[device]}}
-    if config.get("elements_sources"):
+    if config.get("elements_sources") or config.get("audio_sources"):
         # With one entry left, the SDK cannot tell which shared source is for a driver of the entries taken out.
         drivers = {name: {driver for source in entry["driver_sources"] for driver, details in source.items() if _is_on(details)}
                    for name, entry in devices.items()}
-        on_device["elements_sources"] = sources_of_device(config["elements_sources"], drivers, device)
+        for kind in ("elements_sources", "audio_sources"):
+            if config.get(kind):
+                on_device[kind] = sources_of_device(config[kind], drivers, device)
     return steps_on_device, on_device
 
 

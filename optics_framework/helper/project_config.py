@@ -101,11 +101,14 @@ def _sound_devices() -> tuple[list[str], list[str], list[str]] | None:
         import sounddevice
     except (ImportError, OSError):
         return None
-    devices = sounddevice.query_devices()
+    try:
+        devices = sounddevice.query_devices()
+    except (sounddevice.PortAudioError, ValueError):
+        return None
     names = [[device["name"] for device in devices if device[f"max_{kind}_channels"] > 0] for kind in ("input", "output")]
     if not any(names):
         return None
-    defaults = [devices[index]["name"] if index >= 0 else "none" for index in sounddevice.default.device]
+    defaults = [devices[index]["name"] if isinstance(index, int) and index >= 0 else "none" for index in sounddevice.default.device]
     return list(dict.fromkeys(names[0])), list(dict.fromkeys(names[1])), defaults
 
 

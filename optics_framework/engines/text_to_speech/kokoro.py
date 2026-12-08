@@ -1,6 +1,7 @@
 """Words to speech with the Kokoro model inside this process, on any system."""
 import hashlib
 import os
+import tempfile
 import threading
 from typing import Any, Optional
 
@@ -40,14 +41,20 @@ def _download(name: str, sha256: str) -> str:
     os.makedirs(folder, exist_ok=True)
     internal_logger.info("kokoro: downloading %s to %s", name, folder)
     digest = hashlib.sha256()
-    with requests.get(f"{RELEASE}/{name}", stream=True, timeout=DOWNLOAD_TIMEOUT_S) as reply, open(f"{path}.part", "wb") as file:
-        reply.raise_for_status()
-        for block in reply.iter_content(1 << 20):
-            digest.update(block)
-            file.write(block)
-    if digest.hexdigest() != sha256:
-        raise ValueError(f"{name} does not have the expected SHA-256")
-    os.replace(f"{path}.part", path)
+    # A file of its own for each download, so two processes that start together do not write into one file.
+    part = tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False)
+    try:
+        with part, requests.get(f"{RELEASE}/{name}", stream=True, timeout=DOWNLOAD_TIMEOUT_S) as reply:
+            reply.raise_for_status()
+            for block in reply.iter_content(1 << 20):
+                digest.update(block)
+                part.write(block)
+        if digest.hexdigest() != sha256:
+            raise ValueError(f"{name} does not have the expected SHA-256")
+        os.replace(part.name, path)
+    finally:
+        if os.path.exists(part.name):
+            os.remove(part.name)
     return path
 
 
@@ -71,17 +78,17 @@ class Kokoro(TextToSpeechInterface):
                 cause=_import_error,
             )
         capabilities = (config or {}).get("capabilities") or {}
+        if capabilities.get("language", LANGUAGES["a"]) not in LANGUAGES.values():
+            raise OpticsError(Code.E0501, message=f"kokoro: language is one of {', '.join(LANGUAGES.values())}, and it is '{capabilities['language']}'")
         self._model: Any = _model()
         self._voice: str = capabilities.get("voice", DEFAULT_VOICE)
-        if self._voice not in self._model.voices:
+        if not isinstance(self._voice, str) or self._voice not in self._model.voices:
             raise OpticsError(Code.E0501, message=f"kokoro: voice is one of {', '.join(self._model.voices.files)}, and it is '{self._voice}'")
         self._language: str = capabilities.get("language", LANGUAGES[self._voice[0]])
-        if self._language not in LANGUAGES.values():
-            raise OpticsError(Code.E0501, message=f"kokoro: language is one of {', '.join(LANGUAGES.values())}, and it is '{self._language}'")
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         try:
             samples, rate = self._model.create(text, voice=self._voice, lang=self._language)
-        except (ValueError, RuntimeError) as error:
+        except Exception as error:  # noqa: BLE001 - the model's runtime raises errors of its own that share no base class
             raise OpticsError(Code.E0801, message="kokoro did not make the speech", cause=error) from error
         return samples, rate
