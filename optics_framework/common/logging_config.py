@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 from requests.utils import requote_uri
 from typing import Any
+from urllib.parse import quote, quote_plus
 from pathlib import Path
 
 SENSITIVE_PREFIX = "@:"
@@ -213,15 +214,12 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
     """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True)) if known else _process_order
-    # An escaped form holds a backslash or a percent sign: a report field can already be a JSON string, a logged list,
-    # dict or event prints a value as Python does, and a URL percent-encodes it. A URL also decodes what a secret
-    # percent-encodes. The forms' matches are merged before any is masked, so one cannot cut into another secret.
-    encoded, forms = _escaped_order(ordered)
-    if encoded or "\\" in text or "%" in text:
-        text = _masked_spans(text, [(at, at + len(form)) for form in forms if form for at in _occurrences(text, form)], mask)
-    else:
-        for secret in ordered:
-            text = text.replace(secret, mask)
+    # A line with no escape mark can hold only the forms without one: a form body's ``+`` for a space, and a URL's form
+    # of a secret that percent-encodes an unreserved character, which requests decodes. The forms' matches are merged
+    # before any is masked, so one cannot cut into another secret (a logged list or dict escapes a quote as Python does).
+    plain, forms = _escaped_order(ordered)
+    candidates = forms if _has_escape_mark(text) else plain
+    text = _masked_spans(text, [(at, at + len(form)) for form in candidates if form for at in _occurrences(text, form)], mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
     text = _QUERY_PARAM.sub(lambda param: _masked_query_value(param, mask), text)
     # A marked value logged before its keyword registers it, or in a process that never does.
@@ -229,7 +227,7 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
 
 
 def mask_log_secrets(text: str, cut: bool = False) -> str:
-    """``text``, a log line, with every known secret masked, both as typed and as JSON writes it inside a string
+    """``text``, a log line, with every known secret masked in each form ``_written_forms`` gives, such as JSON's
     (``pa\\"ss`` for ``pa"ss``), since a browser console log sends its arguments as JSON.
 
     The spans are found in ``text`` as it is and merged before any is replaced, so a secret that overlaps another is
@@ -256,11 +254,20 @@ def _masked_spans(text: str, spans: list[tuple[int, int]], mask: str) -> str:
 
 
 @functools.lru_cache(maxsize=64)
-def _escaped_order(secrets: tuple[str, ...]) -> tuple[bool, tuple[str, ...]]:
-    """Whether a secret holds a percent sign, and every written form of ``secrets``, longest first; once per set of
+def _escaped_order(secrets: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The written forms of ``secrets`` without an escape mark, and all of them, each longest first; once per set of
     secrets rather than per line."""
-    forms = {form for secret in secrets for form in _written_forms(secret)}
-    return any("%" in secret for secret in secrets), tuple(sorted(forms, key=len, reverse=True))
+    forms = sorted({form for secret in secrets for form in _written_forms(secret)}, key=len, reverse=True)
+    return tuple(form for form in forms if not _has_escape_mark(form)), tuple(forms)
+
+
+# Most escaped forms hold one: a report field can already be a JSON string, a logged event prints a value as Python
+# does, a URL percent-encodes it and a page source writes an entity.
+_ESCAPE_MARKS = "\\%&"
+
+
+def _has_escape_mark(text: str) -> bool:
+    return any(mark in text for mark in _ESCAPE_MARKS)
 
 
 def _json_escaped(text: str) -> str:
@@ -275,20 +282,36 @@ _ESCAPES: tuple[Callable[[str], str], ...] = (
 )
 
 
+# As requests writes a URL, as a form body or a query string encodes a value (a space as ``+``), and as one part of a URL.
+_URL_ESCAPES: tuple[Callable[[str], str], ...] = (requote_uri, quote_plus, functools.partial(quote, safe=""))
+# As XML and HTML write text, and an attribute: ElementTree, lxml and UiAutomator escape ``"``, a browser's outerHTML
+# only ``&`` and ``"``, and serializers differ in how they write each quote.
+_ENTITIES: tuple[dict[int, str], ...] = tuple(str.maketrans(table) for table in (
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;"},
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"},
+    {"&": "&amp;", '"': "&quot;"},
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;"},
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "'": "&#39;"},
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"},
+))
+
+
 @functools.lru_cache(maxsize=4096)
 def _written_forms(secret: str) -> frozenset[str]:
     """``secret`` as typed, and every way a log line can print it escaped: as a JSON string holds it, with and without
     its non-ASCII and ``<`` escaped, as a Python string does, each of those escaped once more (a stored JSON response a
-    request log prints as Python), and as requests writes it in a URL.
+    request log prints as Python), as a URL and a form body encode it, and as a page source's XML or HTML writes it.
 
     A log that keeps each line of output as a record of its own never holds a multi-line secret whole, so each of
     its lines that is long enough to be a secret is a form too.
     """
     once = {escape(secret) for escape in _ESCAPES}
     forms = {secret, *once, *(escape(form) for form in once for escape in _ESCAPES)}
-    # A lone surrogate cannot be written as UTF-8, so no URL holds it; every other form still masks it.
-    with suppress(UnicodeEncodeError):
-        forms.add(requote_uri(secret))
+    forms.update(secret.translate(table) for table in _ENTITIES)
+    for escape in _URL_ESCAPES:
+        # A lone surrogate cannot be written as UTF-8, so no URL holds it; every other form still masks it.
+        with suppress(UnicodeEncodeError):
+            forms.add(escape(secret))
     lines = secret.splitlines()
     if len(lines) > 1:
         forms |= {form for line in lines if len(line.strip()) >= MIN_SECRET_LENGTH for form in _written_forms(line)}

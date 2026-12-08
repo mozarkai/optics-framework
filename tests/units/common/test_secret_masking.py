@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.events import Event, EventStatus, redact_event
-from optics_framework.common.logging_config import SecretMaskingFilter, mask_secrets, register_secret
+from optics_framework.common.logging_config import SecretMaskingFilter, mask_log_secrets, mask_secrets, register_secret
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
@@ -78,6 +78,40 @@ def test_a_secret_no_url_can_hold_is_masked_without_failing_the_log_call():
     contextvars.copy_context().run(log)
 
     assert lines == ["password **** at 50% and '****'"]
+
+
+# Each line writes the secret as one serializer escapes it; the logger, a saved page source and a browser console line
+# all mask it.
+@pytest.mark.parametrize(
+    ("secret", "line", "masked"),
+    [
+        ("plain words 1", "GET /search?q=plain+words+1&page=2", "GET /search?q=****&page=2"),
+        ("my secret&x=1", "POST /login body=user=asha&note=my+secret%26x%3D1", "POST /login body=user=asha&note=****"),
+        ("my secret&x=1", "GET https://h/x?q=my%20secret%26x%3D1", "GET https://h/x?q=****"),
+        ("Tr0ub4dor&3", '<node text="Tr0ub4dor&amp;3" class="EditText"/>', '<node text="****" class="EditText"/>'),
+        ("it's <\"x\">1", "<p>it's &lt;\"x\"&gt;1</p>", "<p>****</p>"),
+        ("it's <\"x\">1", '<node text="it\'s &lt;&quot;x&quot;&gt;1"/>', '<node text="****"/>'),
+        ("it's <\"x\">1", '<input value="it\'s <&quot;x&quot;>1">', '<input value="****">'),
+        ("it's <\"x\">1", "<p>it&#x27;s &lt;&quot;x&quot;&gt;1</p>", "<p>****</p>"),
+        ("it's <\"x\">1", "<p>it&#39;s &lt;&#34;x&#34;&gt;1</p>", "<p>****</p>"),
+        ("it's <\"x\">1", "<p>it&apos;s &lt;&quot;x&quot;&gt;1</p>", "<p>****</p>"),
+    ],
+    ids=["query string", "form body", "url part", "android page source", "xml text", "xml attribute", "html attribute",
+         "html escape", "numeric references", "xml apos"],
+)
+def test_a_secret_is_masked_as_a_url_a_form_and_xml_or_html_write_it(secret, line, masked):
+    lines: list[str] = []
+    logger = logging.getLogger(f"test.written_forms.{line}")
+    logger.addFilter(SecretMaskingFilter())
+    logger.addHandler(_Collect(lines))
+    logger.propagate = False
+
+    def log() -> list[str]:
+        register_secret(set(), "password", secret)
+        logger.warning(line)
+        return [*lines, mask_secrets(line), mask_log_secrets(line)]
+
+    assert contextvars.copy_context().run(log) == [masked] * 3
 
 
 class _Collect(logging.Handler):
