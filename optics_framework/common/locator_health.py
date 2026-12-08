@@ -27,9 +27,11 @@ def _label(element: str | None, locator: str) -> str:
 
 
 def describe(rescue: Mapping[str, Any]) -> str:
-    """``${sign_in} passed on locator 2 of 2 after 'css=#old' missed (10.1s)``."""
+    """``${sign_in} passed on 'css=#new' (locator 2 of 2) after 'css=#old' missed (10.1s)``."""
     missed = " and ".join(f"'{miss['locator']}' missed ({miss['seconds']:.1f}s)" for miss in rescue["missed"])
-    return f"{_label(rescue['element'], rescue['locator'])} passed on locator {rescue['position']} of {rescue['of']} after {missed}"
+    where = f"locator {rescue['position']} of {rescue['of']}"
+    passed = f"'{rescue['locator']}' ({where})" if rescue["element"] else where
+    return f"{_label(rescue['element'], rescue['locator'])} passed on {passed} after {missed}"
 
 
 def _count(count: int, one: str, many: str) -> str:

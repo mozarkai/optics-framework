@@ -1,6 +1,7 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
 import inspect
 import math
+import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from itertools import islice, product
 from typing import Any
 
-from optics_framework.common import keyword_outcome, test_context
+from optics_framework.common import keyword_outcome, test_context, utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, is_element_not_found
 from optics_framework.common.logging_config import internal_logger
 
@@ -18,6 +19,7 @@ MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
 # An invalid locator (E0205) or a source that cannot do this (E0202) is not a value that broke.
 _MISSES = frozenset({Code.E0201.value, Code.E0204.value, Code.X0201.value})
+_NOT_MISSES = frozenset({Code.E0202.value, Code.E0205.value})
 
 Combo = tuple[Any, ...]
 
@@ -153,7 +155,10 @@ class _Ladder:
         # A plain ElementNotFound names the value that was missing, even when the try found another element (a drag's
         # target); any other miss counts only when the try found nothing, which an element found but covered was not.
         plain = isinstance(exc, ElementNotFound) and exc.specific is None
-        if code in _MISSES and (plain or not keyword_outcome.found()):
+        # An ElementNotFound can carry its cause's E0202 or E0205 (``_not_located``), which is not a miss either.
+        specific = getattr(exc, "specific", None)
+        refused = specific is not None and getattr(specific.code, "value", specific.code) in _NOT_MISSES
+        if code in _MISSES and not refused and (plain or not keyword_outcome.found()):
             self._misses.append(_Miss(combo, code, time.monotonic() - self._started, getattr(exc, "locators", None)))
 
     def passed(self, combo: Combo) -> None:
@@ -192,11 +197,21 @@ class _Ladder:
     def _elsewhere(self, miss: _Miss, position: int) -> bool:
         """Whether the error names only locators of the step's other params, such as a drag's target.
 
-        Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, expanded."""
-        if not miss.locators or self._locator(miss.combo[position]) in miss.locators:
+        Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, expanded.
+        The ladder holds values as written, so each is matched as a pattern in which an inline ``${var}`` is any text."""
+        if not miss.locators or any(self._shape(miss.combo[position]).fullmatch(locator) for locator in miss.locators):
             return False
-        others = {self._locator(miss.combo[other]) for other in range(len(miss.combo)) if other != position}
-        return all(locator in others for locator in miss.locators)
+        others = [self._shape(miss.combo[other]) for other in range(len(miss.combo)) if other != position]
+        return all(any(shape.fullmatch(locator) for shape in others) for locator in miss.locators)
+
+    def _shape(self, value: Any) -> re.Pattern[str]:
+        """The locators ``value`` can be looked for as: an inline ``${var}`` is filled in only when the step runs."""
+        text = self._locator(value)
+        pattern, pos = [], 0
+        for ref in utils.var_refs(text):
+            pattern += (re.escape(text[pos:ref.start]), re.escape(text[ref.start:ref.end]) if ref.escaped else ".+")
+            pos = ref.end
+        return re.compile("".join(pattern) + re.escape(text[pos:]), re.DOTALL)
 
     def _locator(self, value: Any) -> str:
         """The locator a value holds: ``key=${name}`` steps pass ``key=<locator>``."""

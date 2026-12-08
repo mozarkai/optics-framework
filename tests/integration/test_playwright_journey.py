@@ -545,7 +545,7 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
     # Its first value is looked for as #stale-banner-id, and reported as written in the elements file.
     looped = next(kw for kw in report.iter("kw") if kw.get("name") == "Run Loop").find("fallback")
     assert (looped.get("element"), looped.find("missed").get("locator")) == ("banner", "#${stale_part}")
-    assert "${sign_in} passed on locator 2 of 2 after '#stale-sign-in-id' missed" in result.stdout
+    assert "${sign_in} passed on 'Sign in' (locator 2 of 2) after '#stale-sign-in-id' missed" in result.stdout
     log = (output / "execution_logs.log").read_text(encoding="utf-8")
     assert "Locator health: ${sign_in} passed on 'Sign in' in 1 of 1 step; '#stale-sign-in-id' missed every time" in log
     assert "Put 'Sign in' first, or fix '#stale-sign-in-id'." in log
