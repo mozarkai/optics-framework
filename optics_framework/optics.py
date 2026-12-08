@@ -201,6 +201,10 @@ class Optics:
         return self._keyword_object("verifier")
 
     @property
+    def audio_keyword(self) -> Any:
+        return self._keyword_object("audio_keyword")
+
+    @property
     def flow_control(self) -> Any:
         return self._keyword_object("flow_control")
 
@@ -1188,6 +1192,28 @@ class Optics:
         fail: bool | str = True,
     ) -> bool:
         """Assert the presence of elements; with ``fail`` false, return False instead of raising."""
+
+    @keyword("Assert Sound")
+    @fallback_params
+    def assert_sound(
+        self,
+        sound: fallback_str,
+        threshold: str = "0.6",
+        timeout: str = "15",
+        last: str = "",
+        source: str = "",
+    ) -> None:
+        """Assert that the device played the known sound since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_sound(cast(str, sound), threshold, timeout, last, source)
+
+    @keyword("Assert Silence")
+    def assert_silence(self, duration: str = "2", timeout: str = "15", source: str = "") -> None:
+        """Assert that the device becomes silent, and stays silent, after this step starts."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_silence(duration, timeout, source)
 
     @keyword("Assert Visibility")
     @renamed_params(timeout_str="timeout")

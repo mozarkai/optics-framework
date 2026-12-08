@@ -1,0 +1,181 @@
+"""One device's sound for the length of a session, on the host's clock, with the time it could not hear kept apart from silence."""
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.logging_config import internal_logger
+
+# A block that arrives this far from where its segment ends starts a new segment.
+JOIN_S = 0.25
+# Sound reaches the host this long after the device makes it, so a judgement of "now" waits for it.
+LAG_S = 0.5
+SPEECH_RATE = 16000
+
+
+@dataclass
+class _Segment:
+    start: float
+    rate: int
+    channel: str
+    blocks: deque[np.ndarray] = field(default_factory=deque)
+    count: int = 0
+
+    @property
+    def end(self) -> float:
+        return self.start + self.count / self.rate
+
+    def add(self, samples: np.ndarray) -> None:
+        self.blocks.append(samples)
+        self.count += len(samples)
+
+    def drop_before(self, at: float) -> None:
+        while self.blocks and self.start + len(self.blocks[0]) / self.rate <= at:
+            block = self.blocks.popleft()
+            self.start += len(block) / self.rate
+            self.count -= len(block)
+
+
+@dataclass(frozen=True)
+class Clip:
+    """The sound of ``[start, start + len(samples) / rate]``; ``gaps`` are the parts of it the source could not hear."""
+
+    samples: np.ndarray
+    rate: int
+    start: float
+    gaps: tuple[tuple[float, float], ...] = ()
+    cut: bool = False
+
+    @property
+    def end(self) -> float:
+        return self.start + len(self.samples) / self.rate
+
+
+class Recorder:
+    """Keeps the last ``buffer_s`` seconds that its source sent. It is the source's ``AudioSink``."""
+
+    def __init__(self, buffer_s: float = 120, clock: Callable[[], float] = time.monotonic) -> None:
+        self.buffer_s = buffer_s
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._segments: deque[_Segment] = deque()
+        self._links: dict[str, bool] = {}
+        self._deaf_since: float | None = clock()
+        self._gaps: deque[tuple[float, float]] = deque()
+        self._lost = 0
+        self._last_sound = self._deaf_since
+        self.started = self._deaf_since
+
+    def sound(self, samples: np.ndarray, rate: int, channel: str, at: float, lost: int = 0) -> None:
+        if not len(samples):
+            return
+        with self._lock:
+            if lost > self._lost:
+                self._gaps.append((self._last_sound, at))
+            self._lost = max(self._lost, lost)
+            self._last_sound = at
+            begin = at - len(samples) / rate
+            last = self._segments[-1] if self._segments else None
+            if last is None or (last.rate, last.channel) != (rate, channel) or abs(last.end - begin) > JOIN_S:
+                last = _Segment(max(begin, last.end if last else begin), rate, channel)
+                self._segments.append(last)
+            last.add(np.asarray(samples, dtype=np.float32))
+            self._forget(at - self.buffer_s)
+
+    def link(self, channel: str, up: bool, at: float) -> None:
+        with self._lock:
+            self._links[channel] = up
+            hears = any(self._links.values())
+            if hears and self._deaf_since is not None:
+                self._gaps.append((self._deaf_since, at))
+                self._deaf_since = None
+            elif not hears and self._deaf_since is None:
+                self._deaf_since = at
+
+    def _forget(self, before: float) -> None:
+        while self._segments and self._segments[0].end <= before:
+            self._segments.popleft()
+        if self._segments:
+            self._segments[0].drop_before(before)
+        while self._gaps and self._gaps[0][1] <= before:
+            self._gaps.popleft()
+
+    def clip(self, start: float, end: float, rate: int | None = None) -> Clip:
+        """The sound from ``start`` to ``end`` as one clip at ``rate`` (the rate of the newest sound when not given)."""
+        with self._lock:
+            oldest = max(self.started, self.clock() - self.buffer_s)
+            cut = start < oldest
+            start = max(start, oldest)
+            parts = [(s.start, s.rate, np.concatenate(s.blocks)) for s in self._segments if s.end > start and s.start < end and s.blocks]
+            gaps = [*self._gaps, *([(self._deaf_since, end)] if self._deaf_since is not None else [])]
+        rate = rate or (parts[-1][1] if parts else SPEECH_RATE)
+        out = np.zeros(max(0, round((end - start) * rate)), dtype=np.float32)
+        for at, source_rate, samples in parts:
+            _paste(out, at_rate(samples, source_rate, rate), round((at - start) * rate))
+        inside = tuple((max(a, start), min(b, end)) for a, b in gaps if b > start and a < end)
+        return Clip(out, rate, start, inside, cut)
+
+
+def at_rate(samples: np.ndarray, source_rate: int, rate: int) -> np.ndarray:
+    if source_rate == rate or not len(samples):
+        return samples
+    count = round(len(samples) * rate / source_rate)
+    return np.interp(np.arange(count) * (source_rate / rate), np.arange(len(samples)), samples).astype(np.float32)
+
+
+def _paste(out: np.ndarray, samples: np.ndarray, at: int) -> None:
+    skip = max(0, -at)
+    at = max(0, at)
+    take = min(len(samples) - skip, len(out) - at)
+    if take > 0:
+        out[at:at + take] += samples[skip:skip + take]
+
+
+class Timeline:
+    """When the run last acted on a device, so a step that listens knows where its sound starts."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._acted: tuple[str | None, float] | None = None
+
+    def acted(self, test_case: str | None) -> None:
+        self._acted = (test_case, self.clock())
+
+    def since(self, test_case: str | None) -> float | None:
+        """The start of the last acting step of ``test_case``; None when it has none yet."""
+        return self._acted[1] if self._acted and self._acted[0] == test_case else None
+
+
+class SessionAudio:
+    """The sources of one device and the recorder that the first of them that can record fills."""
+
+    def __init__(self, sources: list[AudioSourceInterface], recorder: Recorder) -> None:
+        self.sources = sources
+        self.recorder = recorder
+        self.recording: AudioSourceInterface | None = None
+
+    def start(self) -> None:
+        """Start to record, once. A source that cannot record leaves the work to the next one."""
+        if self.recording is not None:
+            return
+        for source in self.sources:
+            try:
+                source.listen(self.recorder)
+            except NotImplementedError:
+                continue
+            self.recording = source
+            return
+        names = ", ".join(source.NAME for source in self.sources)
+        raise OpticsError(Code.E0501, message=f"No audio source of this device can record ({names})")
+
+    def close(self) -> None:
+        for source in self.sources:
+            try:
+                source.close()
+            except Exception as error:  # noqa: BLE001 - one source that fails to close must not keep the next one open
+                internal_logger.warning("Failed to close the audio source %s: %s", source.NAME, error)

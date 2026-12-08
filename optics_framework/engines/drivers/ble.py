@@ -260,6 +260,10 @@ class BLEDriver(DriverInterface):
                 self._dongle.close()
                 raise
 
+    def sound_board(self) -> "airhand.Dongle":
+        """The open board, for the audio source that records through it: the board has one serial link."""
+        return self._dongle
+
     def _use_host(self, host: str) -> None:
         with _mapped():
             try:

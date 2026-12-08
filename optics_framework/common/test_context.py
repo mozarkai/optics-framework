@@ -4,6 +4,8 @@ from contextvars import ContextVar
 from typing import Any
 
 current_test_case: ContextVar[str] = ContextVar("current_test_case", default=None)
+# On the monotonic clock: a step that listens does not judge the sound of the test case before it.
+case_started: ContextVar[float | None] = ContextVar("case_started", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
@@ -11,6 +13,8 @@ fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
+# True while the popup guard runs a rule's module, whose steps are not steps of the test.
+popup_working: ContextVar[bool] = ContextVar("popup_working", default=False)
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
 
 

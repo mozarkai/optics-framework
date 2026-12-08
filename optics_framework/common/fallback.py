@@ -19,6 +19,7 @@ Combo = tuple[Any, ...]
 
 _more_to_try: ContextVar[bool] = ContextVar("fallback_more_to_try", default=False)
 _active_ladder: ContextVar["_Ladder | None"] = ContextVar("fallback_active_ladder", default=None)
+_retrying: ContextVar[bool] = ContextVar("fallback_retrying", default=False)
 
 
 def combinations(candidates: Sequence[Sequence[Any]]) -> Iterator[Combo]:
@@ -29,6 +30,11 @@ def combinations(candidates: Sequence[Sequence[Any]]) -> Iterator[Combo]:
 def more_to_try() -> bool:
     """True while the running combination is not the ladder's last, so a keyword that would report a miss as a value raises it instead."""
     return _more_to_try.get()
+
+
+def retrying() -> bool:
+    """True while a step runs again on another value, in this ladder or in one around it."""
+    return _retrying.get()
 
 
 def alternatives(value: Any, param_name: str = "element") -> tuple[Any, ...]:
@@ -151,6 +157,7 @@ class _Ladder:
 @contextmanager
 def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator[None]:
     more_token = _more_to_try.set(ladder.tried < ladder.limit)
+    retry_token = _retrying.set(_retrying.get() or ladder.tried > 1)
     ladder_token = _active_ladder.set(ladder)
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
     initial = {"element": tuple(element_pool)} if len(element_pool) > 1 else None
@@ -161,6 +168,7 @@ def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator
         test_context.fallback_alternatives.reset(bound_token)
         test_context.fallback_candidates.reset(candidates_token)
         _active_ladder.reset(ladder_token)
+        _retrying.reset(retry_token)
         _more_to_try.reset(more_token)
 
 

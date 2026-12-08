@@ -115,6 +115,7 @@ KEY_DRIVER_SOURCES = "driver_sources"
 KEY_ELEMENTS_SOURCES = "elements_sources"
 KEY_TEXT_DETECTION = "text_detection"
 KEY_IMAGE_DETECTION = "image_detection"
+KEY_AUDIO_SOURCES = "audio_sources"
 KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
@@ -369,6 +370,7 @@ def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
 
 _LOCAL_ONLY_DRIVER_ERRORS: dict[str, str] = {
     "usb_screenshot": "usb_screenshot: a remote session cannot read a device attached to the server",
+    "host_sound": "host_sound: a remote session cannot record through the sound inputs of the server",
     "chrome": "chrome: a remote session cannot drive the browser signed in on the server",
 }
 _RUN_LOCALLY_HINT = "Run this locally: optics execute, or optics mcp, on the machine with the browser or device."
@@ -438,7 +440,7 @@ def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:
     }
 
 _SourceList = List[str | Dict[str, Any]]
-SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION)
+SOURCE_KINDS = (KEY_DRIVER_SOURCES, KEY_ELEMENTS_SOURCES, KEY_TEXT_DETECTION, KEY_IMAGE_DETECTION, KEY_AUDIO_SOURCES)
 
 
 class DeviceSources(BaseModel):
@@ -449,6 +451,7 @@ class DeviceSources(BaseModel):
     elements_sources: Optional[_SourceList] = None
     text_detection: Optional[_SourceList] = None
     image_detection: Optional[_SourceList] = None
+    audio_sources: Optional[_SourceList] = None
     permissions: Optional[Dict[str, Literal["allow", "deny"]]] = None
     popup_rules: Optional[List[Dict[str, Any]]] = None
     values: Dict[str, str] = {}  # sent as they are: no $NAME in them is read from the server
@@ -473,6 +476,8 @@ class SessionConfig(BaseModel):
     driver_sources: List[str | Dict[str, Any]] = []
     elements_sources: List[str | Dict[str, Any]] = []
     text_detection: List[str | Dict[str, Any]] = []
+    audio_sources: List[str | Dict[str, Any]] = []
+    audio_buffer_s: Optional[float] = None
     image_detection: List[str | Dict[str, Any]] = []
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
@@ -522,7 +527,9 @@ class SessionConfig(BaseModel):
         elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
         text = [self._normalize_item(i) for i in (self.text_detection or [])]
         image = [self._normalize_item(i) for i in (self.image_detection or [])]
+        audio = [self._normalize_item(i) for i in (self.audio_sources or [])]
         return {
+            KEY_AUDIO_SOURCES: audio,
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
             KEY_TEXT_DETECTION: text,
@@ -900,6 +907,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "text_detection": text_detection,
             "image_detection": image_detection,
             "llm_models": llm_models,
+            "audio_sources": normalized.get(KEY_AUDIO_SOURCES, []),
+            **({"audio_buffer_s": config.audio_buffer_s} if config.audio_buffer_s is not None else {}),
             "ai_self_heal": ai_self_heal,
             "project_path": config.project_path,
             "log_level": LOG_LEVEL_DEBUG,
