@@ -298,7 +298,7 @@ class _CJKExtendedLexer(ExtendedJsonPathLexer):
     def t_ID(self, t: Any) -> Any:
         r"@?([a-zA-Z_]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])([a-zA-Z0-9_@\-]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])*"
         t.type = self.reserved_words.get(t.value, "ID")
-        if t.value == "null" and "NULL" in self.tokens:
+        if t.value == "null":
             t.type = "NULL"
         return t
 
