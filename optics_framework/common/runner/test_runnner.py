@@ -54,7 +54,8 @@ from optics_framework.common.events import (
     redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
+    bind_params, defined_variables, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define,
+    split_params_by_signature,
     step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1079,7 +1080,9 @@ class TestRunner(Runner):
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
+        self._check_params(
+            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        )
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
         if module is not None:
@@ -1113,10 +1116,16 @@ class TestRunner(Runner):
             )
         return self._project_names
 
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
+    def _check_params(self, name: str, method: Callable, candidates: List[List[Any]]) -> None:
+        """Bind each combination of values the run's fallback ladder would try, in its order, so a step that cannot run fails in dry_run too.
+
+        As in a run, a value whose element is missing moves on to the next value, and any other error fails the step.
+        """
+        def bind(combo: fallback.Combo) -> None:
+            positional, keywords = step_arguments(method, combo, self.elements)
+            bind_params(name, method, positional, keywords)
+
+        fallback.run(candidates, bind, f"keyword '{name}'")
 
     async def _dry_run_step(
         self,
