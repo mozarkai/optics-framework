@@ -13,7 +13,7 @@ from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_juni
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.audio_recorder import Recorder, SessionAudio, Timeline
-from optics_framework.common.factories import AudioSourceFactory, DeviceFactory
+from optics_framework.common.factories import AudioSourceFactory, DeviceFactory, SpeechToTextFactory, TextToSpeechFactory
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
@@ -22,14 +22,14 @@ from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
 
 
-def _check_driver_names(enabled_driver_configs: list[dict[str, Any]]) -> None:
-    """Confirm each enabled driver module exists without importing its optional client SDK (used by dry_run)."""
-    for item in enabled_driver_configs:
+def _check_module_names(enabled_configs: list[dict[str, Any]], package: str) -> None:
+    """Confirm each enabled engine module exists without importing its optional client SDK (used by dry_run)."""
+    for item in enabled_configs:
         for name in item:
-            if importlib.util.find_spec(f"{DeviceFactory.DEFAULT_PACKAGE}.{name}") is None:
+            if importlib.util.find_spec(f"{package}.{name}") is None:
                 raise OpticsError(
                     Code.E0601,
-                    message=f"Module '{name}' not found in package '{DeviceFactory.DEFAULT_PACKAGE}'.",
+                    message=f"Module '{name}' not found in package '{package}'.",
                 )
 
 
@@ -295,9 +295,12 @@ class Session:
             _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
         if enabled_driver_configs and not open_devices:
-            _check_driver_names(enabled_driver_configs)
+            _check_module_names(enabled_driver_configs, DeviceFactory.DEFAULT_PACKAGE)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
         audio_configs = _get_enabled_config_list(self.config, "audio_sources")
+        if not open_devices:
+            for kind, factory in (("audio_sources", AudioSourceFactory), ("speech_to_text", SpeechToTextFactory), ("text_to_speech", TextToSpeechFactory)):
+                _check_module_names(_get_enabled_config_list(self.config, kind), factory.DEFAULT_PACKAGE)
         if audio_configs and open_devices:
             self.audio = SessionAudio(
                 AudioSourceFactory.get_sources(audio_configs, self.driver), Recorder(self.config.audio_buffer_s))
@@ -348,7 +351,8 @@ class SessionManager(SessionHandler):
         session_id = str(uuid.uuid4())
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
-        own_config = config.model_copy(update={"devices": {}}) if devices else config
+        # The session that holds a run's devices drives none itself, so it records none.
+        own_config = config.model_copy(update={"devices": {}, "audio_sources": []}) if devices else config
         session: Optional[Session] = None
         try:
             session = Session(session_id, own_config, test_cases, *shared)

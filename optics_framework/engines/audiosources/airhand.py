@@ -35,6 +35,7 @@ class Airhand(AudioSourceInterface):
         self._thread: Optional[threading.Thread] = None
 
     def listen(self, sink: AudioSink) -> None:
+        self._driver.full_media_volume()
         self._thread = threading.Thread(target=self._record, args=(sink,), name="airhand-audio", daemon=True)
         self._thread.start()
 
@@ -43,7 +44,9 @@ class Airhand(AudioSourceInterface):
         try:
             lost = self._driver.sound_board().play(pcm, sample_rate=rate, wait_s=VOICE_CHANNEL_WAIT_S)
         except airhand.HostUnavailable as error:
-            raise CannotPlay(str(error)) from error
+            if error.reason == "no voice channel":
+                raise CannotPlay(str(error)) from error
+            raise OpticsError(Code.E0109, message="The phone has no hands-free link to the board", cause=error) from error
         except (airhand.AirhandError, OSError) as error:
             raise OpticsError(Code.E0401, message="The board stopped while it sent the speech", cause=error) from error
         if lost:

@@ -1,6 +1,8 @@
 """One device's sound for the length of a session, on the host's clock, with the time it could not hear kept apart from silence."""
+import io
 import threading
 import time
+import wave
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -55,6 +57,15 @@ class Clip:
     def end(self) -> float:
         return self.start + len(self.samples) / self.rate
 
+    def wav(self) -> bytes:
+        out = io.BytesIO()
+        with wave.open(out, "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(self.rate)
+            file.writeframes((np.clip(self.samples, -1, 1) * 32767).astype("<i2").tobytes())
+        return out.getvalue()
+
 
 class Recorder:
     """Keeps the last ``buffer_s`` seconds that its source sent. It is the source's ``AudioSink``."""
@@ -68,6 +79,7 @@ class Recorder:
         self._deaf_since: float | None = clock()
         self._gaps: deque[tuple[float, float]] = deque()
         self._lost = 0
+        self._own: deque[tuple[float, float]] = deque()
         self._last_sound = self._deaf_since
         self.started = self._deaf_since
 
@@ -97,6 +109,11 @@ class Recorder:
             elif not hears and self._deaf_since is None:
                 self._deaf_since = at
 
+    def own_speech(self, start: float, end: float) -> None:
+        """The run itself played from ``start`` to ``end`` and the source heard it, so no judgement hears that range."""
+        with self._lock:
+            self._own.append((start, end))
+
     def _forget(self, before: float) -> None:
         while self._segments and self._segments[0].end <= before:
             self._segments.popleft()
@@ -104,6 +121,8 @@ class Recorder:
             self._segments[0].drop_before(before)
         while self._gaps and self._gaps[0][1] <= before:
             self._gaps.popleft()
+        while self._own and self._own[0][1] <= before:
+            self._own.popleft()
 
     def clip(self, start: float, end: float, rate: int | None = None) -> Clip:
         """The sound from ``start`` to ``end`` as one clip at ``rate`` (the rate of the newest sound when not given)."""
@@ -113,10 +132,13 @@ class Recorder:
             start = max(start, oldest)
             parts = [(s.start, s.rate, np.concatenate(s.blocks)) for s in self._segments if s.end > start and s.start < end and s.blocks]
             gaps = [*self._gaps, *([(self._deaf_since, end)] if self._deaf_since is not None else [])]
+            own = list(self._own)
         rate = rate or (parts[-1][1] if parts else SPEECH_RATE)
         out = np.zeros(max(0, round((end - start) * rate)), dtype=np.float32)
         for at, source_rate, samples in parts:
             _paste(out, at_rate(samples, source_rate, rate), round((at - start) * rate))
+        for begin, finish in own:
+            out[max(0, round((begin - start) * rate)):max(0, round((finish - start) * rate))] = 0
         inside = tuple((max(a, start), min(b, end)) for a, b in gaps if b > start and a < end)
         return Clip(out, rate, start, inside, cut)
 
@@ -185,14 +207,17 @@ class SessionAudio:
         for candidate in self.sources:
             if source and candidate.NAME != source:
                 continue
+            began = self.recorder.clock()
             try:
                 candidate.play(samples, rate)
             except (NotImplementedError, CannotPlay) as error:
                 refused.append(f"{candidate.NAME}: {error}")
                 continue
+            if candidate is self.recording and candidate.HEARS_ITSELF:
+                self.recorder.own_speech(began, self.recorder.clock() + LAG_S)
             return candidate.NAME
         raise OpticsError(
-            Code.E0401,
+            Code.E0109,
             message="No audio source can play into this device" + (f" ({'; '.join(refused)})" if refused else f": it has no source named '{source}'"),
         )
 

@@ -446,6 +446,7 @@ class Config(BaseModel):
     speech_to_text: Sources = Field(default_factory=list)
     text_to_speech: Sources = Field(default_factory=list)
     speech_match: Literal["near", "exact"] = "near"
+    speech_audio_to_llm: bool = False
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True

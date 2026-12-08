@@ -83,6 +83,13 @@ BACK_LABEL = 0.3
 BACK_SETTLE_S = 0.5
 # A phone acts on a headset command (opens the voice channel, starts a call) in less than this.
 HEADSET_WAIT_S = 5.0
+# More presses of volume up than any Android phone has media volume levels.
+MEDIA_VOLUME_STEPS = 30
+# The board could not leave its last device: the fault is the board's state, not the config's host.
+STUCK_BOARD = {
+    "stuck": "The board did not let its last device go; unplug the board and plug it in again",
+    "restarted": "The board restarted to let its last device go, and the chosen device did not connect",
+}
 # Only a text that starts with a chevron is a back control: a large title also sits at the top left.
 BACK_TAP = ("tap", "a tap on the back control")
 BACK_GLYPHS = ("<", "‹", "〈", "❮")
@@ -170,6 +177,8 @@ class Capabilities(BaseModel):
     launch: Optional[list[LaunchMethod]] = Field(None, min_length=1)
     # In percent, set on a phone when the session opens: a camera reads a dim screen without glare. None leaves it as it is.
     brightness: Optional[int] = Field(25, ge=0, le=100)
+    # Android scales the sound it sends to the board by its media volume, so a session that listens sets it to full.
+    media_volume: Optional[Literal["full"]] = "full"
 
     @model_validator(mode="before")
     @classmethod
@@ -306,11 +315,28 @@ class BLEDriver(DriverInterface):
                 raise OpticsError(Code.E0405, message=f"{failure}: its {field} state is '{state}'")
             time.sleep(0.2)
 
+    def full_media_volume(self) -> None:
+        """Bring an Android phone to full media volume, for the audio source that records it."""
+        if self.capabilities.platform != "android" or self.capabilities.media_volume is None:
+            return
+        try:
+            with _mapped():
+                for _ in range(MEDIA_VOLUME_STEPS):
+                    self._dongle.media("volup")
+        except OpticsError as exc:
+            if exc.code == Code.E0106:
+                raise
+            internal_logger.warning(f"The media volume was not set: {exc}")
+
     def _use_host(self, host: str) -> None:
         with _mapped():
             try:
                 chosen = self._dongle.use(host)
-            except (airhand.Refused, airhand.HostUnavailable) as exc:
+            except airhand.HostUnavailable as exc:
+                if exc.reason in STUCK_BOARD:
+                    raise OpticsError(Code.E0106, message=STUCK_BOARD[exc.reason], cause=exc) from exc
+                raise OpticsError(Code.E0501, message=f"capabilities.host '{host}'", cause=exc) from exc
+            except airhand.Refused as exc:
                 raise OpticsError(Code.E0501, message=f"capabilities.host '{host}'", cause=exc) from exc
         internal_logger.info(f"ble host: {chosen.name or chosen.address}")
 

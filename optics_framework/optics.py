@@ -1202,11 +1202,11 @@ class Optics:
         timeout: str = "15",
         last: str = "",
         source: str = "",
-    ) -> None:
-        """Assert that the device played the known sound since the last action."""
+    ) -> float:
+        """Assert that the device played the known sound since the last action; returns the score."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.assert_sound(cast(str, sound), threshold, timeout, last, source)
+        return self.audio_keyword.assert_sound(cast(str, sound), threshold, timeout, last, source)
 
     @keyword("Assert Silence")
     def assert_silence(self, duration: str = "2", timeout: str = "15", source: str = "") -> None:
@@ -1266,11 +1266,18 @@ class Optics:
         timeout: str = "15",
         last: str = "",
         source: str = "",
-    ) -> None:
-        """Assert that the device said the phrases since the last action."""
+    ) -> str:
+        """Assert that the device said the phrases since the last action; returns what it said."""
         if not self.audio_keyword:
             raise ValueError(INVALID_SETUP)
-        self.audio_keyword.assert_speech(cast(str, phrases), rule, timeout, last, source)
+        return self.audio_keyword.assert_speech(cast(str, phrases), rule, timeout, last, source)
+
+    @keyword("Assert Speech Means")
+    def assert_speech_means(self, statement: str, timeout: str = "30", last: str = "", source: str = "") -> None:
+        """Assert that an LLM judges the statement true of what the device said since the last action."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.assert_speech_means(statement, timeout, last, source)
 
     @keyword("Get Speech")
     def get_speech(self, timeout: str = "30", last: str = "", source: str = "") -> str:
