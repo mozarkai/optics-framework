@@ -2597,3 +2597,17 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_download_launch_keeps_a_page_when_the_previous_tab_was_closed(tmp_path, download_site, engine):
+    project = _project(tmp_path, [
+        "Close Window",
+        f"Launch Other App,{download_site}",
+        "Wait For Download,report,10",
+        "Execute Script,document.title = 'Download tab'",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Download tab""]"',
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
