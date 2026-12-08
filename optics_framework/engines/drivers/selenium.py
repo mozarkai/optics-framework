@@ -41,6 +41,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
+from optics_framework.engines.drivers._selenium_config import require_capabilities
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -111,14 +112,6 @@ def _shares_chrome(options: dict) -> bool:
     flags = (str(flag) for name in ("args", "excludeSwitches") for flag in options.get(name) or ())
     profile = any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags)
     return profile or any(options.get(key) for key in ("debuggerAddress", "detach")) or any(key.startswith("android") for key in options)
-
-
-def require_capabilities(config: dict[str, Any]) -> dict[str, Any]:
-    """The capabilities of a Selenium config; ValueError when it has none. ``optics doctor`` checks a config with it."""
-    capabilities = config.get("capabilities", {})
-    if not capabilities:
-        raise ValueError("Selenium capabilities not found in config")
-    return capabilities
 
 
 class SeleniumDriver(DriverInterface):

@@ -627,10 +627,8 @@ def _chrome_problems(caps: Any) -> list[str]:
 
 
 def _selenium_problems(cfg: dict) -> tuple[list[str], bool]:
-    try:
-        from optics_framework.engines.drivers.selenium import require_capabilities
-    except ImportError:  # no Selenium client: the Engines section names the install
-        return [], False
+    from optics_framework.engines.drivers._selenium_config import require_capabilities
+
     try:
         require_capabilities(cfg)
     except ValueError as exc:
