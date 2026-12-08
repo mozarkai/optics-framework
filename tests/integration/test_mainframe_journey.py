@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
+import json
 import os
 from pathlib import Path
 import subprocess  # nosec B404 - invokes local pytest in an isolated subprocess
@@ -79,3 +81,48 @@ def test_mainframe_sample_init_doctor_dryrun_execute_and_generate(
             check=False,
         )  # nosec B603 - invokes trusted local pytest executable
         assert gen_run.returncode == 0, gen_run.stdout + gen_run.stderr
+
+
+def test_mainframe_sample_repeat_fingerprints_each_screen_and_names_the_step_that_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize.create_project(
+        SimpleNamespace(name="bank-demo", path=str(tmp_path), force=False, template="mainframe", git_init=False),
+        show_next_steps=False,
+        pick_template=False,
+    )
+    project_dir = tmp_path / "bank-demo"
+    out_dir = project_dir / "execution_output"
+
+    with MockTn3270Server(tn3270e=True) as server:
+        monkeypatch.setenv("MAINFRAME_URL", server.url)
+        assert execute.run_project(str(project_dir), use_printer=False, repeat=3) is True
+
+        trace = (out_dir / "runs.jsonl").read_text(encoding="utf-8")
+        assert "SYS1" not in trace
+        steps = [row for row in map(json.loads, trace.splitlines()) if row["record"] == "step"]
+        unobserved = {(row["path"][-1]["keyword"], phase) for row in steps for phase in ("before", "after") if row[phase] is None}
+        assert unobserved == {("Launch App", "before"), ("Close And Terminate App", "after")}
+        assert {row[phase]["source_kind"] for row in steps for phase in ("before", "after") if row[phase]} == {"tn3270_xml"}
+        screens = Counter((row["case"], row["position"], row["after"]["fingerprint"]) for row in steps if row["kind"] == "test")
+        assert list(screens.values()) == [3] * 14
+        assert json.loads((out_dir / "flaky.json").read_text(encoding="utf-8"))["flaky"] == []
+
+        # An empty option gets INVALID OPTION on the menu and CLEAR blanks it, so the host alternates the menu it shows.
+        with (project_dir / "test_cases" / "test_cases.csv").open("a", encoding="utf-8") as cases:
+            cases.write("Menu Error Toggle,Submit Empty Option\n")
+        with (project_dir / "modules" / "modules.csv").open("a", encoding="utf-8") as modules:
+            modules.write(
+                "Submit Empty Option,Press Keycode,ENTER\n"
+                "Submit Empty Option,Assert Presence,INVALID OPTION,1\n"
+                "Submit Empty Option,Press Keycode,CLEAR\n"
+            )
+        assert execute.run_project(str(project_dir), use_printer=False, include=["Menu Error Toggle"], repeat=4) is False
+
+    case, = json.loads((out_dir / "flaky.json").read_text(encoding="utf-8"))["flaky"]
+    assert (case["case"], case["passing_runs"], case["failing_runs"]) == ("Menu Error Toggle", [1, 3], [2, 4])
+    assert case["split"] == {
+        "kind": "screen",
+        "phase": "after",
+        "path": [{"module": "Submit Empty Option", "occurrence": 1, "keyword": "Press Keycode", "index": 1}],
+    }
