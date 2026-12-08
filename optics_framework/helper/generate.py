@@ -20,12 +20,14 @@ from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import (
+    CSVDataReader, YAMLDataReader, is_elements_header, read_api_files,
+)
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import device_problems, identify_file_content, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -126,7 +128,7 @@ _CONFIG_SECTIONS = {
 }
 _PYTEST_RESERVED = frozenset(
     {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
-     "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
+     "POPUP_MODULES", "SESSION_DATA", "APIS", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
@@ -214,6 +216,7 @@ TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
 Config = Dict
+Apis = Dict[str, Any]
 
 
 class TestFrameworkGenerator(ABC):
@@ -232,6 +235,7 @@ class TestFrameworkGenerator(ABC):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        apis: Optional[Apis] = None,
     ) -> str:
         pass
 
@@ -254,6 +258,19 @@ class TestFrameworkGenerator(ABC):
             self.logger.warning(
                 "Redacted secret value(s) in generated config (%s); use ${ENV_VAR} in config.yaml "
                 "so generated tests read credentials from the environment (pass --keep-secrets to retain literals).",
+                ", ".join(redacted),
+            )
+        return sanitized
+
+    def _sanitize_apis(self, apis: Optional[Apis]) -> Optional[Apis]:
+        """As ``_sanitize_config``, for what an API request sends."""
+        if not apis or self.keep_secrets:
+            return apis
+        sanitized, redacted = _redact_apis(apis)
+        if redacted:
+            self.logger.warning(
+                "Redacted secret value(s) in generated API definitions (%s); write them as ${name} references that "
+                "the suite fills at run time (pass --keep-secrets to retain literals).",
                 ", ".join(redacted),
             )
         return sanitized
@@ -499,9 +516,10 @@ _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
     optics.setup(config=CONFIG)
-{session}    yield optics
+{apis}{session}    yield optics
     optics.quit()
 """
+_PYTEST_API_SETUP = "    optics.add_api(APIS)\n"
 _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items():
         optics.add_module(name, steps)
     for name, values in SESSION_DATA['elements'].items():
@@ -520,17 +538,20 @@ class PytestGenerator(TestFrameworkGenerator):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        apis: Optional[Apis] = None,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
         runtime_names = _runtime_names(modules)
         self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
+        apis = self._sanitize_apis(apis)
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(elements, config),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
-            _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
+            *([f"APIS = {_python_literal(apis)}\n"] if apis else []),
+            _PYTEST_SETUP.format(apis=_PYTEST_API_SETUP if apis else "", session=_PYTEST_SESSION_SETUP if session else ""),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
@@ -641,17 +662,19 @@ class RobotGenerator(TestFrameworkGenerator):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        apis: Optional[Apis] = None,
     ) -> str:
         names = _Identifiers()
         self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
         runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
+        apis = self._sanitize_apis(apis)
         code_parts = [
             self._generate_header(),
-            self._generate_variables(elements, keys, config, session),
+            self._generate_variables(elements, keys, config, session, apis),
             self._generate_test_cases(test_cases, bool(_devices(config))),
-            self._generate_keywords(modules, keys, session, runtime_names),
+            self._generate_keywords(modules, keys, session, runtime_names, bool(apis)),
         ]
         return "\n".join(code_parts)
 
@@ -687,7 +710,9 @@ class RobotGenerator(TestFrameworkGenerator):
             transformed["devices"] = devices
         return transformed
 
-    def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, session: Dict[str, Any]) -> str:
+    def _generate_variables(
+        self, elements: Elements, keys: dict[str, str], config: Config, session: Dict[str, Any], apis: Optional[Apis],
+    ) -> str:
         lists = {name: f"LOCATORS_{n}" for n, name in enumerate(
             (name for name, value in elements.items() if isinstance(value, list)), 1)}
         lines = ["*** Variables ***"]
@@ -705,6 +730,9 @@ class RobotGenerator(TestFrameworkGenerator):
         lines.append("")
         config_json = json.dumps(_plain(self._transform_config_structure(config, elements)), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
+        if apis:
+            apis_json = json.dumps(_plain(apis), separators=(",", ":"))
+            lines.extend([f"${{OPTICS_APIS_JSON}}=    {_robot_cell(apis_json)}", ""])
         if session:
             session_json = json.dumps(_plain(session), separators=(",", ":"))
             lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
@@ -772,7 +800,7 @@ class RobotGenerator(TestFrameworkGenerator):
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
-        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str],
+        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str], apis: bool,
     ) -> str:
         lines = [
             "*** Keywords ***",
@@ -780,6 +808,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
+            *(self._api_setup() if apis else []),
             *(self._session_setup() if session else []),
             "",
             "Quit Optics",
@@ -803,6 +832,13 @@ class RobotGenerator(TestFrameworkGenerator):
                     lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
+
+    @staticmethod
+    def _api_setup() -> List[str]:
+        return [
+            "    ${apis}=    BuiltIn.Evaluate    json.loads($OPTICS_APIS_JSON)    modules=json",
+            "    Add API    ${apis}",
+        ]
 
     @staticmethod
     def _session_setup() -> List[str]:
@@ -920,6 +956,18 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
                 continue
             file_format, content_type = result
             yield file_path, file_format, content_type
+
+
+def find_api_files(folder_path: str) -> list[str]:
+    """The project's API definition files, found the way ``optics execute`` finds them."""
+    paths = (os.path.join(root, name) for root, _dirs, files in walk_project(folder_path) for name in files)
+    return [path for path in paths if path.lower().endswith((".yaml", ".yml")) and "api" in identify_file_content(path)]
+
+
+def read_apis(folder_path: str) -> Apis:
+    """The project's API definitions merged as the runner merges them, as JSON data; empty without any."""
+    apis = read_api_files(find_api_files(folder_path))
+    return apis.model_dump(mode="json", exclude_none=True) if apis.collections else {}
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
@@ -1179,6 +1227,37 @@ def _redact_config_value(value: Any, name: str, path: str, redacted: List[str]) 
     return value
 
 
+def _redact_fields(holder: dict, keys: Tuple[str, ...], path: str, redacted: List[str]) -> None:
+    """Redact ``holder``'s ``keys`` in place, noting each one that changed."""
+    for key in keys:
+        value = holder.get(key)
+        if value is None:
+            continue
+        if key in ("base_url", "endpoint"):
+            masked = _mask_url_secrets(value)
+        else:
+            masked = _redact_config_value(value, key, f"{path}.{key}", [])
+        if masked != value:
+            holder[key] = masked
+            redacted.append(f"{path}.{key}")
+
+
+def _redact_apis(apis: Apis) -> Tuple[Apis, List[str]]:
+    """``apis`` without the literal secrets its requests would send, and where they were.
+
+    ``expected_result`` stays: its names, such as ``extract.token``, hold JSONPaths, not secrets.
+    """
+    apis = _plain(apis)
+    redacted: List[str] = []
+    _redact_fields(apis, ("global_defaults",), "api", redacted)
+    for name, collection in apis["collections"].items():
+        _redact_fields(collection, ("base_url", "global_headers"), name, redacted)
+        for api_name, api in collection["apis"].items():
+            _redact_fields(api, ("endpoint",), f"{name}.{api_name}", redacted)
+            _redact_fields(api["request"], ("headers", "body"), f"{name}.{api_name}", redacted)
+    return apis, redacted
+
+
 def generate_test_file(
     folder_path: str,
     framework: str = "pytest",
@@ -1240,7 +1319,7 @@ def generate_test_file(
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
-    code = generator.generate(test_cases, modules, elements, config, of_other_devices)
+    code = generator.generate(test_cases, modules, elements, config, of_other_devices, read_apis(folder_path))
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)
