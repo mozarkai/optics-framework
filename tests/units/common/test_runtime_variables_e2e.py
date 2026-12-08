@@ -134,6 +134,26 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("values, expr, stored", [
+    ({"first": "Ava", "last": "Lee"}, '${first} + " " + ${last}', "Ava Lee"),
+    ({"name": "O'Brien"}, '"Hi " + ${name}', "Hi O'Brien"),
+    ({"code": "2+3"}, "${code}", "2+3"),
+    ({"a": "2", "b": "3"}, "${a} + ${b}", "5"),
+    ({"ok": "False"}, "not ${ok}", "True"),
+    ({"name": "Ava"}, '"Hello ${name}"', "Hello Ava"),
+    ({"name": "O'Brien"}, "'Hi ${name}'", "Hi O'Brien"),
+    ({"v": "' + secret_x + '", "secret_x": "leaked"}, "'${v}'", "' + secret_x + '"),
+    ({"path": "C:\\Users"}, '"${path}"', "C:\\Users"),
+], ids=["text-joined", "quote-in-value", "expression-looking-text", "numbers-add", "stored-boolean", "inside-quotes",
+        "quote-in-value-inside-quotes", "value-closing-the-quotes", "backslash-inside-quotes"])
+def test_evaluate_reads_a_value_as_data_not_as_code(run, device, values, expr, stored):
+    results = run({"M": [("Evaluate", "${r}", expr), ("Press Element", "${r}")]}, {"TC": ["M"]},
+                  elements={**ELEMENTS, **values})
+
+    assert results["TC"].status == "PASS"
+    assert device.calls[-1] == ("press_element", stored)
+
+
 def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
     run({"M": [("Get Text", "#user", "store_as=user_api_key"),
                ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
