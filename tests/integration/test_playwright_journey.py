@@ -2567,3 +2567,21 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("locator, refused", [
+    ("//form[@id='sign-in'", True),
+    ("css=form[=sign-in]", True),
+    ("//form[@id='no-such-form']", False),
+    ("Sale [50% off]", False),
+], ids=["broken xpath", "broken css", "absent xpath", "text guessed as css"])
+def test_a_selector_the_page_cannot_parse_fails_a_check_that_it_is_gone(tmp_path, locator, refused):
+    project = _project(tmp_path, [_step("Is Element", locator, "invisible", "1")])
+
+    assert run_project(project, use_printer=False) is not refused
+    step = _report(project).find(".//kw[@name='Is Element']")
+    if refused:
+        assert step.get("code") == "E0205"
+        assert "the browser refused it" in step.get("message", "")
+    else:
+        assert step.get("status") == "PASS"
