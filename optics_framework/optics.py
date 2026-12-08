@@ -1222,6 +1222,41 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.audio_keyword.speak(speech, source)
 
+    @keyword("Start Assistant")
+    def start_assistant(self) -> None:
+        """Start the device's voice assistant with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.start_assistant()
+
+    @keyword("Dial")
+    def dial(self, number: str) -> None:
+        """Start a call from the device with the headset command."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.dial(number)
+
+    @keyword("Answer Call")
+    def answer_call(self) -> None:
+        """Answer the call that rings on the device."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.answer_call()
+
+    @keyword("End Call")
+    def end_call(self) -> None:
+        """End the device's call, or refuse the one that rings."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.end_call()
+
+    @keyword("Send Tones")
+    def send_tones(self, digits: str) -> None:
+        """Press keypad keys in the device's call."""
+        if not self.audio_keyword:
+            raise ValueError(INVALID_SETUP)
+        self.audio_keyword.send_tones(digits)
+
     @keyword("Assert Speech")
     @fallback_params
     def assert_speech(
