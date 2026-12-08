@@ -10,7 +10,7 @@ HOLD_LOGIN = {"action": "keyword", "keyword": "long_press_element", "params": ["
 
 
 def below_the_fold():
-    return Phone([Node("Welcome", (50, 10))], below=[Node("Login", LOGIN)])
+    return Phone([Node("Welcome", (50, 10)), Node("Login", LOGIN)])
 
 
 class TestPressElement:
@@ -20,6 +20,20 @@ class TestPressElement:
             {"action": "tapp", "target": "e7"},
             PRESS_LOGIN,
         )
+        phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
+        assert phone.taps == [LOGIN]
+        assert len(model.prompts) == 2
+
+    def test_undecodable_model_response_uses_remaining_budget(self, tmp_path):
+        class UndecodableThenValidModel(ScriptedModel):
+            def generate_json(self, prompt, response_schema, images=None, system=None, *, temperature=None):
+                if not self.prompts:
+                    self.prompts.append(prompt)
+                    raise OpticsError(Code.E0801, message="LLM returned non-JSON output")
+                return super().generate_json(prompt, response_schema, images, system, temperature=temperature)
+
+        phone = below_the_fold()
+        model = UndecodableThenValidModel(PRESS_LOGIN)
         phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
         assert phone.taps == [LOGIN]
         assert len(model.prompts) == 2

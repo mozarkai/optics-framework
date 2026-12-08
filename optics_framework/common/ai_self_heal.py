@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from optics_framework.common import screen_snapshot
 from optics_framework.common.agent_core import NON_VERIFYING_KEYWORDS, TYPED_VALUE_PARAMS, keyword_line
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.step_curation import curate_steps, curation_prompt
@@ -327,6 +327,8 @@ class AISelfHealHandler:
         try:
             raw = self.llm.generate_json(prompt, HEAL_ACTION_SCHEMA, images=[png], system=system)
         except OpticsError as exc:
+            if exc.code == Code.E0801:
+                return None
             return HealResult(False, message=f"LLM error: {exc.message}")
         except Exception as exc:  # noqa: BLE001 - self-heal must never raise a new error type
             return HealResult(False, message=f"LLM error: {exc}")
