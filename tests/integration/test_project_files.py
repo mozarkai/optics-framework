@@ -1,5 +1,8 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
+import json
+import threading
 import xml.etree.ElementTree as ET  # nosec B405
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -234,3 +237,106 @@ def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, step
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
+
+
+class _Shop(BaseHTTPRequestHandler):
+    """Answers every request: ``/login`` with a token, any other path with an empty object."""
+
+    def _answer(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.dumps({"token": "t-1"} if self.path == "/login" else {}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def shop():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+# @STORE@, @ENDPOINT@, @AUTH@ and @USER@ are what the request of shop.me sends; shop.broken is invoked by no step.
+SHOP_API = """api:
+  collections:
+    shop:
+      name: Shop
+      base_url: @BASE@
+      global_headers:
+        X-Store: "@STORE@"
+      apis:
+        login:
+          name: login
+          endpoint: /login
+          request:
+            method: POST
+          expected_result:
+            extract:
+              token: $.token
+        me:
+          name: me
+          endpoint: "@ENDPOINT@"
+          request:
+            method: POST
+            headers:
+              Authorization: "Bearer @AUTH@"
+            body:
+              user: "@USER@"
+        broken:
+          name: broken
+          endpoint: /broken/${nope}
+          request:
+            method: GET
+"""
+SENT = {"@STORE@": "${store_id}", "@ENDPOINT@": "/me", "@AUTH@": "${token}", "@USER@": "${user}"}
+LOGIN_THEN_ME = ("Call,Invoke API,shop.login", "Call,Invoke API,shop.me")
+EVALUATE_THEN_ME = ("Call,Evaluate,${buyer},'ava'", *LOGIN_THEN_ME)
+BRANCH_THEN_ME = ("SetBuyer,Evaluate,${buyer},'ava'", "Call,Condition,True,SetBuyer", *LOGIN_THEN_ME)
+BUYER = {"@USER@": "${buyer}"}
+
+
+@pytest.mark.parametrize(("steps", "sent", "message", "runner"), [
+    pytest.param(LOGIN_THEN_ME, {"@AUTH@": "${tokn}"}, "${tokn} is not defined in the project's elements", "test_runner", id="typo_in_a_header"),
+    pytest.param(LOGIN_THEN_ME, {"@ENDPOINT@": "/me/${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_endpoint"),
+    pytest.param(LOGIN_THEN_ME, {"@USER@": "${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_body"),
+    pytest.param(LOGIN_THEN_ME, {"@STORE@": "${stor_id}"}, "${stor_id} is not defined in the project's elements", "test_runner", id="typo_in_a_collection_header"),
+    pytest.param(LOGIN_THEN_ME, {}, None, "test_runner", id="a_name_an_earlier_step_extracts"),
+    pytest.param(("Call,Invoke API,shop.me",), {"@AUTH@": "${store_id}"}, None, "test_runner", id="names_in_the_elements_file"),
+    pytest.param(("Call,Invoke API,shop.login",), {"@AUTH@": "${tokn}"}, None, "test_runner", id="a_typo_in_an_api_no_step_invokes"),
+    pytest.param(
+        ("Login,Invoke API,shop.login", "Call,Condition,True,Login", "Call,Invoke API,shop.me"), {}, None, "test_runner",
+        id="a_name_only_a_step_dry_run_skips_may_extract",
+    ),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "test_runner", id="a_name_an_evaluate_defines"),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "pytest", id="a_name_an_evaluate_defines_pytest_runner"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "test_runner", id="a_name_only_a_condition_branch_defines"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "pytest", id="a_name_only_a_condition_branch_defines_pytest_runner"),
+])
+def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_path, cli, shop, steps, sent, message, runner):
+    api_file = SHOP_API.replace("@BASE@", shop)
+    for placeholder, value in (SENT | sent).items():
+        api_file = api_file.replace(placeholder, value)
+    (tmp_path / "config.yaml").write_text("driver_sources: []\nelements_sources: []\n")
+    (tmp_path / "api.yaml").write_text(api_file)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nstore_id,7\nuser,ava\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nShop,Call\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
+
+    outcomes = []
+    for command in ("dry_run", "execute"):
+        result = cli(command, str(tmp_path), "--no-use-printer", "--runner", runner)
+        failures = list(ET.parse(tmp_path / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
+        outcomes.append((command, result.returncode == 0, any(message in f.get("message", "") for f in failures) if message else failures))
+
+    expected = [(command, False, True) if message else (command, True, []) for command in ("dry_run", "execute")]
+    assert outcomes == expected

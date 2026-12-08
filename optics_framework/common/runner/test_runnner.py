@@ -1080,7 +1080,8 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
-        for name in dry_run_names(method, value):
+        others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
+        for name in dry_run_names(method, value, others):
             self.elements.store(name, dry_run_placeholder(name))
         if module is not None:
             self._dry_run_steps(module, path)
