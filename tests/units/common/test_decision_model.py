@@ -124,6 +124,17 @@ class TestDecider:
         assert offered[0] == long_option
         assert "context truncated from 63 to 40 chars" in infos(decision_log)[0]
 
+    @pytest.mark.parametrize(("reply", "logged", "masked"), [
+        (chose("1", reason=f"it typed {PASSWORD}"), infos, ": it typed ****"),
+        (OpticsError(Code.E0801, message=f"LLM returned non-JSON output: {PASSWORD}"), warnings, "non-JSON output: ****;"),
+    ], ids=["a reason", "an error"])
+    def test_a_secret_in_a_models_reason_or_error_is_masked_in_the_log(self, password, decision_log, reply, logged, masked):
+        Decider({CLEANUP: ScriptedDecisionModel(reply)}).decide(situation(), STEPS)
+
+        [line] = logged(decision_log)
+        assert password not in line
+        assert masked in line
+
     def test_a_secret_past_the_cut_never_reaches_the_model(self, password):
         model = ScriptedDecisionModel(chose("1"))
 
