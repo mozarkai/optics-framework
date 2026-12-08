@@ -5,7 +5,9 @@ import pytest
 from appium import webdriver as appium_webdriver
 from fastapi.testclient import TestClient
 
+from optics_framework.api.verifier import Verifier
 from optics_framework.common import expose_api, http_guard, server_metrics
+from optics_framework.common.logging_config import internal_logger
 from tests.units.fake_appium import AppiumServer
 
 # the 501 test runs either way; the rest need the metrics extra
@@ -77,12 +79,16 @@ def test_metrics_show_sessions_keywords_and_how_elements_were_found(client):
 
 
 @needs_extra
-def test_a_keyword_that_logs_an_error_without_raising_counts_as_failed(client):
+def test_a_keyword_that_logs_an_error_without_raising_counts_as_failed(monkeypatch, client):
+    def quiet_failure(self, elements, timeout="30", rule="any", event_name=None):
+        internal_logger.error("Failed to Validate Screen: boom")
+        return False
+
+    monkeypatch.setattr(Verifier, "validate_screen", quiet_failure)
     session_id = _start(client)
     before = client.get("/metrics").text
     try:
-        # Validate Screen with a non-integer timeout logs an error and returns False without raising.
-        assert _run(client, session_id, "Validate Screen", "Welcome", "not-a-number") == 200
+        assert _run(client, session_id, "Validate Screen", "Welcome") == 200
         after = client.get("/metrics").text
     finally:
         client.delete(f"/v1/sessions/{session_id}/stop")
