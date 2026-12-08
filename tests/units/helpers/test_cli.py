@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess  # nosec B404
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -72,34 +71,28 @@ class _TerminalLikeStdin:
 class TestInitNamePrompt:
     """``optics init`` with no name must ask for the positional, not raise EOFError."""
 
-    def _args(self):
-        return SimpleNamespace(
-            name_positional=None, name_flag=None, path=None, force=False, template=None, git_init=False,
-        )
+    @pytest.mark.parametrize(
+        ("answers", "message"),
+        [
+            pytest.param((), "A project name is required (pass it as a positional).", id="end-of-input"),
+            pytest.param(("\n",), "A project name is required.", id="blank-answer"),
+        ],
+    )
+    def test_a_missing_name_exits_with_the_validation_error(self, monkeypatch, capsys, answers, message):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin(*answers))
 
-    def test_end_of_input_names_the_positional_that_is_missing(self, monkeypatch):
-        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin())
-        command, args = cli.InitCommand(), self._args()
+        with pytest.raises(SystemExit) as stop:
+            _run(["init"])
 
-        with pytest.raises(ValueError, match="pass it as a positional"):
-            command.execute(args)
-
-    def test_a_blank_answer_asks_for_a_name(self, monkeypatch):
-        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin("\n"))
-        command, args = cli.InitCommand(), self._args()
-
-        with pytest.raises(ValueError, match="A project name is required"):
-            command.execute(args)
+        assert stop.value.code == 3
+        err = capsys.readouterr().err
+        assert f"Error: {message}" in err
 
     def test_the_typed_name_creates_the_project(self, monkeypatch, tmp_path):
         monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin("demo\n"))
-        made = []
-        monkeypatch.setattr(
-            "optics_framework.helper.initialize.create_project", lambda args: made.append(args.name),
-        )
-        args = self._args()
-        args.path = str(tmp_path)
 
-        cli.InitCommand().execute(args)
+        _run(["init", "--path", str(tmp_path)])
 
-        assert made == ["demo"]
+        created = tmp_path / "demo"
+        assert (created / "config.yaml").is_file()
+        assert (created / "test_cases" / "test_cases.csv").is_file()

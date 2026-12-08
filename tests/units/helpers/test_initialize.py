@@ -7,7 +7,7 @@ import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
 from optics_framework.helper import initialize
-from optics_framework.helper.initialize import _template_choices, create_project
+from optics_framework.helper.initialize import create_project
 
 _STARTER_MARKER = "# Optics Framework project configuration."
 
@@ -157,9 +157,19 @@ class TestNonInteractivePicker:
         monkeypatch.setattr(initialize, "_copy_template", copy)
         return copied
 
-    def test_end_of_input_starts_a_blank_project(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize(
+        ("answers", "end_of_input_notices"),
+        [
+            pytest.param((), 1, id="no-answer-at-all"),
+            pytest.param(("1\n",), 0, id="blank-choice"),
+            pytest.param(("0\n", "words\n"), 1, id="invalid-answers-then-end"),
+        ],
+    )
+    def test_end_of_input_starts_a_blank_project(
+        self, tmp_path, monkeypatch, capsys, answers, end_of_input_notices,
+    ):
         copied = self._copy_recorder(monkeypatch)
-        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin())
+        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin(*answers))
 
         create_project(_args("demo", path=str(tmp_path)))
 
@@ -167,25 +177,7 @@ class TestNonInteractivePicker:
         assert copied == []
         assert _STARTER_MARKER in created.joinpath("config.yaml").read_text(encoding="utf-8")
         assert created.joinpath("test_cases", "test_cases.csv").is_file()
-        assert "No input available" in capsys.readouterr().out
-
-    def test_end_of_input_takes_the_blank_choice_of_the_picker(self, tmp_path, monkeypatch):
-        copied = self._copy_recorder(monkeypatch)
-        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("1\n"))
-
-        create_project(_args("demo", path=str(tmp_path)))
-
-        assert copied == []
-        assert _STARTER_MARKER in (tmp_path / "demo" / "config.yaml").read_text(encoding="utf-8")
-
-    def test_end_of_input_after_an_invalid_answer_starts_a_blank_project(self, tmp_path, monkeypatch):
-        copied = self._copy_recorder(monkeypatch)
-        monkeypatch.setattr("sys.stdin", _TerminalLikeStdin("0\n", "words\n"))
-
-        create_project(_args("demo", path=str(tmp_path)))
-
-        assert copied == []
-        assert (tmp_path / "demo" / "config.yaml").is_file()
+        assert capsys.readouterr().out.count("No input available") == end_of_input_notices
 
     def test_a_blank_answer_still_cancels(self, tmp_path, monkeypatch, capsys):
         copied = self._copy_recorder(monkeypatch)
@@ -203,7 +195,8 @@ class TestNonInteractivePicker:
 
         create_project(_args("demo", path=str(tmp_path)))
 
-        assert copied == [_template_choices()[1][1]]
+        # The shipped second choice, named here instead of read back from the picker's own list.
+        assert copied == ["android"]
 
     def test_an_explicit_template_never_prompts(self, tmp_path, monkeypatch):
         copied = self._copy_recorder(monkeypatch)
