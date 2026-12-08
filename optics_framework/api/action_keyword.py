@@ -19,13 +19,13 @@ from optics_framework.common.strategies import (
 )
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common import fallback, keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, utils
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -51,6 +51,8 @@ _DROPDOWN_OPTION_CHECK_TIMEOUT = "3"
 # A camera frame is a moment of a screen that may still be drawing, where a source that reads the app waits for it.
 LOCATE_WAIT_S = 5.0
 LOCATE_POLL_S = 0.5
+# How often a waiting assertion reads the page source for a popup: each read costs a driver call.
+POPUP_WAIT_CHECK_S = 2.0
 # Most of an until-loop's time must go to moving: a camera read takes about a second.
 UNTIL_LOOK_S = "1"
 UNTIL_SETTLE_S = 1.0
@@ -94,12 +96,7 @@ def _save_annotated_for_result(
     if not execution_dir:
         return
     if annotated is not None:
-        utils.save_screenshot(
-            annotated,
-            f"{func_name}_image_detection_result",
-            output_dir=execution_dir,
-            time_stamp=utils.get_timestamp(),
-        )
+        utils.save_screenshot(annotated, f"{func_name}_image_detection_result", output_dir=execution_dir)
         return
     if result.is_coordinates or screenshot_np is None:
         return
@@ -109,12 +106,7 @@ def _save_annotated_for_result(
     framed = boxed_frame(screenshot_np, element_source, lambda: [element_source.get_bbox_for_element(result.value)])
     if framed is None:
         return
-    utils.save_screenshot(
-        framed,
-        f"{func_name}_element_detection_result",
-        output_dir=execution_dir,
-        time_stamp=utils.get_timestamp(),
-    )
+    utils.save_screenshot(framed, f"{func_name}_element_detection_result", output_dir=execution_dir)
 
 
 def _is_covered(located: Any, allow_covered: bool) -> bool:
@@ -141,7 +133,7 @@ def _keyword_name(func_name: str) -> str:
 def _refuse_covered(located: Any, element: Any, allow_covered: bool) -> None:
     """Fail a web point that something else covers, so the next strategy's result gets a try."""
     if _is_covered(located, allow_covered):
-        raise OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+        raise NotActed(f"'{element}' is covered by another element on the page.")
 
 
 def _bounds_area(bounds: Optional[dict]) -> int:
@@ -643,10 +635,12 @@ class ActionKeyword:
 
     def _assert_step(self, func_name: str, element: Any, look: Callable[[], Any], begin: bool = True) -> Any:
         """An assertion's ``look`` as one popup-guarded step. A look changes nothing, so a miss asks about a popup and
-        looks again, with its full timeout, once a rule has dismissed one."""
+        looks again, with its full timeout, once a rule has dismissed one. While the look waits, the rules are tried
+        every ``POPUP_WAIT_CHECK_S`` too, so a popup that comes up costs seconds, not the timeout."""
         def attempt() -> Any:
             try:
-                return look()
+                with poll_wait.checking_rounds(self._popup_while_waiting()):
+                    return look()
             except OpticsError as e:
                 if is_element_not_found(e.code) and e.code != Code.E0205:
                     self._popup_before_self_heal()
@@ -664,7 +658,7 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0405, Code.E0106):
+            if e.code in (Code.E0403, Code.E0405, Code.E0106):
                 raise  # the action ran, or the device is gone: another result cannot do better
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
@@ -707,9 +701,9 @@ class ActionKeyword:
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
-            act_ran = act_ran or not _is_covered(result.value, allow_covered)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
+                act_ran = act_ran or not isinstance(error, NotActed)
                 last_exception = error
                 unsupported = unsupported and _unsupported(error)
                 continue
@@ -776,6 +770,7 @@ class ActionKeyword:
             screenshot=self._fresh_screenshot,
             save_image=lambda image, name: utils.save_capture_image(image, name, self.capture_output_dir),
             save_text=lambda text, name: utils.save_capture_text(text, name, self.capture_output_dir),
+            key=lambda key: self._popup_driver_call("press_keycode", key),
         )
 
     def _popup_screen(self, source: Optional[str]) -> PopupScreen:
@@ -817,6 +812,24 @@ class ActionKeyword:
         except OpticsError as e:
             internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
+
+    def _popup_while_waiting(self) -> Callable[[], None]:
+        """The check a waiting look runs after each round that found nothing: a rule that dismisses a popup makes the
+        step look again (E0409), and one that stops the step stops it now."""
+        due = time.monotonic() + POPUP_WAIT_CHECK_S
+
+        def check() -> None:
+            nonlocal due
+            if time.monotonic() < due or not self._popup.active:
+                return
+            # A rule's module may wait in unguarded assertions of its own; their rounds are not this look's.
+            with poll_wait.checking_rounds(lambda: None):
+                outcome = self._popup.on_failure(waiting=True)
+            due = time.monotonic() + POPUP_WAIT_CHECK_S
+            if outcome.verdict is Verdict.HANDLED:
+                raise OpticsError(Code.E0409)
+            self._raise_popup_stop(outcome)
+        return check
 
     def _popup_before_self_heal(self, retry: bool = True) -> bool:
         """A popup may be why nothing was found: retry the step once a rule has dismissed it, or fail the step here
@@ -965,7 +978,7 @@ class ActionKeyword:
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", text)
+        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
@@ -1064,7 +1077,7 @@ class ActionKeyword:
             result = self.verifier.validate_screen(
                 element, timeout, rule="any")
         except Exception as e:
-            if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
+            if fallback.advances(e) and fallback.more_to_try():
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False

@@ -4,12 +4,19 @@ import inspect
 import textwrap
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, NoReturn, Optional
+from typing import Any, NamedTuple, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
+
+
+class StepObservation(NamedTuple):
+    source_kind: str
+    source: str | None
+    pending_requests: dict[str, int] | None = None
 
 
 @functools.cache
@@ -22,6 +29,15 @@ def _only_refuses(method: Callable[..., Any]) -> bool:
     if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
         body = body[1:]
     return len(body) == 1 and ast.unparse(body[0]).startswith(("raise NotImplementedError", "self._unsupported("))
+
+
+class ScreenChange(StrEnum):
+    """A change to how the screen shows the app that leaves the app's own state alone, except ``RELOAD``."""
+
+    SCROLL = "scroll"
+    VIEWPORT = "viewport"
+    COLOR_SCHEME = "color_scheme"
+    RELOAD = "reload"
 
 
 class DriverInterface(ABC):
@@ -390,6 +406,10 @@ class DriverInterface(ABC):
         """Save the next download whose file name holds ``name`` into ``folder`` and return its path."""
         self._unsupported("wait_for_download")
 
+    def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
+        """Make ``change`` (``size`` is the viewport's width and height) and return what puts the screen back."""
+        self._unsupported("vary_screen")
+
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         """Claim the first completed matching response whose request began after the last action."""
         self._unsupported("wait_for_response")
@@ -413,6 +433,22 @@ class DriverInterface(ABC):
             Code.E0105,
             message=f"'{capability}' is not supported by the {type(self).__name__} driver.",
         )
+
+    def connect(self) -> Optional[tuple[str, str]]:
+        """Start the driver's session before the first step of a run, where the driver has a session to start.
+
+        Returns what names the one physical device that the session got, where the driver knows it."""
+        return None
+
+    def keep_alive(self) -> None:
+        """Send the session's server one cheap command, so it does not end a session that waits for its turn."""
+
+    def enable_repeat_observation(self) -> None:
+        """Start collecting optional browser signals before the first repeat step."""
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        """Look at a running session without starting it or waiting for its screen to settle."""
+        return None
 
     def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
         """Optionally start collecting artifacts and return their finalizer."""

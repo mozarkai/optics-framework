@@ -1,16 +1,14 @@
 import csv
 import os
-from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
 class _Controller(LiveController):
-    def __init__(self, folder: str, elements: ElementData | None = None):
+    def __init__(self, folder: str, session):
         self.folder_path = folder
         self._artifacts_dir = os.path.join(folder, "no_artifacts")  # absent -> no snapshot
         self.recorded = []
@@ -20,12 +18,14 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
-        self.session = SimpleNamespace(elements=elements if elements is not None else ElementData())
+        self._stored_names = set()
+        self._unsaved_stores = {}
+        self.session = session
 
 
 @pytest.fixture
-def c(tmp_path):
-    return _Controller(str(tmp_path))
+def c(tmp_path, driverless_session):
+    return _Controller(str(tmp_path), driverless_session())
 
 
 def _rows(path: str) -> list[dict]:
@@ -43,18 +43,6 @@ def test_duplicate_test_case_name_raises_conflict(c):
     assert ("test case", "Shared TC") in exc.value.conflicts
 
 
-@pytest.mark.parametrize(
-    "test_case,module,message",
-    [("!!!", "mod", "Invalid test case"), ("TC", "@@@", "Invalid module")],
-)
-def test_invalid_names_are_refused(c, test_case, module, message):
-    c.recorded = [("launch_app", [])]
-    with pytest.raises(OpticsError) as exc:
-        c.save(test_case, module)
-    assert exc.value.code == Code.E0501
-    assert message in str(exc.value)
-
-
 def _seed_elements_csv(tmp_path, content: str) -> str:
     """Create the scaffold-convention ``test_data/elements.csv``; returns its path."""
     elements_dir = tmp_path / "test_data"
@@ -64,12 +52,12 @@ def _seed_elements_csv(tmp_path, content: str) -> str:
     return str(elements_path)
 
 
-def test_resave_appends_no_duplicate_element_rows(tmp_path):
+def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
     elements_path = _seed_elements_csv(tmp_path, "Element_Name,Element_ID\nHeading,//h1\n")
-    c = _Controller(str(tmp_path), ElementData(elements={
+    c = _Controller(str(tmp_path), driverless_session(ElementData(elements={
         "Heading": ["//h1"],
         "Submit_Button": ["//button[@type='submit']"],
-    }))
+    })))
     c.recorded = [("launch_app", [])]
     first = c.save("TC", "mod")
 

@@ -1,7 +1,6 @@
 import time
 from contextlib import nullcontext
 from typing import Optional, Any, Tuple, List
-from lxml import etree  # type: ignore
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import NoSuchElementException
@@ -10,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -71,8 +71,7 @@ class AppiumPageSource(ElementSourceInterface):
         time_stamp = utils.get_timestamp()
 
         self._require_webdriver()
-        page_source = utils.appium_page_source(self.driver)
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
+        self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:

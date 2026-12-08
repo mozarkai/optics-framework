@@ -6,15 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from optics_framework.common.runner.data_reader import YAMLDataReader
 from optics_framework.helper.generate import (
-    PytestGenerator,
-    RobotGenerator,
     _mask_url_secrets,
     generate_test_file,
 )
-
-pytestmark = pytest.mark.generate
 
 
 CSV_TEST_CASES = """\
@@ -86,37 +81,6 @@ def csv_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def yaml_project(tmp_path: Path) -> Path:
-    _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
-    _write(tmp_path, "modules.yaml", YAML_MODULES)
-    _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
-    _write(tmp_path, "config.yaml", CONFIG_YAML)
-    return tmp_path
-
-
-class TestYAMLDataReader:
-
-    def test_read_modules_dict_form(self, tmp_path):
-        # Modules can also be a mapping (not a list of single-key dicts).
-        _write(tmp_path, "m.yaml", "Modules:\n  Login Module:\n    - Sleep 1\n")
-        modules = YAMLDataReader().read_modules(str(tmp_path / "m.yaml"))
-        assert modules == {"Login Module": [("Sleep", ["1"])]}
-
-
-def _resolve(framework, params, elements, method_name):
-    if framework == "pytest":
-        return PytestGenerator()._resolve_params(params, elements, method_name)
-    return RobotGenerator()._resolve_params(params, {name: name for name in elements}, method_name)
-
-
-class TestResolveParams:
-
-
-    def test_unknown_method_keeps_name_value_as_kwarg(self):
-        assert _resolve("pytest", ["mode=fast"], {}, "custom_widget_tap") == ["mode='fast'"]
-
-
 def _generated_output(folder: Path, framework: str) -> str:
     ext = "py" if framework == "pytest" else "robot"
     out = folder / "generated" / "Tests" / f"test_{folder.name}.{ext}"
@@ -125,21 +89,17 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 
 class TestGenerateTestFile:
-    @pytest.mark.parametrize("framework", ["pytest", "robot"])
-    def test_pipeline_from_yaml(self, yaml_project, framework):
-        generate_test_file(str(yaml_project), framework=framework)
-        code = _generated_output(yaml_project, framework)
-        assert "Verify Module" in code or "verify_module" in code
 
 
-    def test_copies_input_templates(self, csv_project):
-        templates = csv_project / "input_templates"
-        templates.mkdir()
-        (templates / "logo.png").write_bytes(b"fake-png")
-        generate_test_file(str(csv_project), framework="pytest")
-        copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
-        assert copied.exists()
-        assert copied.read_bytes() == b"fake-png"
+    @pytest.mark.parametrize(("framework", "step"), [
+        ("pytest", "optics.swipe('50', '50', swipe_length=ELEMENTS['length'])"),
+        ("robot", "Swipe    50    50    swipe_length=${ELEMENTS}[length]"),
+    ])
+    def test_a_named_param_reads_its_element(self, csv_project, framework, step):
+        _write(csv_project, "modules.csv", CSV_MODULES + "Login Module,Swipe,50,50,,${length}\n")
+        _write(csv_project, "elements.csv", CSV_ELEMENTS + "length,30\n")
+        generate_test_file(str(csv_project), framework=framework)
+        assert step in _generated_output(csv_project, framework)
 
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])

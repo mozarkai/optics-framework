@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
@@ -19,9 +20,11 @@ from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common import test_context
+from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -30,6 +33,38 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
+_SENSITIVE_API_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-zosmf-csrf-header",
+})
+
+
+def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    return {
+        k: ("***" if k.lower() in _SENSITIVE_API_HEADERS else v)
+        for k, v in headers.items()
+    }
+
+
+def _explicit_content_type(headers: Mapping[str, str]) -> str:
+    return next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+
+
+def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
+    """True when string ``body`` has an explicit non-JSON ``Content-Type`` header."""
+    if not isinstance(body, str):
+        return False
+    ct = _explicit_content_type(headers)
+    if not ct:
+        return False
+    mime = ct.split(";", 1)[0].strip().lower()
+    return mime != "application/json" and not mime.endswith("+json")
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -152,10 +187,12 @@ class FlowControl:
     def __init__(
         self,
         session: Session,
-        keyword_map: dict[str, Callable[..., Any]]
+        keyword_map: dict[str, Callable[..., Any]],
+        device_keywords: frozenset[str] = frozenset(),
     ) -> None:
         self.session = session
         self.keyword_map = keyword_map
+        self.device_keywords = device_keywords
         self.config_handler: ConfigHandler = self.session.config_handler
 
     @property
@@ -228,8 +265,14 @@ class FlowControl:
         nested_def = self._try_get_module_definition(keyword)
         if nested_def is not None:
             return self._execute_nested_module(module_name, keyword)
+        if func_name in self.device_keywords and getattr(self.session, "driver", None) is None:
+            raise OpticsError(
+                Code.E0104,
+                message=f"'{keyword}' needs an enabled driver in config.yaml's driver_sources.",
+            )
         raise OpticsError(Code.E0402, message=f"'{keyword}' is not a keyword or a module")
 
+    @runs_module("module_name")
     def execute_module(self, module_name: str) -> List[Any]:
         """Executes a module's keywords using the session's keyword_map.
 
@@ -243,14 +286,16 @@ class FlowControl:
         module_def = self._get_validated_module_def(module_name)
         results = []
         execution_logger.info(f"Executing module: {module_name}")
-        for keyword, params in module_def:
+        for index, (keyword, params) in enumerate(module_def, 1):
             try:
-                results.append(self._execute_single_keyword(module_name, keyword, params))
+                with test_context.observe_nested_step(module_name, index, keyword):
+                    results.append(self._execute_single_keyword(module_name, keyword, params))
             except Exception as e:
                 internal_logger.error(f"Step '{keyword}' of module '{module_name}' failed: {e}")
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    @runs_module("target")
     @defines_variables(_loop_variables)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
@@ -265,6 +310,11 @@ class FlowControl:
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
+        if len(args) == 0:
+            raise OpticsError(
+                Code.E0403,
+                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
+            )
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
@@ -344,6 +394,10 @@ class FlowControl:
                 internal_logger.warning(
                     f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
                 )
+            if not var_name:
+                raise OpticsError(Code.E0403, message="Loop variable name must not be empty.")
+            if var_name in var_names:
+                raise OpticsError(Code.E0403, message=f"Loop variable '{var_name}' is supplied more than once.")
             var_names.append(var_name)
         return var_names
 
@@ -552,7 +606,8 @@ class FlowControl:
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
-            (pandas-style). Any ``${varname}`` in the query is resolved from `session.elements` before
+            (pandas-style), or ``"raw"`` with an ``ENV:`` source to keep the environment value verbatim without
+            JSON/CSV parsing. Any ``${varname}`` in the query is resolved from `session.elements` before
             evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
@@ -564,7 +619,7 @@ class FlowControl:
         elem_name = self._extract_element_name(input_element)
         internal_logger.debug(f"[READ_DATA] Extracted element name: {elem_name}")
 
-        df, direct_env_value = self._load_data_frame(file_path)
+        df, direct_env_value = self._load_data_frame(file_path, raw_env=query.strip().lower() == "raw")
         if direct_env_value is not None:
             # Always store the value in session.elements, even if not in ${name} format
             runner_elements = getattr(self.session, "elements", None)
@@ -584,7 +639,7 @@ class FlowControl:
         store_value = self._store_result(elem_name, result)
         return store_value
 
-    def _load_data_frame(self, file_path):
+    def _load_data_frame(self, file_path, *, raw_env: bool = False):
         """Loads data into a DataFrame from list, file, or environment variable."""
         if isinstance(file_path, list):
             data = file_path
@@ -594,18 +649,20 @@ class FlowControl:
             return pd.DataFrame(data[1:], columns=data[0]), None
         refuse_server_read(self.config_handler.config, "Read Data from a file or ENV: source")
         if reads_environment(file_path):
-            return self._load_env_data(file_path.removeprefix(ENV_SOURCE_PREFIX))
+            return self._load_env_data(file_path.removeprefix(ENV_SOURCE_PREFIX), raw=raw_env)
         elif isinstance(file_path, str):
             return self._load_file_data(file_path), None
         else:
             internal_logger.error("[READ_DATA] file_path must be a list or a file path string.")
             raise OpticsError(Code.E0501, message="file_path must be a list or a file path string.")
 
-    def _load_env_data(self, env_var):
+    def _load_env_data(self, env_var, *, raw: bool = False):
         env_data = os.environ.get(env_var)
         internal_logger.debug(f"[READ_DATA] Loading data from environment variable: {env_var}")
         if env_data is None:
             raise OpticsError(Code.E0501, message=f"Environment variable '{env_var}' not found.")
+        if raw:
+            return pd.DataFrame(), env_data
 
         # Only try JSON parsing if the value looks like JSON (starts with [, {, or ")
         # This prevents numeric strings like "76e75538" from being parsed as scientific notation
@@ -906,6 +963,50 @@ class FlowControl:
             pass
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
+    def _require_pool_meeting(self, keyword_name: str):
+        meet = test_context.devices_meeting.get()
+        if meet is None and self.session is not None and len(self.session.group.devices) > 1:
+            raise OpticsError(
+                Code.E0501,
+                message=f"{keyword_name} runs only in `optics execute --on` when a setup has several devices.",
+            )
+        return meet
+
+    def wait_for_devices(self, point: str, timeout: str = "60") -> None:
+        """Waits until every device of a pool run reaches ``point``, then all of them go on at the same moment.
+
+        Outside a pool run with one device, it goes on at once.
+
+        :param point: The name of the meeting point. Every device waits at the same name.
+        :param timeout: Seconds to wait for the other devices.
+        """
+        meet = self._require_pool_meeting("Wait For Devices")
+        if meet is not None:
+            meet(point, None, float(timeout))
+
+    @raw_params(1)
+    def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
+        """Checks ``value`` from every device of a pool run against one rule, once every device has given it.
+
+        ``rule`` counts the devices whose value is a text, ``Booked: exactly 1`` for a seat that only one device
+        may get, with ``at most`` and ``at least`` too; ``same`` wants every device's value to be the same. A
+        ``${name}`` in ``rule`` takes each device's own value, so ``${ticket}: exactly 1`` wants every device's
+        ticket to differ. Outside a pool run with one device, that device's value is checked.
+
+        :param value: This device's value, such as what the screen said after a step.
+        :param rule: ``<value>: exactly <n>``, ``<value>: at most <n>``, ``<value>: at least <n>`` or ``same``.
+        :param timeout: Seconds to wait for the other devices.
+        :return: Each value with the devices that had it.
+        """
+        meet = self._require_pool_meeting("Check Across Devices")
+        own_rule = self._resolve_placeholders(rule)
+        # The devices meet at the rule as written: with each device's ${name} filled in, they would never meet.
+        values = meet(f"check: {rule}", value, float(timeout)) if meet is not None else {"this device": value}
+        kept, said = judge(own_rule, values)
+        if not kept:
+            raise OpticsError(Code.E0401, message=f"'{own_rule}' does not hold: {said}.")
+        return said
+
     @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
@@ -1074,7 +1175,9 @@ class FlowControl:
             url, headers, body = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
-        internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
+        internal_logger.debug(
+            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
+        )
         response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
@@ -1304,7 +1407,7 @@ class FlowControl:
             "timestamp": datetime.now().isoformat(),
             "method": method,
             "url": url,
-            "headers": headers,
+            "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
             "response_body": self._response_body(response),
@@ -1326,13 +1429,20 @@ class FlowControl:
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
         query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
+        safe_req_headers = _redact_headers(headers)
+        safe_resp_headers = _redact_headers(response.headers)
 
         post_data = None
         request_body_size = 0
         if body:
-            request_body_text = json.dumps(body)
+            if _is_raw_text_request(body, headers):
+                request_body_text = body
+                mime_type = _explicit_content_type(headers) or "text/plain"
+            else:
+                request_body_text = json.dumps(body)
+                mime_type = "application/json"
             request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": "application/json", "text": request_body_text}
+            post_data = {"mimeType": mime_type, "text": request_body_text}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
@@ -1342,7 +1452,7 @@ class FlowControl:
                 "url": url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
@@ -1354,7 +1464,7 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in response.headers.items()
+                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
@@ -1390,6 +1500,8 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
+        if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+            return
         response_data = self._parse_response_json(response)
         if response_data is None:
             return
@@ -1559,6 +1671,13 @@ def _next_redirect_request(
     return next_method, next_headers, next_body, cross_origin
 
 
+def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
+    """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
+    if _is_raw_text_request(body, headers):
+        return {"data": body.encode("utf-8")}
+    return {"json": body}
+
+
 def _send_api_request(
     config: Any, method: str, url: str, headers: dict, body: Any, timeout: int,
 ) -> requests.Response:
@@ -1577,9 +1696,9 @@ def _send_api_request(
                 current_method,
                 current_url,
                 headers=current_headers,
-                json=current_body,
                 timeout=hop_timeout,
                 allow_redirects=False,
+                **_sent_body(current_body, current_headers),
             )
             cookies = session.cookies
         location = _redirect_location(response)

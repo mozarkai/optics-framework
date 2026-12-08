@@ -17,10 +17,12 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
+from optics_framework.optics import Optics, _Target
 
 UNTIMED = ("entity_id", "parent_id", "timestamp", "start_time", "end_time", "elapsed", "logs")
 
@@ -415,6 +417,15 @@ def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, i
                               elements=ElementData(), config_handler=ConfigHandler(config))
     optics.session = session
     return build_keywords(session)
+
+
+def optics_over(**keyword_objects):
+    """The Optics facade with these keyword objects (``action_keyword``, ``verifier``, ...) in place of those a setup builds."""
+    facade = Optics()
+    parts = {"action_keyword": None, "app_management": None, "verifier": None, "flow_control": None} | keyword_objects
+    session = SimpleNamespace(elements=ElementData())
+    facade._targets[None] = _Target(None, session, SimpleNamespace(**parts), IdleDevices())
+    return facade
 
 
 class FakeTime:

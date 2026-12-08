@@ -16,7 +16,9 @@ from appium.common.exceptions import NoSuchContextException
 from appium.webdriver.appium_connection import AppiumConnection
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.client_config import AppiumClientConfig
+from appium.webdriver.errorhandler import MobileErrorHandler
 from selenium.common import WebDriverException
+from selenium.webdriver.remote.errorhandler import ErrorHandler
 from selenium.common.exceptions import (
     InvalidElementStateException,
     InvalidSelectorException,
@@ -35,25 +37,29 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
-from optics_framework.common import utils
-from optics_framework.common.utils import SpecialKey
+from optics_framework.common import test_context, utils
+from optics_framework.common.utils import (
+    DEFAULT_APPIUM_URL,
+    SESSION_ID_CAPS,
+    SpecialKey,
+    promote_appium_options,
+    server_address,
+    session_to_attach,
+)
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
-from optics_framework.engines.drivers import appium_fields, tv_page_source
+from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
     PlatformProfile,
     get_profile,
     normalize_platform,
-    promote_appium_options,
-    SESSION_ID_CAPS,
     require_app_at_start,
-    session_to_attach,
     session_app,
     supported_platforms,
     supported_on,
@@ -117,7 +123,8 @@ _PROBE_JS = (
     "const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=\"true\"]')]"
     ".filter(e => e.getClientRects().length).pop();"
     "(modal || document.documentElement).appendChild(p); const r = p.getBoundingClientRect();"
-    "return [r.left, r.top, r.width, r.height];"
+    "return [r.left, r.top, r.width, r.height,"
+    " [v.offsetLeft, v.offsetTop, v.width, v.height, devicePixelRatio * v.scale]];"
 )
 _PROBE_REMOVE_JS = "document.getElementById(arguments[0])?.remove();"
 _GET_CONTEXTS = "mobile: getContexts"
@@ -244,6 +251,49 @@ class _QueryForwardingConnection(AppiumConnection):
         return super()._request(method, urlunsplit(parts._replace(query=query)), body=body)
 
 
+_JSON_WIRE_NO_SUCH_DRIVER = 6
+_JSON_WIRE_UNKNOWN_ERROR = 13
+
+
+class _HttpStatusErrorHandler(MobileErrorHandler):
+    """Raises for every failed HTTP reply, as Selenium's Java client does, not only for one with a W3C ``error``.
+
+    ``MobileErrorHandler`` returns a failed reply with no W3C ``error`` as the command's result, so a page source, a
+    screenshot or a found element would be the error body and a tap would pass. BrowserStack's hub answers each
+    command on a session it dropped that way: HTTP 404 and a JSON Wire body. Selenium's handler reads its JSON Wire
+    status; one that names no particular error and says the session is gone becomes ``InvalidSessionIdException``."""
+
+    def check_response(self, response: dict[str, Any]) -> None:
+        super().check_response(response)
+        status = response.get("status")
+        # A failed reply carries its HTTP status; a 2xx reply is the parsed body, whose JSON Wire status is under 400.
+        if not isinstance(status, int) or status < 400:
+            return
+        # A body that Selenium's handler cannot read is still a failed reply: it is raised below by its HTTP status.
+        with suppress(KeyError, AttributeError, TypeError):
+            try:
+                ErrorHandler.check_response(self, response)
+            except WebDriverException as error:
+                if type(error) is WebDriverException and _names_no_session(response):
+                    raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
+                raise
+        raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
+
+
+def _names_no_session(response: dict[str, Any]) -> bool:
+    """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
+    try:
+        body = json.loads(response.get("value") or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(body, dict):
+        return False
+    code = body.get("status")
+    if code == _JSON_WIRE_NO_SUCH_DRIVER:
+        return True
+    return code in (None, _JSON_WIRE_UNKNOWN_ERROR) and "sessionId" in body and not body["sessionId"]
+
+
 _MISSING_DRIVER = re.compile(r"Could not find a driver for automationName '([^']*)'")
 _APP_HINT = "Make sure that the app is installed on the device and that its package name or bundle id is correct."
 _LAUNCH_SETTLE_S = 5.0
@@ -336,7 +386,7 @@ class Appium(DriverInterface):
     RESPONSE_CAPABILITIES = "capabilities"
     CONFIG_URL = "url"
     CONFIG_CAPABILITIES = "capabilities"
-    DEFAULT_APPIUM_URL = "http://127.0.0.1:4723"
+    DEFAULT_APPIUM_URL = DEFAULT_APPIUM_URL
     CONNECTION_TIMEOUT = 300
     VERSION_NAME_PREFIX = "versionName="
     KEY_PLATFORMNAME = "platformname"
@@ -387,9 +437,12 @@ class Appium(DriverInterface):
         self.initialized: bool = True
         self._known_web_contexts: dict[tuple[str, str], tuple[str, int]] = {}
         self._frozen_web_contexts: set[tuple[str, str, str]] = set()
+        self._launch_starts_app = False
+        self._connect_kept_app = False
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
+        self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
 
@@ -398,6 +451,8 @@ class Appium(DriverInterface):
         if self.driver is None:
             internal_logger.debug(self.NOT_INITIALIZED)
             raise OpticsError(Code.E0101, message=self.NOT_INITIALIZED)
+        # Once any non-keep-alive command uses the connected session, a later Launch App must not restart the app.
+        self._launch_starts_app = False
         return self.driver
 
     def _session_capabilities(self) -> dict[str, Any]:
@@ -432,6 +487,10 @@ class Appium(DriverInterface):
         """Whether the app is a web page in the session's own context (a TV), so its DOM is the element tree."""
         profile = get_profile(self._active_platform())
         return bool(profile and profile.web_ui)
+
+    def is_web_page(self) -> bool:
+        """Whether the session's own context returns an HTML page source (TV web app or iOS web/browser session)."""
+        return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
 
     def supports(self, capability: str) -> bool:
         method = getattr(type(self), capability)
@@ -539,8 +598,12 @@ class Appium(DriverInterface):
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
+            self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
+            opened = test_context.driver_session_opened.get()
+            if opened is not None:
+                opened(new_session_id)
             self.ui_helper = UIHelper(self)
             if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
@@ -624,7 +687,10 @@ class Appium(DriverInterface):
         driver = self._require_driver()
         if activity:
             # In front before launch_app checks it, so the check never reopens the package's default activity.
-            driver.execute_script("mobile: startActivity", {"intent": f"{package}/{activity}", "wait": wait})
+            # The device's shell reads the intent, and would take "$Inner" in a class name for a variable.
+            # A device server can report appActivity as the whole component, package included.
+            intent = (activity if "/" in activity else f"{package}/{activity}").replace("$", "\\$")
+            driver.execute_script("mobile: startActivity", {"intent": intent, "wait": wait})
             if not wait:
                 self._settled_front(driver, package)
         else:
@@ -694,6 +760,28 @@ class Appium(DriverInterface):
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         return isinstance(exc, InvalidSessionIdException) or is_webdriver_server_unreachable(exc)
+
+    def connect(self) -> Optional[tuple[str, str]]:
+        caps = self.capabilities or {}
+        session_id = self.start_session()
+        # The start of a session that Optics attaches to, or that opens in a web page, leaves the app as it runs.
+        self._connect_kept_app = session_id == session_to_attach(caps) or _starts_in_web(caps)
+        self._launch_starts_app = True
+        platform = self._active_platform()
+        phone = self._get_android_device_serial() if platform == ANDROID else self._get_ios_device_udid()
+        return (server_address(self.appium_server_url), str(phone)) if phone and platform in MOBILE else None
+
+    def keep_alive(self) -> None:
+        if self.driver is not None:
+            self.driver.get_window_size()
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.driver is None:
+            return None
+        platform = self.native_ui_platform()
+        if platform is None:
+            platform = "html" if self.is_web_page() else self._active_platform()
+        return StepObservation(f"appium_{platform}", self.driver.page_source)
 
     def _is_session_alive(self) -> bool:
         if self.driver is None:
@@ -883,6 +971,7 @@ class Appium(DriverInterface):
                 client_config=client_config,
             )
             attached_driver.session_id = session_id
+            attached_driver.error_handler = _HttpStatusErrorHandler()
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
@@ -961,8 +1050,12 @@ class Appium(DriverInterface):
             )
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            self.driver.quit()
-            self.driver = None
+            try:
+                self.driver.quit()
+            except Exception as e:
+                internal_logger.warning(f"Failed to end Appium session {current_session_id}: {e}")
+            finally:
+                self.driver = None
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
@@ -1144,6 +1237,7 @@ class Appium(DriverInterface):
         """Launch the app, or open a URL or deep link in the app that handles it, starting a session if none is alive."""
         session_id = self.get_session_id()
         alive = self._is_session_alive()
+        starts_app = self._is_first_launch_after_connect(alive, event_name)
         if app_identifier and self._is_deeplink(app_identifier):
             if not alive:
                 session_id = self.start_session(event_name=event_name)
@@ -1156,6 +1250,8 @@ class Appium(DriverInterface):
                 event_name=event_name,
             )
             self._show_started_app(app_identifier or self._own_app())
+        elif starts_app:
+            self._first_launch(app_identifier, app_activity)
         else:
             # With no app named, bring back the session's own app: launch_other_app may have put another in front.
             self._bring_to_front(app_identifier or self._own_app())
@@ -1166,6 +1262,52 @@ class Appium(DriverInterface):
     def _own_app(self) -> Optional[str]:
         """The app the session names; a TV has no other app to come back from, and its driver takes no activate command."""
         return None if self.is_web_ui() else session_app(self._session_capabilities())
+
+    def _is_first_launch_after_connect(self, alive: bool, event_name: Optional[str]) -> bool:
+        """True once, on the session that ``connect`` started: this launch does what the start of a session does for
+        its app, so it also captures the event that the start of a session captures."""
+        first = alive and self._launch_starts_app
+        self._launch_starts_app = False
+        if first and event_name:
+            self.event_sdk.capture_event(event_name)
+        return first
+
+    def _first_launch(self, app_identifier: Optional[str], app_activity: Optional[str]) -> None:
+        app = app_identifier or self._own_app()
+        if self._connect_kept_app:
+            self._show_started_app(app)
+        elif app:
+            self._start_app_again(app, app_activity)
+
+    def _start_app_again(self, app: str, app_activity: Optional[str]) -> None:
+        """Open the app as the start of a session does: stopped first when the platform's reset option asks, then at its activity."""
+        caps = self._session_capabilities()
+        android = self._active_platform() == ANDROID
+        if android and not caps.get("skipUnlock", caps.get("appium:skipUnlock")):
+            self._unlock_screen()
+        if android:
+            stop_first = not caps.get("dontStopAppOnReset", caps.get("appium:dontStopAppOnReset"))
+        else:
+            stop_first = bool(caps.get("forceAppLaunch", caps.get("appium:forceAppLaunch")))
+        if stop_first:
+            self.force_terminate_app(app)
+        activity = app_activity or self._own_activity(app, caps)
+        if activity and android:
+            self._start_held_app(app, activity, caps.get("appWaitForLaunch", caps.get("appium:appWaitForLaunch", True)))
+            self._show_started_app(app)
+        else:
+            self._bring_to_front(app)
+
+    def _unlock_screen(self) -> None:
+        """The start of an Android session unlocks the screen, and the phone can lock while it waits for its first step."""
+        driver = self._require_driver()
+        if driver.execute_script("mobile: isLocked"):
+            driver.execute_script("mobile: unlock")
+
+    def _own_activity(self, app: str, caps: dict[str, Any]) -> Optional[str]:
+        if app != self._own_app():
+            return None
+        return caps.get(self.CAP_APP_ACTIVITY) or caps.get(self.CAP_APPIUM_APP_ACTIVITY)
 
     def _show_started_app(self, app: Optional[str]) -> None:
         """An attached session, or autoLaunch off, can leave another app in front of the one the session names."""
@@ -1192,6 +1334,8 @@ class Appium(DriverInterface):
     ) -> None:
         """Launch application or deep link."""
 
+        # This step is the one that starts a session in a project that does not connect first.
+        self._launch_starts_app = False
         # If no driver, start session but avoid double-counting the event
         if self.driver is None:
             self.start_session(event_name=event_name)
@@ -1249,6 +1393,7 @@ class Appium(DriverInterface):
         try:
             driver.tap([(x, y)], 100)
         except WebDriverException as e:
+            raise_if_session_dead(e)
             raise OpticsError(Code.E0401, message=f"Failed to tap at ({x}, {y})", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
@@ -1324,6 +1469,7 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(
                 f"Failed swipe from ({x_coor},{y_coor}) to ({end_x},{end_y}): {e}"
             )
@@ -1410,11 +1556,13 @@ class Appium(DriverInterface):
                 if event_name:
                     self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             except Exception as w3c_e:
+                raise_if_session_dead(w3c_e)
                 # Fallback: log and continue (keeps previous behavior of not raising)
                 internal_logger.debug(
                     f"W3C Action swipe failed from ({start_x}, {start_y}) to ({end_x}, {end_y}): {w3c_e}"
                 )
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(
                 f"Failed to perform TouchAction swipe from ({start_x}, {start_y}) to ({end_x}, {end_y}): {e}"
             )
@@ -1449,6 +1597,7 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.debug(f"Failed to scroll {direction}: {e}")
 
     @_on_tv
@@ -1923,12 +2072,15 @@ class Appium(DriverInterface):
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
-        text = element.get_attribute("text")
-        if text is None:
+        # XCUITest has no "text" attribute and raises for it; its own text read gives the value, else the label.
+        text = element.text if self._is_ios() else element.get_attribute("text")
+        # A field of a web page has an empty text read: what it holds is in its value.
+        if text is None or (text == "" and self.is_web_page()):
             try:
-                text = element.get_attribute("value")
+                value = element.get_attribute("value")
             except WebDriverException:
-                text = None
+                value = None
+            text = text if value is None else value
         if text is None:
             raise OpticsError(Code.E0401, message="The element has no text")
         return text
@@ -1967,6 +2119,7 @@ class Appium(DriverInterface):
                 timestamp = self.event_sdk.get_current_time_for_events()
                 self._press_target(element).click()
             except Exception as e:
+                raise_if_session_dead(e)
                 raise OpticsError(Code.E0401, message=f"Error occurred while clicking on element: {plain(e)}", cause=e) from e
         if event_name and timestamp is not None:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
@@ -2330,10 +2483,10 @@ class Appium(DriverInterface):
         return [None if rect is None else transform.to_screen(rect) for rect in rects]
 
     def _web_transform(self, driver: WebDriver) -> _PageTransform:
-        """Screen origin and screen units per CSS pixel of the page: browsers draw it under toolbars, so measure a probe."""
+        """Screen origin and screen units per CSS pixel of the page, from a probe or, for an unlisted page, the browser's views."""
         label = f"optics-probe-{uuid.uuid4().hex}"
         context = driver.current_context
-        left, top, width, height = driver.execute_script(_PROBE_JS, label)
+        *box, viewport = driver.execute_script(_PROBE_JS, label)
         platform = "ios" if self._is_ios() else "android"
         # Some Chrome builds report an image's aria-label as its text rather than its content description.
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
@@ -2343,10 +2496,15 @@ class Appium(DriverInterface):
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
                 rects, web_views = self._native_probe(driver, query, platform)
+                if self._page_unlisted:
+                    # A modal with a transform moves the probe inside it, so take the viewport's own box.
+                    box = viewport[:4]
+                    rects = web_views = self._unlisted_viewport(driver, *viewport[2:])
             finally:
                 driver.switch_to.context(context)
         finally:
             driver.execute_script(_PROBE_REMOVE_JS, label)
+        left, top, width, height = box
         if len(rects) != 1 or not width or not height:
             raise OpticsError(
                 Code.E0201,
@@ -2363,13 +2521,35 @@ class Appium(DriverInterface):
         self, driver: WebDriver, query: tuple[str, str], platform: str,
     ) -> tuple[list[dict[str, int]], list[dict[str, int]]]:
         """The probe's native rects and the web views on the screen."""
+        # Showing the browser again did not list this page, so no probe is there to wait for.
+        if self._page_unlisted and self._in_browser(driver, platform) and not self._web_views(driver, platform):
+            return [], []
         rects = self._probe_rects(driver, query)
-        if not rects and platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values():
+        shown_again = not rects and self._in_browser(driver, platform)
+        if shown_again:
             # Chrome drops the page from the accessibility tree when a tab is activated just after the
             # one in front closed, until the browser is shown again.
             driver.execute_script("mobile: backgroundApp", {"seconds": 0})
             rects = self._probe_rects(driver, query)
-        return rects, [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+        web_views = self._web_views(driver, platform)
+        self._page_unlisted = shown_again and not web_views
+        return rects, web_views
+
+    def _in_browser(self, driver: WebDriver, platform: str) -> bool:
+        return platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values()
+
+    @staticmethod
+    def _web_views(driver: WebDriver, platform: str) -> list[dict[str, int]]:
+        return [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+
+    def _unlisted_viewport(
+        self, driver: WebDriver, width: float, height: float, pixel_ratio: float,
+    ) -> list[dict[str, int]]:
+        """Screen rect of the visual viewport of a browser page that Android does not list, from the browser's own views."""
+        root = etree.fromstring(driver.page_source.encode("utf-8"))
+        area = appium_browser_view.page_area(root, tuple(self.ANDROID_BROWSER_PACKAGES.values()))
+        viewport = area and appium_browser_view.viewport_in(area, width, height, pixel_ratio)
+        return [viewport] if viewport else []
 
     @staticmethod
     def _probe_rects(driver: WebDriver, query: tuple[str, str]) -> list[dict[str, int]]:
