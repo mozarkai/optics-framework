@@ -17,8 +17,10 @@ def test_sdk_config_file_errors_keep_the_code_and_name_the_file(tmp_path, conten
     path = tmp_path / "config.yaml"
     path.write_text(content, encoding="utf-8")
 
+    config_path = str(path)
+    optics = Optics()
     with pytest.raises(ValueError, match=reason) as caught:
-        Optics().setup_from_file(str(path))
+        optics.setup_from_file(config_path)
 
     error = caught.value
     assert isinstance(error, OpticsError)
@@ -31,7 +33,9 @@ def test_sdk_config_file_errors_keep_the_code_and_name_the_file(tmp_path, conten
 def test_sdk_config_file_missing_still_raises_file_not_found(tmp_path):
     path = tmp_path / "missing.yaml"
 
+    config_path = str(path)
+    optics = Optics()
     with pytest.raises(FileNotFoundError) as caught:
-        Optics().setup_from_file(str(path))
+        optics.setup_from_file(config_path)
 
     assert str(path) in str(caught.value)
