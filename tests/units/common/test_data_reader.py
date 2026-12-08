@@ -18,6 +18,14 @@ def _write(tmp_path, name, content):
     return str(path)
 
 
+_TOP_LEVEL_SHOP = "collections:\n  shop:\n    name: Shop\n    base_url: http://old\n"
+
+
+def _under(key: str, collection: str, header: str = "") -> str:
+    headers = f"      global_headers:\n        {header}\n" if header else ""
+    return f"{key}:\n  collections:\n    {collection}:\n      name: {collection}\n      base_url: http://new\n{headers}"
+
+
 class TestCSVDataReader:
     reader = CSVDataReader()
 
@@ -80,6 +88,25 @@ class TestYAMLDataReader:
         names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
+
+    @pytest.mark.parametrize(("key", "collection", "base_urls"), [
+        pytest.param("api", "shop", {"shop": "http://new"}, id="api_naming_a_top_level_collection"),
+        pytest.param("api", "orders", {"orders": "http://new"}, id="api_beside_another_top_level_collection"),
+        pytest.param("apis", "orders", {"shop": "http://old", "orders": "http://new"}, id="apis_beside_top_level_collections"),
+    ])
+    def test_read_api_data_reads_an_exact_api_key_alone_beside_top_level_definitions(self, tmp_path, key, collection, base_urls):
+        path = _write(tmp_path, "api.yaml", _TOP_LEVEL_SHOP + _under(key, collection))
+        read = self.reader.read_api_data(path).collections
+        assert {name: found.base_url for name, found in read.items()} == base_urls
+
+    @pytest.mark.parametrize("content", [
+        pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "X-Tenant: us"), id="the_same_name_under_apis"),
+        pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "x-tenant: us"), id="another_case_under_apis"),
+        pytest.param(_under("apis", "shop", "x-tenant: us") + _under("api", "shop", "X-Tenant: eu"), id="apis_written_before_api"),
+    ])
+    def test_read_api_data_keeps_the_global_headers_of_an_exact_api_key(self, tmp_path, content):
+        read = self.reader.read_api_data(_write(tmp_path, "api.yaml", content)).collections["shop"]
+        assert read.global_headers == {"X-Tenant": "eu"}
 
     @pytest.mark.parametrize("key", ["apis", "API"])
     def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):

@@ -202,9 +202,51 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     assert failures == []
 
 
-def test_an_api_file_with_api_data_beside_top_level_collections_is_found(project, dry_run):
-    top_level = "\n".join(line[2:] for line in API_FILE.splitlines()[1:])
-    result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.login",), f"apis: [users]\n{top_level}\n")
+_TOP_LEVEL_API_FILE = "\n".join(line[2:] for line in API_FILE.splitlines()[1:]) + "\n"
+_MORE_APIS = """apis:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        checkout:
+          name: Checkout
+          endpoint: /checkout
+          request:
+            method: GET
+    orders:
+      name: Orders
+      base_url: http://127.0.0.1:9
+      apis:
+        list:
+          name: List
+          endpoint: /orders
+          request:
+            method: GET
+"""
+
+
+@pytest.mark.parametrize(("api_file", "steps"), [
+    pytest.param("apis: [users]\n" + _TOP_LEVEL_API_FILE, ("Press Seven,Invoke API,shop.login",), id="a_list_under_apis_beside_top_level_collections"),
+    pytest.param(
+        "apis:\n  login:\n    name: Sign in\n    endpoint: /login\n" + _TOP_LEVEL_API_FILE,
+        ("Press Seven,Invoke API,shop.login",),
+        id="api_names_under_apis_beside_top_level_collections",
+    ),
+    pytest.param(
+        "apis:\n  global_defaults:\n    timeout: 5\n" + _TOP_LEVEL_API_FILE,
+        ("Press Seven,Invoke API,shop.login",),
+        id="global_defaults_under_apis_beside_top_level_collections",
+    ),
+    pytest.param("apis: {}\n" + API_FILE, ("Press Seven,Invoke API,shop.login",), id="an_empty_apis_before_api"),
+    pytest.param(
+        API_FILE + _MORE_APIS,
+        ("Press Seven,Invoke API,shop.login", "Press Seven,Invoke API,shop.checkout", "Press Seven,Invoke API,orders.list"),
+        id="definitions_split_across_api_and_apis",
+    ),
+])
+def test_an_api_file_is_read_wherever_it_holds_definitions(project, dry_run, api_file, steps):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file)
     assert (result.returncode, failures) == (0, []), result.stderr
 
 

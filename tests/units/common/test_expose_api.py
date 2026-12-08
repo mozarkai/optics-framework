@@ -184,8 +184,8 @@ _API_C2 = {"collections": {"c2": {"name": "C2", "base_url": "http://y"}}}
 
 @pytest.mark.parametrize(
     "body",
-    [{"apis": []}, {"api": _API_C1, "apis": _API_C2}, {"apis": ["users"], "other": 1}],
-    ids=["api_section_not_a_mapping", "definitions_under_two_keys", "an_api_key_holding_data_only"],
+    [{"apis": []}, {"apis": ["users"], "other": 1}],
+    ids=["api_section_not_a_mapping", "an_api_key_holding_data_only"],
 )
 def test_add_session_api_invalid_data_returns_400(client, session, body):
     resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
@@ -194,13 +194,19 @@ def test_add_session_api_invalid_data_returns_400(client, session, body):
 
 
 @pytest.mark.parametrize(
-    "body",
-    [{"api": _API_C1}, {"apis": _API_C1}, {"apis": ["users"], "api": _API_C1}, {**_API_C1, "apis": ["users"]}],
-    ids=["api", "apis", "a_list_under_apis_beside_the_api_key", "a_list_under_apis_beside_top_level_collections"],
+    ("body", "collections"),
+    [
+        ({"api": _API_C1}, {"c1"}),
+        ({"apis": _API_C1}, {"c1"}),
+        ({"apis": ["users"], "api": _API_C1}, {"c1"}),
+        ({**_API_C1, "apis": ["users"]}, {"c1"}),
+        ({"api": _API_C1, "apis": _API_C2}, {"c1", "c2"}),
+    ],
+    ids=["api", "apis", "a_list_under_apis_beside_the_api_key", "a_list_under_apis_beside_top_level_collections", "definitions_under_two_keys"],
 )
-def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, body):
+def test_add_session_api_reads_every_key_an_api_file_is_found_by(client, session, body, collections):
     resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
-    assert (resp.status_code, set(session.apis.collections)) == (204, {"c1"})
+    assert (resp.status_code, set(session.apis.collections)) == (204, collections)
 
 
 @pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("a/b", 400), ("..", 400)])

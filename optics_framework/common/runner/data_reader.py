@@ -5,11 +5,12 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
-from typing import Any, Callable, Iterable, Literal, Optional, Dict, Set, List, Tuple, cast
+from typing import Any, Callable, Iterable, Literal, Optional, Dict, Set, List, Tuple
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
+    ApiCollection,
     ApiData,
     ApiDefinition,
     DeviceStep,
@@ -393,6 +394,9 @@ def _shaped(kind: SectionKind, value: object) -> bool:
     return kind != "api" and isinstance(value, list) and (not value or any(isinstance(item, dict) for item in value))
 
 
+_API_SECTION_KEYS = frozenset({"collections", "global_defaults"})
+
+
 def yaml_section_kinds(data: object) -> set[SectionKind]:
     """The sections a project YAML holds, each in its own shape.
 
@@ -405,7 +409,7 @@ def yaml_section_kinds(data: object) -> set[SectionKind]:
     if not isinstance(data, dict):
         return set()
     kinds = {kind for key, value in data.items() if (kind := yaml_section_name(key)) and _shaped(kind, value)}
-    if {"collections", "global_defaults"} & data.keys() and any(yaml_section_name(key) == "api" for key in data):
+    if _API_SECTION_KEYS & data.keys() and any(yaml_section_name(key) == "api" for key in data):
         kinds.add("api")
     return kinds
 
@@ -414,25 +418,76 @@ _NOT_API_DEFINITIONS = "API definitions must be a mapping, with collections: and
 
 
 def api_data_from(data: object) -> ApiData:
-    """The API definitions a document holds under its api key, or at its top level when no api key holds them.
+    """The API definitions a document holds under its api keys, or at its top level when no api key holds them.
 
-    An api key holding a mapping holds the definitions, and two such keys are refused rather than one dropped. An api
-    key holding a list or a plain value is data, as discovery reads it (``apis: [users]`` beside ``collections:``),
-    so the document is read whole when it holds ``collections:`` or ``global_defaults:``. An api key with no value,
-    or a document with neither, holds no definitions and is refused.
+    Every api key holding a mapping holds definitions. When the document also holds ``collections:`` or
+    ``global_defaults:`` itself, an api key holds definitions only if its mapping holds one of them too. Any other api
+    key there is data, as discovery reads it: a list, a plain value or a mapping of API names (``apis: [users]``
+    beside ``collections:``). An api key with no value, or a document with neither, holds no definitions and is
+    refused.
+
+    The parts merge in this order: an ``api:`` key spelled exactly so that holds definitions, which leaves the top
+    level out as it always did, or else the top-level definitions; then the other api keys, in file order. A later
+    part only adds to what an earlier one defines: a collection or API named again keeps its first definition, and a
+    later part adds only the global headers it does not already set (names compared without case), APIs and extracts.
     """
-    content = data
-    if isinstance(data, dict) and (sections := {k: v for k, v in data.items() if yaml_section_name(k) == "api"}):
-        defining = [key for key, value in sections.items() if isinstance(value, dict)]
-        if len(defining) > 1:
-            raise ValueError(f"API definitions are under more than one key ({', '.join(map(repr, defining))}); use one key")
-        if defining:
-            content = sections[defining[0]]
-        elif None in sections.values() or not {"collections", "global_defaults"} & data.keys():
-            raise ValueError(_NOT_API_DEFINITIONS)
-    if not isinstance(content, dict):
+    if not isinstance(data, dict):
         raise ValueError(_NOT_API_DEFINITIONS)
-    return ApiData.model_validate(content)
+    top_level = bool(_API_SECTION_KEYS & data.keys())
+    sections = {key: value for key, value in data.items() if yaml_section_name(key) == "api"}
+    defining = {
+        key: value for key, value in sections.items()
+        if isinstance(value, dict) and (_API_SECTION_KEYS & value.keys() or not top_level)
+    }
+    if defining:
+        parts = [defining[key] for key in sorted(defining, key=lambda key: key != "api")]
+        if top_level and "api" not in defining:
+            parts.insert(0, {key: value for key, value in data.items() if key in _API_SECTION_KEYS})
+        merged, *later = (ApiData.model_validate(value) for value in parts)
+        for more in later:
+            _merge_api_data(merged, more, keep_headers=True)
+        return merged
+    if sections and (None in sections.values() or not top_level):
+        raise ValueError(_NOT_API_DEFINITIONS)
+    return ApiData.model_validate(data)
+
+
+def _merge_api_data(existing_api_data: ApiData, new_api_data: ApiData, keep_headers: bool = False) -> None:
+    """Merge ``new_api_data`` into ``existing_api_data``, as a later section or file adds to what came before.
+
+    With ``keep_headers`` a global header a collection already sets, its name compared without case, keeps its value;
+    without it, as between API files, the later value replaces it.
+    """
+    existing_api_data.global_defaults.update(new_api_data.global_defaults)
+    for collection_name, new_collection_obj in new_api_data.collections.items():
+        if collection_name in existing_api_data.collections:
+            _merge_collection(existing_api_data.collections[collection_name], new_collection_obj, keep_headers)
+        else:
+            existing_api_data.collections[collection_name] = new_collection_obj
+
+
+def _merge_collection(existing_collection_obj: ApiCollection, new_collection_obj: ApiCollection, keep_headers: bool) -> None:
+    headers = new_collection_obj.global_headers
+    if keep_headers:
+        held = {name.casefold() for name in existing_collection_obj.global_headers}
+        headers = {name: value for name, value in headers.items() if name.casefold() not in held}
+    existing_collection_obj.global_headers.update(headers)
+    for api_name, new_api_def in new_collection_obj.apis.items():
+        if api_name in existing_collection_obj.apis:
+            _merge_api_def(existing_collection_obj.apis[api_name], new_api_def)
+        else:
+            existing_collection_obj.apis[api_name] = new_api_def
+
+
+def _merge_api_def(existing_api_def: ApiDefinition, new_api_def: ApiDefinition) -> None:
+    if new_api_def.expected_result and new_api_def.expected_result.extract:
+        if existing_api_def.expected_result is None:
+            existing_api_def.expected_result = ExpectedResultDefinition()
+        if existing_api_def.expected_result.extract is None:
+            existing_api_def.expected_result.extract = {}
+        existing_api_def.expected_result.extract.update(
+            new_api_def.expected_result.extract
+        )
 
 
 def yaml_items(written: object) -> list:
@@ -766,8 +821,7 @@ class YAMLDataReader(DataReader):
                 internal_logger.debug(
                     f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
                 )
-                self._merge_global_defaults(existing_api_data, new_api_data)
-                self._merge_collections(existing_api_data, new_api_data)
+                _merge_api_data(existing_api_data, new_api_data)
                 internal_logger.debug(
                     f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
                 )
@@ -776,46 +830,6 @@ class YAMLDataReader(DataReader):
         except Exception as e:
             internal_logger.error(f"Error parsing API data from {file_path}: {e}")
             raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
-
-    def _merge_global_defaults(
-        self, existing_api_data: ApiData, new_api_data: ApiData
-    ) -> None:
-        if new_api_data.global_defaults:
-            if not isinstance(existing_api_data.global_defaults, dict):
-                existing_api_data.global_defaults = {}
-            existing_api_data.global_defaults.update(new_api_data.global_defaults)
-
-    def _merge_collections(
-        self, existing_api_data: ApiData, new_api_data: ApiData
-    ) -> None:
-        for collection_name, new_collection_obj in new_api_data.collections.items():
-            if collection_name in existing_api_data.collections:
-                existing_collection_obj = existing_api_data.collections[collection_name]
-                self._merge_collection(existing_collection_obj, new_collection_obj)
-            else:
-                existing_api_data.collections[collection_name] = new_collection_obj
-
-    def _merge_collection(self, existing_collection_obj, new_collection_obj) -> None:
-        existing_collection_obj.global_headers.update(new_collection_obj.global_headers)
-        for api_name, new_api_def in cast(
-            Dict[str, ApiDefinition], new_collection_obj.apis
-        ).items():
-            if api_name in existing_collection_obj.apis:
-                self._merge_api_def(existing_collection_obj.apis[api_name], new_api_def)
-            else:
-                existing_collection_obj.apis[api_name] = new_api_def
-
-    def _merge_api_def(
-        self, existing_api_def: ApiDefinition, new_api_def: ApiDefinition
-    ) -> None:
-        if new_api_def.expected_result and new_api_def.expected_result.extract:
-            if existing_api_def.expected_result is None:
-                existing_api_def.expected_result = ExpectedResultDefinition()
-            if existing_api_def.expected_result.extract is None:
-                existing_api_def.expected_result.extract = {}
-            existing_api_def.expected_result.extract.update(
-                new_api_def.expected_result.extract
-            )
 
 
 def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
