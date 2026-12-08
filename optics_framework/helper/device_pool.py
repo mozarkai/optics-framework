@@ -31,7 +31,15 @@ from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
+from optics_framework.helper.execute import (
+    BaseRunner,
+    RunnerArgs,
+    dry_run_note,
+    dry_run_project,
+    exit_status,
+    ignore_stops,
+    stops,
+)
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
@@ -674,6 +682,8 @@ def pool_main(
         console_logs_to_stderr()
     try:
         passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat)
+    except OpticsError as error:
+        abort_with_panel(error.summary.splitlines(), error.code.value, status=exit_status(error))
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
         # with 0xC000013A.
@@ -695,10 +705,13 @@ def dry_run_pool_main(
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
-    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
-    # The devices that one entry leases share its settings, so the entry is checked once.
-    entries = dict.fromkeys(_Project(args, on).entries.values())
-    failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    try:
+        args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+        # The devices that one entry leases share its settings, so the entry is checked once.
+        entries = dict.fromkeys(_Project(args, on).entries.values())
+        failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    except OpticsError as error:
+        abort_with_panel(error.summary.splitlines(), error.code.value, status=exit_status(error))
     dry_run_note(mode)
     if failed:
         sys.exit(1)

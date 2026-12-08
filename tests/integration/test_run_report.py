@@ -143,14 +143,19 @@ def test_a_module_ends_with_the_result_of_its_keywords(tmp_path, cli, command):
     ("Suite Setup,Pass\nWeb Suite Setup,Pass\nTC One,Pass\n", "suite setup"),
     ("Login Setup,Pass\nCart Setup,Pass\nTC One,Pass\n", "test setup"),
 ])
-def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test_cases, kind):
+def test_two_setups_of_one_kind_stop_the_run(tmp_path, capfd, monkeypatch, cli, test_cases, kind):
     monkeypatch.setenv("COLUMNS", "300")
-    with pytest.raises(SystemExit) as exc:
-        _run(tmp_path, test_cases)
-    assert exc.value.code == 1
-    err = capsys.readouterr().err
+    _project(tmp_path, test_cases)
+    capfd.readouterr()
+    assert run_project(str(tmp_path), use_printer=False) is False
+    err = capfd.readouterr().err
     assert "Cannot start: E0503" in err
     assert f"more than one {kind}" in err
+
+    result = cli("execute", str(tmp_path), "--output", "none")
+    assert result.returncode == 1
+    assert "Cannot start: E0503" in result.stderr
+    assert f"more than one {kind}" in result.stderr
 
 
 def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL, group: bool = False) -> subprocess.Popen:
