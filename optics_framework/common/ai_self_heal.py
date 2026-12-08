@@ -23,10 +23,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from optics_framework.common import screen_snapshot
 from optics_framework.common.agent_core import NON_VERIFYING_KEYWORDS, TYPED_VALUE_PARAMS, keyword_line
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.step_curation import curate_steps, curation_prompt
+from optics_framework.common.step_curation import curate
 
 # Provider callables (best-effort; may return None when unavailable).
 ScreenshotProvider = Callable[[], Optional[bytes]]
@@ -312,9 +313,11 @@ class AISelfHealHandler:
         max_steps: int = 5,
         curate: bool = False,
         guide: HealGuide = HealGuide(),
+        decider: Optional[Decider] = None,
     ) -> None:
         """``curate`` is off by default (each curation is an extra LLM call);
         ActionKeyword enables it to keep the surfaced suggested_steps minimal.
+        A ``decider`` with a ``recording_cleanup`` model curates in place of ``llm``.
         """
         self.llm = llm
         self.keyword_executor = keyword_executor
@@ -322,6 +325,7 @@ class AISelfHealHandler:
         self.max_steps = max_steps
         self.curate = curate
         self.guide = guide
+        self.decider = decider
 
     def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
         try:
@@ -454,11 +458,12 @@ class AISelfHealHandler:
         """
         if not result.ok or not self.curate or len(succeeded) <= 1:
             return list(succeeded)
-        prompt = curation_prompt(
+        indices = curate(
+            self.llm,
             f"INSTRUCTION (goal that was achieved by self-heal): {ctx.intent()}",
             ((True, f"{keyword} {params}") for keyword, params in succeeded),
+            self.decider,
         )
-        indices = curate_steps(self.llm, prompt, len(succeeded))
         if indices is None:
             return list(succeeded)
         return [succeeded[i] for i in indices]

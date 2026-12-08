@@ -25,6 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
@@ -319,7 +320,9 @@ class ActionKeyword:
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
+        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
+            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -383,6 +386,7 @@ class ActionKeyword:
                 keyword_catalog=self._heal_catalog,
                 curate=True,
                 guide=HEAL_GUIDE,
+                decider=self._decider,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         with changing_screen():

@@ -1,5 +1,8 @@
+from functools import partial
 from typing import List, Dict, Optional, Type, TypeVar, Any
 from pydantic import BaseModel
+from optics_framework.common.config_handler import Config, Sources
+from optics_framework.common.decision_model import Decider, decider_from_config
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -16,6 +19,23 @@ from optics_framework.common.factories import (
 )
 
 T = TypeVar("T")  # Generic type for the build method
+
+
+def engine_llm(sources: Sources, engine: str, model: str) -> LLMInterface:
+    """A new instance of the enabled ``llm_models`` entry ``engine``, with ``model`` in place of its own when given."""
+    details = next((details for source in sources for name, details in source.items()
+                    if name == engine and details.enabled), None)
+    if details is None:
+        raise OpticsError(Code.E0501, message=f"'{engine}' is not an enabled entry in the llm_models")
+    config = details.model_dump()
+    if model:
+        config["capabilities"] = {**config["capabilities"], "model": model}
+    return LLMFactory.create_instance_dynamic({engine: config}, LLMInterface, LLMFactory.DEFAULT_PACKAGE)
+
+
+def session_decider(config: Config) -> Decider:
+    """The Decider of a session with ``config``: one decision model for each feature of its ``decision_models``."""
+    return decider_from_config(config.decision_models, partial(engine_llm, config.llm_models))
 
 
 class OpticsConfig(BaseModel):
@@ -196,6 +216,12 @@ class OpticsBuilder:
         if "llm" not in self._instances:
             self.instantiate_llm()
         return self._instances.get("llm", None)
+
+    def get_decider(self) -> Decider:
+        """The session's Decider, so its decision budget and its answers last the whole run."""
+        if "decider" not in self._instances:
+            self._instances["decider"] = session_decider(self.session_config)
+        return self._instances["decider"]
 
     def build(self, cls: Type[T]) -> T:
         """

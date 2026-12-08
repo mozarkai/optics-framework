@@ -261,3 +261,22 @@ class TestApiOnlyLiveMode:
             assert any("this session uses no-driver." in msg for msg in messages)
         finally:
             ctrl.teardown()
+
+
+class TestDecisionModels:
+    def test_the_nl_agent_cleans_up_its_recording_with_the_sessions_decision_model(self):
+        pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+        ctrl = LiveController(_project(TestApiOnlyLiveMode._API_ONLY.rstrip() + """
+    llm_models:
+      - openai: {enabled: true, url: "http://127.0.0.1:9/v1", capabilities: {model: large-model}}
+    decision_models:
+      features:
+        recording_cleanup: {engine: openai, model: small-model}
+    """))
+        try:
+            agent = ctrl._get_nl_agent()
+
+            assert agent.decider is ctrl.session.optics.get_decider()
+            assert agent.decider.configured("recording_cleanup")
+        finally:
+            ctrl.teardown()

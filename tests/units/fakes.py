@@ -1,6 +1,7 @@
 """Fakes for what the runner and the keywords reach outside the process: a session, an event manager, a phone and a model."""
 import json
 import os
+import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
@@ -11,11 +12,13 @@ import numpy as np
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common.base_factory import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.decision_model import Decider, DecisionModel
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
+from optics_framework.common.optics_builder import session_decider
 from optics_framework.common.error import ElementNotFound
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
@@ -351,23 +354,44 @@ class PhoneImages(ImageInterface):
 
 class ScriptedModel(LLMInterface):
     """A self-heal model that sends ``replies`` in turn (raising one that is an exception), then gives up, and keeps
-    each prompt it was sent."""
+    each prompt it was sent and the reply schema it was given."""
 
     def __init__(self, *replies):
-        self.replies, self.prompts = list(replies), []
+        self.replies, self.prompts, self.schemas = list(replies), [], []
 
     def generate(self, prompt, images=None, system=None, response_schema=None, *, temperature=None):
         self.prompts.append(prompt)
+        self.schemas.append(response_schema)
         reply = self.replies.pop(0) if self.replies else {"reason": "Nothing on the screen fits.", "action": "give_up"}
         return json.dumps(given(reply))
+
+
+class ScriptedDecisionModel(DecisionModel):
+    """Returns ``replies`` in turn (raising one that is an exception, sleeping on ``delay_s``) and keeps each
+    (situation, options) it was shown. ``release()`` ends every sleep, so a test needs no fixed delay."""
+
+    name = "fake"
+
+    def __init__(self, *replies, delay_s=0.0):
+        self.replies, self.delay_s, self.shown = list(replies), delay_s, []
+        self._released = threading.Event()
+
+    def decide(self, situation, options):
+        self.shown.append((situation, tuple(options)))
+        self._released.wait(self.delay_s)
+        return given(self.replies.pop(0))
+
+    def release(self):
+        self._released.set()
 
 
 class PhoneBuilder:
     """The builder a session gives the API classes, over ``phone``'s driver and element source, and a ``second``
     phone's after them, as a session with two drivers enabled. An ``llm`` that is an exception is what building the LLM
-    raises."""
+    raises. ``decisions`` is the session's Decider, or the decision model of each feature; without it the Decider
+    comes from the config, as a session's does."""
 
-    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, second=None):
+    def __init__(self, phone, config, llm=None, ocr=False, images=False, camera=False, second=None, decisions=None):
         drivers = [PhoneDriver(each) for each in (phone, *([second] if second else []))]
         self.session_config, self.event_sdk, self.session = config, None, None
         self._driver = InstanceFallback(drivers)
@@ -375,6 +399,7 @@ class PhoneBuilder:
         self._llm = InstanceFallback([llm]) if isinstance(llm, LLMInterface) else llm
         self._ocr = InstanceFallback([PhoneOCR(phone)]) if ocr else None
         self._images = InstanceFallback([PhoneImages(phone)]) if images else None
+        self._decider = decisions if decisions is None or isinstance(decisions, Decider) else Decider(decisions)
 
     def get_driver(self):
         return self._driver
@@ -391,6 +416,11 @@ class PhoneBuilder:
     def get_llm(self):
         return given(self._llm)
 
+    def get_decider(self):
+        if self._decider is None:
+            self._decider = session_decider(self.session_config)
+        return self._decider
+
     def build(self, cls):
         return cls(self)
 
@@ -404,11 +434,12 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None,
+                   decisions=None):
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second)
+    optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second, decisions)
     session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     optics.session = session
