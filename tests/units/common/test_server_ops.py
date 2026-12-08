@@ -1,5 +1,9 @@
 import asyncio
+import contextlib
 import signal
+import sys
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import uvicorn
@@ -14,7 +18,7 @@ from optics_framework.common.server_ops import (
     drain_timeout_s,
     max_sessions,
 )
-from optics_framework.helper import serve
+from optics_framework.helper import serve, serve_worker
 
 
 def _server(sessions: dict, timeout_s: float) -> tuple[DrainingServer, ServerState]:
@@ -115,3 +119,28 @@ def test_a_failed_lifespan_startup_exits_nonzero(monkeypatch):
     with pytest.raises(SystemExit) as err:
         serve._serve_one_process({"host": "127.0.0.1", "port": 0, "log_level": "error", "access_log": False})
     assert err.value.code == 3
+
+
+@pytest.mark.parametrize(("platform", "supported", "loop", "locked", "warned"), [
+    ("win32", True, serve_worker.LOCKED_ACCEPT_LOOP, True, []),
+    ("win32", False, "auto", False, ["optics serve --workers 2 on Windows"]),
+    ("linux", True, "auto", False, []),
+    ("darwin", True, "auto", False, []),
+], ids=["Windows", "Windows, asyncio changed", "Linux", "macOS"])
+def test_windows_workers_take_turns_to_accept_and_warn_when_they_cannot(monkeypatch, platform, supported, loop, locked,
+                                                                        warned):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(serve_worker, "locked_accept_supported", lambda: supported)
+    monkeypatch.setattr(serve.server_metrics, "shared_by_workers", lambda: contextlib.nullcontext(None))
+    monkeypatch.setattr(serve.uvicorn.Config, "bind_socket", lambda self: None)
+    started: list[tuple[uvicorn.Config, Any]] = []
+    monkeypatch.setattr(serve, "_Workers", lambda config, target, sockets, metrics_dir: SimpleNamespace(
+        run=lambda: started.append((config, target))))
+    logged: list[str] = []
+    monkeypatch.setattr(serve.internal_logger, "warning", lambda message, *args: logged.append(message % args))
+
+    serve._serve_workers({"host": "127.0.0.1", "port": 0}, 2)
+
+    [(config, target)] = started
+    assert (config.loop, target.args[2] is not None) == (loop, locked)
+    assert [line.split(":")[0] for line in logged if "issues/2013" in line] == warned
