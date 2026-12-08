@@ -129,7 +129,7 @@ def _ask_bluetooth(answers: dict) -> None:
     answers["ble_platform"] = _ask(
         "Which device does the dongle drive?", choices=_BLE_PLATFORMS, default="ios")
     answers["ble_serial"] = _ask(
-        "Dongle USB serial number (empty: the only plugged-in dongle)",
+        "ESP32 USB serial number from airhand list (empty: the only plugged-in board)",
         default=_detected_dongle())
     answers["width"] = _ask_pixels("Screen width in pixels", 1080)
     answers["height"] = _ask_pixels("Screen height in pixels", 1920)
@@ -295,8 +295,8 @@ _CAPABILITIES = {"ios": _ios_capabilities, "desktop": _desktop_capabilities}
 def _ble_block(answers: dict, enabled: bool) -> list[str]:
     serial = answers.get("ble_serial")
     return [
-        "  # Any device that accepts a Bluetooth keyboard and mouse, through an airhand",
-        "  # dongle; frame is the screen size in pixels.  Install:  optics setup --install ble",
+        "  # Any device that accepts a Bluetooth keyboard and mouse, through an ESP32 that",
+        "  # airhand setup has flashed; frame is the screen size in pixels.  Install:  optics setup --install ble",
         "  - ble:",
         f"      enabled: {_enabled(enabled)}",
         _CAPABILITIES_KEY,
