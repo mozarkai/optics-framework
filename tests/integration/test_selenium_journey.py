@@ -150,6 +150,19 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_journey_keeps_both_downloads_of_one_name(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Press Element,Export",
+        "Wait For Download,draft,10",
+        "Press Element,Export",
+        "Wait For Download,draft,10",
+    ])
+    assert run_project(project, use_printer=False) is True
+    downloads = tmp_path / "execution_output" / "downloads"
+    assert {path.name: path.read_text() for path in downloads.iterdir()} == {"draft.csv": "a,b\n1,2\n", "draft (1).csv": "a,b\n2,3\n"}
+
+
 def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
     (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [

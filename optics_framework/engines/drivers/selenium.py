@@ -27,6 +27,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.engines.drivers.selenium_downloads import Downloads, FolderDownloads, GridDownloads, is_local_driver_server
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -110,6 +111,7 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_site: Optional[str] = None
         self.initialized = True
         self._logs = SessionLog()
+        self._downloads: Optional[Downloads] = None
 
     def start_session(
         self,
@@ -129,15 +131,22 @@ class SeleniumDriver(DriverInterface):
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         options = self._get_browser_options(browser_name_val)
+        folder = FolderDownloads() if browser_name_val == "chrome" and is_local_driver_server(self.selenium_server_url) else None
+        if folder is None:
+            # A Grid keeps each download for the session to copy; a server without managed downloads ignores this.
+            all_caps.setdefault("se:downloadsEnabled", True)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
+        if folder is not None:
+            options.add_experimental_option("prefs", {**options.experimental_options.get("prefs", {}), **folder.prefs()})
 
         try:
             self.driver = webdriver.Remote(
                 command_executor=self.selenium_server_url,
                 options=options
             )
+            self._downloads = folder or (GridDownloads(self.driver) if self.driver.capabilities.get("se:downloadsEnabled") else None)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -146,6 +155,8 @@ class SeleniumDriver(DriverInterface):
                 f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
+            if folder is not None:
+                folder.close()
             raise
         return self.driver
 
@@ -209,6 +220,14 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         return self.driver
 
+    def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
+        self.require_webdriver()
+        if self._downloads is None:
+            raise OpticsError(Code.E0105, message=(
+                "Wait For Download on Selenium needs Chrome through a chromedriver on this machine, or a Selenium Grid "
+                "with managed downloads (start its node with --enable-managed-downloads true)"))
+        return self._downloads.wait(name, timeout_s, folder)
+
     def connect(self) -> Optional[tuple[str, str]]:
         self.start_session()
         return None
@@ -238,6 +257,9 @@ class SeleniumDriver(DriverInterface):
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
                 self.driver = None
+                if self._downloads is not None:
+                    self._downloads.close()
+                    self._downloads = None
                 self._clipboard_origins = set()
                 self._clipboard_used = False
                 self._clipboard_site = None

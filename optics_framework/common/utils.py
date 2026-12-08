@@ -4,6 +4,7 @@ import hashlib
 from fuzzywuzzy import fuzz
 import re
 import os
+import pathlib
 import cv2
 import json
 import base64
@@ -1667,6 +1668,16 @@ SESSION_ID_CAPS = ("existingSessionId", "sessionId", "appium:existingSessionId",
 def session_to_attach(caps: dict[str, Any]) -> str | None:
     """The session id the capabilities name: the driver attaches to it before it checks for an app."""
     return next((str(caps[k]) for k in SESSION_ID_CAPS if caps.get(k) and isinstance(caps[k], (str, int, float))), None)
+
+
+def unused_path(target: pathlib.Path) -> pathlib.Path:
+    """``target``, or ``name (n).ext`` as browsers name a repeated download, so an earlier file stays."""
+    n = 0
+    path = target
+    while path.exists():
+        n += 1
+        path = target.with_name(f"{target.stem} ({n}){target.suffix}")
+    return path
 
 
 def server_address(server_url: str) -> str:
