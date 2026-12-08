@@ -181,6 +181,57 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
+# What Assert Visibility shows on pinned.html; the element lists mark the rest off-screen.
+PINNED_SHOWN = {
+    "Fixed banner": True,
+    "Escaped menu": True,
+    "Clipped menu": False,
+    "Clipped by transform": False,
+    "Clipped by content visibility": False,
+    "Clipped by will change contain": False,
+}
+
+
+def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_them_clips(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    try:
+        optics.launch_app((FIXTURE / "pinned.html").as_uri())
+        rows = {row["text"]: row for row in optics.get_interactive_elements()}
+    finally:
+        optics.quit()
+    assert {label: not rows[label].get("offscreen") for label in PINNED_SHOWN} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("device", ["phone", "tv"])
+def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(server_url, device):
+    """Chrome stands in for a phone's browser, which ``AppiumWeb`` reads, and for a TV's web app, which
+    ``AppiumFindElement`` reads with ES5 only."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+    from tests.units.fake_appium import ChromeOnAPhone, ChromeOnATv
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    source = AppiumWeb(ChromeOnAPhone(browser)) if device == "phone" else AppiumFindElement(ChromeOnATv(browser))
+    try:
+        browser.get((FIXTURE / "pinned.html").as_uri())
+        shown = source.check_elements([f"//div[text()='{label}']" for label in PINNED_SHOWN], visible=True)
+    finally:
+        browser.quit()
+    assert dict(zip(PINNED_SHOWN, shown)) == PINNED_SHOWN
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",

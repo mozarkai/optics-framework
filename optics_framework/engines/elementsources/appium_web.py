@@ -18,13 +18,12 @@ _CENTER_JS = (
     "e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
     "const now = e.getBoundingClientRect(); return now.left !== was.left || now.top !== was.top;"
 )
-_IN_VIEWPORT_JS = (
-    "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
-    "const left = v ? v.offsetLeft : 0; const top = v ? v.offsetTop : 0;"
-    "const right = left + (v ? v.width : window.innerWidth);"
-    "const bottom = top + (v ? v.height : window.innerHeight);"
-    "return r.width > 0 && r.height > 0 && r.bottom > top && r.right > left"
-    " && r.top < bottom && r.left < right;"
+# Shown as the other web drivers' Assert Visibility shows it, and inside the visual viewport, which zoom and the
+# on-screen keyboard shrink.
+_ON_SCREEN_JS = (
+    f"const part = ({utils.VISIBLE_RECTS_JS.strip()})([arguments[0]], true)[0], v = window.visualViewport;"
+    "return !!part && (!v || (part[2] > v.offsetLeft && part[0] < v.offsetLeft + v.width"
+    " && part[3] > v.offsetTop && part[1] < v.offsetTop + v.height));"
 )
 _CENTER_IN_VIEWPORT_JS = (
     "const r = arguments[0].getBoundingClientRect(); const v = window.visualViewport;"
@@ -202,10 +201,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     @staticmethod
     def _is_visible(driver: Any, query: tuple[str, str]) -> bool:
-        return any(
-            match.is_displayed() and driver.execute_script(_IN_VIEWPORT_JS, match)
-            for match in driver.find_elements(*query)
-        )
+        return any(driver.execute_script(_ON_SCREEN_JS, match) for match in driver.find_elements(*query))
 
     @staticmethod
     def _dom_query(element: str) -> tuple[str, str] | None:
