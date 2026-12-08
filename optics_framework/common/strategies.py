@@ -207,6 +207,9 @@ class LocatorStrategy(ABC):
         strategy_manager = getattr(self, '_strategy_manager', None)
         if strategy_manager is None or not strategy_manager.annotate_assertions:
             return None
+        screenshot_strategies = getattr(strategy_manager, 'screenshot_strategies', None)
+        if screenshot_strategies is not None and not screenshot_strategies:
+            return None
         try:
             frame = strategy_manager.capture_screenshot()
         except Exception as e:
