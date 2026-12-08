@@ -937,8 +937,10 @@ async def _wait_for_disconnect(request: Request) -> None:
         pass
 
 
-async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
-    """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
+async def start_session(
+    config: SessionConfig, client_idle_s: float = 0, *, local_project_path: Optional[str] = None,
+) -> SessionResponse:
+    """Start a session. Only a local adapter can supply the directory of image templates."""
     server_state.refuse_new_session()
     try:
         _warn_on_start(config)
@@ -950,7 +952,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
         ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
-        if config.project_path and not server_reads_allowed:
+        if config.project_path and local_project_path is None:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
         selected = config.lease_profile()
         profile = selected[1] if selected else None
@@ -967,7 +969,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "image_detection": image_detection,
             "llm_models": llm_models,
             "ai_self_heal": ai_self_heal,
-            "project_path": config.project_path,
+            "project_path": local_project_path,
             "log_level": LOG_LEVEL_DEBUG,
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`
             "strict_element_match": bool(config.strict_element_match),
@@ -976,9 +978,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "permissions": config.permissions,
             "devices": devices,
         })
-        templates = (
-            discover_templates(config.project_path) if config.project_path else None
-        )
+        templates = discover_templates(local_project_path) if local_project_path else None
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         assembly = dict(

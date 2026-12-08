@@ -1211,6 +1211,7 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
     try:
         response = await expose_api.start_session(
             config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
+            local_project_path=config.project_path if expose_api.server_reads_allowed else None,
         )
     except HTTPException as exc:
         code, message = error_parts(exc)

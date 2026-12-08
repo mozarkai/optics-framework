@@ -57,6 +57,14 @@ def client():
     return TestClient(expose_api.app)
 
 
+def test_http_start_refuses_local_project_path_even_when_local_reads_are_enabled(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    refused = client.post("/v1/sessions/start", json={"project_path": str(tmp_path)})
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["code"] == "E0501"
+    assert "/templates" in refused.json()["detail"]["message"]
+
+
 @pytest.fixture
 def session():
     """A session in the server's registry, as the start route leaves one, without a driver."""
