@@ -199,12 +199,10 @@ class ElementData(BaseModel):
         return vals[0] if vals else None
 
 
-HeaderValue = str | int | float | bool
-
-
 class RequestDefinition(BaseModel):
     method: str
-    headers: Dict[str, HeaderValue] = Field(default_factory=dict)
+    # Text, as a header is: an API file's are read as written (data_reader.load_api_yaml), so 1.10 stays 1.10.
+    headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
 
@@ -234,7 +232,7 @@ class ApiDefinition(BaseModel):
 class ApiCollection(BaseModel):
     name: str
     base_url: str
-    global_headers: Dict[str, HeaderValue] = Field(default_factory=dict)
+    global_headers: Dict[str, str] = Field(default_factory=dict)
     apis: Dict[str, ApiDefinition] = Field(default_factory=dict)
 
     def add_api(self, api: ApiDefinition):
