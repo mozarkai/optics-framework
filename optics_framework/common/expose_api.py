@@ -33,6 +33,7 @@ from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
+from optics_framework.common.page_reads import one_page_read
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
@@ -1671,10 +1672,10 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
     return data
 
 
-async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
-    """Capture pagesource, returning a masked string or empty string on failure."""
+def _source_or_empty(verifier: Verifier) -> str:
+    """The masked page source, or an empty string when it cannot be read."""
     try:
-        source = await asyncio.to_thread(session.on_device, verifier.capture_pagesource)
+        source = verifier.capture_pagesource()
         page_source = source.get("page_source") if isinstance(source, dict) else source
         if not isinstance(page_source, str) or not page_source:
             return ""
@@ -1682,6 +1683,30 @@ async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
     except Exception as e:
         internal_logger.warning(f"Failed to capture pagesource: {e}")
         return ""
+
+
+def _read_workspace(
+    verifier: Verifier, include_source: bool, filter_config: Optional[List[str]]
+) -> Dict[str, Any]:
+    """Capture a screenshot, screen elements and optionally the page source.
+
+    The element list and page source share held reads in this worker thread. The hold ends with the snapshot so the
+    executor can reuse the thread for another caller. The separately captured screenshot provides the pixel dimensions
+    used to scale element bounds (see Verifier._collect_interactive_elements).
+    """
+    with one_page_read():
+        screenshot_np = verifier._safe_capture_screenshot_np()
+        elements = verifier._collect_interactive_elements(filter_config, screenshot_np)
+        source = _source_or_empty(verifier) if include_source else None
+    screenshot = encode_numpy_to_base64(screenshot_np) if screenshot_np is not None else ""
+    workspace_data: Dict[str, Any] = {
+        KEY_SCREENSHOT: screenshot or "",
+        KEY_ELEMENTS: elements or [],
+        KEY_SCREENSHOT_FAILED: not screenshot,
+    }
+    if source is not None:
+        workspace_data[KEY_SOURCE] = source
+    return workspace_data
 
 
 async def _gather_workspace_data(
@@ -1697,29 +1722,7 @@ async def _gather_workspace_data(
         if isinstance(session.elements, ElementData):
             use_secrets(session.elements.secrets)
         verifier = session.optics.build(Verifier)
-
-        # Capture one frame and derive both the returned image and the element bounds
-        # from it, so bounds are scaled to the exact screenshot pixel space the client
-        # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
-        )
-        screenshot = (
-            await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
-            if screenshot_np is not None else ""
-        )
-
-        workspace_data: Dict[str, Any] = {
-            KEY_SCREENSHOT: screenshot or "",
-            KEY_ELEMENTS: elements or [],
-            KEY_SCREENSHOT_FAILED: not screenshot,
-        }
-
-        if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
-
-        return workspace_data
+        return await asyncio.to_thread(session.on_device, _read_workspace, verifier, include_source, filter_config)
     except Exception as e:
         internal_logger.error(f"Error gathering workspace data: {e}")
         return _empty_workspace_data(include_source)

@@ -79,11 +79,12 @@ class AppManagement:
         :param event_name: The event triggering the app launch, if any.
         """
         refuse_local_resource(self._config, app_identifier)
-        return self.driver.launch_app(
-            app_identifier=app_identifier,
-            app_activity=app_activity,
-            event_name=event_name,
-        )
+        with changing_screen():
+            return self.driver.launch_app(
+                app_identifier=app_identifier,
+                app_activity=app_activity,
+                event_name=event_name,
+            )
 
     def start_appium_session(self, event_name: Optional[str] = None) -> None:
         """
@@ -91,7 +92,8 @@ class AppManagement:
 
         :param event_name: The event triggering the session start, if any.
         """
-        self.driver.launch_app(event_name=event_name)
+        with changing_screen():
+            self.driver.launch_app(event_name=event_name)
 
     def get_driver_session_id(self) -> Optional[str]:
         """Return the current driver session id, if available."""
@@ -105,7 +107,8 @@ class AppManagement:
         :param event_name: The event triggering the app start, if any.
         """
         refuse_local_resource(self._config, app_name)
-        self.driver.launch_other_app(app_name=app_name, event_name=event_name)
+        with changing_screen():
+            self.driver.launch_other_app(app_name=app_name, event_name=event_name)
 
     def close_and_terminate_app(self) -> None:
         """
@@ -116,7 +119,8 @@ class AppManagement:
         and browser; BLE releases held input and closes the serial port. Pending
         EventSDK events are flushed when the owning Optics session ends.
         """
-        self.driver.terminate()
+        with changing_screen():
+            self.driver.terminate()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
@@ -125,7 +129,8 @@ class AppManagement:
         :param app_name: The name of the application to terminate.
         :param event_name: The event triggering the forced termination, if any.
         """
-        self.driver.force_terminate_app(app_name=app_name, event_name=event_name)
+        with changing_screen():
+            self.driver.force_terminate_app(app_name=app_name, event_name=event_name)
 
     def get_app_version(self, app_package: Optional[str] = None) -> Optional[str]:
         """
@@ -161,7 +166,8 @@ class AppManagement:
             if time.monotonic() >= deadline:
                 raise _no_window(title, titles)
             time.sleep(_WINDOW_POLL_S)
-        self.driver.switch_window(found)
+        with changing_screen():
+            self.driver.switch_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
 
@@ -178,7 +184,8 @@ class AppManagement:
             found = _pick_window(titles, title)
             if found is None:
                 raise _no_window(title, titles)
-        self.driver.close_window(found)
+        with changing_screen():
+            self.driver.close_window(found)
         if event_name:
             self.session.event_sdk.capture_event(event_name)
 

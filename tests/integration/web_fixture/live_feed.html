@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Live feed</title></head>
+<body>
+<h1>Live feed</h1>
+<button id="tick">Tick 0</button>
+<div id="host"></div>
+<iframe id="terms" title="Terms and conditions" src="frame_terms.html" width="400" height="120"></iframe>
+<script>
+  const tick = document.getElementById("tick");
+  tick.addEventListener("click", () => { tick.textContent = "Tick 1"; });
+  document.getElementById("host").attachShadow({mode: "open"}).innerHTML = '<button id="inside">Shadow pay</button>';
+</script>
+</body>
+</html>
