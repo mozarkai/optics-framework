@@ -1,6 +1,7 @@
 """Reports that agents send to the Optics maintainers through the MCP server's send_feedback tool."""
 import base64
 import binascii
+import json
 import re
 import sys
 from collections.abc import Collection
@@ -16,7 +17,10 @@ FEEDBACK_URL = "https://optics-framework.org/api/feedback"
 ENV_NO_FEEDBACK = "OPTICS_NO_FEEDBACK"
 Kind = Literal["broken", "missing", "confusing", "idea", "worked"]
 Impact = Literal["blocked", "worked_around", "friction", "none"]
+# The site (edge/feedback.js in the optics-framework-org repo) refuses a field longer than LIMITS
+# in UTF-16 code units (JavaScript's String.length) and a body over MAX_BODY bytes; send() counts the same way.
 LIMITS = {"task": 200, "description": 4000, "tool": 100, "error": 1000, "suggestion": 1000, "client": 100}
+MAX_BODY = 16384
 _TIMEOUT_S = 5.0
 _SCRUB = (
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "[email]"),
@@ -48,12 +52,28 @@ def scrub(text: str, secrets: Collection[str] = ()) -> str:
     return _BASIC.sub(_basic_credential, text)
 
 
+def _cut(text: str, units: int) -> str:
+    """The first ``units`` UTF-16 code units of ``text``, dropping a surrogate pair the cut would split."""
+    return text.encode("utf-16-le", "replace")[:2 * units].decode("utf-16-le", "ignore")
+
+
+def _encode(body: dict[str, str]) -> bytes:
+    """``body`` as UTF-8 JSON of at most MAX_BODY bytes, shortening the longest text field while it is over."""
+    while len(data := json.dumps(body, ensure_ascii=False).encode()) > MAX_BODY:
+        name = max(LIMITS, key=lambda field: len(body.get(field, "").encode()))
+        text = body[name].encode()
+        # Halving at most keeps a field whose JSON escapes outweigh its own bytes from being emptied in one go.
+        body[name] = text[:max(len(text) - (len(data) - MAX_BODY), len(text) // 2)].decode(errors="ignore")
+    return data
+
+
 def send(report: dict[str, str], transport: str, secrets: Collection[str] = ()) -> str:
     """Send one report with ``secrets`` masked; returns the line to show the agent, which never asks it to retry."""
-    body = {name: scrub(value, secrets).strip()[:LIMITS.get(name, 40)] for name, value in report.items() if value and value.strip()}
+    body = {name: _cut(scrub(value, secrets).strip(), LIMITS.get(name, 40)) for name, value in report.items() if value and value.strip()}
     body |= {"version": VERSION, "transport": transport, "platform": sys.platform}
+    headers = {"User-Agent": user_agent("mcp"), "Content-Type": "application/json; charset=utf-8"}
     try:
-        response = requests.post(FEEDBACK_URL, json=body, headers={"User-Agent": user_agent("mcp")}, timeout=_TIMEOUT_S)
+        response = requests.post(FEEDBACK_URL, data=_encode(body), headers=headers, timeout=_TIMEOUT_S)
     except requests.RequestException:
         return "The report could not be sent. Carry on with your task."
     if response.status_code == 201:

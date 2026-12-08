@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -285,8 +286,8 @@ def test_send_feedback_is_a_core_tool_unless_the_user_opts_out(monkeypatch, vari
 def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkeypatch):
     posted = []
 
-    def post(url, json, **_):
-        posted.append((url, json))
+    def post(url, data, **_):
+        posted.append((url, json.loads(data)))
         return SimpleNamespace(status_code=429)
     monkeypatch.setattr(feedback.requests, "post", post)
 
@@ -302,6 +303,65 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
+
+
+# The site's rules, from edge/feedback.js in the optics-framework-org repo: field lengths in UTF-16 code
+# units (JavaScript's String.length) and the body in bytes.
+_SITE_LIMITS = {"task": 200, "description": 4000, "tool": 100, "error": 1000, "suggestion": 1000, "client": 100, "platform": 40}
+_SITE_MAX_BODY = 16384
+
+
+class _FeedbackSite(BaseHTTPRequestHandler):
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        raw = self.rfile.read(size)
+        try:
+            report = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            report = None
+        fits = report is not None and bool(report.get("task") and report.get("description")) and all(
+            len(report[name].encode("utf-16-le")) // 2 <= limit for name, limit in _SITE_LIMITS.items() if name in report)
+        status = 201 if fits else 400
+        if size > _SITE_MAX_BODY:
+            status = 413
+        self.server.received.append((status, report))
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def feedback_site(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FeedbackSite)
+    server.received = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(feedback, "FEEDBACK_URL", f"http://127.0.0.1:{server.server_port}/api/feedback")
+    yield server.received
+    server.shutdown()
+    server.server_close()
+
+
+_JAPANESE = "ログイン画面でボタンを押しても何も起きません。" * 200
+
+
+@pytest.mark.parametrize("fields", [
+    {"description": ("Tapped the Confirm button and nothing happened. " * 90)[:4000]},
+    {"description": ("Tapped the ✅ Confirm button 🚀 and nothing happened. " * 80)[:4000]},
+    {"description": _JAPANESE[:3000]},
+    {"description": _JAPANESE[:4000], "error": _JAPANESE[:1000], "suggestion": _JAPANESE[:1000]},
+], ids=["ascii", "emoji", "japanese", "japanese in every field"])
+def test_send_feedback_delivers_a_report_the_site_accepts(feedback_site, fields):
+    async def send():
+        async with Client(mcp_server.build_server()) as client:
+            return await client.call_tool("send_feedback", {"kind": "broken", "impact": "blocked", "task": "check out", **fields})
+    reply = asyncio.run(send())
+    (status, report), = feedback_site
+    assert status == 201
+    assert all(text.startswith(report[name]) for name, text in fields.items())
+    assert reply.content[0].text.startswith("Thanks, the Optics maintainers will read it.")
 
 
 async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
