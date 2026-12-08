@@ -526,8 +526,6 @@ class DryRunCommand(Command):
             on=args.on,
             jobs=args.jobs,
         )
-        if dry_run_args.on and dry_run_args.jobs != 1:
-            self.parser.error("--jobs is for one device's suite; with --on each device runs in its own process.")
         if dry_run_args.on:
             from optics_framework.helper.device_pool import dry_run_pool_main
 
@@ -538,6 +536,7 @@ class DryRunCommand(Command):
                 exclude=dry_run_args.exclude,
                 output=dry_run_args.output,
                 runner=dry_run_args.runner,
+                jobs=dry_run_args.jobs,
             )
             return
         from optics_framework.helper.execute import dryrun_main
