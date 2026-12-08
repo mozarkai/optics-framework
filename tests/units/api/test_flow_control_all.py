@@ -280,8 +280,8 @@ class TestDateEvaluate:
 @pytest.mark.parametrize(
     ("raw_val", "expected_default"),
     [
-        ('[{"a":"1"},{"a":"2"}]', ["['1']", "['2']"]),
-        ("a,b\n1,2\n3,4", ["['1', '2']", "['3', '4']"]),
+        ('[{"a":"1"},{"a":"2"}]', ["1", "2"]),
+        ("a,b\n1,2\n3,4", [["1", "2"], ["3", "4"]]),
         ('"quoted"', ["quoted"]),
     ],
     ids=["json_rows", "csv_rows", "quoted_json_string"],
