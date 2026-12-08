@@ -839,6 +839,7 @@ def test_filtered_list_reads_a_shadow_buttons_text_from_its_own_tree(tmp_path):
     ("Faded card", False),
     ("Clipped card", False),
     ("Folded slot", False),
+    ("Slot with overflow", True),
 ])
 def test_visibility_follows_what_hides_a_shadow_host_or_a_slot(tmp_path, engine, label, shown):
     project = _project(tmp_path, [

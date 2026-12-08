@@ -57,6 +57,8 @@ VISIBLE_RECTS_JS = """
     for (let node = up(el); node; node = up(node)) {
         const nodeStyle = window.getComputedStyle(node);
         if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
+        // display: contents (a slot's default) makes no box, so it neither clips nor holds a positioned box.
+        if (nodeStyle.display === 'contents') continue;
         if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
         position = nodeStyle.position;
         if (nodeStyle.overflow === 'visible') continue;
