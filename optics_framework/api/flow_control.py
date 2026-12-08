@@ -1176,7 +1176,7 @@ class FlowControl:
         finally:
             self._forget_extracts(api_def)
         internal_logger.debug(
-            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
+            f"[INVOKE_API] Prepared request details: url={_redact_url(url, self._redacted_values())}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
         response = self._execute_request(
             url,

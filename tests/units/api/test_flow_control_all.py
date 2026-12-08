@@ -252,15 +252,19 @@ class TestInvokeApi:
         api.request.params = {"q": "${cfg_val}"}
         flow_control.session.elements.add_element("cfg_val", secret_value)
         sent_urls = []
+        debug_messages = []
 
         def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
             sent_urls.append(url)
             return response
 
         monkeypatch.setattr("requests.Session.request", request)
+        monkeypatch.setattr(logging_config.internal_logger, "debug", debug_messages.append)
 
         assert flow_control.invoke_api("testcol.bar")["body"] == {"ok": True}
         assert sent_urls == ["http://dummy/foo?q=cfg%2Bsec%2699"]
+        assert any("q=****" in msg for msg in debug_messages)
+        assert all(secret_value not in msg and "cfg%2Bsec%2699" not in msg for msg in debug_messages)
 
         api_log = (tmp_path / "api_details.log").read_text(encoding="utf-8")
         assert secret_value not in api_log
