@@ -16,24 +16,17 @@ VALUES = {"PHONE": "Booked", "MAC1": "Booked", "MAC2": "Taken"}
 
 
 class TestSame:
-    def test_every_device_with_one_value_keeps_same(self):
-        kept, said = judge("same", {"A": "1", "B": "1"})
-
-        assert kept is True
-        assert said == "1 on A, B"
-
-    def test_two_values_break_same(self):
-        kept, said = judge("same", VALUES)
-
-        assert kept is False
-        assert said == "Booked on PHONE, MAC1; Taken on MAC2"
-
-    def test_same_is_read_without_regard_to_case_or_spaces(self):
-        assert judge("  SAME  ", {"A": "1", "B": "2"})[0] is False
-        assert judge("Same", {"A": "1"})[0] is True
-
-    def test_one_device_keeps_every_same_rule(self):
-        assert judge("same", {"A": "anything"})[0] is True
+    @pytest.mark.parametrize(
+        ("rule", "values", "kept"),
+        [
+            pytest.param("same", {"A": "1", "B": "1"}, True, id="one-value"),
+            pytest.param("  SAME  ", {"A": "1", "B": "2"}, False, id="two-values-any-case"),
+            pytest.param("Same", {"A": "anything"}, True, id="one-device"),
+            pytest.param("same", VALUES, False, id="two-values-of-three-devices"),
+        ],
+    )
+    def test_same_compares_every_value_ignoring_case_and_spaces(self, rule, values, kept):
+        assert judge(rule, values)[0] is kept
 
     def test_no_device_keeps_same_vacuously(self):
         kept, said = judge("same", {})
@@ -57,12 +50,6 @@ class TestCounted:
     )
     def test_the_count_is_compared_with_the_written_number(self, rule, expected):
         assert judge(rule, VALUES)[0] is expected
-
-    def test_the_line_names_each_value_and_its_devices(self):
-        kept, said = judge("Booked: exactly 1", VALUES)
-
-        assert kept is False
-        assert said == "Booked on PHONE, MAC1; Taken on MAC2"
 
     def test_the_comparison_word_is_read_without_regard_to_case(self):
         assert judge("Booked: EXACTLY 2", VALUES)[0] is True
@@ -89,10 +76,21 @@ class TestCounted:
         assert judge("Booked: exactly 1", {})[0] is False
         assert judge("Booked: exactly 0", {})[1] == ""
 
-    def test_a_device_with_no_value_is_shown_as_nothing(self):
-        _, said = judge("same", {"A": "", "B": ""})
 
-        assert said == "(nothing) on A, B"
+class TestReportedLine:
+    """The line a pool run fails with, whichever rule it was judged against."""
+
+    @pytest.mark.parametrize(
+        ("rule", "values", "said"),
+        [
+            pytest.param("same", {"A": "1", "B": "1"}, "1 on A, B", id="one-value"),
+            pytest.param("same", VALUES, "Booked on PHONE, MAC1; Taken on MAC2", id="same"),
+            pytest.param("Booked: exactly 1", VALUES, "Booked on PHONE, MAC1; Taken on MAC2", id="counted"),
+            pytest.param("same", {"A": "", "B": ""}, "(nothing) on A, B", id="no-value"),
+        ],
+    )
+    def test_each_value_is_named_with_the_devices_that_had_it(self, rule, values, said):
+        assert judge(rule, values)[1] == said
 
 
 class TestRefusedRules:
