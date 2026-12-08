@@ -1712,3 +1712,48 @@ def walk_project(folder_path: str):
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
         yield root, dirs, files
+
+
+FIELD_SELECTOR = (
+    "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button])"
+    ":not([type=submit]):not([type=reset]):not([type=image]):not([type=file]),"
+    " textarea, [contenteditable=''], [contenteditable=true], [role=textbox], [role=searchbox]"
+)
+# The only field in the nearest container that holds one; none when that container holds several.
+NEARBY_FIELD_JS = """(el, selector) => {
+    for (let node = el; node; node = node.parentElement) {
+        const fields = node.querySelectorAll(selector);
+        if (fields.length) return fields.length === 1 ? fields[0] : null;
+    }
+    return null;
+}"""
+# The field a located caption names, for a driver without Playwright's get_by_label: the element if it is a
+# field, its <label>'s control, the one field labelled with its text (exactly, then ignoring case and as a
+# part), else the only field next to it. Null when none or several fit. A field's labels come from one source,
+# as in get_by_label: its aria-labelledby elements (each on its own), else its aria-label, else its <label>s.
+FIELD_FOR_JS = """(el, selector) => {
+    // A direct target can be a control that should never be inferred from a nearby caption.
+    if (el.matches(selector + ', input[type=file], [contenteditable=plaintext-only i]')) return el;
+    const label = el.closest('label');
+    if (label && label.control) return label.control;
+    const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const text = squash(el.innerText);
+    if (text) {
+        const names = (field) => {
+            const labelledBy = (field.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                .map((id) => id && document.getElementById(id)).filter(Boolean);
+            // Include hidden label descendants, as Playwright's get_by_label does.
+            const texts = labelledBy.length ? labelledBy.map((node) => node.textContent)
+                : squash(field.getAttribute('aria-label')) ? [field.getAttribute('aria-label')]
+                : [...(field.labels || [])].map((node) => node.textContent);
+            return texts.map(squash).filter(Boolean);
+        };
+        const fields = [...document.querySelectorAll(selector)];
+        const tests = [(name) => name === text, (name) => name.toLowerCase().includes(text.toLowerCase())];
+        for (const test of tests) {
+            const labelled = fields.filter((field) => names(field).some(test));
+            if (labelled.length === 1) return labelled[0];
+        }
+    }
+    return (""" + NEARBY_FIELD_JS + """)(el, selector);
+}"""

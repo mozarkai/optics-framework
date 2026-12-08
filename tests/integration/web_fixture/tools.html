@@ -7,7 +7,12 @@
   <button onclick="document.getElementById('answer').textContent = confirm('Delete the draft?') ? 'Deleted' : 'Kept'">Delete</button>
   <p id="answer"></p>
   <button onclick="document.getElementById('answer').textContent = 'Got ' + prompt('Password?')">Ask</button>
-  <label>Attachment <input id="attachment" type="file" multiple onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')"></label>
+  <section>
+    <label for="attachment">Attachment</label>
+    <input id="attachment" type="file" multiple required onchange="document.getElementById('files').textContent = 'Attached: ' + [...this.files].map(f => f.name).join(', ')">
+    <label for="draft-name">Draft name</label>
+    <input id="draft-name" value="keep">
+  </section>
   <button onclick="document.getElementById('attachment').click()">Choose photo</button>
   <p id="files"></p>
   <button onclick="exportDraft()">Export</button>

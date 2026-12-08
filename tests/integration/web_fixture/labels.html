@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Labels</title></head>
+<body>
+  <section>
+    <span>Account</span>
+    <span id="ship">Shipping</span>
+    <input id="account" aria-label="Account" aria-labelledby="ship">
+    <input id="account-number" aria-label="Account number">
+  </section>
+  <section>
+    <span id="contact-caption">Contact</span>
+    <label for="old-contact">Contact<span hidden> legacy</span></label>
+    <input id="old-contact" value="keep">
+    <input id="current-contact" aria-label="Contact">
+  </section>
+  <section>
+    <div id="editor" contenteditable="plaintext-only">old</div>
+    <label for="other">Other field</label>
+    <input id="other" value="keep">
+  </section>
+</body>
+</html>

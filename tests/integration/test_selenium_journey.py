@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from optics_framework.common.utils import escape_csv_value  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 pytestmark = pytest.mark.black_box
@@ -80,6 +81,47 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Visibility,Your orders",
         "Go Back",
         "Assert Presence,Optics Store",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,Email,ava@example.com",
+        "Assert Text,css=#email,ava@example.com,2",
+        "Clear Element Text,Email",
+        "Enter Number,Email,42",
+        "Assert Text,css=#email,42,2",
+        f"Launch Other App,{(FIXTURE / 'fields.html').as_uri()}",
+        "Enter Text,Mobile Number,9876543210",
+        "Enter Text,text=First Name,John",
+        "Enter Text,Last Name,Doe",
+        "Assert Presence,text=9876543210/John/Doe,2",
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,Account,12345",
+        "Assert Text,css=#account-number,12345,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_caption_matches_the_exact_field_label_with_hidden_text_present(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,css=#contact-caption,new-contact",
+        "Assert Text,css=#current-contact,new-contact,2",
+        "Assert Text,css=#old-contact,keep,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_direct_plaintext_editor_keeps_the_nearby_text_field_intact(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'labels.html').as_uri()}",
+        "Enter Text,css=#editor,new text",
+        "Assert Text,css=#editor,new text,2",
+        "Clear Element Text,css=#editor",
+        "Assert Presence,css=#editor:empty,2",
+        "Assert Text,css=#other,keep,2",
     ])
     assert run_project(project, use_printer=False) is True
 
@@ -179,6 +221,26 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("attach_with", ["Upload File", "Enter Text"])
+def test_attaching_and_clearing_a_file_preserves_the_nearby_text_field(tmp_path, server_url, monkeypatch, attach_with):
+    if attach_with == "Enter Text":
+        from selenium.webdriver.remote.file_detector import LocalFileDetector
+
+        # Standalone ChromeDriver reads the path itself and has no Grid upload endpoint.
+        monkeypatch.setattr(LocalFileDetector, "is_local_file", lambda *_: None)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("notes", encoding="utf-8")
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        f"{attach_with},css=#attachment,{escape_csv_value(str(notes))}",
+        "Assert Presence,css=#attachment:valid,2",
+        "Clear Element Text,css=#attachment",
+        "Assert Presence,css=#attachment:invalid,2",
+        "Assert Text,css=#draft-name,keep,2",
+    ])
+    assert run_project(project, use_printer=False) is True
 
 
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):

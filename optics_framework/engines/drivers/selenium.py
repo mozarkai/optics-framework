@@ -20,7 +20,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
-from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
+from optics_framework.common.utils import FIELD_FOR_JS, FIELD_SELECTOR, TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
@@ -500,6 +500,7 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
         try:
+            element = self._field_for(element)
             element.clear()  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
             element.send_keys(strip_sensitive_prefix(text))
@@ -510,6 +511,16 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to enter text into element: {e}")
             raise
+
+    def _field_for(self, element):
+        """The field a located caption names, so a label or heading locator types into its input."""
+        field = element.parent.execute_script(
+            f"return ({FIELD_FOR_JS})(arguments[0], arguments[1]);", element, FIELD_SELECTOR)
+        if field is None:
+            return element
+        if field != element:
+            internal_logger.info(f"'{element.text.strip()}' is not a text field; using the field it names.")
+        return field
 
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
         """Selenium does not support raw keycodes."""
@@ -554,7 +565,10 @@ class SeleniumDriver(DriverInterface):
         try:
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            element.clear()
+            if element.tag_name == "input" and element.get_property("type") == "file":
+                element.clear()
+            else:
+                self._field_for(element).clear()
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
