@@ -172,7 +172,7 @@ def test_web_chrome_project_config():
 @pytest.mark.parametrize(("platform", "offered", "engine", "config_answers"), [
     ("web-chrome", [], "chrome", ["n"]),
     ("web-playwright", ["playwright"], "playwright", ["n"]),
-    ("web-selenium", ["selenium"], "selenium", ["", "n", ""]),
+    ("web-selenium", ["selenium"], "selenium", ["", "n", "", ""]),
 ])
 def test_quickstart_asks_the_web_platform_before_installing(monkeypatch, cli, typed, tmp_path, platform, offered, engine, config_answers):
     installed = []
