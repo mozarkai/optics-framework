@@ -6,6 +6,7 @@ import tempfile
 import threading
 import uuid
 from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.failure_evidence import Capture
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence
@@ -94,6 +95,7 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
 
 def _end(session: "Session") -> None:
     """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.close_failure_evidence()
     # Every fallback driver, not just the first that answers: a later one may have a browser open.
     for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
         try:
@@ -184,12 +186,18 @@ class Session:
         self.group: "Session" = self
         self.device: Optional[str] = None
         self.idle = IdleDevices()
+        self.failure_evidence: Capture | None = None
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    def close_failure_evidence(self) -> None:
+        if self.failure_evidence is not None:
+            self.failure_evidence.close()
+            self.failure_evidence = None
 
     def on_device(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``call(*args, **kwargs)``, with no keep-alive command sent to this session's device beside it."""

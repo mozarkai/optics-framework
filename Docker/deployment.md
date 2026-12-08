@@ -134,7 +134,7 @@ docker build -f Docker/mcp/prod/Dockerfile -t optics-mcp-prod .
 docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp-prod optics-mcp-prod
 ```
 
-The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. Each session belongs to the MCP connection that started it, whatever its token; `OPTICS_MAX_SESSIONS_PER_CALLER` limits the REST API only. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
+The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. An MCP connection with a transport session owns the sessions it starts. With a sessionless MCP protocol and named tokens, the authenticated caller owns those sessions. `OPTICS_MAX_SESSIONS_PER_CALLER` limits the REST API only. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
 
 #### Vision Backend Selection
 Same as the REST API images: use `--build-arg VISION_BACKEND=...` (`easyocr`, `google-vision`, or `pytesseract`).
@@ -205,3 +205,45 @@ When `start_session` targets Appium on the host machine:
   "capabilities": { "...": "..." }
 }
 ```
+
+## Hosted failure evidence
+
+Set `OPTICS_FAILURE_EVIDENCE=1` on the server and pass `failure_evidence: true`
+to REST `POST /v1/sessions/start` or the HTTP MCP `start_session` tool.
+Both settings default to off. REST requires named callers
+(`OPTICS_API_TOKENS`). HTTP MCP uses its transport session when present
+and also binds a named caller when one is configured. MCP clients whose
+protocol has no transport session require a named caller. In that case a
+reconnected client authenticated as the same caller can retrieve the record.
+Local MCP over stdio does not offer hosted capture.
+
+Keep the `failure_evidence_ref` from the REST start response or the
+“Failure evidence reference” line in the MCP start reply. A multi-device
+start returns one reference per device. After the first failed keyword, fetch
+`GET /v1/failure-evidence/{ref}` with the owner's REST credentials, or call
+`get_failure_evidence(ref=...)` as the owning MCP caller. The reference works
+after stopping the browser or device. A clean session produces no record.
+Other callers, unknown references, and records that are no longer retained
+all get the same response on their respective surface.
+
+Version 1 keeps the failed keyword and up to 11 preceding completed
+keywords in execution order, with a count of earlier omitted steps. Each
+entry has the registered keyword name, final status and error code, an
+ordered list of parameter attempt statuses and codes, and lookup strategy
+and timings when available. A recovered fallback appears as a failed
+attempt inside a successful keyword. MCP screen observations, verification
+outside the keyword executor, and requests for unregistered keywords do
+not become keyword entries. A registered keyword that fails parameter
+binding can have an empty attempt list.
+
+A worker keeps up to 128 records in memory for 15 minutes from failure.
+When full, it evicts the oldest record. Use the same worker for retrieval.
+Process restarts lose all records. A request cancelled before a keyword
+completes does not produce a record. HTTP MCP may finish existing driver
+work after the client stops waiting, in which case a completed keyword can
+still be recorded. Stopping a session discards any unfinished history.
+
+The hosted record contains no parameter values, URLs, exception messages,
+application content, raw logs, screenshots, DOM, network data, credentials,
+or Playwright trace ZIPs. Playwright `capabilities.trace_on_failure` remains
+a local run option.

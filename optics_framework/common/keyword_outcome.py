@@ -16,6 +16,8 @@ class Outcome:
     acted: bool = False
     errors: list[str] = field(default_factory=list)
     lookup_s: dict[str, float] = field(default_factory=dict)
+    messages: bool = True
+    silent_fails: bool = False
 
     @property
     def silent(self) -> str | None:
@@ -28,10 +30,10 @@ _outcome: ContextVar[Outcome | None] = ContextVar("_outcome", default=None)
 class _ErrorSink(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         o = _outcome.get()
-        if o is None or not record.name.startswith(_INTERNAL_LOGGER_NAME):
+        if o is None or o.errors or not record.name.startswith(_INTERNAL_LOGGER_NAME):
             return
         try:
-            o.errors.append(record.getMessage())
+            o.errors.append(record.getMessage() if o.messages else "Keyword logged an error")
         except Exception:  # noqa: BLE001 - a handler must never raise into the keyword
             self.handleError(record)
 
@@ -91,9 +93,9 @@ def apart() -> Iterator[None]:
 
 
 @contextmanager
-def capture() -> Iterator[Outcome]:
+def capture(*, messages: bool = True, silent_fails: bool = False) -> Iterator[Outcome]:
     """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
-    outcome = Outcome()
+    outcome = Outcome(messages=messages, silent_fails=silent_fails)
     token = _outcome.set(outcome)
     try:
         yield outcome
