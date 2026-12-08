@@ -1742,7 +1742,7 @@ class ActionKeyword:
             return script, args
 
         try:
-            parsed = json.loads(script_or_json)
+            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403)
             if not isinstance(parsed, dict):
                 return script, args
 
