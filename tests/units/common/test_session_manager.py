@@ -66,13 +66,14 @@ def test_failed_session_preparation_releases_capacity(monkeypatch):
     def fail_preparation():
         raise RuntimeError("Preparation failed")
 
+    config = Config()
     with monkeypatch.context() as scoped:
         scoped.setattr(
             session_manager, "ElementData", fail_preparation
         )
         with pytest.raises(RuntimeError, match="Preparation failed"):
             manager.create_session(
-                Config(), None, None, None, None,
+                config, None, None, None, None,
                 devices=("phone",),
             )
 
