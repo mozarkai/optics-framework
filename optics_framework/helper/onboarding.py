@@ -16,6 +16,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from optics_framework.common.optics_home import optics_home
+from optics_framework.helper.environment import shell_join
 from optics_framework.helper.version import VERSION
 
 _console = Console()
@@ -100,7 +101,7 @@ def print_what_next(project_path: str) -> None:
     body.append("That was a real run — the same steps work everywhere else.\n\n")
     body.append("Keep building\n", style="bold")
     body.append("  optics live", style=_CMD_STYLE)
-    body.append(f" {project_path}\n", style="yellow")
+    body.append(f" {shell_join([project_path])}\n", style="yellow")
     body.append("      Try steps interactively against a live target.\n")
     body.append("  optics list", style=_CMD_STYLE)
     body.append("\n      Every step you can put in a test.\n\n")
@@ -118,17 +119,18 @@ def print_next_steps(project_path: str, *, configured: bool = False) -> None:
     With ``configured=False`` (a scaffolded project whose config.yaml still
     needs answers) the configure step comes first; once configured the user
     goes straight to validating and running their tests."""
+    where = shell_join([project_path])
     body = Text()
     if not configured:
         body.append("  optics configure", style=_CMD_STYLE)
-        body.append(f" {project_path}\n", style="yellow")
+        body.append(f" {where}\n", style="yellow")
         body.append("      Answer a few questions to generate config.yaml.\n")
     body.append("  optics dry_run", style=_CMD_STYLE)
-    body.append(f" {project_path}\n", style="yellow")
+    body.append(f" {where}\n", style="yellow")
     body.append("      Validate your test steps without touching a device.\n")
     if configured:
         body.append("  optics execute", style=_CMD_STYLE)
-        body.append(f" {project_path}\n", style="yellow")
+        body.append(f" {where}\n", style="yellow")
         body.append("      Run your tests for real.")
     else:
         body.rstrip()

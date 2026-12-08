@@ -53,6 +53,7 @@ from optics_framework.common.models import (
 from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
+from optics_framework.helper.environment import shell_join
 from optics_framework.helper.pool_report import PoolRun, write_report
 
 
@@ -826,7 +827,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
             runner.manager.sessions[runner.session_id].connect(stop_if_asked)
         except BaseException as error:
             if isinstance(error, OpticsError) and not asked:
-                return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
+                return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {shell_join([runner.folder_path])}"],
                                     code=error.code.value)
             # A stop here would cut short the cleanup that ends the sessions that did start.
             with stops(signal.SIG_IGN):
@@ -845,7 +846,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool 
             f"No Appium server reachable at {url}.",
             "",
             "Start one in another terminal:  appium",
-            f"Then re-run:  optics execute {folder_path}",
+            f"Then re-run:  optics execute {shell_join([folder_path])}",
         ], code=Code.E0102.value)
     platform = str(details.capabilities.get("platformName", "")).lower()
     if platform != "android" or leased or not _is_local_server(url):
@@ -858,7 +859,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool 
             "",
             "Install Android platform-tools (any option that puts adb on PATH),",
             "then check:  adb devices",
-            f"Then re-run:  optics execute {folder_path}",
+            f"Then re-run:  optics execute {shell_join([folder_path])}",
             tunnel,
         ], code=Code.E0102.value)
     if device_count == 0:
@@ -867,7 +868,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool 
             "",
             "Connect a device (USB debugging on) or start an emulator,",
             "then check:  adb devices",
-            f"Then re-run:  optics execute {folder_path}",
+            f"Then re-run:  optics execute {shell_join([folder_path])}",
             tunnel,
         ], code=Code.E0102.value)
     return None
@@ -881,7 +882,7 @@ def _preflight_selenium(details: DependencyConfig, folder_path: str) -> StartPro
             f"No Selenium/WebDriver server reachable at {url}.",
             "",
             "Start one, e.g.:  docker run -d -p 4444:4444 selenium/standalone",
-            f"Then re-run:  optics execute {folder_path}",
+            f"Then re-run:  optics execute {shell_join([folder_path])}",
         ], code=Code.E0102.value)
     return None
 
@@ -1091,7 +1092,7 @@ class BaseRunner:
             "and define that module in modules/modules.csv, or start from a "
             "ready-made example:\n"
             "    optics init <name> --template <sample>   (see `optics init --help`)\n"
-            f"Then re-run:  optics dry_run {self.folder_path}"
+            f"Then re-run:  optics dry_run {shell_join([self.folder_path])}"
         )
         internal_logger.error("No test cases found in %s", self.folder_path)
         abort_with_panel(message.splitlines(), Code.E0702.value)
@@ -1114,7 +1115,7 @@ class BaseRunner:
         if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
                 f"No driver enabled in {config_path}.",
-                f"Run `optics configure {self.folder_path}`, then re-run.",
+                f"Run `optics configure {shell_join([self.folder_path])}`, then re-run.",
             ], Code.E0104.value)
         try:
             self._open_session()
@@ -1122,7 +1123,7 @@ class BaseRunner:
             abort_with_panel([
                 error.summary,
                 "",
-                f"Check the setup with:  optics doctor {self.folder_path}",
+                f"Check the setup with:  optics doctor {shell_join([self.folder_path])}",
             ], error.code.value)
 
     def _open_session(self) -> None:
