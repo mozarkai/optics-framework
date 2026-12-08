@@ -6,12 +6,13 @@ import uuid
 import asyncio
 import contextlib
 import contextvars
+import threading
 import tempfile
 import shutil
 import sys
 import logging
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+import concurrent.futures
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
 from optics_framework.common.session_manager import Session
@@ -271,15 +272,44 @@ def queue_event_sync(event: Event, event_manager) -> None:
             internal_logger.warning(f"Failed to process event synchronously: {e}")
 
 
-def _run_to_completion(coro) -> None:
+_event_loop: Optional[asyncio.AbstractEventLoop] = None
+_event_thread: Optional[threading.Thread] = None
+
+
+def _helper_loop() -> asyncio.AbstractEventLoop:
+    """One loop in one helper thread for the whole session: a loop per event costs more than the event."""
+    global _event_loop, _event_thread
+    if _event_loop is None or _event_thread is None or not _event_thread.is_alive():
+        _event_loop = asyncio.new_event_loop()
+        _event_thread = threading.Thread(target=_event_loop.run_forever, name="optics-pytest-events", daemon=True)
+        _event_thread.start()
+    return _event_loop
+
+
+def _run_to_completion(coro) -> Any:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        asyncio.run(coro)
-        return
-    # pytest.main runs inside the batch's event loop, which cannot be re-entered.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
+        return asyncio.run(coro)
+    # pytest.main runs inside the batch's event loop, which cannot be re-entered: run the coroutine on a
+    # helper loop, in the caller's context (the subscribers read its secrets and test case).
+    loop, context = _helper_loop(), contextvars.copy_context()
+    done: concurrent.futures.Future = concurrent.futures.Future()
+
+    def finish(task: asyncio.Task) -> None:
+        if task.cancelled():
+            done.cancel()
+        elif (error := task.exception()) is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(task.result())
+
+    def start() -> None:
+        task = loop.create_task(coro, context=context)
+        task.add_done_callback(finish)
+
+    loop.call_soon_threadsafe(start)
+    return done.result()
 
 
 def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
