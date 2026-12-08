@@ -317,13 +317,15 @@ class TestCompare:
         assert causes == []
 
     def test_the_adjustment_never_decreases_down_the_sorted_tests(self):
-        split = (_Part("Check", "Press Element"),)
-
-        _, comparisons, _ = compare(
-            ["A"] * 4 + ["B"] * 4, 4, {split: _rows(8, open_requests=1)}, split, None
-        )
+        # B and C each failed every one of their four runs against A's eight passes, so each
+        # has the raw p-value 1/26. Their rank products fall from 3/26 to 2/26, so only the
+        # running maximum holds the second one at 3/26.
+        _, comparisons, family = compare(["A"] * 8 + ["B"] * 4 + ["C"] * 4, 8, {}, None, None)
 
         adjusted = [item["adjusted_p_value"] for item in comparisons]
 
+        assert family == 3
+        assert [item["p_value"] for item in comparisons] == pytest.approx([1 / 26, 1 / 26, 1.0])
+        assert adjusted == pytest.approx([3 / 26, 3 / 26, 1.0])
         assert adjusted == sorted(adjusted)
         assert all(item["adjusted_p_value"] >= item["p_value"] for item in comparisons)
