@@ -100,6 +100,46 @@ def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url
     assert float(press.get("elapsed")) < 5.0
 
 
+def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, server_url):
+    # A cover takes the first click on #submit, which WebDriver refuses before it sends anything, so #submit's own try
+    # still presses it once the cover is gone.
+    page = tmp_path / "covered.html"
+    page.write_text(
+        "<button id='submit' onclick=\"document.body.append('Paid')\">Submit</button>"
+        "<div id='cover' style='position:fixed;inset:0'></div>"
+        "<script>setTimeout(() => document.getElementById('cover').remove(), 3000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{page.as_uri()}", "Press Element,${submit}", "Assert Presence,Paid",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\nsubmit,css=#gone,css=#submit\n", encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_disabled_later_locator_does_not_take_the_press(tmp_path, server_url):
+    # WebDriver clicks a disabled button without an error, so the step must refuse it and wait for #pay, which shows
+    # 3 s after the page loads, once the lookup is under way.
+    page = tmp_path / "pay.html"
+    page.write_text(
+        "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
+        " pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = () => document.body.append('Paid');"
+        " document.body.append(pay); }, 3000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{page.as_uri()}", "Press Element,${pay}", "Assert Presence,Paid",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2" + chr(10) + "pay,css=#pay,css=button[disabled]" + chr(10), encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",

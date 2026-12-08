@@ -522,23 +522,71 @@ def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tm
     assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
 
 
-def test_a_later_locator_that_cannot_take_the_press_does_not_end_the_wait(tmp_path):
-    # The disabled button is on the page from the start; #pay shows a second later. The waiting source is the only one,
-    # so no later lookup finds #pay on its own.
-    page = tmp_path / "pay.html"
-    page.write_text(
-        "<button disabled>Pay later</button><script>setTimeout(() => {"
-        " const pay = document.createElement('button'); pay.id = 'pay'; pay.textContent = 'Pay now';"
-        " pay.onclick = () => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}));"
-        " document.body.append(pay); }, 1000);</script>",
-        encoding="utf-8",
-    )
+_PAID = "() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}))"
+
+
+@pytest.mark.parametrize(("html", "values", "steps", "under_s"), [
+    pytest.param(
+        # #pay shows a second after the disabled button.
+        "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
+        f" pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = {_PAID}; document.body.append(pay); }}, 1000);"
+        "</script>",
+        "css=#pay,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], 3.0, id="press",
+    ),
+    pytest.param(
+        "<input disabled placeholder='Old email'><p id='typed'></p><script>setTimeout(() => {"
+        " const field = document.createElement('input'); field.id = 'email';"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };"
+        " document.body.append(field); }, 1000);</script>",
+        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], 3.0,
+        id="enter text",
+    ),
+    pytest.param(
+        # #gone never shows, so the disabled button, enabled 2 s in, is pressed on its own try.
+        f"<button id='later' disabled onclick=\"({_PAID})()\">Pay later</button><script>"
+        "setTimeout(() => { document.getElementById('later').disabled = false; }, 2000);</script>",
+        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], None, id="its own try",
+    ),
+])
+def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps, under_s):
+    # The waiting source is the only one, so no later lookup finds the element on its own.
+    page = tmp_path / "page.html"
+    page.write_text(html, encoding="utf-8")
     config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
-    project = _project(tmp_path, ["Press Element,${pay}", "Assert Presence,Paid"], config=config, launch_url=page.as_uri())
+    project = _project(tmp_path, steps, config=config, launch_url=page.as_uri())
     with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
-        elements.write("pay,css=#pay,Pay later" + chr(10))
+        elements.write(f"later,{values}" + chr(10))
 
     assert run_project(project, use_printer=False) is True
+    if under_s is not None:
+        # The disabled node costs a short check, not element_timeout_ms (3000), before the element gets its own wait.
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+        step = next(kw for kw in report.iter("kw") if kw.get("name") == steps[0].split(",")[0])
+        assert float(step.get("elapsed")) < under_s
+
+
+def test_a_later_locator_whose_press_failed_after_clicking_is_not_pressed_again(tmp_path):
+    # The first click covers the button for 4 s, so the second click of the press times out after the page counted
+    # one. That later locator's own try must not press again: the step fails with one click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='submit'>Submit</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " document.getElementById('submit').onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) {"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${submit},2"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("submit,#gone,css=#submit" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert press.get("status") == "FAIL"
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
 
 
 def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):

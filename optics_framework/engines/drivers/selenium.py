@@ -6,7 +6,11 @@ import re
 
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
+    InvalidElementStateException,
     InvalidSessionIdException,
+    StaleElementReferenceException,
     NoSuchElementException,
     NoSuchWindowException,
     TimeoutException,
@@ -38,7 +42,8 @@ from optics_framework.common.session_liveness import is_webdriver_server_unreach
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common import poll_wait
+from optics_framework.common.error import Code, NotActed, OpticsError, PartlyActed, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -479,9 +484,16 @@ class SeleniumDriver(DriverInterface):
             """
         try:
             timestamp = None
-            for _ in range(repeat):
+            for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
-                element.click()
+                if count == 0:
+                    _ready_first(element)
+                    _refused_unsent(element.click)
+                    continue
+                try:
+                    element.click()
+                except Exception as error:
+                    raise PartlyActed(f"The press failed after {count} of {repeat} presses: {plain(error)}", cause=error) from error
             internal_logger.debug(
                 f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
@@ -529,12 +541,14 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
+        _ready_first(target)
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, target)
         actions.pointer_action.pointer_down().pause(seconds).pointer_up()
         self._perform(actions, "long press", event_name)
 
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
+        _ready_first(source)
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, source)
         actions.pointer_action.pointer_down()
@@ -593,7 +607,7 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
         try:
-            element.clear()  # Clear existing text first
+            _refused_unsent(element.clear)  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
             element.send_keys(strip_sensitive_prefix(text))
             internal_logger.debug(
@@ -645,9 +659,9 @@ class SeleniumDriver(DriverInterface):
 
     def clear_text_element(self, element, event_name: str | None = None) -> None:
         try:
+            _refused_unsent(element.clear)
             if event_name:
                 self.event_sdk.capture_event(event_name)
-            element.clear()
             internal_logger.debug(f"Cleared text in specified element with event: {event_name}")
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
@@ -824,3 +838,29 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to execute script: {e}")
             raise
+
+
+def _ready_first(located: Any) -> None:
+    """Under ``poll_wait.brief_checks`` (an act on a later fallback locator's match), refuse an element that is hidden
+    or disabled with ``NotActed`` before anything is sent: WebDriver clicks a disabled button without an error, so the
+    step would pass with nothing done. A point is left alone."""
+    if isinstance(located, tuple) or not poll_wait.checks_kept_short():
+        return
+    try:
+        ready = located.is_displayed() and located.is_enabled()
+    except StaleElementReferenceException as error:
+        raise NotActed(f"The page did not take the action: {plain(error)}", cause=error) from error
+    if not ready:
+        raise NotActed("The page did not take the action: the element is hidden or disabled")
+
+
+def _refused_unsent(action: Any) -> None:
+    """``action``, the first input of an act on an element. WebDriver refuses an intercepted, non-interactable,
+    disabled or stale element before it sends anything, so that refusal is a ``NotActed``: the step may act again."""
+    try:
+        action()
+    except (
+        ElementClickInterceptedException, ElementNotInteractableException, InvalidElementStateException,
+        StaleElementReferenceException,
+    ) as error:
+        raise NotActed(f"The page did not take the action: {plain(error)}", cause=error) from error

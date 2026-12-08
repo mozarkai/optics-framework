@@ -24,8 +24,7 @@ class Fallbacks:
 
     locators: tuple[str, ...]
     ran_out: bool = False  # the lookup waited out its whole timeout and found none of them
-    answered: bool = False  # one of them, not the element, ended a lookup
-    own_found: bool = False  # a lookup found the element itself
+    answer: str | None = None  # the locator, the element's or a later one, whose match the last lookup returned
 
 
 @dataclass(frozen=True)
@@ -36,6 +35,7 @@ class _Step:
 
 
 _step: ContextVar[_Step | None] = ContextVar("poll_step", default=None)
+_check_budget: ContextVar[float | None] = ContextVar("act_check_budget", default=None)
 
 
 @contextmanager
@@ -65,6 +65,29 @@ def timeout(element: str, seconds: float) -> float:
     """The wait of a web lookup for ``element``: none once an earlier try of the step waited for it."""
     step = _own(element)
     return 0.0 if step and step.once else seconds
+
+
+@contextmanager
+def brief_checks(seconds: float | None) -> Iterator[None]:
+    """Inside, the checks an act runs before it sends anything (a trial press) wait at most ``seconds``: the act is on
+    a node a later fallback locator found, and a node that cannot take it must not hold up the element's own wait.
+    ``None`` lifts the limit, for a step that such an act runs."""
+    token = _check_budget.set(seconds)
+    try:
+        yield
+    finally:
+        _check_budget.reset(token)
+
+
+def checks_kept_short() -> bool:
+    """Whether an act now running keeps its checks short (``brief_checks``)."""
+    return _check_budget.get() is not None
+
+
+def check_ms(timeout_ms: float) -> float:
+    """How long an act's checks before it sends anything may wait, given its own ``timeout_ms``."""
+    budget = _check_budget.get()
+    return timeout_ms if budget is None else min(timeout_ms, budget * 1000)
 
 
 def in_order(element: str, fallbacks: Fallbacks | None) -> tuple[str, ...]:
@@ -139,8 +162,6 @@ def found(element: str, locator: str, fallbacks: Fallbacks | None) -> None:
     """Note which locator answered a lookup for ``element``, and log it when a later locator of its step did."""
     if fallbacks is None:
         return
-    if locator == element:
-        fallbacks.own_found = True
-    else:
-        fallbacks.answered = True
+    fallbacks.answer = locator
+    if locator != element:
         internal_logger.info("Found the fallback locator '%s' while waiting for '%s'.", locator, element)

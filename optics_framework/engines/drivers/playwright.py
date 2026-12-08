@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from urllib.parse import urljoin, urlsplit
@@ -34,7 +34,7 @@ from optics_framework.common.caller_policy import (
 )
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
-from optics_framework.common.error import OpticsError, Code, NotActed, plain
+from optics_framework.common.error import OpticsError, Code, NotActed, PartlyActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
@@ -42,7 +42,7 @@ from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
@@ -92,10 +92,11 @@ def _unused_path(target: pathlib.Path) -> pathlib.Path:
     return path
 
 
-def _not_pressed(error: PlaywrightTimeoutError) -> NotActed:
-    """The error for a press whose checks timed out before the page got anything, with what took the pointer if the log names it."""
+def _not_pressed(error: PlaywrightTimeoutError, action: str = "press") -> NotActed:
+    """The error for a press (or another pointer ``action``) whose checks timed out before the page got anything, with
+    what took the pointer if the log names it."""
     blocker = next((line.strip(" -") for line in reversed(str(error).splitlines()) if "intercepts pointer events" in line), None)
-    return NotActed(f"The page did not take the press because {blocker or 'the element did not become ready for it'}", cause=error)
+    return NotActed(f"The page did not take the {action} because {blocker or 'the element did not become ready for it'}", cause=error)
 
 
 @dataclass(frozen=True, repr=False)
@@ -948,6 +949,8 @@ class Playwright(DriverInterface):
             if await locator.evaluate(_TAKES_FILES_JS):
                 await locator.set_input_files(paths)
                 return
+        if not isinstance(element, tuple):
+            await self._trial_first("click", lambda timeout_ms: locator.click(trial=True, timeout=timeout_ms))
         async with self.page.expect_file_chooser(timeout=self.element_timeout_s() * 1000) as chooser:
             await (self._press_at(*element) if isinstance(element, tuple) else locator.click())
         await (await chooser.value).set_files(paths)
@@ -1065,21 +1068,28 @@ class Playwright(DriverInterface):
         timeout_ms = timeout_s * 1000
         zoomed = self._touch and await self._zoom() != 1
         for count in range(int(repeat)):
-            await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
+            try:
+                await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
+            except Exception as error:
+                if count == 0 or (isinstance(error, OpticsError) and error.code is Code.E0106):
+                    raise
+                raise PartlyActed(f"The press failed after {count} of {repeat} presses: {plain(error)}", cause=error) from error
 
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
     async def _press_once(self, locator, timeout_ms, zoomed, first):
         """One press. The first one raises NotActed when its checks time out, since the page got nothing."""
+        # The first press's checks send nothing, so they may be kept short (``poll_wait.brief_checks``).
+        checks_ms = poll_wait.check_ms(timeout_ms) if first else timeout_ms
         try:
             if zoomed:
                 # A zoomed tap times out only in its own checks, before it sends the tap.
-                return await self._tap_on_screen(locator, timeout_ms)
+                return await self._tap_on_screen(locator, checks_ms)
             press = locator.tap if self._touch else locator.click
             if first:
                 # A press that times out may have reached the page; a trial press runs the same checks and sends nothing.
-                await press(trial=True, timeout=timeout_ms)
+                await press(trial=True, timeout=checks_ms)
         except PlaywrightTimeoutError as error:
             if first:
                 raise _not_pressed(error) from error
@@ -1247,6 +1257,7 @@ class Playwright(DriverInterface):
         if isinstance(text, SpecialKey):
             await field.press(self._key_name(text))
         else:
+            await self._fillable_first(field)
             await field.fill(utils.strip_sensitive_prefix(str(text)))
 
     async def _field_for(self, locator):
@@ -1318,7 +1329,39 @@ class Playwright(DriverInterface):
         self.run(self._clear_async(self._as_locator(element)), timeout_s=self._call_budget_s(self.element_timeout_s()))
 
     async def _clear_async(self, locator):
-        await (await self._field_for(locator)).fill("")
+        field = await self._field_for(locator)
+        await self._fillable_first(field)
+        await field.fill("")
+
+    async def _fillable_first(self, field: Any) -> None:
+        """Under ``poll_wait.brief_checks`` (an act on a later fallback locator's match), wait for ``field``, a locator
+        or a handle, to be visible and editable, as ``fill`` does, within that short budget, and raise ``NotActed``
+        when it is not, so the element's own wait is not held up. Elsewhere ``fill`` waits for it as before."""
+        if not poll_wait.checks_kept_short():
+            return
+        deadline = time.monotonic() + poll_wait.check_ms(self.element_timeout_s() * 1000) / 1000
+        handle = None
+        try:
+            handle = field if hasattr(field, "wait_for_element_state") else await field.element_handle(
+                timeout=self._left_ms(deadline)
+            )
+            for state in ("visible", "editable"):
+                await handle.wait_for_element_state(state, timeout=self._left_ms(deadline))
+        except PlaywrightTimeoutError as error:
+            raise NotActed("The field did not become visible and editable in time", cause=error) from error
+        finally:
+            if handle is not None and handle is not field:
+                await handle.dispose()
+
+    async def _trial_first(self, action: str, trial: Callable[[float], Awaitable[Any]]) -> None:
+        """Under ``poll_wait.brief_checks``, ``trial`` (the ``action``'s trial run, which sends nothing) within that
+        short budget, raising ``NotActed`` when it times out."""
+        if not poll_wait.checks_kept_short():
+            return
+        try:
+            await trial(poll_wait.check_ms(self.element_timeout_s() * 1000))
+        except PlaywrightTimeoutError as error:
+            raise _not_pressed(error, action) from error
 
     def _as_locator(self, element):
         """A locator for a selector string. Element sources already return a
@@ -1346,7 +1389,9 @@ class Playwright(DriverInterface):
             await page.mouse.move(*target)
         else:
             # hover waits until the element can take the pointer, as a click does, and leaves the mouse on it.
-            await self._as_locator(target).hover(timeout=self.element_timeout_s() * 1000)
+            locator = self._as_locator(target)
+            await self._trial_first("long press", lambda timeout_ms: locator.hover(trial=True, timeout=timeout_ms))
+            await locator.hover(timeout=self.element_timeout_s() * 1000)
         await page.mouse.down()
         try:
             await page.wait_for_timeout(seconds * 1000)
@@ -1363,7 +1408,10 @@ class Playwright(DriverInterface):
     async def _drag_async(self, source: Any, target: Any):
         if not isinstance(source, tuple) and not isinstance(target, tuple):
             # drag_to waits until both ends can take the pointer and scrolls each into view.
-            await self._as_locator(source).drag_to(self._as_locator(target), timeout=self.element_timeout_s() * 1000)
+            start, end = self._as_locator(source), self._as_locator(target)
+            # Only the dragged element came from the step's lookup; the target keeps the drag's own wait.
+            await self._trial_first("drag", lambda timeout_ms: start.hover(trial=True, timeout=timeout_ms))
+            await start.drag_to(end, timeout=self.element_timeout_s() * 1000)
             return
         # A point is where a screenshot showed it, so nothing may scroll: each end is pressed where it is now.
         page = self.page

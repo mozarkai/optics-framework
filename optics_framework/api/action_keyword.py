@@ -27,7 +27,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -550,6 +550,7 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
+            _refuse_acting_again(element, func_name)
             with one_capture_per_source(), _one_wait(self._config, element, is_aoi_used) as wait:
                 return wait.run(look_and_act)
 
@@ -558,8 +559,8 @@ class ActionKeyword:
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
             # Self-heal waits for that retry when a later locator answered (``_StepWait.run``), so it runs once.
             return self._act_until_success(
-                wait.scoped(results), act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered,
-                value=value, heal=lambda: not wait.answered,
+                wait.scoped(results), wait.acting(act), element, func_name, intent_args, screenshot_np,
+                allow_covered=allow_covered, value=value, heal=lambda: not wait.answered, acted_on=wait.credit,
             )
 
         return self._popup_step(func_name, element, attempt)
@@ -680,10 +681,11 @@ class ActionKeyword:
         allow_covered: bool = False,
         value: str | None = None,
         heal: bool | Callable[[], bool] = True,
+        acted_on: Callable[[], Any] | None = None,
     ) -> Any:
         """Run ``act`` on each locate result until one succeeds; heal/wrap on failure. ``heal=False`` is for a
         keyword that self-heal cannot redo, so a heal never reports it done; a callable is asked once every result
-        has been tried."""
+        has been tried. ``acted_on`` names the value a successful act is recorded under, when not ``element``."""
         last_exception: Optional[Exception] = None
         result_count = 0
         act_ran = False
@@ -713,7 +715,7 @@ class ActionKeyword:
             keyword_outcome.acted(result.strategy)
             # Success: record as a breadcrumb for any later AI self-heal (capture-then-return;
             # appending after a bare `return` would be unreachable).
-            self._record_successful_step(func_name, element, intent_args, value)
+            self._record_successful_step(func_name, _credited(element, acted_on), intent_args, value)
             return ret
         if locate_error is not None and locate_error.code in (Code.E0305, Code.E0106):
             raise locate_error
@@ -1460,6 +1462,7 @@ class ActionKeyword:
         element_at, target_at = int(index), int(target_index)
 
         def attempt() -> None:
+            _refuse_acting_again(element, "drag_element")
             with one_capture_per_source(), _one_wait(self._config, element) as wait:
                 wait.run(drag_once)
 
@@ -1485,7 +1488,8 @@ class ActionKeyword:
                 self.driver.drag(located, drop, event_name=event_name)
 
             self._act_until_success(
-                wait.scoped(results), act, element, "drag_element", (target,), screenshot_np, heal=False
+                wait.scoped(results), wait.acting(act), element, "drag_element", (target,), screenshot_np, heal=False,
+                acted_on=wait.credit,
             )
 
         self._popup_step("drag_element", element, attempt)
@@ -1825,6 +1829,9 @@ class ActionKeyword:
 
 _in_try: ContextVar[bool] = ContextVar("fallback_wait_in_try", default=False)
 _DONE = object()
+# How long an act on a later locator's match may check its node before it sends anything (a trial press). A node that
+# cannot take the act (disabled, covered) then costs about this, not a whole timeout, before the element's own wait.
+LATER_CHECK_S = 1.0
 
 
 class _StepWait:
@@ -1835,11 +1842,36 @@ class _StepWait:
         self.later: poll_wait.Fallbacks | None = None
         self.once = False
         self._noted = False
+        self._located_itself = False  # a result of the element itself came up, whichever strategy found it
+        self._later_answered = False  # a result came from a later locator's match
+        self._from_later: str | None = None  # the later locator whose match the act now running is on
+        self._act_ran = False  # the act that just failed sent something (it was not a NotActed)
+        self._partly = False  # it failed after part of it was done (PartlyActed), so it must not run again
 
     @property
     def answered(self) -> bool:
-        """Whether a later locator ended a wait and no lookup found the element itself: it never had its own wait."""
-        return self.later is not None and self.later.answered and not self.later.own_found
+        """Whether a later locator ended a wait and no result was the element itself: it never had its own wait."""
+        return self._later_answered and not self._located_itself
+
+    def acting(self, act: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """``act``, whose checks before it sends anything stay short on a later locator's match (``LATER_CHECK_S``)."""
+        def run(located: Any) -> Any:
+            try:
+                if self._from_later is None:
+                    return act(located)
+                with poll_wait.brief_checks(LATER_CHECK_S):
+                    return act(located)
+            except Exception as error:
+                self._act_ran = not isinstance(error, NotActed)
+                self._partly = isinstance(error, PartlyActed)
+                raise
+        return run
+
+    def credit(self) -> Any:
+        """The value the result last acted on stands for: the element, or the later value whose locator found it."""
+        if self._from_later is None:
+            return self.element
+        return next(iter(_values_seen_as(self.element, self._from_later)), self.element)
 
     @contextmanager
     def lookups(self) -> Iterator[None]:
@@ -1860,23 +1892,37 @@ class _StepWait:
                 item = next(items, _DONE)
             if item is _DONE:
                 return
-            frames = held_frames()
+            self._from_later = self._taken_answer()
+            self._later_answered = self._later_answered or self._from_later is not None
+            self._located_itself = self._located_itself or self._from_later is None
             yield item
-            # Back here only when the act on ``item`` failed. An act that reached the driver drops the held frames
-            # (``changing_screen``) and may have changed the screen the waits looked at; a refused one did not.
-            if read_again(frames):
+            # Back here only when the act on ``item`` failed. An act that sent something (not a ``NotActed``) may have
+            # changed the screen the waits looked at. A later value whose match took an act that failed after part of
+            # it was done (``PartlyActed``) is not acted on again by this step, on its own try or in any later wait.
+            if self._partly and self._from_later is not None:
+                fallback.note_acted(_values_seen_as(self.element, self._from_later))
+            if self._act_ran:
                 self._screen_changed()
+            self._act_ran = self._partly = False
+            self._from_later = None
+
+    def _taken_answer(self) -> str | None:
+        """The later locator whose match the item just pulled is, or None for a result of the element itself (another
+        strategy's, or the web source's match of the element). Each lookup that returns a match sets the answer."""
+        if self.later is None:
+            return None
+        answer, self.later.answer = self.later.answer, None
+        return answer if answer is not None and answer != self.own else None
 
     def _screen_changed(self) -> None:
-        """Forget what the waits so far saw: the step's notes, and this try's own look-once and run-out state."""
+        """Forget what the waits so far saw: the step's notes, and this try's own look-once and run-out state. The
+        later locators are worked out again, without any value the step may no longer act on."""
         fallback.forget_waits()
-        if self.once:
-            self.once = False
+        self.once = False
+        self._noted = False
+        if self.own is not None:
             locators = _later_locators(self.element)
             self.later = poll_wait.Fallbacks(locators) if locators else None
-        self._noted = False
-        if self.later is not None:
-            self.later.ran_out = False
 
     def run(self, try_once: Callable[["_StepWait"], Any]) -> Any:
         """``try_once`` with this wait. When a later locator ended it and every act on what it found failed (a node
@@ -1888,7 +1934,7 @@ class _StepWait:
                 raise
         internal_logger.info(f"The fallback locators of '{self.own}' found nothing to act on; waiting for it alone.")
         drop_held_frames()
-        return try_once(_StepWait())
+        return try_once(_StepWait(self.element))
 
 
 @contextmanager
@@ -1907,7 +1953,8 @@ def _one_wait(config: Any, element: Any, aoi_used: bool = False) -> Iterator[_St
         wait.later = poll_wait.Fallbacks(locators) if locators else None
     token = _in_try.set(True)
     try:
-        yield wait
+        with poll_wait.brief_checks(None):  # a step that an act on a later locator's match runs checks as any step
+            yield wait
     finally:
         _in_try.reset(token)
 
@@ -1926,7 +1973,8 @@ def _as_sources_see(value: str) -> str | None:
 
 def _later_values(element: str) -> list[str]:
     """The values after ``element`` in its step's fallback list that a web source can wait for, up to the first one it
-    cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. When
+    cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. A value
+    the step already acted on (``fallback.acted_on``) is left out. When
     one of them cannot be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value
     fails on its own try, as it did before."""
     try:
@@ -1937,7 +1985,7 @@ def _later_values(element: str) -> list[str]:
     for value in values[values.index(element) + 1:] if element in values else []:
         if not isinstance(value, str) or _as_sources_see(value) is None:
             break
-        if value != element:
+        if value != element and not fallback.acted_on(value):  # its own try is refused, so no wait may act on it
             kept.append(value)
     return kept
 
@@ -1945,6 +1993,26 @@ def _later_values(element: str) -> list[str]:
 def _later_locators(element: str) -> tuple[str, ...]:
     """``_later_values`` as the web sources see them."""
     return tuple(dict.fromkeys(_as_sources_see(value) or value for value in _later_values(element)))
+
+
+def _values_seen_as(element: str, locator: str) -> list[str]:
+    """The later values of ``element``'s step that a web source sees as ``locator``."""
+    return [value for value in _later_values(element) if _as_sources_see(value) == locator]
+
+
+def _refuse_acting_again(element: Any, func_name: str) -> None:
+    """Fail this try at once when an earlier try of the step acted on ``element``'s match as a later locator and that
+    act failed after part of it was done (``PartlyActed``): acting again would repeat that part."""
+    if fallback.acted_on(element):
+        raise OpticsError(
+            Code.X0201,
+            message=f"{_keyword_name(func_name)} already failed on {element_label(element)} while it was waiting for an"
+            " earlier value, so it is not tried again",
+        )
+
+
+def _credited(element: Any, acted_on: Callable[[], Any] | None) -> Any:
+    return acted_on() if acted_on is not None else element
 
 
 def _decided(choice: bool | Callable[[], bool]) -> bool:
