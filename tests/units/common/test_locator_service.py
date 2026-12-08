@@ -432,6 +432,30 @@ def test_check_redacts_secret_flag_stored_secret_values_and_filters_saved_text()
         assert not any("4819" in c["locator"] for c in report["candidates"])
 
 
+    password_row = [
+        {
+            "text": "Password",
+            "label": "Password",
+            "cls": "input",
+            "bounds": [10, 10, 110, 50],
+            "xpath": '//input[@id="password"]',
+            "extra": {
+                "tag": "input",
+                "id": "password",
+                "type": "password",
+                "aria-label": "Password",
+            },
+        }
+    ]
+    pw_session = _make_session(rows=password_row)
+    pw_report = locator_service.check(
+        pw_session, locator_service.LocatorCheck(at=(60, 30))
+    )
+    pw_locators = {c["locator"] for c in pw_report["candidates"]}
+    assert 'xpath=//input[@id="password"]' in pw_locators
+    assert pw_report["target"]["label"] == locator_checks.REDACTED
+
+
 def test_optics_sdk_check_locators_works_single_and_multi_device():
     uninitialized = Optics()
     with pytest.raises(ValueError, match="Setup not complete"):
@@ -490,6 +514,15 @@ def test_optics_sdk_check_locators_works_single_and_multi_device():
             '"--secret" --looks reread',
             {"locator": "--secret", "looks": "reread", "secret": False},
         ),
+        (
+            'Pay now --timeout="12.5" --looks="reread,scroll"',
+            {
+                "locator": "Pay now",
+                "timeout_s": 12.5,
+                "looks": "reread,scroll",
+                "secret": False,
+            },
+        ),
     ],
     ids=[
         "saved-element",
@@ -500,6 +533,7 @@ def test_optics_sdk_check_locators_works_single_and_multi_device():
         "xpath-double-space",
         "xpath-embedded-flag",
         "quoted-flag-literal",
+        "quoted-equals-flags",
     ],
 )
 def test_parse_locator_command_parses_targets_and_flags(raw, expected):

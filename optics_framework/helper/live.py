@@ -1817,7 +1817,8 @@ def _parse_timeout_flag(raw: str) -> float:
 def _read_flag_value(tokens: List[Tuple[str, bool]], idx: int, flag: str, hint: str) -> Tuple[str, int]:
     tok, _ = tokens[idx]
     if "=" in tok:
-        return tok.split("=", 1)[1], idx + 1
+        value, _ = _finalize_locator_token(tok.split("=", 1)[1])
+        return value, idx + 1
     if idx + 1 >= len(tokens):
         raise OpticsError(Code.E0403, message=f"{flag} requires {hint}. {_LOCATORS_USAGE}")
     return tokens[idx + 1][0], idx + 2
