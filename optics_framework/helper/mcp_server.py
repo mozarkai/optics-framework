@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.common import expose_api, keyword_outcome, locator_routes, utils
+from optics_framework.common import expose_api, failure_evidence, keyword_outcome, locator_routes, utils
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
@@ -56,7 +56,7 @@ from optics_framework.common.agent_core import (
 from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common.http_guard import allowed_hosts, cors_origins, current_caller, http_guards, warn_if_exposed
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -127,6 +127,7 @@ try:
     from fastmcp.tools import Tool, ToolResult
     from fastmcp.utilities.types import Image
     from mcp.types import TextContent, ToolAnnotations
+    from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
     _FASTMCP_IMPORT_ERROR: ImportError | None = None
 except ImportError as _e:  # pragma: no cover - exercised only without the extra
@@ -354,8 +355,21 @@ def _update_line() -> list[str]:
 
 
 def _caller() -> str:
-    """The HTTP MCP session making this call; empty on stdio, which serves one client."""
-    return get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "")
+    """The legacy MCP connection, or the authenticated caller on HTTP without a transport session."""
+    headers = get_http_headers(include={"mcp-session-id"})
+    connection = headers.get("mcp-session-id")
+    protocol = headers.get("mcp-protocol-version")
+    # The sessionless protocol does not validate a client-supplied transport session ID.
+    if connection and (protocol is None or protocol in HANDSHAKE_PROTOCOL_VERSIONS):
+        if get_context().session.client_params is not None:
+            return connection
+    caller = current_caller()
+    return f"caller:{caller}" if caller else ""
+
+
+def _evidence_owner() -> failure_evidence.Owner | None:
+    connection = _caller()
+    return ("mcp", connection, current_caller() or "") if connection else None
 
 
 def _owned(sid: str) -> _Slot | None:
@@ -441,7 +455,7 @@ def _with_hints(fail: Fail, action: Action) -> Fail:
 
 
 def _remote(owner: str) -> bool:
-    """An HTTP caller has an MCP session id; a stdio server has one local caller with none."""
+    """An identified HTTP caller cannot write step exports to the server disk."""
     return bool(owner)
 
 
@@ -680,6 +694,9 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
     task.add_done_callback(settle)
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout)
+    except asyncio.CancelledError:
+        slot.busy = not task.done()
+        raise
     except TimeoutError:
         slot.busy = not task.done()
         return _failure_reply(Fail("timeout", f"Did not finish in {timeout:g} s.{call.progress()}"))
@@ -700,7 +717,7 @@ def _result(response: expose_api.ExecutionResponse) -> Any:
 async def _run(sid: str, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
     """Run one keyword; returns its result and the winning strategy, and raises E0401 for a silent error."""
     request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=keyword, params=params)
-    with keyword_outcome.capture() as outcome:
+    with keyword_outcome.capture(silent_fails=True) as outcome:
         response = await expose_api.execute_keyword(sid, request)
     if outcome.silent:
         raise OpticsError(Code.E0401, message=outcome.silent)
@@ -1175,9 +1192,11 @@ def _devices_config(devices: Mapping[str, _Device], engines: dict[str, Any], **f
     return expose_api.SessionConfig(devices=block, **fields), list(dict.fromkeys(setup))
 
 
-async def _shown(sid: str, name: str, device: _Device) -> Any:
+async def _shown(sid: str, name: str, device: _Device, evidence_ref: str | None) -> Any:
     """The first screen of the new session ``sid``, after its app opened when one is given."""
     head = [f"session {sid} ({f'{name}, ' if name else ''}{device.driver}){_lease_note()}", *_update_line()]
+    if evidence_ref:
+        head.insert(1, f"Failure evidence reference: {evidence_ref}")
     unsupported = sorted(_STATES[sid].unsupported & _reachable().keys())
     if unsupported:
         head.append(f"run_keyword cannot run here: {', '.join(unsupported)}")
@@ -1204,6 +1223,8 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
         drivers = ", ".join(dict.fromkeys(device.driver for device in devices.values()))
         return _failure_reply(Fail("unsupported", f"The {drivers} driver needs the Python package '{package}'. "
                                    f"Install it with: optics setup --install {package}"))
+    if config.failure_evidence and failure_evidence.enabled() and (owner := _evidence_owner()):
+        expose_api.enable_failure_evidence(response, owner)
     return await _opened(devices, response)
 
 
@@ -1220,7 +1241,10 @@ async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionRe
             _STATES.pop(device.session_id, None)
         await _end(response.session_id)
         raise
-    shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
+    shown = [
+        await _shown(started[name].session_id, name, device, started[name].failure_evidence_ref)
+        for name, device in devices.items()
+    ]
     if not response.devices:
         return shown[0]
     budget = (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - len(shown)) // len(shown)
@@ -1386,6 +1410,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
+        failure_evidence: Annotated[bool, Field(description="Retain structured evidence of the first failed keyword if enabled on this HTTP server.")] = False,
         devices: Annotated[dict[str, dict[str, Any]], Field(description=(
             'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
             "elements_sources, adds to capabilities, and gives values: {name: text} it reads as ${name}."
@@ -1396,7 +1421,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         fields = {
             "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
             "llm_model": llm_model or None, "strict_element_match": strict_element_match,
-            "ocr_while_waiting": ocr_while_waiting,
+            "ocr_while_waiting": ocr_while_waiting, "failure_evidence": failure_evidence,
         }
         return await _start_each(own, devices, engines, fields)
 
@@ -1512,6 +1537,12 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         sent = await asyncio.to_thread(feedback.send, report, "http" if _caller() else "stdio", _caller_secrets())
         return _reply([sent])
 
+    async def get_failure_evidence(ref: str) -> dict[str, Any]:
+        evidence = failure_evidence.store.get(ref, _evidence_owner())
+        if evidence is None:
+            raise ToolError(failure_evidence.NOT_FOUND)
+        return evidence
+
     async def screenshot(session_id: str) -> "Image":
         """Capture the current screen and return it as a rendered PNG image."""
         raw = _decode_screenshot(await _observe(session_id, "capture_screenshot"))
@@ -1523,6 +1554,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         (start_session, acting,
          "Start a session on a desktop app, a phone or a browser; returns its id and the first screen."),
         (terminate_session, _annotations(destructive=True, idempotent=True), "End a session."),
+        (get_failure_evidence, reading, "Read a failed keyword's evidence by its reference, even after ending the session."),
         (observe, reading, "List the screen as rows with refs, to read or search the page."),
         (tap, acting, "Tap, click or press an element by ref, label or locator."),
         (type_text, acting, "Type, enter or fill text into a field; for several fields use batch."),

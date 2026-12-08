@@ -12,10 +12,10 @@ import asyncio
 import warnings
 import hashlib
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
-from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
+from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
@@ -32,7 +32,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import failure_evidence, fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
@@ -200,6 +200,14 @@ class StartedDevice(BaseModel):
 
     session_id: str
     driver_id: Optional[str] = None
+    failure_evidence_ref: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty_evidence(self, handler):
+        data = handler(self)
+        if self.failure_evidence_ref is None:
+            del data["failure_evidence_ref"]
+        return data
 
 
 class SessionResponse(BaseModel):
@@ -211,6 +219,7 @@ class SessionResponse(BaseModel):
     driver_id: Optional[str] = None
     status: str = STATUS_CREATED
     devices: Optional[Dict[str, StartedDevice]] = None
+    failure_evidence_ref: str | None = None
 
     # No return type: with one, the OpenAPI schema of the reply is a plain object without its fields.
     @model_serializer(mode="wrap")
@@ -219,6 +228,8 @@ class SessionResponse(BaseModel):
         data = handler(self)
         if self.devices is None:
             del data["devices"]
+        if self.failure_evidence_ref is None:
+            del data["failure_evidence_ref"]
         return data
 
 
@@ -441,6 +452,7 @@ class SessionConfig(BaseModel):
     elements_sources: List[str | Dict[str, Any]] = []
     text_detection: List[str | Dict[str, Any]] = []
     image_detection: List[str | Dict[str, Any]] = []
+    failure_evidence: bool = False
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
@@ -820,7 +832,37 @@ async def create_session(config: SessionConfig):
     call for ``OPTICS_SERVE_CLIENT_IDLE_S`` seconds (default 900, ``0`` for no limit), that stops until
     the next request, so the device's server can end a session that its client left.
     """
-    return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
+    response = await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
+    if config.failure_evidence and failure_evidence.enabled() and (owner := _rest_evidence_owner()):
+        enable_failure_evidence(response, owner)
+    return response
+
+
+def _rest_evidence_owner() -> failure_evidence.Owner | None:
+    caller = current_caller()
+    return ("rest", caller) if caller else None
+
+
+def enable_failure_evidence(response: SessionResponse, owner: failure_evidence.Owner) -> None:
+    """Attach a capture after startup and give the caller one reference per runnable device."""
+    for started in (response.devices or {"": response}).values():
+        session = session_manager.get_session(started.session_id)
+        if session is not None:
+            try:
+                session.failure_evidence = failure_evidence.Capture(owner)
+                started.failure_evidence_ref = session.failure_evidence.ref
+            except Exception:  # noqa: BLE001 - diagnostics must not fail the session start
+                internal_logger.warning("Could not start hosted failure evidence")
+
+
+@app.get("/v1/failure-evidence/{ref}", responses={404: {"description": failure_evidence.NOT_FOUND}})
+async def get_failure_evidence(ref: str, response: Response):
+    headers = {"Cache-Control": "no-store"}
+    evidence = failure_evidence.store.get(ref, _rest_evidence_owner())
+    if evidence is None:
+        raise HTTPException(status_code=404, detail=failure_evidence.NOT_FOUND, headers=headers)
+    response.headers.update(headers)
+    return evidence
 
 
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
@@ -1076,7 +1118,8 @@ async def _try_combos_named(
         if len(element_pool) > 1:
             fallback.bind_alternatives("element", element_pool)
         args = _combo_to_positional_named(combo, ctx)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
+        with failure_evidence.attempt():
+            return await engine.execute(_keyword_execution_params(session_id, keyword, args))
 
     return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
 
@@ -1100,7 +1143,8 @@ async def _try_combos_positional(
     async def attempt(combo: tuple) -> Any:
         if element_pool:
             fallback.bind_alternatives("element", element_pool)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
+        with failure_evidence.attempt():
+            return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
 
     return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
 
@@ -1285,7 +1329,9 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+            capture = getattr(session, "failure_evidence", None)
+            evidence = capture.keyword(keyword_slug) if capture is not None else nullcontext()
+            with evidence, observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
@@ -1876,6 +1922,9 @@ async def delete_session(session_id: str):
         params=[]
     )
     for ended in [device.session_id for device in session.devices.values()] or [session_id]:
+        part = session_manager.get_session(ended)
+        if part is not None:
+            part.close_failure_evidence()
         try:
             await execute_keyword(ended, kill_request)
         except Exception as e:
