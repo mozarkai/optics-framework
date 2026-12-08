@@ -571,6 +571,11 @@ class ExecuteCommand(Command):
             action="store_true",
             help="With --on, share the test cases out across the devices instead of running each on every device.",
         )
+        recovery = parser.add_mutually_exclusive_group()
+        recovery.add_argument("--checkpoint", metavar="DIR", help="Journal a recoverable split suite in a new local directory.")
+        recovery.add_argument("--resume", metavar="DIR", help="Finish pending work and rebuild reports from a checkpoint.")
+        parser.add_argument("--replay-interrupted", action="store_true",
+                            help="With --resume, run interrupted cases again after checking their side effects.")
         parser.add_argument(
             "--repeat", type=int, default=1, metavar="N",
             help="Run each selected test case N times, sharing the N attempts across any devices selected by --on.",
@@ -593,6 +598,10 @@ class ExecuteCommand(Command):
             self.parser.error("--repeat requires a positive integer.")
         if execute_args.split and not execute_args.on:
             self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if args.replay_interrupted and not args.resume:
+            self.parser.error("--replay-interrupted requires --resume.")
+        if (args.checkpoint or args.resume) and (not execute_args.on or not execute_args.split or execute_args.repeat != 1):
+            self.parser.error("--checkpoint and --resume require --on and --split with no repeats.")
         if execute_args.on:
             from optics_framework.helper.device_pool import pool_main
 
@@ -605,6 +614,9 @@ class ExecuteCommand(Command):
                 output=execute_args.output,
                 runner=execute_args.runner,
                 repeat=execute_args.repeat,
+                checkpoint=args.checkpoint or args.resume,
+                resume=args.resume is not None,
+                replay_interrupted=args.replay_interrupted,
             )
             return
         from optics_framework.helper.execute import execute_main

@@ -900,6 +900,7 @@ class RunnerArgs(BaseModel):
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
     repeat: int = Field(default=1, ge=1, strict=True)
+    pool_output: str | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -966,6 +967,8 @@ class BaseRunner:
         if self.leased_device is not None:
             self.config.lease_device(self.leased_device, args.leased_from, args.leased_capabilities)
         self.on_device = args.device
+        if args.pool_output is not None:
+            self._use_pool_output(Path(args.pool_output))
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()
@@ -974,12 +977,21 @@ class BaseRunner:
         self._load_templates()
 
         # Ensure logging is configured before any test execution
-        initialize_handlers(self.config)
+        self._initialize_logging()
 
         self._ignore_devices_without_a_block()
         self._filter_and_build_execution_queue()
         self._exit_wrong_devices()
         self._setup_session()
+
+    def _use_pool_output(self, output: Path) -> None:
+        self.config.execution_output_path = str(output)
+        for field, directory in (("json_path", "events"), ("log_path", "logs")):
+            if path := getattr(self.config, field):
+                setattr(self.config, field, str(output / directory / Path(path).name))
+
+    def _initialize_logging(self) -> None:
+        initialize_handlers(self.config)
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()

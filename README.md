@@ -175,7 +175,7 @@ Each run writes to `my_test_project/execution_output/`:
 - **Screenshots** of each step that finds an element, with a box around what Optics found.
 - **Detected errors.** Put an `error_definitions.csv` in the project and Optics reads the last screen for crash dialogs, `Session expired` and other messages. A match adds a failure to the JUnit report, with no assertion. See [error detection](https://optics-framework.org/docs/run/error-detection?ref=readme).
 
-`optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
+`optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab. For local browser shards, [checkpoint a split run and resume it after pool death](docs/sharded-run-recovery.md).
 
 ## One suite, many targets
 

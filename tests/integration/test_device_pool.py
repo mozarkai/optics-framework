@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -213,12 +214,13 @@ FARM_MODULES = SHOP_MODULES + "Wait,Sleep,3\n"
 FARM_CASES = [("Long", "Open Store"), ("Long", "Wait"), ("Long", "Open Store"), ("Quick A", "Open Store"), ("Quick B", "Open Store")]
 
 
-def _execute(folder, *arguments):
+def _execute(folder, *arguments, program=None):
     """The run in a process group of its own, which a test can stop as a terminal stops its foreground group."""
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
+    entry = ["-m", "optics_framework.helper.cli"] if program is None else ["-c", program]
     return subprocess.Popen(  # nosec B603
-        [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(folder), *arguments],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **group)
+        [sys.executable, *entry, "execute", str(folder), *arguments],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **group)
 
 
 def _stop_group(run, stop):
@@ -656,3 +658,274 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
     assert result.returncode == 1
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
+
+
+class _Receipts(BaseHTTPRequestHandler):
+    def do_GET(self):
+        case = self.path.removeprefix("/")
+        if case not in self.server.cases:
+            self.send_error(404)
+            return
+        with self.server.changed:
+            self.server.receipts.append(case)
+            self.server.changed.notify_all()
+        text = "" if case == "failed" else "Received"
+        if case.startswith("hold") and not self.server.release.is_set():
+            text = 'Waiting'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(f"<html><body>{text}</body></html>".encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def recovery_app():
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Receipts) as server:
+        server.cases = ("passed", "failed", "hold-a", "hold-b", "pending")
+        server.changed = threading.Condition()
+        server.release = threading.Event()
+        server.receipts = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _receipt_project(folder, app):
+    steps = ["module_name,module_step,param_1,param_2"]
+    for case in app.cases:
+        timeout = 60 if case.startswith("hold") else 1
+        steps.extend([f"{case},Launch App,http://127.0.0.1:{app.server_port}/{case}",
+                      f"{case},Assert Presence,Received,{timeout}"])
+    return _project(folder, _devices("PH1", "PH2"), [(case, case) for case in app.cases], "\n".join(steps))
+
+
+def _at_receipts(app, count):
+    with app.changed:
+        return app.changed.wait_for(
+            lambda: all(app.receipts.count(case) >= count for case in ("hold-a", "hold-b")), timeout=35,
+        )
+
+
+def _kill_at_receipts(run, app, count=1):
+    if not _at_receipts(app, count):
+        output, _ = run.communicate(timeout=90)
+        pytest.fail(f"Expected both in-flight actions. Receipts: {app.receipts}. CLI: {output}")
+    pool, devices = _pool_and_devices(run)
+    _kill(pool)
+    run.wait(60)
+    run.stdout.close()
+    assert _still_running(devices, within=15) == []
+
+
+def _finish(run, status):
+    output = "".join(_lines(run, timeout=45))
+    assert run.wait(15) == status, output
+    run.stdout.close()
+    return output
+
+
+def _statuses(checkpoint):
+    root = ET.parse(checkpoint / "junit_output.xml").getroot()  # nosec B314
+    cases = [(case.get("name"), (case.get("status"), suite.get("device"), case.get("pool_attempt"), case.get("interrupted")))
+             for suite in root.iter("testsuite") for case in suite.iter("testcase")]
+    assert len(cases) == len(dict(cases)), cases
+    return dict(cases)
+
+
+_RECOVERY_ARGS = ("--on", "PH1", "PH2", "--split", "--output", "plain")
+
+
+@pytest.fixture
+def receipt_project(tmp_path, recovery_app):
+    project = tmp_path / "project"
+    project.mkdir()
+    return _receipt_project(project, recovery_app), tmp_path / "run"
+
+
+def test_parent_death_loses_the_ordinary_split_report(chrome, recovery_app, receipt_project):
+    project, _ = receipt_project
+    run = _execute(project, *_RECOVERY_ARGS)
+    _kill_at_receipts(run, recovery_app)
+    assert sorted(recovery_app.receipts) == ["failed", "hold-a", "hold-b", "passed"]
+    output = project / "execution_output"
+    assert len(list(output.glob("*/junit_output.xml"))) == 2
+    assert not (output / "junit_output.xml").exists()
+    assert not (output / "report.html").exists()
+
+
+def test_recover_split_after_parent_death(chrome, recovery_app, receipt_project):
+    project, checkpoint = receipt_project
+    resume = (*_RECOVERY_ARGS, "--resume", str(checkpoint))
+    run = _execute(project, *_RECOVERY_ARGS, "--checkpoint", str(checkpoint))
+    try:
+        assert _at_receipts(recovery_app, 1), recovery_app.receipts
+        with sqlite3.connect(checkpoint / "run.sqlite3") as journal:
+            durable = dict(journal.execute(
+                "SELECT name, CASE WHEN events IS NOT NULL THEN 'settled' WHEN device IS NOT NULL THEN 'assigned' "
+                "ELSE 'pending' END FROM cases",
+            ))
+        assert durable == {"passed": "settled", "failed": "settled", "hold-a": "assigned",
+                           "hold-b": "assigned", "pending": "pending"}
+        assert "another pool owns it" in _finish(_execute(project, *resume), 3)
+    finally:
+        _kill_at_receipts(run, recovery_app)
+    assert sorted(recovery_app.receipts) == ["failed", "hold-a", "hold-b", "passed"]
+    assert "Checkpoint inputs changed" in _finish(_execute(project, *resume, "--exclude", "pending"), 3)
+
+    _finish(_execute(project, *resume), 1)
+    assert sorted(recovery_app.receipts) == ["failed", "hold-a", "hold-b", "passed", "pending"]
+    statuses = _statuses(checkpoint)
+    assert {name: (status, interrupted) for name, (status, _, _, interrupted) in statuses.items()} == {
+        "failed": ("FAIL", None), "hold-a": ("ERROR", "true"), "hold-b": ("ERROR", "true"),
+        "passed": ("PASS", None), "pending": ("PASS", None),
+    }
+    first = statuses["passed"][2]
+    assert statuses["failed"][2] == first
+    assert statuses["pending"][2] != first
+    failure_dir = checkpoint / first / statuses["failed"][1]
+    [source] = list(failure_dir.glob("*-failure_failed_*.html"))
+    html = (checkpoint / "report.html").read_text()
+    assert "Interrupted" in html
+    assert "data:image/jpeg;base64," in html
+    assert source.relative_to(checkpoint).as_posix() in html
+
+    replay = _execute(project, *resume, "--replay-interrupted")
+    _kill_at_receipts(replay, recovery_app, count=2)
+    _finish(_execute(project, *resume), 1)
+    second = _statuses(checkpoint)
+    assert second["hold-a"][2] != first
+    assert second["hold-a"][3] == "true"
+    assert second["pending"] == statuses["pending"]
+    assert sorted(recovery_app.receipts) == ["failed", "hold-a", "hold-a", "hold-b", "hold-b", "passed", "pending"]
+
+    recovery_app.release.set()
+    _finish(_execute(project, *resume, "--replay-interrupted"), 1)
+    final = _statuses(checkpoint)
+    assert {name: row[0] for name, row in final.items()} == {
+        "failed": "FAIL", "hold-a": "PASS", "hold-b": "PASS", "passed": "PASS", "pending": "PASS",
+    }
+    assert final["failed"] == statuses["failed"]
+    assert final["passed"] == statuses["passed"]
+    assert final["hold-a"][2] != second["hold-a"][2]
+    assert sorted(recovery_app.receipts) == [
+        "failed", "hold-a", "hold-a", "hold-a", "hold-b", "hold-b", "hold-b", "passed", "pending",
+    ]
+
+
+_BEFORE_PUBLICATION = """
+import os
+import threading
+from optics_framework.helper import cli, device_pool
+
+def block_report(run):
+    print(f"Before publication {os.getpid()}", flush=True)
+    threading.Event().wait()
+
+device_pool.write_report = block_report
+cli.main()
+"""
+
+
+def test_resume_after_settlement_before_publication(chrome, recovery_app, receipt_project):
+    project, checkpoint = receipt_project
+    recovery_app.release.set()
+    run = _execute(project, *_RECOVERY_ARGS, "--checkpoint", str(checkpoint), program=_BEFORE_PUBLICATION)
+    for line in _lines(run, timeout=45):
+        if line.startswith("Before publication "):
+            _kill(int(line.split()[-1]))
+            break
+    else:
+        pytest.fail("The pool did not reach report publication.")
+    run.wait(15)
+    assert not (checkpoint / "junit_output.xml").exists()
+    assert not (checkpoint / "report.html").exists()
+    assert sorted(recovery_app.receipts) == sorted(recovery_app.cases)
+    _finish(_execute(project, *_RECOVERY_ARGS, "--resume", str(checkpoint)), 1)
+    assert sorted(recovery_app.receipts) == sorted(recovery_app.cases)
+    statuses = _statuses(checkpoint)
+    assert {name: row[0] for name, row in statuses.items()} == {
+        "failed": "FAIL", "hold-a": "PASS", "hold-b": "PASS", "passed": "PASS", "pending": "PASS",
+    }
+    assert len({row[2] for row in statuses.values()}) == 1
+    assert (checkpoint / "report.html").is_file()
+
+
+@pytest.mark.parametrize(("extra", "module", "message"), [
+    ((), "Sleep,0", "to start with Launch App"),
+    ((), "Wait For Devices,", "does not support the keyword"),
+    ((), "Get Text,Received,store_as=previous", "writing shared variables"),
+    ((), "Assert Presence,${previous},1", "variables defined in the project"),
+    (("Suite Setup",), "Sleep,0", "per-case setup and teardown"),
+    (("Suite Teardown",), "Sleep,0", "per-case setup and teardown"),
+])
+def test_recovery_rejects_dependent_suites_before_opening_a_browser(
+    receipt_project, recovery_app, extra, module, message,
+):
+    project, checkpoint = receipt_project
+    url = f"http://127.0.0.1:{recovery_app.server_port}/passed"
+    cases = [("Independent case", "Action")]
+    steps = ["module_name,module_step,param_1,param_2"]
+    if message != "to start with Launch App":
+        steps.append(f"Action,Launch App,{url}")
+    steps.append(f"Action,{module}")
+    for wrapper in extra:
+        cases.append((wrapper, "Hook"))
+        steps.append(f"Hook,Launch App,{url}")
+    _project(project, _devices("PH1", "PH2"), cases, "\n".join(steps))
+    assert message in _finish(_execute(project, *_RECOVERY_ARGS, "--checkpoint", str(checkpoint)), 3)
+    assert recovery_app.receipts == []
+    assert not checkpoint.exists()
+
+
+@pytest.mark.parametrize("change", ["device", "module", "schema", "database"])
+def test_recovery_refuses_incompatible_inputs_or_state(chrome, receipt_project, recovery_app, change):
+    project, checkpoint = receipt_project
+    args = (*_RECOVERY_ARGS, "--include", "passed")
+    _finish(_execute(project, *args, "--checkpoint", str(checkpoint)), 0)
+    if change == "device":
+        config = project / "config.yaml"
+        config.write_text(config.read_text().replace("headless: true", "headless: true, action_timeout_ms: 10000"))
+    elif change == "module":
+        module = project / "modules.csv"
+        module.write_text(module.read_text().replace("passed,Assert Presence,Received,1", "passed,Assert Presence,Received,2"))
+    elif change == "schema":
+        with sqlite3.connect(checkpoint / "run.sqlite3") as journal:
+            journal.execute("PRAGMA user_version = 99")
+    else:
+        (checkpoint / "run.sqlite3").write_text("not SQLite")
+    output = _finish(_execute(project, *args, "--resume", str(checkpoint)), 3)
+    assert {"schema": "schema 99", "database": "integrity", "device": "inputs changed",
+            "module": "inputs changed"}[change] in output
+    assert recovery_app.receipts == ["passed"]
+
+
+@pytest.mark.parametrize("setup_passes", [True, False])
+def test_recovery_restores_each_cases_setup_and_teardown(chrome, receipt_project, recovery_app, setup_passes):
+    project, checkpoint = receipt_project
+    url = f"http://127.0.0.1:{recovery_app.server_port}/"
+    passed = "passed" if setup_passes else "failed"
+    modules = "\n".join([
+        "module_name,module_step,param_1,param_2",
+        f"Open,Launch App,app_identifier={url}{passed}",
+        "Open,Assert Presence,Received,1",
+        "Verify,Assert Presence,Received,1",
+        f"Clean,Launch App,{url}pending",
+        "Clean,Close And Terminate App",
+    ])
+    cases = [("Browser Setup", "Open"), ("One", "Verify"), ("Two", "Verify"), ("Browser Teardown", "Clean")]
+    _project(project, _devices("PH1", "PH2"), cases, modules)
+    status = 0 if setup_passes else 1
+    _finish(_execute(project, *_RECOVERY_ARGS, "--checkpoint", str(checkpoint)), status)
+    first = _statuses(checkpoint)
+    assert first["Browser Setup (One)"][0] == ("PASS" if setup_passes else "FAIL")
+    assert first["Browser Teardown (Two)"][0] == "PASS"
+    assert sorted(recovery_app.receipts) == sorted([passed, passed, "pending", "pending"])
+    _finish(_execute(project, *_RECOVERY_ARGS, "--resume", str(checkpoint)), status)
+    assert sorted(recovery_app.receipts) == sorted([passed, passed, "pending", "pending"])
+    assert _statuses(checkpoint) == first
