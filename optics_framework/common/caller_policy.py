@@ -39,6 +39,11 @@ def refuse_server_read(config: Any, what: str) -> None:
         raise OpticsError(Code.E0501, f"{what} reads the server's files or environment; a remote session must send the data itself")
 
 
+def refuse_usb_app_logs(local: bool) -> None:
+    if not local:
+        raise OpticsError(Code.E0501, "BLE USB application logs require local execution or stdio MCP")
+
+
 def refuse_host_clipboard(config: Any, driver: Any) -> None:
     """Refuse a remote caller the clipboard of a headed browser: it is the server machine's own, secrets included.
 

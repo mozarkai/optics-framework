@@ -1187,11 +1187,13 @@ async def _shown(sid: str, name: str, device: _Device) -> Any:
     return _reply([*head, shown.content[0].text], is_error=shown.is_error)
 
 
-async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
+async def _start(
+    devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str], *, local_stdio: bool,
+) -> Any:
     """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
     try:
         response = await expose_api.start_session(
-            config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
+            config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S), local_stdio=local_stdio,
         )
     except HTTPException as exc:
         code, message = error_parts(exc)
@@ -1241,17 +1243,19 @@ def _cap_text(text: str, limit: int) -> str:
     return "\n".join([*lines[:kept], f'… {len(lines) - kept} more lines cut; observe(query="…") to find one'])
 
 
-async def _start_each(own: _Device, devices: dict[str, dict[str, Any]], engines: dict[str, Any], fields: dict[str, Any]) -> Any:
+async def _start_each(
+    own: _Device, devices: dict[str, dict[str, Any]], engines: dict[str, Any], fields: dict[str, Any], *, local_stdio: bool,
+) -> Any:
     """Start ``own``, the target the call itself names, or one session for each entry of ``devices`` laid over it."""
     if not devices:
         own = own.launched()
-        return await _start({"": own}, *own.config(**engines, **fields))
+        return await _start({"": own}, *own.config(**engines, **fields), local_stdio=local_stdio)
     try:
         entries = TypeAdapter(dict[str, _Device]).validate_python(devices)
     except ValidationError as exc:
         return _failure_reply(Fail("invalid_params", f"devices: {invalid_fields(exc, devices)}"))
     each = {name: entry.over(own).launched() for name, entry in entries.items()}
-    return await _start(each, *_devices_config(each, engines, **fields))
+    return await _start(each, *_devices_config(each, engines, **fields), local_stdio=local_stdio)
 
 
 async def _first_look(sid: str, head: list[str]) -> Any:
@@ -1358,7 +1362,7 @@ def _add_resources(mcp: "FastMCP") -> None:
         raise ToolError(str(_unknown_session(session_id)))
 
 
-def build_server(toolset: str | None = None) -> "FastMCP":
+def build_server(toolset: str | None = None, *, local_stdio: bool = False) -> "FastMCP":
     """The FastMCP server with the ``core`` (default) or ``full`` toolset and the state resources."""
     _require_fastmcp()
     toolset = _toolset(toolset)
@@ -1398,7 +1402,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
             "llm_model": llm_model or None, "strict_element_match": strict_element_match,
             "ocr_while_waiting": ocr_while_waiting,
         }
-        return await _start_each(own, devices, engines, fields)
+        return await _start_each(own, devices, engines, fields, local_stdio=local_stdio)
 
     async def terminate_session(session_id: _SID = "") -> Any:
         try:
@@ -1573,7 +1577,7 @@ def run_mcp_server(
         decouple_console_logs()
         expose_api.server_reads_allowed = True
     updates.refresh_in_background("mcp")
-    mcp = build_server(toolset)
+    mcp = build_server(toolset, local_stdio=transport == "stdio")
     internal_logger.info(
         "Starting Optics MCP server (transport=%s%s)",
         transport,

@@ -16,7 +16,7 @@ class DeviceFactory(GenericFactory[DriverInterface]):
     DEFAULT_PACKAGE = "optics_framework.engines.drivers"
 
     @classmethod
-    def get_driver(cls, name: List[dict], event_sdk=None) -> InstanceFallback[DriverInterface]:
+    def get_driver(cls, name: List[dict], event_sdk=None, *, usb_log_serial: str | None = None) -> InstanceFallback[DriverInterface]:
         """
         Instantiate all driver instances, passing event_sdk to those that accept it.
         """
@@ -25,7 +25,7 @@ class DeviceFactory(GenericFactory[DriverInterface]):
                 config_dict,
                 DriverInterface,
                 cls.DEFAULT_PACKAGE,
-                extra_kwargs={"event_sdk": event_sdk} if event_sdk is not None else {}
+                extra_kwargs={"event_sdk": event_sdk, "usb_log_serial": usb_log_serial}
             )
             for config_dict in name
         ]

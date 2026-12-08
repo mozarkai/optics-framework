@@ -139,6 +139,54 @@ elements_sources:
       enabled: true
 ```
 
+#### Android application logs with BLE
+
+On the machine driving the phone, enable USB debugging and authorize ADB. Confirm that
+`adb devices -l` shows the intended phone as `device` with a transport ID. Use one
+BLE driver and one USB screenshot source. Point `host` at the paired phone
+by Bluetooth address or unique name, `usb_screenshot.capabilities.serial` at its ADB
+serial, and `app_logs.package` at the installed Android application ID.
+
+```yaml
+driver_sources:
+  - ble:
+      enabled: true
+      capabilities:
+        platform: android
+        host: "QA Pixel"
+        frame: {width: 1080, height: 2400}
+        app_logs:
+          package: com.example.checkout
+elements_sources:
+  - usb_screenshot:
+      enabled: true
+      capabilities:
+        serial: "YOUR_ADB_SERIAL"
+```
+
+The operator must verify that the Bluetooth host and the USB serial refer to the same
+phone. BLE HID cannot determine its USB identity. Optics binds screenshots and logs to
+the selected ADB transport for the session. Ambiguous, offline, or non-USB transports
+are refused. If ADB omits the `usb:` path, `adb -d get-serialno` must identify the
+selected serial as the only USB phone. If the phone reconnects or the app installation
+or Android user changes, start a new session.
+
+After reproducing the failure, run `Get Logs` with the usual `level`, `contains`,
+`max_lines` and `since_last_call` options. In a local `optics mcp` stdio session pass
+the same driver capabilities and screenshot source to `start_session` and use
+`run_keyword` with `keyword: get_logs`. REST and HTTP MCP refuse this capability
+even when other local reads are enabled. Without `app_logs`, including camera-only
+BLE sessions, `Get Logs` returns `E0105`.
+
+The reader uses Android's recorded writer UID for the selected package in the current
+user. Ordinary restarts and secondary processes under that UID are included. Android
+system messages, isolated processes, and other UIDs are excluded. Packages with shared
+UIDs are refused. ADB polls the existing `main` and `crash` buffers starting at session
+creation and leaves them intact. Device buffer rotation can remove unread history.
+Optics keeps its newest 2,000 records. Each poll allows up to 8 MiB of Logcat data and
+five seconds of ADB time, with a device-side timeout as well. Each poll checks a one-second overlap for entries that arrive
+out of order. A poll error leaves the last successful cursor intact.
+
 ### selenium_find_element
 - What it does: Locates web elements using Selenium strategies.
 ```bash

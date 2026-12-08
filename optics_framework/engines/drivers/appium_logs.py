@@ -36,6 +36,11 @@ def appium_record(kind: str, entry: dict[str, Any]) -> LogRecord:
     return log_record(kind, level, message, at)
 
 
+def logcat_level(priority: str) -> str:
+    """Normalize an Android Logcat priority from either transport."""
+    return _LOGCAT_LEVELS[priority]
+
+
 def device_log_level(kind: str, line: str) -> Optional[str]:
     """The level a raw ``logcat``, ``syslog`` or ``crashlog`` line carries, or None when it shows none.
 
@@ -44,9 +49,11 @@ def device_log_level(kind: str, line: str) -> Optional[str]:
     """
     if kind == "crashlog":
         return "error"
-    pattern, levels = (_LOGCAT, _LOGCAT_LEVELS) if kind == "logcat" else (_SYSLOG, _SYSLOG_LEVELS)
-    found = pattern.search(line)
-    return levels[found.group(1) or found.group(2)] if found else None
+    found = (_LOGCAT if kind == "logcat" else _SYSLOG).search(line)
+    if not found:
+        return None
+    priority = found.group(1) or found.group(2)
+    return logcat_level(priority) if kind == "logcat" else _SYSLOG_LEVELS[priority]
 
 
 class AppLogcat:

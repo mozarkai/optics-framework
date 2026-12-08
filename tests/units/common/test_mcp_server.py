@@ -37,7 +37,7 @@ def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
     read_fd, write_fd = os.pipe()
     handler = logging_manager.internal_console_handler
     monkeypatch.setattr(handler, "console", Console(file=os.fdopen(write_fd, "w")))
-    monkeypatch.setattr(mcp_server, "build_server", lambda _toolset: SimpleNamespace(run=lambda **_: None))
+    monkeypatch.setattr(mcp_server, "build_server", lambda _toolset, **_: SimpleNamespace(run=lambda **_: None))
     original_handlers = list(internal_logger.handlers)
     try:
         mcp_server.run_mcp_server("stdio")
@@ -342,7 +342,7 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
 def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
     started = []
 
-    async def start(devices, config, setup=()):
+    async def start(devices, config, setup=(), **_):
         started.append(config)
         return "started"
 
@@ -449,7 +449,7 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
     monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: big_rows)
 
-    async def fake_start(_config, _idle_s):
+    async def fake_start(_config, _idle_s, **_):
         return expose_api.SessionResponse(
             session_id="group-1",
             status="created",

@@ -9,12 +9,15 @@ from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, ValidationError, model_validator
 
 from optics_framework.common import utils
+from optics_framework.common.android_usb import ADB_TIMEOUT_S, AndroidUsbDevice
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.common.session_logs import LogRecord
+from optics_framework.engines.drivers.android_usb_logs import AndroidUsbLogs
 from optics_framework.engines.drivers.ble_popup import OCRPopupScreen
 
 try:
@@ -154,6 +157,12 @@ class Point(BaseModel):
     y: NonNegativeInt
 
 
+class AppLogs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    package: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$", max_length=255)
+
+
 class Capabilities(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -165,6 +174,7 @@ class Capabilities(BaseModel):
     frame: Frame
     # Some Android launchers start an app search only from a tap on their search box.
     app_search: Optional[Point] = None
+    app_logs: Optional[AppLogs] = None
     launch: Optional[list[LaunchMethod]] = Field(None, min_length=1)
     # In percent, set on a phone when the session opens: a camera reads a dim screen without glare. None leaves it as it is.
     brightness: Optional[int] = Field(25, ge=0, le=100)
@@ -179,6 +189,8 @@ class Capabilities(BaseModel):
 
     @model_validator(mode="after")
     def _one_link(self) -> "Capabilities":
+        if self.app_logs is not None and (self.platform != "android" or not (self.host or "").strip()):
+            raise ValueError("app_logs requires platform: android and an explicit BLE host")
         if self.serial is not None and self.port is not None:
             raise ValueError("set serial (the dongle's USB serial number) or port, not both")
         return self
@@ -227,7 +239,9 @@ class BLEDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "ble"
 
-    def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None):
+    def __init__(
+        self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None, usb_log_serial: str | None = None,
+    ):
         if event_sdk is None:
             raise OpticsError(Code.E0101, message="The ble driver needs an EventSDK")
         if airhand is None:
@@ -242,6 +256,14 @@ class BLEDriver(DriverInterface):
         except ValidationError as exc:
             raise OpticsError(Code.E0503, message=f"Invalid ble capabilities: {invalid_fields(exc, (config or {}).get('capabilities'), 'capabilities')}") from None
         self.platform = PLATFORMS[self.capabilities.platform]
+        self.usb_log_device: AndroidUsbDevice | None = None
+        self._app_logs: AndroidUsbLogs | None = None
+        if self.capabilities.app_logs is not None:
+            if not usb_log_serial:
+                raise OpticsError(Code.E0501, "BLE app_logs requires an explicit usb_screenshot serial")
+            deadline = time.monotonic() + ADB_TIMEOUT_S
+            self.usb_log_device = AndroidUsbDevice.select(usb_log_serial, deadline)
+            self._app_logs = AndroidUsbLogs(self.usb_log_device, self.capabilities.app_logs.package, deadline)
         self._read_screen: Optional[Callable[[], list[dict]]] = None
         self._found_search_box: Optional[tuple[float, float]] = None
         self._opens_with: Optional[str] = None
@@ -294,6 +316,8 @@ class BLEDriver(DriverInterface):
         return lost or (isinstance(exc, OpticsError) and exc.code == Code.E0106)
 
     def supports(self, capability: str) -> bool:
+        if capability == "read_logs":
+            return self._app_logs is not None
         if capability == "point_at":
             return not self.platform.finger
         opens_apps = bool(self.capabilities.launch_methods)
@@ -464,7 +488,14 @@ class BLEDriver(DriverInterface):
             getattr(self._dongle, kind)(name)
         return True
 
+    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+        if self._app_logs is None:
+            return super().read_logs(since_last_call)
+        return self._app_logs.read(since_last_call)
+
     def terminate(self) -> None:
+        if self._app_logs is not None:
+            self._app_logs.close()
         self._dongle.close()
 
     def launch_app(self, app_identifier: str | None = None, app_activity: str | None = None, event_name: str | None = None) -> None:
