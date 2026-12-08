@@ -118,6 +118,8 @@ class _Miss:
     code: str
     seconds: float
     locators: tuple[str, ...] | None
+    # Each value as the step looked for it, when ``step_arguments`` bound the try; else None.
+    looked: tuple[Any, ...] | None
 
 
 class _Ladder:
@@ -158,7 +160,11 @@ class _Ladder:
         specific = getattr(exc, "specific", None)
         refused = specific is not None and getattr(specific.code, "value", specific.code) in _NOT_MISSES
         if code in _MISSES and not refused and (plain or not keyword_outcome.found()):
-            self._misses.append(_Miss(combo, code, time.monotonic() - self._started, getattr(exc, "locators", None)))
+            looked = test_context.fallback_looked_for.get()
+            self._misses.append(_Miss(
+                combo, code, time.monotonic() - self._started, getattr(exc, "locators", None),
+                tuple(looked) if looked and len(looked) == len(combo) else None,
+            ))
 
     def passed(self, combo: Combo) -> None:
         """Record, for each element with more than one value, the value that passed and the values that missed before it.
@@ -196,12 +202,14 @@ class _Ladder:
     def _elsewhere(self, miss: _Miss, position: int) -> bool:
         """Whether the error names only locators of the step's other params, such as a drag's target.
 
-        Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, expanded.
-        The ladder holds values as written, so an inline ``${var}`` in one matches any text (``_owners``)."""
+        Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, filled in, so
+        each value counts as the step looked for it (``_Miss.looked``), else as written, with an inline ``${var}``
+        matching any text (``_owners``)."""
         if not miss.locators:
             return False
+        looked = [self._locator(value) for value in miss.looked or miss.combo]
         shapes = [self._shape(value) for value in miss.combo]
-        return all((owners := _owners(shapes, locator)) and position not in owners for locator in miss.locators)
+        return all((owners := _owners(looked, shapes, locator)) and position not in owners for locator in miss.locators)
 
     def _shape(self, value: Any) -> tuple[str, ...]:
         """The text around each inline ``${var}`` of ``value``, which is filled in only when the step runs."""
@@ -224,9 +232,9 @@ class _Ladder:
         return FallbackExhausted(self.subject, list(self._failures), self.tried, self.total, varying)
 
 
-def _owners(shapes: list[tuple[str, ...]], locator: str) -> set[int]:
-    """The params whose value can be ``locator``: the one written as exactly it, else each whose ``${var}`` fits it."""
-    exact = {position for position, shape in enumerate(shapes) if shape == (locator,)}
+def _owners(looked: list[str], shapes: list[tuple[str, ...]], locator: str) -> set[int]:
+    """The params whose value can be ``locator``: each that looked for exactly it, else each whose ``${var}`` fits it."""
+    exact = {position for position, value in enumerate(looked) if value == locator}
     return exact or {position for position, shape in enumerate(shapes) if _fits(shape, locator)}
 
 
@@ -254,12 +262,14 @@ def _step_context(ladder: _Ladder) -> Iterator[None]:
     ladder_token = _active_ladder.set(ladder)
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
     bound_token = test_context.fallback_alternatives.set(None)
+    looked_token = test_context.fallback_looked_for.set([])
     try:
         # A popup module or a Run Loop step runs its own ladder inside this try and must not reset what it found.
         with keyword_outcome.aside():
             keyword_outcome.trying()
             yield
     finally:
+        test_context.fallback_looked_for.reset(looked_token)
         test_context.fallback_alternatives.reset(bound_token)
         test_context.fallback_candidates.reset(candidates_token)
         _active_ladder.reset(ladder_token)

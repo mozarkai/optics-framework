@@ -169,7 +169,7 @@ def step_candidates(method: Callable, params: List[Any], elements: ElementData, 
 
 def _bind_combo(
     method: Callable, combo_list: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError]
-) -> Tuple[List[Any], Dict[str, Any], Optional[int]]:
+) -> Tuple[List[Any], Dict[str, Any], Optional[int], List[Any]]:
     def resolve(param: Any) -> Any:
         name = utils.whole_var_name(param)
         if name is None:
@@ -193,13 +193,16 @@ def _bind_combo(
         element_slot = pos_slots[0]
     else:
         element_slot = None
-    return args, kwargs, element_slot
+    return args, kwargs, element_slot, params
 
 
 def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:
     """One combination's positional and named args, split by the keyword's signature, with ``${name}`` resolved."""
     combo_list = list(combo)
-    args, kwargs, element_slot = _bind_combo(method, combo_list, elements, undefined)
+    args, kwargs, element_slot, looked_for = _bind_combo(method, combo_list, elements, undefined)
+    held = test_context.fallback_looked_for.get()
+    if held is not None:
+        held[:] = looked_for
     candidates = test_context.fallback_candidates.get()
     if candidates is not None and element_slot is not None and element_slot < len(candidates):
         pool = candidates[element_slot]
@@ -208,7 +211,7 @@ def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData
                 resolved = []
                 for alt in pool:
                     alt_combo = [*combo_list[:element_slot], alt, *combo_list[element_slot + 1:]]
-                    alt_args, alt_kwargs, _ = _bind_combo(method, alt_combo, elements, undefined)
+                    alt_args, alt_kwargs, _, _ = _bind_combo(method, alt_combo, elements, undefined)
                     resolved.append(alt_kwargs["element"] if "element" in alt_kwargs else alt_args[0])
                 return resolved
 
