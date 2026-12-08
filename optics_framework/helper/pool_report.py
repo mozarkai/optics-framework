@@ -29,6 +29,8 @@ class Outcome:
     code: str = ""
     moved_from: str = ""
     captures: list[str] = field(default_factory=list)
+    attempt: str = ""
+    interrupted: bool = False
 
 
 @dataclass
@@ -45,6 +47,7 @@ class PoolRun:
     case_order: tuple[str, ...] = ()
     flaky: list[dict] = field(default_factory=list)
     solo: bool = False
+    staged_dir: Path | None = None
 
 
 def write_report(run: PoolRun) -> Path:
@@ -52,7 +55,10 @@ def write_report(run: PoolRun) -> Path:
     found = dict.fromkeys(outcome.name for by_device in outcomes.values() for outcome in by_device.values())
     cases = list(dict.fromkeys([*(name for name in run.case_order if name in found), *found]))
     path = run.output_dir / "report.html"
-    path.write_text(_page(run, cases, outcomes), encoding="utf-8")
+    staged = run.staged_dir / path.name if run.staged_dir is not None else path
+    staged.write_text(_page(run, cases, outcomes), encoding="utf-8")
+    if staged != path:
+        staged.replace(path)
     return path
 
 
@@ -71,6 +77,8 @@ def _case_outcome(case: Element) -> Outcome:
         message=problem.get("message", "") if problem is not None else "",
         code=problem.get("code", "") if problem is not None else "",
         moved_from=case.get("moved_from", ""),
+        attempt=case.get("pool_attempt", ""),
+        interrupted=case.get("interrupted") == "true",
     )
 
 
@@ -81,7 +89,8 @@ def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
     found = {outcome.name: outcome for case in suite.iter("testcase") for outcome in (_case_outcome(case),)}
     failed = [outcome for outcome in found.values() if outcome.status in _PROBLEMS]
     for outcome in failed:
-        outcome.captures = _captures(run.output_dir, device, outcome, failed, solo=run.solo)
+        if not outcome.interrupted:
+            outcome.captures = _captures(run.output_dir, device, outcome, failed, solo=run.solo)
     return found
 
 
@@ -94,11 +103,13 @@ def _captures(output_dir: Path, device: str, outcome: Outcome, failed: list[Outc
     before the capture was taken, as one session runs its cases one at a time."""
     if not device and not solo:
         return []
-    paths = sorted({path for pattern in _capture_patterns(device, outcome, solo) for path in (output_dir / device).glob(pattern)})
-    rivals = {other.name: _capture_patterns(device, other, solo) for other in failed}
+    directory = output_dir / outcome.attempt / device
+    paths = sorted({path for pattern in _capture_patterns(device, outcome, solo) for path in directory.glob(pattern)})
+    peers = [other for other in failed if other.attempt == outcome.attempt and not other.interrupted]
+    rivals = {other.name: _capture_patterns(device, other, solo) for other in peers}
     return [f"data:image/jpeg;base64,{base64.b64encode(path.read_bytes()).decode()}" if path.suffix == ".jpg"
-            else quote(f"{device}/{path.name}" if device else path.name)
-            for path in paths if _owner(path, failed, rivals) is outcome]
+            else quote(path.relative_to(output_dir).as_posix())
+            for path in paths if _owner(path, peers, rivals) is outcome]
 
 
 def _capture_patterns(device: str, outcome: Outcome, solo: bool) -> list[str]:

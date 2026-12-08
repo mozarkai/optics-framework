@@ -61,6 +61,7 @@ class Assignment(NamedTuple):
     leased: bool = False
     repeat: int = 1
     trace: TraceTarget | None = None
+    pool_output: str | None = None
 
 
 class _Link:
@@ -322,6 +323,7 @@ def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignmen
         folder_path=assignment.folder_path, output=OutputMode.NONE,
         include=assignment.include, exclude=assignment.exclude, device=assignment.device, repeat=assignment.repeat,
         leased_from=assignment.entry if assignment.leased else None, leased_capabilities=assignment.capabilities,
+        pool_output=assignment.pool_output,
     )
     try:
         runner = _DeviceRun(args)

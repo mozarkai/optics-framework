@@ -302,7 +302,7 @@ class JUnitEventHandler(EventSubscriber):
             repeat = _repeat(event)
             if repeat and planned.repeat is None:
                 planned = planned._replace(kind=event.extra.get("kind", ""), repeat=repeat)
-            self._add_not_run(session_suite, session_id, planned, event.message)
+            self._add_not_run(session_suite, session_id, planned, event.message, pool_attempt=event.extra.get("pool_attempt"))
         elif event.status == EventStatus.RUNNING:
             timestamp = _iso_time(event.start_time or event_time)
             session_suite.attrib.setdefault("timestamp", timestamp)
@@ -311,6 +311,7 @@ class JUnitEventHandler(EventSubscriber):
                 name=event.name, id=event.entity_id, classname=self._classname(session_id),
                 **_kind(event.extra.get("kind")), **_moved_from(event.extra.get("moved_from")), time="0", timestamp=timestamp,
                 **_repeat(event),
+                **{key: event.extra[key] for key in ("pool_attempt", "interrupted") if key in event.extra},
             )
             self.testcase_cases[event.entity_id] = testcase
             self.start_times[event.entity_id] = event_time
@@ -499,13 +500,16 @@ class JUnitEventHandler(EventSubscriber):
     def _planned(self, session_id: str, name: str) -> PlannedCase:
         return next((case for case in self.run_plans.get(session_id, []) if case.name == name), PlannedCase(name, "", []))
 
-    def _add_not_run(self, suite: ET.Element, session_id: str, case: PlannedCase, reason: str = "") -> None:
+    def _add_not_run(self, suite: ET.Element, session_id: str, case: PlannedCase, reason: str = "",
+                     *, pool_attempt: str | None = None) -> None:
         start_error = self.start_errors.get(session_id)
         status = EventStatus.ERROR if start_error else EventStatus.NOT_RUN
         testcase = ET.SubElement(
             suite, "testcase", name=case.name, classname=self._classname(session_id), **_kind(case.kind),
             time="0", status=status.value, **(case.repeat or {}),
         )
+        if pool_attempt:
+            testcase.set("pool_attempt", pool_attempt)
         _add_not_run_steps(testcase, case.steps)
         if start_error:
             message, code = start_error

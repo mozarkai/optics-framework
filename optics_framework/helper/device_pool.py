@@ -33,6 +33,7 @@ from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
 from optics_framework.helper.lease_broker import Broker
+from optics_framework.helper.pool_checkpoint import Checkpoint, CheckpointError, check_suite, open_checkpoint
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
@@ -48,8 +49,9 @@ _STOP_CHECK_S = 0.5
 class _Project(BaseRunner):
     """The project as each device reads it, checked once before any device starts; it opens nothing."""
 
-    def __init__(self, args: RunnerArgs, on: list[str]):
+    def __init__(self, args: RunnerArgs, on: list[str], checkpointed: bool = False):
         self.on = on
+        self.checkpointed = checkpointed
         super().__init__(args)
 
     def _uses_device_meeting(self) -> bool:
@@ -92,6 +94,10 @@ class _Project(BaseRunner):
         self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
         self.devices = list(self.entries)
 
+    def _initialize_logging(self) -> None:
+        if not self.checkpointed:
+            super()._initialize_logging()
+
     def _setup_session(self) -> None:
         return None
 
@@ -116,21 +122,28 @@ class _Device:
 
 
 class _Pool:
-    def __init__(self, project: _Project, split: bool):
+    def __init__(self, project: _Project, split: bool, checkpoint: Checkpoint | None = None):
         self.project, self.split = project, split
         self.output_dir = Path(project.config.execution_output_path or Path(project.folder_path) / "execution_output")
+        self.checkpoint = checkpoint
+        if checkpoint is not None:
+            self.output_dir = checkpoint.path
         self.trace = RepeatTrace(self.output_dir) if project.repeat > 1 else None
         self.plan = run_plan(project.execution_queue)
         tests = [case.name for case in self.plan if case.kind == CaseKind.TEST.value]
         # Shared when the devices split the suite; each device's own, in file order, when each runs it all.
-        if split and self.trace is None:
+        if checkpoint is not None:
+            tests = [case for case in tests if case not in checkpoint.previous
+                     or (checkpoint.replay and checkpoint.previous[case].events is None)]
+        elif split and self.trace is None:
             tests = _longest_first(tests, _times(self.output_dir / "junit_output.xml"))
         self.queue: deque[str] = deque(tests if split else ())
         self.own = {device: deque(tests) for device in ([] if split else project.devices)}
         # A repeat compares devices, so no device runs ahead of another on attempts of the same test case.
         self.attempt_of = {case.name: case.repeat["logical_case"] for case in self.plan if case.repeat}
         self.attempts: dict[str, Counter] = defaultdict(Counter)
-        self.report = JUnitEventHandler(self.output_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
+        report_dir = checkpoint.output if checkpoint is not None else self.output_dir
+        self.report = JUnitEventHandler(report_dir / "junit_output.xml", suite_name=suite_name(project.config), per_device=True)
         self.view = _view(project.output, [case.name for case in self.plan if case.kind not in _WRAPPED], project.devices)
         self.devices: dict[Connection, _Device] = {}
         self.waiting: deque[_Device] = deque()
@@ -163,30 +176,8 @@ class _Pool:
         # caller's handlers come back with the block, and the stop raises right after it.
         with stops(self._stop):
             try:
-                with self.view:
-                    try:
-                        for name, error in self.broker.check().items():
-                            self._problem(name, [error.summary], error.code.value)
-                        self._start_due()
-                        self._serve()
-                    except BaseException:
-                        self._abort_workers()
-                        raise
-                    finally:
-                        self.leased = self.broker.finish()
-                    for name, phone in self.leased.items():
-                        self.notes[name].append(phone)
-                self._leftovers()
-                self.report.close()
-                flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
-                elapsed = time.monotonic() - started
-                page = write_report(PoolRun(
-                    project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
-                    split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
-                    output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky,
-                    case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
-                self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
-                emit_flaky_cases(flaky, self.project.output)
+                self._run_workers()
+                self._publish_report(started)
             finally:
                 self.loop.close()
                 if self.trace is not None:
@@ -195,6 +186,68 @@ class _Pool:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
         return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+
+    def _run_workers(self) -> None:
+        with self.view:
+            try:
+                self._restore_results()
+                if self.checkpoint is None or self.queue:
+                    for name, error in self.broker.check().items():
+                        self._problem(name, [error.summary], error.code.value)
+                    self._start_due()
+                    self._serve()
+                self._report_interruptions()
+            except BaseException:
+                self._abort_workers()
+                raise
+            finally:
+                self.leased = self.broker.finish()
+            for name, phone in self.leased.items():
+                self.notes[name].append(phone)
+
+    def _publish_report(self, started: float) -> None:
+        self._leftovers()
+        self.report.close()
+        flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
+        elapsed = time.monotonic() - started
+        page = write_report(PoolRun(
+            project=self.report.suite_name or Path(self.project.folder_path).name, devices=self.project.devices,
+            split=self.split, elapsed=elapsed, suites=self.report.testsuites, notes=dict(self.notes),
+            output_dir=self.output_dir, repeat=self.project.repeat, flaky=flaky,
+            staged_dir=self.checkpoint.output if self.checkpoint is not None else None,
+            case_order=tuple(case.name for case in self.plan) if self.trace is not None else ()))
+        if self.checkpoint is not None:
+            self.report.output_path.replace(self.output_dir / "junit_output.xml")
+        self.view.summary([*self._summary(elapsed), "", f"Report: {page}"])
+        emit_flaky_cases(flaky, self.project.output)
+
+    def _restore_results(self) -> None:
+        if self.checkpoint is None:
+            return
+        for record in self.checkpoint.previous.values():
+            if record.events:
+                for event in record.events:
+                    self._commit(event)
+                    if event.entity_type == EntityType.TEST_CASE:
+                        self.loop.run_until_complete(self.view.on_event(event))
+
+    def _report_interruptions(self) -> None:
+        if self.checkpoint is None:
+            return
+        left = set()
+        for case, device, attempt in self.checkpoint.assignments():
+            left.add(case)
+            event = Event(
+                entity_type=EntityType.TEST_CASE, entity_id=f"{attempt}:{device}:{case}", name=case,
+                status=EventStatus.ERROR, code=Code.E0706.value,
+                message="Interrupted: the pool has no settled result. Review side effects before requesting replay.",
+                extra={"kind": CaseKind.TEST.value, "device": device, "pool_attempt": attempt, "interrupted": "true"},
+            )
+            self._commit(event)
+            self.loop.run_until_complete(self.view.on_event(event))
+        self.queue = deque(case for case in self.queue if case not in left)
+        for case, device, attempt in self.checkpoint.replays():
+            self.notes[device].append(f'Interrupted assignment replayed: "{case}" ({attempt}/{device}).')
 
     def _abort_workers(self) -> None:
         """Close every worker's pipes on a pool exception and release every leased session so nothing leaks or hangs."""
@@ -268,7 +321,8 @@ class _Pool:
         leased = project.config.devices[entry].lease is not None
         trace_target = self.trace.target() if self.trace is not None else None
         assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
-                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target)
+                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target,
+                                pool_output=str(self.checkpoint.output) if self.checkpoint is not None else None)
         process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
         process.start()
         theirs.close()
@@ -332,6 +386,8 @@ class _Pool:
         if event.entity_type == EntityType.EXECUTION:
             return
         extra = {**event.extra, "device": device.name}
+        if self.checkpoint is not None:
+            extra["pool_attempt"] = self.checkpoint.attempt
         if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
             extra["moved_from"] = self.moved[event.name][0]
         event = event.model_copy(update={"extra": extra})
@@ -402,6 +458,8 @@ class _Pool:
             if answer is None:
                 still.append(device)
             else:
+                if self.checkpoint is not None and answer[0] is Answer.RUN:
+                    self.checkpoint.assign(answer[1], device.name)
                 _tell(device.link, answer)
         self.waiting = still
 
@@ -454,6 +512,8 @@ class _Pool:
                 self._note(device.name, f'lost: {gone}; "{case}" goes to another device')
                 return
             self._note(device.name, f"lost: {gone}")
+        if self.checkpoint is not None and (self.stopping or ended or not self.checkpoint.settle(case, held)):
+            return
         for event in held:
             self._commit(event)
 
@@ -645,6 +705,9 @@ def run_pool(
     runner: str = "test_runner",
     *,
     repeat: int = 1,
+    checkpoint: str | None = None,
+    resume: bool = False,
+    replay_interrupted: bool = False,
 ) -> bool:
     """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
 
@@ -654,7 +717,14 @@ def run_pool(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
         repeat=repeat,
     )
-    return _Pool(_Project(args, on), split or repeat > 1).run()
+    if checkpoint is None:
+        return _Pool(_Project(args, on), split or repeat > 1).run()
+    if not split or repeat != 1:
+        raise CheckpointError("Checkpoint recovery requires split execution with no repeats.")
+    project = _Project(args, on, checkpointed=True)
+    check_suite(project)
+    with open_checkpoint(Path(checkpoint), project, resume=resume, replay=replay_interrupted) as journal:
+        return _Pool(project, split, journal).run()
 
 
 def pool_main(
@@ -667,13 +737,19 @@ def pool_main(
     runner: str = "test_runner",
     *,
     repeat: int = 1,
+    checkpoint: str | None = None,
+    resume: bool = False,
+    replay_interrupted: bool = False,
 ) -> None:
     """Entry point for ``optics execute --on``."""
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
     try:
-        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat)
+        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat,
+                          checkpoint=checkpoint, resume=resume, replay_interrupted=replay_interrupted)
+    except CheckpointError as error:
+        abort_with_panel([str(error)], Code.E0503.value, status=3)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
         # with 0xC000013A.
