@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Keys</title></head>
+<body>
+  <h1>Keys</h1>
+  <div id="panel">Panel open</div>
+  <p id="last">No key yet</p>
+  <script>
+    document.addEventListener('keydown', e => {
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      document.getElementById('last').textContent = 'Last key: ' + (e.ctrlKey ? 'Control+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key;
+      if (e.key === 'Escape') document.getElementById('panel').textContent = 'Panel closed';
+    });
+  </script>
+</body>
+</html>

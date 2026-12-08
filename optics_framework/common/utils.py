@@ -1669,6 +1669,48 @@ def session_to_attach(caps: dict[str, Any]) -> str | None:
     return next((str(caps[k]) for k in SESSION_ID_CAPS if caps.get(k) and isinstance(caps[k], (str, int, float))), None)
 
 
+# Each key's name as the web's KeyboardEvent.key gives it, which Playwright presses and Selenium maps to its keys.
+WEB_KEYS = {
+    SpecialKey.ENTER: "Enter",
+    SpecialKey.TAB: "Tab",
+    SpecialKey.BACKSPACE: "Backspace",
+    SpecialKey.SPACE: "Space",
+    SpecialKey.ESCAPE: "Escape",
+    SpecialKey.LEFT: "ArrowLeft",
+    SpecialKey.RIGHT: "ArrowRight",
+    SpecialKey.UP: "ArrowUp",
+    SpecialKey.DOWN: "ArrowDown",
+    SpecialKey.INSERT: "Insert",
+    SpecialKey.DELETE: "Delete",
+    SpecialKey.HOME: "Home",
+    SpecialKey.END: "End",
+    SpecialKey.PAGE_UP: "PageUp",
+    SpecialKey.PAGE_DOWN: "PageDown",
+    **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
+}
+
+_KEY_ALIASES = {
+    "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
+    "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
+    "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
+}
+
+
+def web_key(keycode: Any) -> str:
+    """The web name of ``keycode`` (``Escape``, ``ArrowDown``, ``Control+A``, a character); case, ``<...>``, ``_`` and an Android ``KEYCODE_`` prefix are ignored."""
+    if len(str(keycode)) == 1:
+        return str(keycode)
+    name = str(keycode).strip().strip("<>")
+    if len(name) == 1 or "+" in name:
+        return name
+    folded = name.upper().removeprefix("KEYCODE_").replace("_", "").lower()
+    folded = _KEY_ALIASES.get(folded, folded)
+    try:
+        return WEB_KEYS[SpecialKey(folded)]
+    except (ValueError, KeyError):
+        return name
+
+
 def server_address(server_url: str) -> str:
     """The server's address in one form: this machine under one name, the port always given, no credentials."""
     parts = urlsplit(server_url)

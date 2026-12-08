@@ -16,11 +16,12 @@ from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
-from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
+from optics_framework.common.utils import TEXT_OR_VALUE_JS, WEB_KEYS, SpecialKey, strip_sensitive_prefix, web_key
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
@@ -30,6 +31,15 @@ from optics_framework.common.error import Code, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+
+# Selenium's key for each web key name that web_key gives, and for the modifiers a combination such as Control+A holds.
+_SELENIUM_KEYS = {
+    "Enter": Keys.ENTER, "Tab": Keys.TAB, "Backspace": Keys.BACKSPACE, "Space": Keys.SPACE, "Escape": Keys.ESCAPE,
+    "ArrowLeft": Keys.ARROW_LEFT, "ArrowRight": Keys.ARROW_RIGHT, "ArrowUp": Keys.ARROW_UP, "ArrowDown": Keys.ARROW_DOWN,
+    "Insert": Keys.INSERT, "Delete": Keys.DELETE, "Home": Keys.HOME, "End": Keys.END,
+    "PageUp": Keys.PAGE_UP, "PageDown": Keys.PAGE_DOWN, **{f"F{n}": getattr(Keys, f"F{n}") for n in range(1, 13)},
+    "Control": Keys.CONTROL, "Shift": Keys.SHIFT, "Alt": Keys.ALT, "Meta": Keys.META,
+}
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -512,8 +522,29 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        """Selenium does not support raw keycodes."""
-        self._unsupported("press_keycode")
+        """Press a key by its web name, such as Escape, Enter, ArrowDown or Control+A, as Playwright does."""
+        driver = self.require_webdriver()
+        name = web_key(keycode)
+        *held, pressed = name.split("+") if len(name) > 1 and not name.endswith("+") else [name]
+        actions = ActionChains(driver)
+        modifiers = [self._selenium_key(key, name) for key in held]
+        for modifier in modifiers:
+            actions.key_down(modifier)
+        actions.send_keys(pressed if len(pressed) == 1 else self._selenium_key(pressed, name))
+        for modifier in reversed(modifiers):
+            actions.key_up(modifier)
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def _selenium_key(self, key: str, name: str) -> str:
+        if key == "ControlOrMeta":
+            # Playwright's ControlOrMeta: Meta where the browser runs on a Mac, Control elsewhere.
+            return Keys.META if "mac" in str(self.require_webdriver().capabilities.get("platformName", "")).lower() else Keys.CONTROL
+        if key not in _SELENIUM_KEYS:
+            names = ", ".join(sorted(set(WEB_KEYS.values())))
+            raise OpticsError(Code.E0403, f"Unknown key {name!r}; use a web key name: {names}, or a character")
+        return _SELENIUM_KEYS[key]
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         key_map = {
@@ -703,8 +734,8 @@ class SeleniumDriver(DriverInterface):
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
     def get_driver_session_id(self) -> Optional[str]:
-        """Not applicable for Selenium; report unsupported."""
-        self._unsupported("get_driver_session_id")
+        """The WebDriver session's id, or None before a session starts."""
+        return self.driver.session_id if self.driver is not None else None
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """
