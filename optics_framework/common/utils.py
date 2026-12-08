@@ -7,6 +7,7 @@ import os
 import cv2
 import json
 import base64
+import codecs
 import time
 import types
 import numpy as np
@@ -523,6 +524,24 @@ def to_bool(value: Any, default: bool = False) -> bool:
     if value is None:
         return default
     return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def read_json_file(path: str | os.PathLike, **options: Any) -> Any:
+    """The JSON value in ``path``, read as UTF-8 with or without a byte order mark, whatever the OS's encoding.
+
+    Windows editors often save a byte order mark, and without an explicit encoding Windows decodes a file
+    as its ANSI code page, which garbles non-ASCII text or refuses it. ``options`` go to ``json.loads``.
+    Raises ``OSError`` for a file that cannot be read and ``ValueError`` for one that is not UTF-8 or not JSON.
+    """
+    with open(path, "rb") as source:
+        raw = source.read()
+    start = len(codecs.BOM_UTF8) if raw.startswith(codecs.BOM_UTF8) else 0
+    try:
+        text = raw[start:].decode("utf-8")
+    except UnicodeDecodeError as e:
+        at = start + e.start
+        raise ValueError(f"it is not UTF-8 (byte 0x{raw[at]:02x} at position {at}); save it as UTF-8") from e
+    return json.loads(text, **options)
 
 
 def redact_url(url: str) -> str:

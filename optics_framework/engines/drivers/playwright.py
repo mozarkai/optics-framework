@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import json
 import os
 import pathlib
 import re
@@ -647,8 +646,8 @@ class Playwright(DriverInterface):
         if isinstance(state, str):
             path = self._project_file(state)
             try:
-                state = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError) as e:
+                state = utils.read_json_file(path)
+            except (OSError, ValueError) as e:
                 raise OpticsError(Code.E0501, f"storage_state must be a state file saved by Playwright: {e}") from None
         if not isinstance(state, dict):
             raise OpticsError(Code.E0501, "storage_state must be a state object or the path of a state file saved by Playwright")

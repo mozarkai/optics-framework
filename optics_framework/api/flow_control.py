@@ -759,8 +759,10 @@ class FlowControl:
         return pd.read_csv(file_path, dtype=str, keep_default_na=False)
 
     def _load_json_file(self, file_path):
-        with open(file_path, 'r', encoding='utf-8') as f:
-            json_data = json.load(f, parse_int=str, parse_float=str)
+        try:
+            json_data = utils.read_json_file(file_path, parse_int=str, parse_float=str)
+        except (OSError, ValueError) as e:
+            raise OpticsError(Code.E0501, message=f"Read Data cannot read {file_path}", cause=e) from e
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
         if isinstance(json_data, dict):
             for v in json_data.values():

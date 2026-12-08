@@ -130,13 +130,18 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         ({"permissions": {"camera": "yes_please"}}, None, ["permissions.camera", "'yes_please'"]),
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
-    ], ids=["unknown action", "missing detect", "wrong check", "permission value", "permission name", "rules file"])
+        ({}, b"\xef\xbb\xbf" + json.dumps([_SWIPE]).encode(),
+         ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
+        ({}, b'[{"name": "Caf\xe9"}]', ["popup_rules.json", "it is not UTF-8 (byte 0xe9 at position 14); save it as UTF-8"]),
+    ], ids=["unknown action", "missing detect", "wrong check", "permission value", "permission name", "rules file",
+            "rules file saved with a byte order mark", "rules file saved in a Windows code page"])
     @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
     def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, entry, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
         if rules_file is not None:
-            (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
+            rules = rules_file if isinstance(rules_file, bytes) else json.dumps(rules_file).encode()
+            (tmp_path / "popup_rules.json").write_bytes(rules)
         folder = str(tmp_path)
         with pytest.raises(SystemExit) as stopped:
             entry(folder, use_printer=False)

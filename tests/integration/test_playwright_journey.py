@@ -708,13 +708,30 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
 
 
 @pytest.fixture
-def cross_origin_frames():
-    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+def fixture_port():
+    """The port of an HTTP server for the fixture site, so its pages have an origin that keeps local storage."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(SimpleHTTPRequestHandler, directory=FIXTURE))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_address[1]
-    yield f"http://127.0.0.1:{port}/frames.html?checkout=http://localhost:{port}/frame_checkout.html"
+    yield server.server_address[1]
     server.shutdown()
+
+
+@pytest.fixture
+def cross_origin_frames(fixture_port):
+    """frames.html on 127.0.0.1 with its checkout frame on localhost, another site, so Chromium runs it out of process."""
+    return f"http://127.0.0.1:{fixture_port}/frames.html?checkout=http://localhost:{fixture_port}/frame_checkout.html"
+
+
+def test_a_storage_state_file_saved_with_a_byte_order_mark_keeps_its_non_ascii_values(tmp_path, fixture_port):
+    origin = f"http://127.0.0.1:{fixture_port}"
+    state = {"cookies": [], "origins": [{"origin": origin, "localStorage": [{"name": "user", "value": "Zoë — पुणे"}]}]}
+    (tmp_path / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8-sig")
+    config = CONFIG.replace("        headless: true", "        headless: true\n        storage_state: state.json")
+    project = _project(tmp_path, [
+        f"Launch App,{origin}/saved_user.html",
+        "Assert Presence,Signed in as Zoë — पुणे",
+    ], config=config)
+    assert run_project(project, use_printer=False) is True
 
 
 async def test_mcp_lists_and_taps_elements_inside_cross_origin_iframes(cross_origin_frames):
