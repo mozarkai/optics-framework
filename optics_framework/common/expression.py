@@ -14,11 +14,7 @@ from jsonpath_ng.ext.arithmetic import Operation as JsonPathOperation
 from jsonpath_ng.ext.filter import Expression as JsonPathFilterExpression, Filter as JsonPathFilter
 from jsonpath_ng.ext.parser import ExtendedJsonPathLexer, ExtendedJsonPathParser
 from jsonpath_ng.ext.string import Sub as JsonPathSub
-
-try:
-    from jsonpath_ng._ply import lex as _jp_lex
-except ImportError:  # jsonpath-ng 1.7.x depends on external ply
-    from ply import lex as _jp_lex  # type: ignore[import-not-found,no-redef]
+import jsonpath_ng._ply.lex as _jp_lex
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -375,12 +371,6 @@ def jsonpath_parse(path: str) -> Any:
 def jsonpath_matches(data: Any, path: str) -> list[Any]:
     """All values matched by JSONPath ``path`` in ``data``."""
     return [match.value for match in jsonpath_parse(path).find(data)]
-
-
-def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
-    """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
-    matches = jsonpath_matches(data, path)
-    return (True, matches[0]) if matches else (False, None)
 
 
 def validate_condition(condition: str) -> None:

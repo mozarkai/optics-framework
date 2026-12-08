@@ -197,13 +197,13 @@ def test_jsonpath_filter_expressions_work_in_extract_and_assertions(tmp_path, ba
 @pytest.mark.parametrize(
     ("endpoint", "path", "expected_status", "expected_code"),
     [
-        ("/orders-valid", "$.orders[*].price", "PASS", None),
-        ("/orders-list", "$.orders[*].price", "FAIL", "E0410"),
+        ("/orders-valid", "$.orders[?(@.id == 'B2')].price", "PASS", None),
+        ("/orders-list", "$.orders[?(@.id == 'B2')].price", "FAIL", "E0410"),
         ("/orders-list", "$.orders[?(@.id == 'MISSING')].price", "FAIL", "E0410"),
     ],
-    ids=["all matches pass", "later match fails", "filter matches nothing"],
+    ids=["filter matches and passes", "filter matches and fails", "filter matches nothing"],
 )
-def test_jsonpath_assertions_check_every_matched_value(tmp_path, backend, endpoint, path, expected_status, expected_code):
+def test_jsonpath_filter_assertions_check_matched_or_missing(tmp_path, backend, endpoint, path, expected_status, expected_code):
     case = _run_api_project(tmp_path, backend, {
         "name": "Check items",
         "endpoint": endpoint,

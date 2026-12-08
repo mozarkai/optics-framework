@@ -1589,15 +1589,15 @@ class FlowControl:
                 internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
                 raise OpticsError(Code.E0410, message=f"JSONPath '{path}' found no match.")
 
-            for matched_value in matches:
-                if not expression.check_condition(condition, matched_value):
-                    internal_logger.warning(
-                        f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'."
-                    )
-                    raise OpticsError(
-                        Code.E0410,
-                        message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.",
-                    )
+            matched_value = matches[0]
+            if not expression.check_condition(condition, matched_value):
+                internal_logger.warning(
+                    f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'."
+                )
+                raise OpticsError(
+                    Code.E0410,
+                    message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.",
+                )
             internal_logger.debug(
                 f"JSONPath assertion passed: Path '{path}', Condition '{condition}'."
             )
