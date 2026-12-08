@@ -20,6 +20,7 @@ from optics_framework.common.speech_match import holds  # noqa: E402
 from optics_framework.helper.execute import run_project  # noqa: E402
 
 RATE = 16000
+VOICE = "system_voice" if shutil.which("say") else "kokoro"
 TAP = ("tap", "0.5000", "0.5000")
 
 
@@ -47,7 +48,7 @@ def project(folder, port, steps) -> str:
         "speech_to_text:\n"
         "  - faster_whisper: {enabled: true, capabilities: {language: en}}\n"
         "text_to_speech:\n"
-        "  - system_voice: {enabled: true}\n"
+        f"  - {VOICE}: {{enabled: true}}\n"
         "json_log: false\n"
     )
     with wave.open(str(folder / "chime.wav"), "wb") as file:
@@ -152,16 +153,14 @@ TALK = (
 
 @pytest.fixture(scope="module")
 def engines():
-    """The local recogniser and the system voice; the journey that talks is skipped where one of them is missing."""
+    """The local recogniser and a local voice; the journeys that talk are skipped where one of them is missing."""
     pytest.importorskip("faster_whisper")
-    if shutil.which("say") is None:
-        pytest.skip("the system voice needs macOS say")
+    from optics_framework.common.factories import TextToSpeechFactory
     from optics_framework.engines.speech_to_text.faster_whisper import FasterWhisper
-    from optics_framework.engines.text_to_speech.system_voice import SystemVoice
     try:
-        return FasterWhisper({"capabilities": {"language": "en"}}), SystemVoice()
+        return FasterWhisper({"capabilities": {"language": "en"}}), TextToSpeechFactory.get_driver([{VOICE: {}}]).instances[0]
     except OpticsError as error:
-        pytest.skip(f"the speech model did not load: {error}")
+        pytest.skip(f"a speech engine did not load: {error}")
 
 
 @pytest.mark.parametrize("balance, failed", [
@@ -196,3 +195,49 @@ def test_a_suite_talks_to_the_device_and_hears_what_it_says(monkeypatch, tmp_pat
 
     spoken = ["what is my balance"] if failed else ["what is my balance", "thank you", "you are welcome", "goodbye"]
     assert (passed, failed_steps(tmp_path), [phrase for phrase in spoken if not holds(said, phrase)]) == (not failed, failed, []), said
+
+
+def test_one_phone_hears_what_the_suite_says_to_the_other(monkeypatch, tmp_path, engines):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    caller, callee = FakeDongle(hfp_state="audio"), FakeDongle(hfp_state="audio")
+
+    def network() -> None:
+        sent = 0
+        while caller.plugged and callee.plugged:
+            spoken = bytes(caller.tx_audio[sent:])
+            sent += len(spoken)
+            callee.inject_audio(spoken, sample_rate=RATE, source="hfp") if spoken else time.sleep(0.02)
+
+    def device(port) -> str:
+        return (
+            "    driver_sources:\n"
+            "      - ble:\n"
+            "          enabled: true\n"
+            f"          capabilities: {{port: '{port}', platform: ios, brightness: null, frame: {{width: 1080, height: 2340}}}}\n"
+        )
+
+    for folder in ("test_cases", "modules"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "config.yaml").write_text(
+        "elements_sources: []\n"
+        "audio_sources:\n"
+        "  - airhand: {enabled: true}\n"
+        "speech_to_text:\n"
+        "  - faster_whisper: {enabled: true, capabilities: {language: en}}\n"
+        f"devices:\n  caller:\n{device(caller.port)}  callee:\n{device(callee.port)}"
+    )
+    (tmp_path / "test_cases" / "test_cases.csv").write_text(
+        "test_case,test_step,device\nA call between two phones,Say,caller\nA call between two phones,Hear,callee\n")
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2,param_3\n"
+        "Say,Speak,The meeting is at half past nine,,\n"
+        "Hear,Assert Speech,meeting is at half past nine,all,10\n"
+    )
+    threading.Thread(target=network, daemon=True).start()
+    try:
+        passed = run_project(str(tmp_path), use_printer=False)
+    finally:
+        caller.unplug()
+        callee.unplug()
+
+    assert (passed, failed_steps(tmp_path)) == (True, {})

@@ -72,6 +72,8 @@ class GeminiLLM(LLMInterface):
             ) from exc
         internal_logger.debug("GeminiLLM initialized with model '%s'", self.model_name)
 
+    HEARS = True
+
     def generate(
         self,
         prompt: str,

@@ -23,6 +23,8 @@ class AudioSourceInterface(ABC):
     """Records from one device. A source that only raises ``NotImplementedError`` in ``listen`` is skipped."""
 
     NAME: str
+    # True for a source that records what it plays: a microphone in the room of its loudspeaker.
+    HEARS_ITSELF = False
 
     @abstractmethod
     def listen(self, sink: AudioSink) -> None:
