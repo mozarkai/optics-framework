@@ -493,7 +493,8 @@ class Appium(DriverInterface):
     def _driver_advertises_log_types(self, expected: tuple[str, ...]) -> bool:
         driver = self.driver
         if driver is None:
-            automation = str(self._session_capabilities().get("automationName", "")).strip().lower()
+            caps = self._session_capabilities()
+            automation = str(caps.get("automationName") or caps.get("appium:automationName") or "").strip().lower()
             return bool(automation) and automation != "xa11y"
         try:
             available = set(driver.log_types or ())

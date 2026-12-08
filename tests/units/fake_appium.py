@@ -141,6 +141,7 @@ class AppiumServer:
             contexts = property(lambda self: server.received("contexts"))
             window_handles = property(lambda self: server.received("window_handles"))
             current_window_handle = property(lambda self: server.received("current_window_handle"))
+            log_types = property(lambda self: server.received("log_types") or ())
 
             @property
             def page_source(self):

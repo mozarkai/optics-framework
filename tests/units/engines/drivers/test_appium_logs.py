@@ -43,7 +43,7 @@ class DeviceLogs:
 def session(monkeypatch, tmp_path, capabilities, logs, log_types=None, **extra_config):
     handlers = {"getLog": logs}
     if log_types is not None:
-        handlers["getAvailableLogTypes"] = lambda _: {"value": list(log_types)}
+        handlers["log_types"] = list(log_types)
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(handlers).remote)
     optics = Optics()
     optics.setup(config={
@@ -200,13 +200,17 @@ def test_smart_tv_browser_console_logs_and_cursor(monkeypatch, tmp_path, capabil
 def test_desktop_logs_for_local_caller_and_refused_for_remote(monkeypatch, tmp_path, capabilities):
     logs = DeviceLogs()
     optics = session(monkeypatch, tmp_path, capabilities, logs, log_types=["syslog"])
+    assert optics.app_management.driver.instances[0].supports("read_logs") is True
     logs.arrive("syslog",
                 "Dec  3 12:34:56 host App[401] <Notice>: window opened",
                 "Dec  3 12:34:57 host App[401] <Error>: failed to save document")
     records = optics.get_logs(level="all", since_last_call="true")
     assert [(r["source"], r["level"]) for r in records] == [("syslog", "info"), ("syslog", "error")]
     assert optics.get_logs(level="all", since_last_call="true") == []
+    no_producer_optics = session(monkeypatch, tmp_path / "no-producer", capabilities, DeviceLogs(), log_types=[])
+    assert no_producer_optics.app_management.driver.instances[0].supports("read_logs") is False
     remote_optics = session(monkeypatch, tmp_path / "remote", capabilities, DeviceLogs(), log_types=["syslog"], remote_caller=True)
+    assert remote_optics.app_management.driver.instances[0].supports("read_logs") is False
     with pytest.raises(OpticsError) as caught:
         remote_optics.get_logs()
     assert caught.value.code == Code.E0501
@@ -223,6 +227,5 @@ def test_desktop_logs_for_local_caller_and_refused_for_remote(monkeypatch, tmp_p
     pytest.param({"platformName": "UnknownOS"}, False, False, id="unknown"),
 ])
 def test_platform_profiles_advertise_get_logs_support(monkeypatch, capabilities, remote_caller, supported):
-    handlers = {"getAvailableLogTypes": lambda _: {"value": ["syslog"]}} if capabilities is MAC2 else {}
-    driver = appium_driver(monkeypatch, AppiumServer(handlers), capabilities, remote_caller=remote_caller)
+    driver = appium_driver(monkeypatch, AppiumServer(), capabilities, remote_caller=remote_caller)
     assert driver.supports("read_logs") is supported
