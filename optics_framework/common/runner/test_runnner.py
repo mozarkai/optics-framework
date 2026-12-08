@@ -54,8 +54,8 @@ from optics_framework.common.events import (
     redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, dry_run_warnings, names_a_step_may_define,
+    names_only_the_run_knows, split_params_by_signature, step_arguments, step_candidates,
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
@@ -380,6 +380,8 @@ class TestRunner(Runner):
         self._clear_failure()
         self.popup_run = PopupRun()
         self._project_names: Counter[str] | None = None
+        # What the dry run of the current step found that fails only a run that reaches it.
+        self._dry_run_warnings: list[str] = []
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -554,6 +556,7 @@ class TestRunner(Runner):
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
+        warning: Optional[str] = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -577,6 +580,7 @@ class TestRunner(Runner):
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
             },
             args=args,
@@ -1063,6 +1067,9 @@ class TestRunner(Runner):
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
+        for name in names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()):
+            self.elements.store(name, dry_run_placeholder(name))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
@@ -1080,6 +1087,7 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
+        self._dry_run_warnings += dry_run_warnings(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         for name in dry_run_names(method, value):
             self.elements.store(name, dry_run_placeholder(name))
         if module is not None:
@@ -1136,6 +1144,7 @@ class TestRunner(Runner):
         )
         self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
+        self._dry_run_warnings = []
         try:
             self._dry_run_keyword(keyword_node, keyword_result)
         except (ValueError, OpticsError) as e:
@@ -1169,6 +1178,7 @@ class TestRunner(Runner):
             start_time=start_time,
             end_time=time.time(),
             elapsed=time.time() - start_time,
+            warning=mask_secrets(" ".join(self._dry_run_warnings)) or None,
         )
         self._update_status(keyword_result, "PASS", 0.0, test_case_result.name)
         return True

@@ -24,7 +24,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
+    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments,
+    step_candidates,
 )
 import time
 
@@ -77,6 +78,20 @@ def _as_number(text: str) -> int | float | None:
     if match is None:
         return None
     return float(text) if match.group(2) or match.group(3) else int(text)
+
+
+def _aliased_condition(cond: str) -> tuple[str, dict[str, str]]:
+    """``cond`` with each ``${var}`` as a name it does not use, as a run evaluates it, and the variable each such name stands for."""
+    taken = set(re.findall(r"\w+", cond))
+    aliases = (alias for alias in (f"_var_{n}" for n in itertools.count()) if alias not in taken)
+    variables: dict[str, str] = {}
+
+    def replacer(ref: utils.VarRef) -> str:
+        alias = next(aliases)
+        variables[alias] = ref.name.strip()
+        return alias
+
+    return utils.substitute_vars(cond, replacer), variables
 
 
 def _names_in(source: str) -> set[str]:
@@ -146,6 +161,16 @@ def _first_param_variable(params: list[str]) -> list[str]:
 def _loop_variables(params: list[str]) -> list[str]:
     """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
+
+
+def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str]:
+    """The condition every run of ``Condition`` evaluates, stripped: the first one that is not blank.
+
+    A run skips a blank condition and reaches a later one only when those before it are false. ``None`` when every condition
+    is blank, or when the first one that may not be is ``None``, a condition only the run knows.
+    """
+    cond = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+    return cond.strip() if cond is not None else None
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -437,6 +462,49 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
+    def _dry_run_condition(self, args: List[Optional[str]]) -> List[str]:
+        """Raise what every run of ``Condition`` with ``args`` fails on; return, as warnings, the targets a run fails on in their branch.
+
+        An arg is ``None`` when only the run knows it. A run always evaluates the first condition that is not blank, and runs the
+        else target when it is the only arg; it runs any other target only when its branch is taken.
+        """
+        if not args:
+            raise OpticsError(Code.E0403, message="No condition-target pairs provided.")
+        pairs, else_target = self._split_condition_args(tuple(args))  # type: ignore[arg-type]
+        if not pairs:
+            if else_target is not None:
+                self._get_validated_module_def(else_target)
+            return []
+        first = _every_run_condition(pairs)
+        if first is not None:
+            self._check_condition_syntax(first)
+        targets = [target for _, target in pairs] + [else_target]
+        return [warning for target in targets if target is not None and (warning := self._missing_target(target))]
+
+    def _check_condition_syntax(self, cond: str) -> None:
+        """Raise what a run raises for ``cond`` before it reads a value: a condition that names no module and does not parse."""
+        invert = cond.startswith("!")
+        actual = cond[1:].strip() if invert else cond
+        if self._is_module_condition(cond) or (self.modules and hasattr(self.modules, "modules") and actual in self.modules.modules):
+            return
+        try:
+            expression.check_syntax(_aliased_condition(actual)[0])
+        except OpticsError as e:
+            if e.code is Code.E0406:
+                raise
+            # A run takes a negated condition it cannot evaluate as true, so it does not fail (#1290).
+            if not invert:
+                raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+
+    def _missing_target(self, target: str) -> Optional[str]:
+        """Why a run fails when it takes the branch of ``target``; ``None`` when ``target`` names a module."""
+        try:
+            self._get_validated_module_def(target)
+        except OpticsError as e:
+            return f"{plain(e)} A run that takes this branch fails with {e.code.value}."
+        return None
+
+    @checked_args_in_dry_run(_dry_run_condition)
     @substitutes_own_vars
     def condition(self, *args: str) -> Optional[List[Any]]:
         """Evaluates conditions and executes corresponding targets.
@@ -573,20 +641,13 @@ class FlowControl:
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0501, message=NO_SESSION_ELEMENT_PRESENT)
-        taken = set(re.findall(r"\w+", cond))
-        aliases = (alias for alias in (f"_var_{n}" for n in itertools.count()) if alias not in taken)
+        resolved, variables = _aliased_condition(cond)
         values: dict[str, Any] = {}
-
-        def replacer(ref: utils.VarRef) -> str:
-            var_name = ref.name.strip()
+        for alias, var_name in variables.items():
             value = runner_elements.get_first(var_name)
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found for condition resolution.")
-            alias = next(aliases)
             values[alias] = _Stored(value)
-            return alias
-
-        resolved = utils.substitute_vars(cond, replacer)
         if values.keys() - _names_in(resolved):
             raise OpticsError(Code.E0403, message=f"Condition '{cond}' has a ${{variable}} inside quotes. Write it without the quotes.")
         return resolved, values
