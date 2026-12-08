@@ -1,5 +1,6 @@
 import functools
 import logging
+import os
 import signal
 import socket
 import sys
@@ -18,7 +19,8 @@ CONSOLE_FORMAT = "%(levelname)s | %(asctime)s | pid=%(process)d | %(name)s:%(fun
 
 APP_STRING = "optics_framework.common.expose_api:app"
 
-# uvicorn's Windows workers share one socket, and one of them can wait in accept() until another client connects.
+# uvicorn's Windows workers share one socket, and one of them can wait in accept() until another client connects; logged
+# when the workers cannot take turns to accept (``serve_worker.locked_accept_supported``).
 WINDOWS_WORKERS_WARNING = (
     "optics serve --workers %d on Windows: a worker can wait until another client connects, and a request on a "
     "session's kept-alive connection to it gets no reply meanwhile. On Windows, run one worker per port behind a "
@@ -114,8 +116,6 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
 
     options = {"host": host, "port": port, "log_level": "debug", "access_log": True, "log_config": log_config}
     if workers > 1:
-        if sys.platform == "win32":
-            internal_logger.warning(WINDOWS_WORKERS_WARNING, workers)
         _serve_workers(options, workers)
         return
     _serve_one_process(options)
@@ -150,9 +150,16 @@ def _serve_one_process(options: dict) -> None:
 def _serve_workers(options: dict, workers: int) -> None:
     """Serve from ``workers`` processes on one socket, each with its own sessions, its own drain and shared metrics."""
     _, timeout_s = _read_server_ops()  # a bad value stops the server before any worker starts
+    accept_lock = None
+    if sys.platform == "win32":
+        if serve_worker.locked_accept_supported():
+            accept_lock = f"optics-serve-accept-{os.getpid()}"
+            options = {**options, "loop": serve_worker.LOCKED_ACCEPT_LOOP}
+        else:
+            internal_logger.warning(WINDOWS_WORKERS_WARNING, workers)
     config = uvicorn.Config(APP_STRING, workers=workers, **options)
     with server_metrics.shared_by_workers() as metrics_dir:
-        target = functools.partial(serve_worker.serve, config, timeout_s)
+        target = functools.partial(serve_worker.serve, config, timeout_s, accept_lock)
         try:
             _Workers(config, target, [config.bind_socket()], metrics_dir).run()
         except KeyboardInterrupt:
