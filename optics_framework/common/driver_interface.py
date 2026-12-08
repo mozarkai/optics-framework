@@ -158,6 +158,25 @@ class DriverInterface(ABC):
     def go_back(self, event_name: Optional[str] = None) -> None:
         self._unsupported("go_back")
 
+    def start_assistant(self) -> None:
+        """Start the device's voice assistant, and return when it listens."""
+        self._unsupported("start_assistant")
+
+    def dial(self, number: str) -> None:
+        """Start a call to ``number``."""
+        self._unsupported("dial")
+
+    def answer_call(self) -> None:
+        self._unsupported("answer_call")
+
+    def end_call(self) -> None:
+        """End the call, or refuse the one that rings."""
+        self._unsupported("end_call")
+
+    def send_tones(self, digits: str) -> None:
+        """Press keypad keys in the call."""
+        self._unsupported("send_tones")
+
     def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
         """Turn the screen to ``portrait`` or ``landscape``."""
         self._unsupported("rotate")

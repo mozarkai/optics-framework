@@ -81,6 +81,8 @@ TOP_BAND = 0.15
 # The back control at the top left names the page it goes back to, so it stays when a back works.
 BACK_LABEL = 0.3
 BACK_SETTLE_S = 0.5
+# A phone acts on a headset command (opens the voice channel, starts a call) in less than this.
+HEADSET_WAIT_S = 5.0
 # Only a text that starts with a chevron is a back control: a large title also sits at the top left.
 BACK_TAP = ("tap", "a tap on the back control")
 BACK_GLYPHS = ("<", "‹", "〈", "❮")
@@ -263,6 +265,46 @@ class BLEDriver(DriverInterface):
     def sound_board(self) -> "airhand.Dongle":
         """The open board, for the audio source that records through it: the board has one serial link."""
         return self._dongle
+
+    def start_assistant(self) -> None:
+        with _headset():
+            self._dongle.assistant()
+        self._await_headset("hfp", ("audio",), "The phone did not start its assistant")
+
+    def dial(self, number: str) -> None:
+        if not re.fullmatch(r"[0-9*#+]+", number):
+            raise OpticsError(Code.E0403, message=f"A number to dial has digits, +, * and #, and it is '{number}'")
+        with _headset():
+            self._dongle.dial(number)
+        self._await_headset("call", ("outgoing", "active"), "The phone did not start the call")
+
+    def answer_call(self) -> None:
+        with _headset():
+            self._dongle.answer()
+        self._await_headset("call", ("active",), "The phone did not answer a call")
+
+    def end_call(self) -> None:
+        with _headset():
+            self._dongle.hang_up()
+        self._await_headset("call", ("idle",), "The phone did not end the call")
+
+    def send_tones(self, digits: str) -> None:
+        if not re.fullmatch(r"[0-9*#]+", digits):
+            raise OpticsError(Code.E0403, message=f"Tones are the keys 0 to 9, * and #, and they are '{digits}'")
+        with _headset():
+            self._dongle.tones(digits)
+
+    def _await_headset(self, field: str, wanted: tuple[str, ...], failure: str) -> None:
+        """Wait until the board's audio status shows that the phone did what the headset command asked."""
+        deadline = time.monotonic() + HEADSET_WAIT_S
+        while True:
+            with _mapped():
+                state = self._dongle.audio_status().get(field, "")
+            if state in wanted:
+                return
+            if time.monotonic() >= deadline:
+                raise OpticsError(Code.E0405, message=f"{failure}: its {field} state is '{state}'")
+            time.sleep(0.2)
 
     def _use_host(self, host: str) -> None:
         with _mapped():
@@ -753,6 +795,16 @@ class BLEDriver(DriverInterface):
             self.apply_brightness()
         if event_name:
             self.event_sdk.capture_event(event_name)
+
+
+@contextmanager
+def _headset() -> Iterator[None]:
+    """A headset command: a phone with no hands-free link to the board cannot take it, and the session is still good."""
+    with _mapped():
+        try:
+            yield
+        except airhand.HostUnavailable as exc:
+            raise OpticsError(Code.E0109, message="The phone has no hands-free link to the board", cause=exc) from exc
 
 
 @contextmanager

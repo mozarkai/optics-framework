@@ -118,7 +118,30 @@ def test_a_suite_hears_what_the_device_plays_after_its_last_action(monkeypatch, 
     assert (passed, failed_steps(tmp_path)) == (failed_step is None, {failed_step: code} if failed_step else {})
 
 
+CALL = "Listen,Dial,+15550100,,\nListen,Send Tones,1#,,\nListen,End Call,,,\n"
+
+
+@pytest.mark.parametrize("hands_free, steps, failed", [
+    ("audio", CALL, {}),
+    ("connected", "Listen,Start Assistant,,,\n", {"Start Assistant": "E0405"}),
+    ("idle", CALL, {"Dial": "E0109"}),
+])
+def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_free, steps, failed):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    monkeypatch.setattr("optics_framework.engines.drivers.ble.HEADSET_WAIT_S", 0.5)
+    fake = FakeDongle(hfp_state=hands_free)
+    try:
+        passed = run_project(project(tmp_path, fake.port, steps), use_printer=False)
+        sent = [command for command in fake.commands if command[0] == "call"]
+    finally:
+        fake.unplug()
+
+    calls = [("call", "dial", "+15550100"), ("call", "tones", "1#"), ("call", "end")] if not failed else sent
+    assert (passed, failed_steps(tmp_path), sent) == (not failed, failed, calls)
+
+
 TALK = (
+    "Listen,Start Assistant,,,\n"
     "Listen,Speak,What is my balance?,,\n"
     "Listen,Assert Speech,balance is five hundred rupees,all,20\n"
     "Listen,Speak,Thank you,,\n"

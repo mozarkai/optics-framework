@@ -52,6 +52,7 @@ class AudioKeyword:
 
     def __init__(self, builder: OpticsBuilder):
         self.session = builder.session
+        self.driver = builder.get_driver()
         self._audio: Optional[SessionAudio] = getattr(self.session, "audio", None)
         self._to_text: Optional[SpeechToTextInterface] = None
         self._to_speech: Optional[TextToSpeechInterface] = None
@@ -291,3 +292,31 @@ class AudioKeyword:
             raise OpticsError(Code.E0207, message=f"The device said nothing in {clip.end - clip.start:.1f} s")
         execution_logger.info(f"The device said: {heard}")
         return heard
+
+    def start_assistant(self) -> None:
+        """Starts the device's voice assistant with the headset command, and returns when it listens."""
+        self.driver.start_assistant()
+
+    def dial(self, number: str) -> None:
+        """
+        Starts a call from the device with the headset command.
+
+        :param number: The number to call: digits, with "+", "*" and "#".
+        """
+        self.driver.dial(number)
+
+    def answer_call(self) -> None:
+        """Answers the call that rings on the device."""
+        self.driver.answer_call()
+
+    def end_call(self) -> None:
+        """Ends the device's call, or refuses the one that rings."""
+        self.driver.end_call()
+
+    def send_tones(self, digits: str) -> None:
+        """
+        Presses keypad keys in the device's call, for a menu that takes tones.
+
+        :param digits: The keys: 0 to 9, "*" and "#".
+        """
+        self.driver.send_tones(digits)
