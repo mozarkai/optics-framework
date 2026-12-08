@@ -22,7 +22,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import expression, fallback, utils
+from optics_framework.common import expression, fallback, safe_fs, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
 )
@@ -151,7 +151,7 @@ def _loop_variables(params: list[str]) -> list[str]:
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
-        with open(path, "r+b") as f:
+        with safe_fs.open_output(path, "r+b") as f:
             end = f.seek(0, os.SEEK_END) - len(HAR_TRAILER)
             if end >= len(HAR_HEADER):
                 f.seek(end)
@@ -159,7 +159,7 @@ def _append_har_entry(path: str, entry: bytes) -> None:
                     f.seek(end)
                     f.write(b",\n" + entry + HAR_TRAILER)
                     return
-    with open(path, "wb") as f:
+    with safe_fs.open_output(path, "wb") as f:
         f.write(HAR_HEADER + entry + HAR_TRAILER)
 
 
@@ -1412,7 +1412,7 @@ class FlowControl:
             "status_code": response.status_code,
             "response_body": self._response_body(response),
         }
-        with open(log_file_path, "a", encoding="utf-8") as f:
+        with safe_fs.open_output(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
 
     def _write_api_har(

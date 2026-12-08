@@ -59,7 +59,7 @@ from optics_framework.common.runner.step_params import (
 )
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, safe_fs, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -807,7 +807,7 @@ class TestRunner(Runner):
         if not self._failed_steps_elements or output_dir is None:
             return
         try:
-            with open(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
+            with safe_fs.open_output(os.path.join(output_dir, "failed_steps_elements.json"), "w", encoding="utf-8") as f:
                 f.write("[\n" + ",\n".join(self._failed_steps_elements) + "\n]\n")
         except OSError as e:
             internal_logger.warning("failed_steps_elements.json not written: %s", e)
@@ -879,7 +879,7 @@ class TestRunner(Runner):
                     m.get("severity", ""), m.get("description", ""),
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
+            with safe_fs.open_output(out_path, "w", encoding="utf-8") as f:
                 json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
             internal_logger.debug("Detected errors written to %s", out_path)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")

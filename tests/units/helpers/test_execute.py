@@ -147,6 +147,63 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
+_LOGGED_CONFIG = """\
+driver_sources: []
+elements_sources: []
+file_log: true
+json_log: true
+"""
+
+
+def _driverless_project(folder, config_text=_LOGGED_CONFIG):
+    folder.mkdir()
+    (folder / "config.yaml").write_text(config_text)
+    (folder / "modules.csv").write_text("module_name,module_step,param_1,param_2\nM,Evaluate,${x},1+1\n")
+    (folder / "test_cases.csv").write_text("test_case,test_step\nT,M\n")
+
+
+class TestARunNeverWritesThroughASymlinkTheProjectBrings:
+
+    @pytest.mark.parametrize("planted", [
+        "junit_output.xml", "logs.json", "execution_logs.log", "screens/page_sources_log.xml", "downloads/report.pdf", ".",
+    ], ids=["junit report", "json events", "log", "nested capture", "dangling download", "the output folder"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_the_run_stops_before_it_writes_and_the_linked_file_is_untouched(self, tmp_path, capsys, entry, planted):
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        _driverless_project(project)
+        elsewhere.mkdir()
+        outside = elsewhere / "authorized_keys"
+        outside.write_text("ssh-ed25519 AAAA user@host\n")
+        link = project / "execution_output" / planted
+        if planted != ".":
+            link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if planted == ".":
+                (project / "execution_output").symlink_to(elsewhere, target_is_directory=True)
+            elif planted.startswith("downloads/"):
+                link.symlink_to(elsewhere / "agent.plist")
+            else:
+                link.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+
+        folder = str(project)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in capsys.readouterr().err
+        assert sorted(path.name for path in elsewhere.iterdir()) == ["authorized_keys"]
+        assert outside.read_text() == "ssh-ed25519 AAAA user@host\n"
+
+    def test_an_output_folder_outside_the_project_is_the_users_choice(self, tmp_path):
+        project, shared = tmp_path / "project", tmp_path / "shared"
+        _driverless_project(project, _LOGGED_CONFIG + f"execution_output_path: {shared.as_posix()}\n")
+
+        assert execute_module.run_project(str(project), use_printer=False) is True
+        assert (shared / "junit_output.xml").is_file()
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
