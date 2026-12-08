@@ -1925,15 +1925,21 @@ def _as_sources_see(value: str) -> str | None:
 
 
 def _later_values(element: str) -> list[str]:
-    """The values after ``element`` in its step's fallback list that a web source can wait for. When one of them cannot
-    be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value fails on its own
-    try, as it did before."""
+    """The values after ``element`` in its step's fallback list that a web source can wait for, up to the first one it
+    cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. When
+    one of them cannot be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value
+    fails on its own try, as it did before."""
     try:
         values = list(fallback.alternatives(element))
     except OpticsError:
         return []
-    later = values[values.index(element) + 1:] if element in values else []
-    return [value for value in later if isinstance(value, str) and value != element and _as_sources_see(value) is not None]
+    kept: list[str] = []
+    for value in values[values.index(element) + 1:] if element in values else []:
+        if not isinstance(value, str) or _as_sources_see(value) is None:
+            break
+        if value != element:
+            kept.append(value)
+    return kept
 
 
 def _later_locators(element: str) -> tuple[str, ...]:

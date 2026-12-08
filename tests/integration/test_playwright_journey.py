@@ -494,6 +494,20 @@ def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, f
     assert missing_s[0] <= float(missing.get("elapsed")) < missing_s[1]
 
 
+@pytest.mark.parametrize("between", ["sign-in.png", "text_only:Sign in"])
+def test_a_value_no_web_lookup_waits_for_keeps_its_turn(tmp_path, between):
+    # "Sign in" is on the page from the start, but the value before it keeps its turn, so the stale id first waits out
+    # element_timeout_ms (3000) on its own.
+    project = _project(tmp_path, ["Press Element,${late_sign_in}", "Assert Presence,${welcome}"])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(f"late_sign_in,#stale-sign-in-id,{between},Sign in" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert float(press.get("elapsed")) >= 3.0
+
+
 def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
     reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
     unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
