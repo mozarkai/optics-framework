@@ -105,6 +105,29 @@ def test_checkout_continues_after_a_popup_rule_dismisses_the_dialog(tmp_path, se
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_before_every_step_popup_rule_dismisses_the_dialog_before_paying(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'checkout-before-step.html').as_uri()}",
+        "Press Element,css=#pay",
+        "Assert Visibility,css=#paid,1",
+    ])
+    config = tmp_path / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "json_log: true\n", encoding="utf-8")
+    (tmp_path / "popup_rules.json").write_text(json.dumps([{
+        "name": "Cookie consent",
+        "check": "before_every_step",
+        "detect": {"resource_id": "consent"},
+        "action": {"type": "tap", "target": "css=#consent #dismiss"},
+    }]), encoding="utf-8")
+
+    assert run_project(project, use_printer=False) is True
+    events = json.loads((tmp_path / "execution_output" / "logs.json").read_text(encoding="utf-8"))
+    handled = [event for event in events if event["entity_type"] == "popup" and event["args"]["verdict"] == "handled"]
+    assert [(event["name"], event["args"]["element"], event["args"]["check"]) for event in handled] == [
+        ("Press Element", "css=#pay", "before_every_step"),
+    ]
+
+
 def test_an_unknown_popup_reports_its_title_instead_of_trying_to_pay(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'checkout-popup.html').as_uri()}",

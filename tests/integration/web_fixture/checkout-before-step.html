@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout</title>
+</head>
+<body>
+  <button id="pay" onclick="document.querySelector('#paid').hidden = false">Pay</button>
+  <p id="paid" hidden>Paid</p>
+  <dialog id="consent" aria-label="Cookie preferences">
+    <button id="dismiss" onclick="document.querySelector('#consent').close()">Only necessary cookies</button>
+  </dialog>
+  <script>document.querySelector('#consent').showModal();</script>
+</body>
+</html>
