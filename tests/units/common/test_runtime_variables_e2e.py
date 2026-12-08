@@ -8,6 +8,7 @@ from optics_framework.api.verifier import Verifier
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
 
 CONFIG = """\
@@ -210,6 +211,47 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     results = run({"Read": READ, **modules}, {"TC": ["M"]}, elements=elements, dry=True)
 
     assert (results["TC"].status, device.calls) == ("PASS", [])
+
+
+BRANCHES = {
+    "Small": [("Evaluate", "${size}", "'small'")],
+    "Is Signed In": [("Evaluate", "${signed}", "True")],
+    "Choose": [("Evaluate", "${target}", "'Small'")],
+}
+MISSING = "Module 'Missing' not found in modules."
+
+
+@pytest.mark.parametrize("steps, failure, warning", [
+    ([("Condition",)], "No condition-target pairs provided.", None),
+    ([("Condition", "Is Signed Inn", "Small")], "Cannot evaluate the condition 'Is Signed Inn': Invalid expression", None),
+    ([("Condition", "Missing")], MISSING, None),
+    ([("Condition", "1 == 0", "Missing", "Small")], None, MISSING),
+    ([("Condition", "1 == 1", "Small", "Is Typo Inn", "Small")], None, None),
+    ([("Condition", "Is Signed In", "Small")], None, None),
+    ([("Condition", "!Is Signed In", "Missing", "Small")], None, MISSING),
+    ([("Condition", "!Is Signed Inn", "Small")], None, None),
+    ([("Condition", "1 == 1", "${basket}")], None, None),
+    ([("Condition", "${basket}")], None, None),
+    ([("Condition", "True", "Choose"), ("Condition", "1 == 1", "${target}")], None, None),
+    ([("Condition", "True", "Choose"), ("Condition", "${target}")], None, None),
+], ids=["no params", "a first condition that names no module and does not parse", "a lone target that names no module",
+        "a missing target in a branch a run does not take", "a later condition a run never reaches", "a module condition",
+        "a negated module condition", "a negated condition a run cannot evaluate", "an element target that names a module",
+        "a lone element target that names a module", "a target only another branch defines",
+        "a lone target only another branch defines"])
+def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, capsys, steps, failure, warning):
+    project = ({**BRANCHES, "M": steps}, {"TC": ["M"]})
+    elements = ELEMENTS | {"basket": "Small"}
+    checked = run(*project, elements=elements, dry=True, output=OutputMode.PLAIN)
+    lines = capsys.readouterr().out.splitlines()
+    ran = run(*project, elements=elements)
+
+    status = "PASS" if failure is None else "FAIL"
+    assert (checked["TC"].status, ran["TC"].status) == (status, status)
+    assert failure is None or (failure in _reasons(checked, "TC")[0] and failure in _reasons(ran, "TC")[0])
+    warnings = [line.split(": warning: ", 1)[1] for line in lines if ": warning: " in line]
+    assert warnings == ([f"{warning} A run that takes this branch fails with E0601."] if warning else [])
+    assert device.calls == []
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])

@@ -271,6 +271,17 @@ def checked_in_dry_run(param: str, defines: Callable[[Any, str | None], list[str
     return decorator
 
 
+def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """A dry run calls ``check(instance, args)`` with each written param as a run reads it, or ``None`` where only the run knows it.
+
+    What it raises fails the step, since every run of it fails; it returns warnings, for what fails only the runs that reach it.
+    """
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._dry_run_args_check = check  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
 def dry_run_placeholder(name: str) -> str:
     """What a dry run stores for a name only the run gives a value."""
     return f"<{name}>"
@@ -369,3 +380,19 @@ def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
     return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
+
+
+def dry_run_warnings(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str]:
+    """The warnings of a ``checked_args_in_dry_run`` step, whose check gets each param's first value as ``dry_run_value`` reads it."""
+    check = getattr(method, "_dry_run_args_check", None)
+    if check is None:
+        return []
+    written, _ = utils.split_store_as(params)
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    first_values = [candidates[0] for candidates in step_candidates(method, written, elements)]
+    args = [
+        value if isinstance(value, str) and not (_referenced_names(raw, value) & others.keys())
+        and not holds_dry_run_placeholder(value, elements) else None
+        for raw, value in zip(written, first_values)
+    ]
+    return check(method.__self__, args)  # type: ignore[union-attr]

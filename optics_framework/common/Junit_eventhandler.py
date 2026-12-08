@@ -206,6 +206,12 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
+def _add_warning(element: ET.Element, event: Event) -> None:
+    """Note what a dry run found on a step that passed, which fails a run only when the run reaches it."""
+    if event.extra and event.extra.get("warning"):
+        ET.SubElement(element, "warning").text = event.extra["warning"]
+
+
 def _add_lookups(element: ET.Element, event: Event) -> None:
     """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
     if not event.extra or "lookup_times" not in event.extra:
@@ -358,6 +364,7 @@ class JUnitEventHandler(EventSubscriber):
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
+        _add_warning(kw_element, event)
         _add_lookups(kw_element, event)
 
         if event.args:

@@ -271,6 +271,11 @@ def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, 
     return _Evaluator(expression, names, functions or {}).run()
 
 
+def check_syntax(expression: str) -> None:
+    """Raise what ``evaluate`` raises before it reads a name: E0403 when ``expression`` does not parse, E0406 for a part it refuses."""
+    _Evaluator(expression, {}, {})._parse()
+
+
 def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
     """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
     matches = jsonpath_parse(path).find(data)
