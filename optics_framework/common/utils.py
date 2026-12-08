@@ -3,6 +3,7 @@ import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
+import unicodedata
 import os
 import cv2
 import json
@@ -699,13 +700,30 @@ def capture_time_stamp() -> str:
     return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
+_LABEL_MAX_BYTES = 200  # a file name holds 255 bytes: this leaves room for the time stamp, the ``-`` and the extension
+_LABEL_HASH_CHARS = 8
+
+
+def _kept_in_label(ch: str) -> bool:
+    # Marks (category M) too: a Devanagari vowel sign is no letter, and without it दिन and दान both read दन.
+    return unicodedata.category(ch)[0] in "LMN" or ch == "_" or ch.isspace()
+
+
 def capture_file_label(name: str) -> str:
-    """``name`` as the label part of a capture's file name: its letters and digits in any script, ``_`` and spaces.
+    """``name`` as the label part of a capture's file name: its letters, marks and digits in any script, ``_`` and spaces.
 
     The runner writes failure captures under this label and the pool report finds them by it, so a test case named
-    ``登录失败`` or ``Café`` keeps its name instead of sharing ``failure_`` with every other such case.
+    ``登录失败``, ``नमस्ते`` or ``Café`` keeps its name instead of sharing ``failure_`` with every other such case. A label
+    longer than ``_LABEL_MAX_BYTES`` in UTF-8 keeps its start and ends with ``_`` and a hash of the whole label, so the
+    file can be written and two long names that start alike still get files of their own.
     """
-    return re.sub(r'[^\w\s]', '', name)
+    label = "".join(ch for ch in name if _kept_in_label(ch))
+    encoded = label.encode("utf-8")
+    if len(encoded) <= _LABEL_MAX_BYTES:
+        return label
+    digest = hashlib.sha1(encoded, usedforsecurity=False).hexdigest()[:_LABEL_HASH_CHARS]
+    start = encoded[: _LABEL_MAX_BYTES - _LABEL_HASH_CHARS - 1].decode("utf-8", errors="ignore")
+    return f"{start}_{digest}"
 
 
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:
