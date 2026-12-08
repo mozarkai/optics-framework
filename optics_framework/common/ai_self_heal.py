@@ -323,7 +323,7 @@ class AISelfHealHandler:
         self.curate = curate
         self.guide = guide
 
-    def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
+    def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult | None:
         try:
             raw = self.llm.generate_json(prompt, HEAL_ACTION_SCHEMA, images=[png], system=system)
         except OpticsError as exc:
@@ -378,6 +378,9 @@ class AISelfHealHandler:
         action = self._ask(self._build_prompt(ctx, page_source, catalog, heal_log, snap), png, system_prompt(snap, self.guide))
         if isinstance(action, HealResult):
             return action
+        if action is None:
+            heal_log.append("Invalid model action; no keyword was executed.")
+            return None
         internal_logger.info(
             "AI self-heal step %d/%d for '%s': action=%s keyword=%s params=%s reason=%s",
             step + 1, self.max_steps, ctx.intent_keyword, action.action,
@@ -435,6 +438,13 @@ class AISelfHealHandler:
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
+        if not attempted and heal_log:
+            return HealResult(
+                False,
+                message="Self-heal step budget exhausted after invalid model action(s). No keywords were executed.",
+                steps_taken=list(attempted),
+                suggested_steps=list(succeeded),
+            )
         return HealResult(
             False,
             message=f"Self-heal step budget exhausted. Tried: {tried}",
@@ -536,12 +546,12 @@ class AISelfHealHandler:
         return _DispatchOutcome(ok=True, done=False)
 
     @staticmethod
-    def _validate(raw: Dict[str, Any]) -> HealAction:
+    def _validate(raw: Dict[str, Any]) -> HealAction | None:
         if not isinstance(raw, dict):
             raw = {}
         action = raw.get("action")
         if action not in ("keyword", "done", "give_up"):
-            action = "give_up"
+            return None
 
         params_raw = raw.get("params") or []
         params = [str(p) for p in params_raw] if isinstance(params_raw, list) else []

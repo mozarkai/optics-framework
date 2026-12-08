@@ -14,6 +14,16 @@ def below_the_fold():
 
 
 class TestPressElement:
+    def test_malformed_model_action_uses_remaining_budget_for_a_valid_action(self, tmp_path):
+        phone = below_the_fold()
+        model = ScriptedModel(
+            {"action": "tapp", "target": "e7"},
+            PRESS_LOGIN,
+        )
+        phone_keywords(phone, tmp_path, llm=model).action_keyword.press_element("Sign in")
+        assert phone.taps == [LOGIN]
+        assert len(model.prompts) == 2
+
     def test_a_heal_that_scrolls_to_the_element_and_presses_it(self, tmp_path):
         phone = below_the_fold()
         phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)).action_keyword.press_element("Sign in")
