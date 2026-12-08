@@ -415,7 +415,8 @@ class RestEventBuffer:
         self._dropped = 0
         self.closed = False
 
-    async def put(self, event: dict) -> None:
+    def put_nowait(self, event: dict) -> None:
+        """Publish on the REST event loop without suspending the producer."""
         if self.closed:
             return
         if self._queue.full():

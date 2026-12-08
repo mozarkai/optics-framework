@@ -13,7 +13,7 @@ from optics_framework.common.server_ops import rest_event_capacity
 async def test_oldest_events_are_evicted_without_blocking():
     buffer = RestEventBuffer(2)
     for number in range(100):
-        await buffer.put({"number": number})
+        buffer.put_nowait({"number": number})
     assert buffer.qsize() == 2
     assert buffer.take_dropped() == 98
     assert await buffer.get() == {"number": 98}
@@ -25,9 +25,9 @@ async def test_oldest_events_are_evicted_without_blocking():
 async def test_sse_notifies_about_overflow_before_retained_events():
     buffer = RestEventBuffer(1)
     other = RestEventBuffer(1)
-    await other.put({"other": True})
-    await buffer.put({"number": 1})
-    await buffer.put({"number": 2})
+    other.put_nowait({"other": True})
+    buffer.put_nowait({"number": 1})
+    buffer.put_nowait({"number": 2})
     session = SimpleNamespace(session_id="session", event_queue=buffer)
     stream = event_generator(session)
     try:
@@ -38,7 +38,7 @@ async def test_sse_notifies_about_overflow_before_retained_events():
         assert json.loads(event["data"]) == {"number": 2}
         assert await other.get() == {"other": True}
         buffer.close()
-        await buffer.put({"number": 3})
+        buffer.put_nowait({"number": 3})
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
         assert buffer.qsize() == 0

@@ -1222,11 +1222,11 @@ async def _setup_request_template_overrides(
     return [temp_dir]
 
 
-async def _handle_execution_failure(
+def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
+    session.event_queue.put_nowait(ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
@@ -1266,7 +1266,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
+        session.event_queue.put_nowait(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_RUNNING,
             message=f"Starting keyword: {request.keyword}"
@@ -1290,7 +1290,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
 
-        await session.event_queue.put(ExecutionEvent(
+        session.event_queue.put_nowait(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
             message=f"Keyword {request.keyword} executed successfully"
@@ -1303,7 +1303,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         )
 
     except Exception as e:
-        await _handle_execution_failure(e, session, execution_id, request.keyword)
+        _handle_execution_failure(e, session, execution_id, request.keyword)
     finally:
         session.request_template_overrides.clear()
         for dir_path in request_temp_dirs:

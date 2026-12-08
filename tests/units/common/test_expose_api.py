@@ -460,5 +460,18 @@ def test_rest_actions_bound_unread_execution_events_without_sse(monkeypatch):
                 expose_api.STATUS_RUNNING, expose_api.STATUS_SUCCESS,
                 expose_api.STATUS_RUNNING, expose_api.STATUS_SUCCESS,
             ]
+
+            response = client.post(action_url, json={
+                "mode": expose_api.MODE_KEYWORD, "keyword": "unknown_keyword_for_regression", "params": {},
+            })
+            assert response.status_code >= 400
+            assert session.event_queue.qsize() == 2
+
+            async def failure_events():
+                return [await session.event_queue.get() for _ in range(2)]
+
+            failed = asyncio.run(failure_events())
+            assert [event["status"] for event in failed] == [expose_api.STATUS_RUNNING, expose_api.STATUS_FAIL]
+            assert failed[0]["execution_id"] == failed[1]["execution_id"]
         finally:
             assert client.delete(f"/v1/sessions/{session_id}/stop").status_code == 200
