@@ -18,7 +18,6 @@ from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.client_config import AppiumClientConfig
 from appium.webdriver.errorhandler import MobileErrorHandler
 from selenium.common import WebDriverException
-from selenium.webdriver.remote.errorhandler import ErrorHandler
 from selenium.common.exceptions import (
     InvalidElementStateException,
     InvalidSelectorException,
@@ -52,6 +51,7 @@ from optics_framework.common.utils import (
 )
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
+from optics_framework.engines.drivers._webdriver_errors import raise_for_failed_reply
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
@@ -246,47 +246,15 @@ class _QueryForwardingConnection(AppiumConnection):
         return super()._request(method, urlunsplit(parts._replace(query=query)), body=body)
 
 
-_JSON_WIRE_NO_SUCH_DRIVER = 6
-_JSON_WIRE_UNKNOWN_ERROR = 13
-
-
 class _HttpStatusErrorHandler(MobileErrorHandler):
-    """Raises for every failed HTTP reply, as Selenium's Java client does, not only for one with a W3C ``error``.
+    """Raises for every failed HTTP reply, not only for one with a W3C ``error``.
 
     ``MobileErrorHandler`` returns a failed reply with no W3C ``error`` as the command's result, so a page source, a
-    screenshot or a found element would be the error body and a tap would pass. BrowserStack's hub answers each
-    command on a session it dropped that way: HTTP 404 and a JSON Wire body. Selenium's handler reads its JSON Wire
-    status; one that names no particular error and says the session is gone becomes ``InvalidSessionIdException``."""
+    screenshot or a found element would be the error body and a tap would pass."""
 
     def check_response(self, response: dict[str, Any]) -> None:
         super().check_response(response)
-        status = response.get("status")
-        # A failed reply carries its HTTP status; a 2xx reply is the parsed body, whose JSON Wire status is under 400.
-        if not isinstance(status, int) or status < 400:
-            return
-        # A body that Selenium's handler cannot read is still a failed reply: it is raised below by its HTTP status.
-        with suppress(KeyError, AttributeError, TypeError):
-            try:
-                ErrorHandler.check_response(self, response)
-            except WebDriverException as error:
-                if type(error) is WebDriverException and _names_no_session(response):
-                    raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
-                raise
-        raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
-
-
-def _names_no_session(response: dict[str, Any]) -> bool:
-    """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
-    try:
-        body = json.loads(response.get("value") or "")
-    except (TypeError, ValueError):
-        return False
-    if not isinstance(body, dict):
-        return False
-    code = body.get("status")
-    if code == _JSON_WIRE_NO_SUCH_DRIVER:
-        return True
-    return code in (None, _JSON_WIRE_UNKNOWN_ERROR) and "sessionId" in body and not body["sessionId"]
+        raise_for_failed_reply(response)
 
 
 _MISSING_DRIVER = re.compile(r"Could not find a driver for automationName '([^']*)'")

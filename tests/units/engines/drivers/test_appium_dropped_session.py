@@ -1,4 +1,4 @@
-"""What a step reports when the Appium hub answers it with an error, in each form hubs write one.
+"""What a step reports when the Appium or Selenium hub answers it with an error, in each form hubs write one.
 
 W3C servers write ``{"value": {"error": ...}}``. JSON Wire hubs, BrowserStack's among them, write a numeric ``status`` and
 the ``sessionId`` the reply is for, and no ``error``. Whatever the form and the keyword:
@@ -58,6 +58,9 @@ SESSION_KEPT = {
     "1-key JSON gateway error": (429, {"error": "rate_limit_exceeded"}),
 }
 
+
+# What a session of each driver asks the hub for.
+CAPABILITIES = {"appium": "platformName: Android, appPackage: in.app", "selenium": "browserName: chrome"}
 
 _ELEMENT = {"element-6066-11e4-a52e-4f735466cecf": "e1"}
 _PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAIAAABRUclSAAAAFElEQVR4nGP8//8/AwwwwVlU5wAANIUDDTHR7/kAAAAASUVORK5CYII="
@@ -122,16 +125,16 @@ def step_on_hub(tmp_path, monkeypatch):
     # A screenshot that failed is tried again after a pause, for hubs that send a cut payload; no pause is needed here.
     monkeypatch.setattr(utils, "BASE64_SCREENSHOT_RETRY_BACKOFF_S", 0)
 
-    def run(step, reply, live_for=0, captures=True, extra_caps=""):
+    def run(step, reply, live_for=0, captures=True, extra_caps="", driver="appium"):
         hub = _hub(reply, live_for)
         with ThreadingHTTPServer(("127.0.0.1", 0), hub) as server:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             (tmp_path / "config.yaml").write_text(
                 f"save_captures: {str(captures).lower()}\n"
-                "elements_sources:\n  - appium_find_element: {enabled: true}\n  - appium_page_source: {enabled: true}\n"
-                "  - appium_screenshot: {enabled: true}\ndevices:\n  PH1:\n    driver_sources:\n"
-                f"      - appium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
-                f"capabilities: {{platformName: Android, appPackage: in.app{extra_caps}}}}}\n")
+                f"elements_sources:\n  - {driver}_find_element: {{enabled: true}}\n  - {driver}_page_source: {{enabled: true}}\n"
+                f"  - {driver}_screenshot: {{enabled: true}}\ndevices:\n  PH1:\n    driver_sources:\n"
+                f"      - {driver}: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
+                f"capabilities: {{{CAPABILITIES[driver]}{extra_caps}}}}}\n")
             (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nCase,Step,PH1\n")
             (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2,param_3,param_4\nStep,{step}\n")
             try:
@@ -150,9 +153,10 @@ SURVIVES_A_DROP = {STEPS["screen elements"]: {"GET /window/rect"}}
 BROWSERSTACK_DROP = SESSION_GONE["BrowserStack (JSON Wire 13, no session named)"]
 
 
+@pytest.mark.parametrize("driver", CAPABILITIES)
 @pytest.mark.parametrize("reply", SESSION_GONE.values(), ids=SESSION_GONE)
-def test_every_dropped_session_reply_errors_as_a_lost_device(step_on_hub, reply):
-    assert step_on_hub(STEPS["press element"], reply)[:3] == (False, "ERROR", 1)
+def test_every_dropped_session_reply_errors_as_a_lost_device(step_on_hub, reply, driver):
+    assert step_on_hub(STEPS["press element"], reply, driver=driver)[:3] == (False, "ERROR", 1)
 
 
 @pytest.mark.parametrize("step", STEPS.values(), ids=STEPS)
@@ -171,9 +175,10 @@ def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hu
     assert step_on_hub("Launch App", BROWSERSTACK_DROP)[:3] == (True, "PASS", 2)
 
 
+@pytest.mark.parametrize("driver", CAPABILITIES)
 @pytest.mark.parametrize("reply", SESSION_KEPT.values(), ids=SESSION_KEPT)
-def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, reply):
-    assert step_on_hub(STEPS["press element"], reply)[:3] == (False, "FAIL", 1)
+def test_a_step_the_hub_fails_for_a_session_it_still_has_fails(step_on_hub, reply, driver):
+    assert step_on_hub(STEPS["press element"], reply, driver=driver)[:3] == (False, "FAIL", 1)
 
 
 def test_json_wire_no_such_element_advances_the_fallback_ladder_to_the_second_locator(tmp_path, monkeypatch):
