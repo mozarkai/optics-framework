@@ -15,7 +15,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1453,12 +1453,19 @@ class FlowControl:
                 })
         use_secrets(elements.secrets)
 
+    def _redacted_session_values(self) -> tuple[str, ...]:
+        elements = getattr(self.session, "elements", None)
+        values = getattr(elements, "secrets", None) if elements is not None else None
+        if not values:
+            return ()
+        return tuple(sorted((v for v in values if v), key=len, reverse=True))
+
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": mask_secrets(url),
+            "url": _redact_url(url, self._redacted_session_values()),
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
@@ -1480,9 +1487,10 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        masked_url = mask_secrets(url)
+        redacted_values = self._redacted_session_values()
+        masked_url = _redact_url(url, redacted_values)
         query_string = [
-            {"name": k, "value": "****" if is_secret_name(k) else mask_secrets(v)}
+            {"name": k, "value": _MASK_TEXT if is_secret_name(k) else _redact_value(v, redacted_values)}
             for k, v in parse_qsl(parsed_url.query)
         ]
         safe_req_headers = _redact_headers(headers)
@@ -1694,6 +1702,30 @@ def _append_query_params(url: str, params: Mapping[str, Any]) -> str:
     parsed = urlsplit(url)
     query = f"{parsed.query}&{encoded}" if parsed.query else encoded
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+
+
+_MASK_TEXT = "****"
+_URL_USERINFO_RE = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
+_URL_QUERY_PARAM_RE = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
+_INLINE_MASK_RE = re.compile(r"@:[^\s'\"<>]+")
+
+
+def _redact_value(text: str, known_values: tuple[str, ...] = ()) -> str:
+    """Replace known masked values and inline ``@:`` markers inside ``text``."""
+    redacted = text
+    for item in known_values:
+        redacted = redacted.replace(item, _MASK_TEXT)
+    return _INLINE_MASK_RE.sub(f"@:{_MASK_TEXT}", redacted)
+
+
+def _redact_url(url: str, known_values: tuple[str, ...] = ()) -> str:
+    """Redact userinfo credentials, sensitive query parameters, and known masked values in ``url``."""
+    redacted = _redact_value(url, known_values)
+    redacted = _URL_USERINFO_RE.sub(rf"\1{_MASK_TEXT}@", redacted)
+    return _URL_QUERY_PARAM_RE.sub(
+        lambda m: f"{m.group(1)}{_MASK_TEXT}" if is_secret_name(m.group(2)) else m.group(0),
+        redacted,
+    )
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:
