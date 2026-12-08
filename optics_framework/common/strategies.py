@@ -501,9 +501,14 @@ def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
 
 
+def _has_no_engine(strategy: LocatorStrategy) -> bool:
+    """An OCR or image strategy with no engine configured: it cannot look at the screen."""
+    return _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None)
+
+
 def _timed(strategy: LocatorStrategy, started: float) -> None:
     """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
-    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+    if _has_no_engine(strategy):
         return
     keyword_outcome.timed(strategy, time.monotonic() - started)
 
@@ -1116,7 +1121,8 @@ class StrategyManager:
             s for s in self._assertion_strategies(element_type, method_name, text_only)
             if any(s.can_assert(e) for e in effective_elements)
         ]
-        covered = [e for e in effective_elements if any(s.can_assert(e) for s in strategies)]
+        # A strategy with no engine cannot look, so its miss must not pass for an element that is not there.
+        covered = [e for e in effective_elements if any(s.can_assert(e) and not _has_no_engine(s) for s in strategies)]
         if not covered or (rule == "all" and len(covered) < len(effective_elements)):
             raise NoLocatorSource(
                 Code.E0201,

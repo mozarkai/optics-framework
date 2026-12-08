@@ -10,7 +10,7 @@ from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
 from optics_framework.common.runner.step_params import resolve_scalar_param
-from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
+from optics_framework.common.strategies import LocateResult, NoLocatorSource, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
 
@@ -26,6 +26,20 @@ def _one_line_ending(text: str) -> str:
 
 def _is_miss(error: OpticsError) -> bool:
     return is_element_not_found(error.code) and error.code not in (*_POPUP_ENDS, Code.E0205)
+
+
+def _final_miss(misses: list[OpticsError]) -> OpticsError:
+    """The error for groups that all failed: a searchable group's miss, which Scroll Until keeps moving on, that
+    still says which locators no configured source could look for; ``NoLocatorSource`` only when none could look."""
+    unsearched = [miss for miss in misses if isinstance(miss, NoLocatorSource)]
+    searched = [miss for miss in misses if not isinstance(miss, NoLocatorSource)]
+    if not searched:
+        return unsearched[0]
+    if not unsearched:
+        return searched[0]
+    miss = searched[0]
+    return OpticsError(miss.code, message=f"{miss.summary.rstrip('.')}. {unsearched[0].message}.",
+                       cause=miss.__cause__, hint=unsearched[0].own_hint)
 
 
 def _says_why(error: Optional[OpticsError]) -> bool:
@@ -383,7 +397,7 @@ class Verifier:
                 break
 
         if misses and not any(result_parts):
-            raise misses[0]
+            raise _final_miss(misses)
         return result_parts, timestamps
 
     def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
