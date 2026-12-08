@@ -559,6 +559,68 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
         assert "stale-welcome-id" not in text
 
 
+def test_optics_live_names_the_value_that_missed_when_a_later_value_passes(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+    from optics_framework.helper.live_tui import LiveTUI
+    _project(tmp_path, [], config=CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 1000"))
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("welcome_banner,@:#stale-welcome-id,#welcome\n")
+    controller = LiveController(str(tmp_path))
+    try:
+        launched = controller.run_keyword(f"launch_app {STORE_URL}")
+        pressed = controller.run_keyword("press_element ${sign_in}")
+        asserted = controller.run_keyword("assert_presence elements=${welcome_banner} timeout_str=2")
+    finally:
+        controller.teardown()
+
+    assert (launched.status, pressed.status, asserted.status) == (ActionStatus.PASS,) * 3
+    assert launched.rescued == []
+    [rescue] = pressed.rescued
+    assert {key: rescue[key] for key in ("element", "locator", "position", "of")} == {
+        "element": "sign_in", "locator": "Sign in", "position": 2, "of": 2}
+    assert [(miss["locator"], miss["code"]) for miss in rescue["missed"]] == [("#stale-sign-in-id", "E0201")]
+    shown = "".join(text for _style, text in LiveTUI._render_entry(pressed))
+    assert "${sign_in} passed on 'Sign in' (locator 2 of 2) after '#stale-sign-in-id' missed" in shown
+    # A secret value is masked in what live shows, as in the report.
+    assert asserted.rescued[0]["missed"][0]["locator"] == "@:****"
+    assert "stale-welcome-id" not in "".join(text for _style, text in LiveTUI._render_entry(asserted))
+
+
+def test_serve_returns_the_value_that_missed_when_a_later_value_passes():
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True, "element_timeout_ms": 1000}}}],
+            "elements_sources": ["playwright_find_element", "playwright_page_source"],
+        })
+        assert started.status_code == 200, started.text
+        sid = started.json()["session_id"]
+
+        def act(keyword, params):
+            response = client.post(f"/v1/sessions/{sid}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        try:
+            launched = act("Launch App", [STORE_URL])
+            pressed = act("Press Element", {"element": ["#stale-sign-in-id", "Sign in"]})
+            checked = act("Assert Presence", {"elements": ["#welcome"], "timeout_str": "2"})
+        finally:
+            client.delete(f"/v1/sessions/{sid}/stop")
+
+    assert launched["fallback"] is None
+    [rescue] = pressed["fallback"]
+    assert {key: rescue[key] for key in ("element", "locator", "position", "of")} == {
+        "element": None, "locator": "Sign in", "position": 2, "of": 2}
+    [missed] = rescue["missed"]
+    assert (missed["locator"], missed["position"], missed["code"]) == ("#stale-sign-in-id", 1, "E0201")
+    assert missed["seconds"] >= 1.0
+    # One value is no fallback.
+    assert checked["fallback"] is None
+
+
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'fields.html').as_uri()}",
