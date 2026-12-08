@@ -383,13 +383,23 @@ def yaml_items(written: object) -> list:
     return [item for item in items if item is not None] if isinstance(items, list) else []
 
 
+_QUOTE_THE_STEP = "Put the whole step in quotes, for example - \"Assert Text ${total} Total: 5\"."
+
+
 def yaml_steps(written: object, where: str) -> list[str]:
     """A YAML module's steps, written as a list or as one string; empty items are dropped.
 
     YAML reads an unquoted step that holds ``": "`` as a mapping (``- Assert Text ${el} Total: 5``),
-    and one that starts with ``[`` or ``{`` as a list or a mapping. The step's text cannot be
-    rebuilt from either, so such an item is refused, never run as something else or dropped.
+    and one that starts with ``[`` or ``{`` as a list or a mapping; a module written as one such
+    string, with no list, is a mapping too. The step's text cannot be rebuilt from either, so such a
+    module or item is refused, never run as something else or dropped.
     """
+    if isinstance(written, dict):
+        raise OpticsError(
+            Code.E0503,
+            message=f"{where} is written as {written!r}, which YAML reads as a mapping, not as its steps.",
+            hint=_QUOTE_THE_STEP,
+        )
     steps = []
     for item in yaml_items(written):
         if isinstance(item, (dict, list)):
@@ -397,7 +407,7 @@ def yaml_steps(written: object, where: str) -> list[str]:
             raise OpticsError(
                 Code.E0503,
                 message=f"{where} has the step {item!r}, which YAML reads as a {shape}, not as one step.",
-                hint="Put the whole step in quotes, for example - \"Assert Text ${total} Total: 5\".",
+                hint=_QUOTE_THE_STEP,
             )
         if step := str(item).strip():
             steps.append(step)

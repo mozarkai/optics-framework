@@ -81,21 +81,24 @@ class TestYamlSectionKeys:
 class TestYamlModuleStepIsText:
     """A YAML module step YAML does not read as text stops the run, so no written step is skipped."""
 
+    _FIRST = "    - Evaluate ${total} 1\n"
+
     @staticmethod
-    def _project(tmp_path, steps: str):
+    def _project(tmp_path, body: str):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheckout,Check Total\n")
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
-        (tmp_path / "suite.yaml").write_text(f"Modules:\n  Check Total:\n    - Evaluate ${{total}} 1\n{steps}")
+        (tmp_path / "suite.yaml").write_text(f"Modules:\n  Check Total:\n{body}")
 
-    @pytest.mark.parametrize("step, refused", [
-        ("    - Evaluate ${label} \"'Total: 5' == ${total}\"\n", "which YAML reads as a mapping"),
-        ("    - [Sleep, 1]\n", "which YAML reads as a list"),
-        ("    - \"${keyword} 1\"\n", "names no keyword or module"),
-    ], ids=["colon space", "flow list", "no keyword"])
-    def test_a_step_that_is_not_one_step_of_text_stops_the_run(self, tmp_path, capsys, monkeypatch, step, refused):
+    @pytest.mark.parametrize("body, refused", [
+        (_FIRST + "    - Evaluate ${label} \"'Total: 5' == ${total}\"\n", "has the step {'Evaluate ${label}"),
+        (_FIRST + "    - [Sleep, 1]\n", "which YAML reads as a list"),
+        (_FIRST + "    - \"${keyword} 1\"\n", "names no keyword or module"),
+        ("    Evaluate ${label} Total: 5\n", "is written as {'Evaluate ${label} Total': 5}"),
+    ], ids=["colon space", "flow list", "no keyword", "one string with colon space"])
+    def test_a_step_that_is_not_one_step_of_text_stops_the_run(self, tmp_path, capsys, monkeypatch, body, refused):
         monkeypatch.setenv("COLUMNS", "300")
-        self._project(tmp_path, step)
+        self._project(tmp_path, body)
         project = str(tmp_path)
 
         with pytest.raises(SystemExit) as stopped:
@@ -104,16 +107,20 @@ class TestYamlModuleStepIsText:
         assert stopped.value.code == 1
         err = capsys.readouterr().err
         assert "Cannot start: E0503" in err
-        assert "module 'Check Total' has the step" in err
+        assert "module 'Check Total'" in err
         assert refused in err
         assert not (tmp_path / "execution_output" / "junit_output.xml").exists()
 
-    def test_the_step_in_quotes_runs(self, tmp_path):
-        self._project(tmp_path, "    - \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n")
+    @pytest.mark.parametrize("body, runs", [
+        (_FIRST + "    - \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n", 2),
+        ("    \"Evaluate ${label} \\\"'Total: 5' == 'Total: 5'\\\"\"\n", 1),
+    ], ids=["list", "one string"])
+    def test_the_step_in_quotes_runs(self, tmp_path, body, runs):
+        self._project(tmp_path, body)
 
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
         report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
-        assert report.count('<kw name="Evaluate" status="PASS"') == 2
+        assert report.count('<kw name="Evaluate" status="PASS"') == runs
 
 
 class TestPartialConfigIsNamed:
