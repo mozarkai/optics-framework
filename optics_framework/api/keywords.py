@@ -1,6 +1,7 @@
 """The one place a session's keywords are built, so every entry point gets the same keywords wired the same way."""
 import functools
 import inspect
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MethodType
 from typing import Any, Callable, Dict, Optional
@@ -32,6 +33,10 @@ def acts(name: str, source: type) -> bool:
     return issubclass(source, ACTING_SOURCES) and not is_read_only(name) and name not in ACTS_NOT
 
 
+# A keyword that calls another keyword, such as a dropdown that presses, is one step with one start.
+_in_step: ContextVar[bool] = ContextVar("in_step", default=False)
+
+
 class _Acting:
     """An acting keyword that tells the run's timeline when it starts; a retry and a popup rule's module do not."""
 
@@ -44,9 +49,15 @@ class _Acting:
         return self._method.__self__
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if _in_step.get():
+            return self._method(*args, **kwargs)
         if not fallback.retrying() and not test_context.popup_working.get():
             self._session.group.timeline.acted(test_context.current_test_case.get())
-        return self._method(*args, **kwargs)
+        token = _in_step.set(True)
+        try:
+            return self._method(*args, **kwargs)
+        finally:
+            _in_step.reset(token)
 
 
 def _listens(session: Session) -> bool:

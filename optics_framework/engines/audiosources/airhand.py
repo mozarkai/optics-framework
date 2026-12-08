@@ -1,6 +1,7 @@
 """The sound of the device that an airhand board drives: its media sound and its calls, with no cable."""
 import threading
 import time
+from importlib.metadata import version
 from typing import Any, Optional
 
 import numpy as np
@@ -31,6 +32,12 @@ class Airhand(AudioSourceInterface):
             raise OpticsError(
                 Code.E0501,
                 message="The airhand audio source records through the board of the ble driver; enable ble in driver_sources",
+            )
+        if not hasattr(airhand, "AudioStream"):
+            raise OpticsError(
+                Code.E0501,
+                message=f"The airhand audio source needs airhand 0.2.2 or later, and this is {version("airhand")}",
+                hint="Upgrade the airhand package, then run: airhand setup",
             )
         self._driver = driver
         self._stop = threading.Event()
