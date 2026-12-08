@@ -4,14 +4,16 @@ Both :class:`~optics_framework.common.nl_agent.NaturalLanguageAgent` and
 :class:`~optics_framework.common.ai_self_heal.AISelfHealHandler` drive the UI one
 keyword at a time and finish with an ordered list of *successful* steps that may
 still contain dead-ends, backtracks, overshoot-then-correct gestures, or no-ops.
-This module asks the LLM for the minimal ordered subset that reproduces the goal.
+This module asks the LLM for the minimal ordered subset that reproduces the goal, or, when the
+session configures a ``recording_cleanup`` decision model, asks that model to keep or drop each step.
 
 The schema, the system prompt, the user prompt's frame and the index coercion are here, so
 both loops curate the same way. Each caller gives only its goal line and its step texts.
 """
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from optics_framework.common.decision_model import NONE, RECORDING_CLEANUP, Decider, Decision, Option, Situation
 from optics_framework.common.error import OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
@@ -59,14 +61,63 @@ _KEEP = (
 )
 
 
-def curation_prompt(goal: str, steps: Iterable[Tuple[bool, str]]) -> str:
-    """The user prompt for ``curate_steps``: ``goal`` is the line that says what was achieved, and each step is
-    ``(passed, text)``. A passed step gets the next number the model may keep; a failed one is context only."""
-    lines, number = [goal, "", _CANDIDATES], 0
+def _recording(steps: Iterable[Tuple[bool, str]]) -> List[str]:
+    lines, number = [], 0
     for passed, text in steps:
         number += passed
         lines.append(f"  {number}. {text}" if passed else f"  - [FAILED, not selectable] {text}")
-    return "\n".join([*lines, "", _KEEP])
+    return lines
+
+
+def curation_prompt(goal: str, steps: Iterable[Tuple[bool, str]]) -> str:
+    """The user prompt for ``curate_steps``: ``goal`` is the line that says what was achieved, and each step is
+    ``(passed, text)``. A passed step gets the next number the model may keep; a failed one is context only."""
+    return "\n".join([goal, "", _CANDIDATES, *_recording(steps), "", _KEEP])
+
+
+CLEANUP_QUESTION = (
+    "Which candidate steps must a fresh run execute, top to bottom, to reproduce the goal? Drop dead-ends, "
+    "backtracks, overshoot-then-correct gestures and no-op steps; when unsure, keep the step."
+)
+
+
+def curate(
+    llm: LLMInterface, goal: str, steps: Iterable[Tuple[bool, str]], decider: Optional[Decider] = None,
+) -> Optional[List[int]]:
+    """The 0-based candidate steps to keep, sorted, or ``None`` to keep every step.
+
+    ``goal`` and ``steps`` are as for :func:`curation_prompt`. When ``decider`` has a ``recording_cleanup`` model,
+    that model keeps or drops each candidate step, and a failed decision keeps every step; otherwise ``llm``
+    curates, as :func:`curate_steps` does.
+    """
+    steps = list(steps)
+    count = sum(1 for passed, _ in steps if passed)
+    if decider is None or not decider.configured(RECORDING_CLEANUP):
+        return curate_steps(llm, curation_prompt(goal, steps), count)
+    if count <= 1:
+        return None
+    return _kept(decider.decide(_cleanup(goal, steps), _candidates(steps)), count)
+
+
+def _cleanup(goal: str, steps: Sequence[Tuple[bool, str]]) -> Situation:
+    context = "\n".join([goal, "", "THE RECORDING, in order (a FAILED step is context only, not an option):",
+                         *_recording(steps)])
+    return Situation(RECORDING_CLEANUP, CLEANUP_QUESTION, context, pick="some")
+
+
+def _candidates(steps: Sequence[Tuple[bool, str]]) -> List[Option]:
+    return [Option(str(number), text) for number, text in enumerate((text for passed, text in steps if passed), 1)]
+
+
+def _kept(decision: Optional[Decision], count: int) -> Optional[List[int]]:
+    """The steps ``decision`` keeps; keeping none or every one keeps every step, as a degenerate curation does."""
+    if decision is None or decision.chosen == (NONE,):
+        return None
+    indices = sorted(int(number) - 1 for number in decision.chosen)
+    if len(indices) == count:
+        return None
+    internal_logger.debug("Step curation: %s kept %d of %d steps", decision.model, len(indices), count)
+    return indices
 
 
 def curate_steps(llm: LLMInterface, prompt: str, step_count: int) -> Optional[List[int]]:

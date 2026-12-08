@@ -1388,6 +1388,7 @@ class LiveController:
             curate_on_done=True,
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
+            decider=self.session.optics.get_decider(),
         )
         return self._nl_agent
 

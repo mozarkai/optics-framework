@@ -1,7 +1,15 @@
+import http.server
+import json
+import threading
+from types import SimpleNamespace
+
 import pytest
 
+from optics_framework.api.keywords import build_keywords
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from tests.units.fakes import Node, Phone, ScriptedModel, phone_keywords
+from optics_framework.common.models import ElementData, ModuleData
+from tests.units.fakes import Node, Phone, PhoneBuilder, ScriptedModel, phone_keywords
 
 LOGIN = (50, 90)
 SCROLL_DOWN = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": False, "reason": "reveal"}
@@ -32,3 +40,77 @@ class TestLongPressElement:
         action = phone_keywords(phone, tmp_path, llm=ScriptedModel(SCROLL_DOWN, HOLD_LOGIN)).action_keyword
         action.long_press_element("Sign in", duration="2")
         assert (phone.swipes, phone.holds) == (["down"], [(LOGIN, 2.0)])
+
+
+def suggested(action):
+    return [step["keyword"] for step in action._pop_last_heal_info()["suggested_steps"]]
+
+
+class TestRecordingCleanup:
+    def test_without_a_decision_model_the_session_llm_keeps_the_steps_it_names(self, tmp_path):
+        llm = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN, {"keep": [2], "reason": "the scroll only revealed Login"})
+        action = phone_keywords(below_the_fold(), tmp_path, llm=llm).action_keyword
+
+        action.press_element("Sign in")
+
+        assert suggested(action) == ["press_element"]
+        assert "CANDIDATE STEPS" in llm.prompts[2]
+
+    def test_a_cleanup_engine_in_the_config_decides_over_its_api_with_the_steps_as_options(self, tmp_path, chat_server):
+        pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+        chat_server.reply = {"chosen": ["2"], "reason": "the scroll only revealed Login"}
+        config = Config(
+            execution_output_path=str(tmp_path), ai_self_heal=True,
+            llm_models=[{"openai": {"enabled": True, "url": f"http://127.0.0.1:{chat_server.server_port}/v1",
+                                    "capabilities": {"model": "large-model", "timeout_s": 10}}}],
+            decision_models={"features": {"recording_cleanup": {"engine": "openai", "model": "small-model"}}},
+        )
+        llm = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)
+        action = keywords_on(below_the_fold(), config, llm).action_keyword
+
+        action.press_element("Sign in")
+
+        assert suggested(action) == ["press_element"]
+        assert len(llm.prompts) == 2
+        [request] = chat_server.requests
+        assert request["model"] == "small-model"
+        options = request["response_format"]["json_schema"]["schema"]["properties"]["chosen"]
+        assert options["items"]["enum"] == ["1", "2", "none"]
+
+
+def keywords_on(phone, config, llm):
+    """The keywords of a session with ``config`` on ``phone``, with ``llm`` as its LLM."""
+    optics = PhoneBuilder(phone, config, llm)
+    optics.session = SimpleNamespace(optics=optics, modules=ModuleData(modules={}), elements=ElementData(),
+                                     config_handler=ConfigHandler(config))
+    return build_keywords(optics.session)
+
+
+class _ChatCompletions(http.server.BaseHTTPRequestHandler):
+    """An OpenAI-compatible endpoint that answers every completion with the server's ``reply`` as JSON content."""
+
+    def do_POST(self):
+        self.server.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        body = json.dumps({
+            "id": "chat-1", "object": "chat.completion", "created": 0, "model": "served",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(self.server.reply)}}],
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def chat_server():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ChatCompletions)
+    server.requests, server.reply = [], None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
