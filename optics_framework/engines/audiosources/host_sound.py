@@ -2,10 +2,14 @@
 import time
 from typing import Any, Optional
 
+import numpy as np
+
 from optics_framework.common.audio_interface import AudioSink, AudioSourceInterface
 from optics_framework.common.error import Code, OpticsError
 
 CHANNEL = "input"
+# A speaker and the room go on for this long after the last sample.
+TAIL_S = 0.25
 
 
 def _sounddevice() -> Any:
@@ -27,15 +31,17 @@ class HostSound(AudioSourceInterface):
     def __init__(self, driver: Any = None, config: Optional[dict] = None) -> None:
         capabilities = (config or {}).get("capabilities") or {}
         self._input: Optional[str] = capabilities.get("input")
+        self._output: Optional[str] = capabilities.get("output")
         self._stream: Any = None
-        if self._input is None:
-            return
-        names = [device["name"] for device in _sounddevice().query_devices() if device["max_input_channels"] > 0]
-        if self._input not in names:
-            raise OpticsError(
-                Code.E0501,
-                message=f"This computer has no sound input named '{self._input}'; its inputs are: {', '.join(names) or 'none'}",
-            )
+        for name, kind in ((self._input, "input"), (self._output, "output")):
+            if name is None:
+                continue
+            names = [device["name"] for device in _sounddevice().query_devices() if device[f"max_{kind}_channels"] > 0]
+            if name not in names:
+                raise OpticsError(
+                    Code.E0501,
+                    message=f"This computer has no sound {kind} named '{name}'; its {kind}s are: {', '.join(names) or 'none'}",
+                )
 
     def listen(self, sink: AudioSink) -> None:
         if self._input is None:
@@ -54,6 +60,16 @@ class HostSound(AudioSourceInterface):
         except sounddevice.PortAudioError as error:
             raise OpticsError(Code.E0501, message=f"The sound input '{self._input}' did not open", cause=error) from error
         sink.link(CHANNEL, True, time.monotonic())
+
+    def play(self, samples: np.ndarray, rate: int) -> None:
+        if self._output is None:
+            raise NotImplementedError("host_sound has no capabilities.output, so it does not play")
+        sounddevice = _sounddevice()
+        try:
+            sounddevice.play(samples, rate, device=self._output, blocking=True)
+        except sounddevice.PortAudioError as error:
+            raise OpticsError(Code.E0401, message=f"The sound output '{self._output}' did not play", cause=error) from error
+        time.sleep(TAIL_S)
 
     def close(self) -> None:
         if self._stream is not None:

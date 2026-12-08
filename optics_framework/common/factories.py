@@ -10,6 +10,7 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.audio_interface import AudioSourceInterface
+from optics_framework.common.speech_interface import SpeechToTextInterface, TextToSpeechInterface
 from optics_framework.common.logging_config import internal_logger
 
 
@@ -130,6 +131,22 @@ class AudioSourceFactory(GenericFactory[AudioSourceInterface]):
             sources.append(cls.create_instance_dynamic(
                 config_dict, AudioSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs={"driver": matched}))
         return sources
+
+
+class SpeechToTextFactory(GenericFactory[SpeechToTextInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.speech_to_text"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[SpeechToTextInterface]:
+        return InstanceFallback([cls.create_instance_dynamic(config_dict, SpeechToTextInterface, cls.DEFAULT_PACKAGE) for config_dict in name])
+
+
+class TextToSpeechFactory(GenericFactory[TextToSpeechInterface]):
+    DEFAULT_PACKAGE = "optics_framework.engines.text_to_speech"
+
+    @classmethod
+    def get_driver(cls, name: List[dict]) -> InstanceFallback[TextToSpeechInterface]:
+        return InstanceFallback([cls.create_instance_dynamic(config_dict, TextToSpeechInterface, cls.DEFAULT_PACKAGE) for config_dict in name])
 
 
 class ImageFactory(GenericFactory[ImageInterface]):

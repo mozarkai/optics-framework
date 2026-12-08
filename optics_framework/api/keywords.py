@@ -21,7 +21,7 @@ DEVICE_KEYWORD_SOURCES = (ActionKeyword, AppManagement, Verifier, AudioKeyword)
 KEYWORD_SOURCES = (*DEVICE_KEYWORD_SOURCES, FlowControl)
 # A keyword of these classes acts on the device unless its name says that it reads. The two tables hold the keywords that do not fit their class.
 ACTING_SOURCES = (ActionKeyword, AppManagement)
-ACTS_ALSO = frozenset({"invoke_api"})
+ACTS_ALSO = frozenset({"invoke_api", "speak"})
 ACTS_NOT = frozenset({"sleep", "initialise_setup"})
 
 

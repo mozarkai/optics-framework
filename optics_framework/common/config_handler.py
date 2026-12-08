@@ -356,6 +356,8 @@ class DeviceEntry(BaseModel):
     image_detection: Optional[Sources] = None
     llm_models: Optional[Sources] = None
     audio_sources: Optional[Sources] = None
+    speech_to_text: Optional[Sources] = None
+    text_to_speech: Optional[Sources] = None
     permissions: Optional[Permissions] = None
     popup_rules: Optional[List[PopupRule]] = None
     values: Dict[str, Annotated[str, BeforeValidator(_quoted_text)]] = Field(default_factory=dict)
@@ -441,6 +443,9 @@ class Config(BaseModel):
     llm_models: Sources = Field(default_factory=list)
     audio_sources: Sources = Field(default_factory=list)
     audio_buffer_s: float = Field(default=120, gt=0)
+    speech_to_text: Sources = Field(default_factory=list)
+    text_to_speech: Sources = Field(default_factory=list)
+    speech_match: Literal["near", "exact"] = "near"
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
@@ -656,6 +661,8 @@ class ConfigHandler:
         "image_detection",
         "llm_models",
         "audio_sources",
+        "speech_to_text",
+        "text_to_speech",
     ]
 
     def __init__(self, config: Config):

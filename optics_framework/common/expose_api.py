@@ -478,6 +478,10 @@ class SessionConfig(BaseModel):
     text_detection: List[str | Dict[str, Any]] = []
     audio_sources: List[str | Dict[str, Any]] = []
     audio_buffer_s: Optional[float] = None
+    # Engine names only: a caller that could set a model or a url would make the server download or call what it picks.
+    speech_to_text: List[str] = []
+    text_to_speech: List[str] = []
+    speech_match: Optional[Literal["near", "exact"]] = None
     image_detection: List[str | Dict[str, Any]] = []
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
@@ -909,6 +913,9 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "llm_models": llm_models,
             "audio_sources": normalized.get(KEY_AUDIO_SOURCES, []),
             **({"audio_buffer_s": config.audio_buffer_s} if config.audio_buffer_s is not None else {}),
+            "speech_to_text": [{name: DependencyConfig(enabled=True)} for name in config.speech_to_text],
+            "text_to_speech": [{name: DependencyConfig(enabled=True)} for name in config.text_to_speech],
+            **({"speech_match": config.speech_match} if config.speech_match is not None else {}),
             "ai_self_heal": ai_self_heal,
             "project_path": config.project_path,
             "log_level": LOG_LEVEL_DEBUG,
