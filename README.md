@@ -169,6 +169,8 @@ optics dry_run my_test_project    # check keywords, parameters, elements and mod
 optics execute my_test_project    # run the suite
 ```
 
+To select tests by tag, create `test_tags.json` in the project root (for example `{"Checkout": ["smoke", "payment"]}`) and run `optics execute my_test_project --tags smoke payment`. Tags are case-insensitive, match any requested tag, and narrow the existing include/exclude selection. Setup and teardown still run. The same option works with `dry_run`, `--on` device pools, and repeated runs. Unknown tags, unknown case names, malformed files and empty selections fail before a device session starts.
+
 Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.

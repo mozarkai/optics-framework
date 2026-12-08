@@ -29,9 +29,11 @@ from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
-from optics_framework.helper.abort import abort_with_panel
+from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, stops
+from optics_framework.helper.execute import (
+    BaseRunner, RunnerArgs, TagSelectionError, dry_run_note, dry_run_project, ignore_stops, stops,
+)
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
@@ -268,7 +270,7 @@ class _Pool:
         leased = project.config.devices[entry].lease is not None
         trace_target = self.trace.target() if self.trace is not None else None
         assignment = Assignment(project.folder_path, name, project.config.include, project.config.exclude, self.split,
-                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target)
+                                entry, capabilities, leased=leased, repeat=project.repeat, trace=trace_target, tags=project.tags)
         process = context.Process(target=work, args=(theirs, meet_theirs, stop_read, assignment), name=f"optics {name}")
         process.start()
         theirs.close()
@@ -645,6 +647,7 @@ def run_pool(
     runner: str = "test_runner",
     *,
     repeat: int = 1,
+    tags: list[str] | None = None,
 ) -> bool:
     """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
 
@@ -652,9 +655,14 @@ def run_pool(
     ``execution_output/junit_output.xml`` holds one test suite for each device."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
-        repeat=repeat,
+        repeat=repeat, tags=tags,
     )
-    return _Pool(_Project(args, on), split or repeat > 1).run()
+    try:
+        project = _Project(args, on)
+    except TagSelectionError as exc:
+        show_start_panel([str(exc)], Code.E0702.value)
+        return False
+    return _Pool(project, split or repeat > 1).run()
 
 
 def pool_main(
@@ -667,13 +675,14 @@ def pool_main(
     runner: str = "test_runner",
     *,
     repeat: int = 1,
+    tags: list[str] | None = None,
 ) -> None:
     """Entry point for ``optics execute --on``."""
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
     try:
-        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat)
+        passed = run_pool(folder_path, on, split, include, exclude, mode, runner=runner, repeat=repeat, tags=tags)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped, its report written: one more stop would only cut its exit short, on Windows
         # with 0xC000013A.
@@ -690,14 +699,19 @@ def dry_run_pool_main(
     exclude: Optional[list[str]] = None,
     output: Optional[OutputMode] = None,
     runner: str = "test_runner",
+    *, tags: list[str] | None = None,
 ) -> None:
     """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened."""
     mode = output_mode_for(output, True)
     if prints_lines(mode):
         console_logs_to_stderr()
-    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude, tags=tags)
     # The devices that one entry leases share its settings, so the entry is checked once.
-    entries = dict.fromkeys(_Project(args, on).entries.values())
+    try:
+        entries = dict.fromkeys(_Project(args, on).entries.values())
+    except TagSelectionError as exc:
+        show_start_panel([str(exc)], Code.E0702.value)
+        sys.exit(3)
     failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
     dry_run_note(mode)
     if failed:

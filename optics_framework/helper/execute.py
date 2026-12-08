@@ -1,5 +1,6 @@
 import csv
 import inspect
+import json
 import os
 import shutil
 import signal
@@ -900,6 +901,7 @@ class RunnerArgs(BaseModel):
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
     repeat: int = Field(default=1, ge=1, strict=True)
+    tags: list[str] | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -928,6 +930,7 @@ class BaseRunner:
         self.folder_path = args.folder_path
         self.runner = args.runner
         self.repeat = args.repeat
+        self.tags = args.tags
         self.output = output_mode_for(args.output, args.use_printer)
         self.selection_override = args.include is not None or args.exclude is not None
         internal_logger.debug(f"Using runner: {self.runner}")
@@ -1039,6 +1042,13 @@ class BaseRunner:
             )
         except OpticsError as e:
             self._exit_invalid_selection(e)
+        if self.tags is not None:
+            try:
+                self.filtered_test_cases = _tag_selection(
+                    Path(self.folder_path), self.test_cases_data, self.filtered_test_cases, self.tags,
+                )
+            except ValueError as exc:
+                raise TagSelectionError(str(exc)) from exc
         self.execution_queue: TestCaseNode = build_linked_list(
             self.filtered_test_cases, self.modules_data, repeat=self.repeat,
         )
@@ -1256,11 +1266,12 @@ def execute_main(
     output: OutputMode | None = None,
     *,
     repeat: int = 1,
+    tags: list[str] | None = None,
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
     try:
-        passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat)
+        passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat, tags=tags)
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped: one more stop would only cut its exit short, on Windows with 0xC000013A.
         ignore_stops()
@@ -1278,6 +1289,7 @@ def run_project(
     output: OutputMode | None = None,
     *,
     repeat: int = 1,
+    tags: list[str] | None = None,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
@@ -1289,9 +1301,13 @@ def run_project(
     reports failure with."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude, repeat=repeat,
+        output=output, include=include, exclude=exclude, repeat=repeat, tags=tags,
     )
-    runner_instance = ExecuteRunner(args)
+    try:
+        runner_instance = ExecuteRunner(args)
+    except TagSelectionError as exc:
+        show_start_panel([str(exc)], Code.E0702.value)
+        return False
     with _trace_project(runner_instance) if repeat > 1 else nullcontext():
         return _run_project(runner_instance, folder_path)
 
@@ -1383,12 +1399,13 @@ def dryrun_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    *, tags: list[str] | None = None,
 ):
     """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        output=output, include=include, exclude=exclude, tags=tags,
     )
     passed = dry_run_project(args)
     dry_run_note(output)
@@ -1398,7 +1415,12 @@ def dryrun_main(
 
 def dry_run_project(args: RunnerArgs) -> bool:
     """Dry-run the project as ``args`` select it; True when every check passed."""
-    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+    try:
+        runner = DryRunRunner(args)
+    except TagSelectionError as exc:
+        show_start_panel([str(exc)], Code.E0702.value)
+        return False
+    return not _has_failed_results(run_until_stopped(runner.execute()))
 
 
 def dry_run_note(output: OutputMode) -> None:
@@ -1412,3 +1434,39 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+class TagSelectionError(ValueError):
+    """Invalid tag selection before session initialization."""
+
+
+def _read_tags(project: Path, regular: dict[str, Any]) -> dict[str, set[str]]:
+    try:
+        mapping = json.loads((project / "test_tags.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("Cannot read test_tags.json; expected a JSON object of case names to tags.") from error
+    if not isinstance(mapping, dict):
+        raise ValueError("test_tags.json must contain an object.")
+    tags = {}
+    for name, values in mapping.items():
+        if name not in regular:
+            raise ValueError(f"Unknown regular test case in test_tags.json: {name}")
+        if not isinstance(values, list) or not all(isinstance(value, str) and value.strip() for value in values):
+            raise ValueError(f"Tags for {name} must be a list of non-empty strings.")
+        tags[name] = {value.strip().casefold() for value in values}
+    return tags
+
+
+def _tag_selection(project: Path, all_cases: dict[str, Any], selected: dict[str, Any], requested: list[str]) -> dict[str, Any]:
+    *_, regular = categorize_test_cases(all_cases)
+    tags = _read_tags(project, regular)
+    wanted = {value.strip().casefold() for value in requested}
+    if not wanted or "" in wanted:
+        raise ValueError("Request at least one non-empty test tag.")
+    known = set().union(*tags.values())
+    if wanted - known:
+        raise ValueError(f"Unknown test tags: {', '.join(sorted(wanted - known))}")
+    matching = {name for name in selected if tags.get(name, set()) & wanted}
+    if not matching:
+        raise ValueError("The tag selection leaves no regular test cases to run.")
+    return {name: steps for name, steps in selected.items() if name not in regular or name in matching}

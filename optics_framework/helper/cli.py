@@ -435,6 +435,7 @@ def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="TEST_CASE",
         help=f"Skip these test cases. {names_help}",
     )
+    parser.add_argument("--tags", nargs="+", action="extend", help="Run cases matching any tag in test_tags.json")
 
 
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
@@ -481,6 +482,7 @@ class DryRunArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    tags: list[str] | None = None
     on: list[str] | None = None
 
 
@@ -505,6 +507,7 @@ class DryRunCommand(Command):
 
     def execute(self, args):
         dry_run_args = DryRunArgs(
+            tags=getattr(args, "tags", None),
             folder_path=args.folder_path,
             runner=args.runner,
             output=args.output,
@@ -520,6 +523,7 @@ class DryRunCommand(Command):
                 dry_run_args.on,
                 include=dry_run_args.include,
                 exclude=dry_run_args.exclude,
+                **({"tags": dry_run_args.tags} if dry_run_args.tags is not None else {}),
                 output=dry_run_args.output,
                 runner=dry_run_args.runner,
             )
@@ -532,6 +536,7 @@ class DryRunCommand(Command):
             output=dry_run_args.output,
             include=dry_run_args.include,
             exclude=dry_run_args.exclude,
+            **({"tags": dry_run_args.tags} if dry_run_args.tags is not None else {}),
         )
 
 
@@ -542,6 +547,7 @@ class ExecuteArgs(BaseModel):
     output: OutputMode = OutputMode.AUTO
     include: list[str] | None = None
     exclude: list[str] | None = None
+    tags: list[str] | None = None
     on: list[str] | None = None
     split: bool = False
     repeat: int = 1
@@ -580,6 +586,7 @@ class ExecuteCommand(Command):
 
     def execute(self, args):
         execute_args = ExecuteArgs(
+            tags=getattr(args, "tags", None),
             folder_path=args.folder_path,
             runner=args.runner,
             output=args.output,
@@ -602,6 +609,7 @@ class ExecuteCommand(Command):
                 execute_args.split,
                 include=execute_args.include,
                 exclude=execute_args.exclude,
+                **({"tags": execute_args.tags} if execute_args.tags is not None else {}),
                 output=execute_args.output,
                 runner=execute_args.runner,
                 repeat=execute_args.repeat,
@@ -615,6 +623,7 @@ class ExecuteCommand(Command):
             output=execute_args.output,
             include=execute_args.include,
             exclude=execute_args.exclude,
+            **({"tags": execute_args.tags} if execute_args.tags is not None else {}),
             repeat=execute_args.repeat,
         )
 
