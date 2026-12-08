@@ -306,7 +306,7 @@ class FlowControl:
             (e.g. ``"${user}", "a|b|c"``) to iterate one value per run.
         :return: One result list per iteration.
         """
-        internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
+        internal_logger.debug(f"[RUN_LOOP] Called with target={target}, {len(args)} params")
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
@@ -318,7 +318,7 @@ class FlowControl:
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
-        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args}")
+        internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args[0::2]}")
         return self._loop_with_variables(target, args)
 
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
@@ -344,20 +344,23 @@ class FlowControl:
 
     def _loop_with_variables(self, target: str, args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
+        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, variables={args[0::2]}")
         if len(args) % 2 != 0:
-            internal_logger.error(f"[_LOOP_WITH_VARIABLES] Uneven number of arguments for variable-iterable pairs: {args}")
+            internal_logger.error(f"[_LOOP_WITH_VARIABLES] Uneven number of arguments for variable-iterable pairs: {len(args)}")
             raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
 
         variables = args[0::2]
         iterables = args[1::2]
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
         var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
         if self.session is None:
             raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = self._get_or_create_session_elements()
+        # Every value first: an earlier iteration's failure can quote a later one.
+        for var_name, iterable_values in zip(var_names, parsed_iterables):
+            for value in iterable_values[:min_length]:
+                register_secret(runner_elements.secrets, var_name, value)
 
         results = []
         for i in range(min_length):
@@ -416,6 +419,7 @@ class FlowControl:
     def _parse_single_iterable(self, iterable: Any, variable: str) -> List[Any]:
         """Parses a single iterable, converting JSON strings, pipe-separated values, or validating lists."""
         if isinstance(iterable, str):
+            shown = "****" if is_secret_name(variable.strip().removeprefix("${").removesuffix("}")) else iterable
             # First try pipe-separated values
             if '|' in iterable:
                 values = [value.strip() for value in iterable.split('|')]
@@ -424,10 +428,10 @@ class FlowControl:
             try:
                 values = json.loads(iterable)
                 if not isinstance(values, list):
-                    raise OpticsError(Code.E0403, message=f"Iterable '{iterable}' for variable '{variable}' must resolve to a list.")
+                    raise OpticsError(Code.E0403, message=f"Iterable '{shown}' for variable '{variable}' must resolve to a list.")
                 return values
             except json.JSONDecodeError:
-                raise OpticsError(Code.E0403, message=f"Invalid iterable format for variable '{variable}': '{iterable}'. Expected JSON list or pipe-separated values (value1|value2|value3).")
+                raise OpticsError(Code.E0403, message=f"Invalid iterable format for variable '{variable}': '{shown}'. Expected JSON list or pipe-separated values (value1|value2|value3).")
         elif isinstance(iterable, list):
             # Handle case where we get a list with a single string that contains pipe-separated values
             if len(iterable) == 1 and isinstance(iterable[0], str) and '|' in iterable[0]:
@@ -1024,6 +1028,7 @@ class FlowControl:
         var_name = self._extract_variable_name(param1)
         runner_elements = self._get_or_create_session_elements()
         result = self._compute_expression(param2)
+        register_secret(runner_elements.secrets, var_name, str(result))
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
@@ -1140,8 +1145,9 @@ class FlowControl:
         # Format result
         result = base_date.strftime(output_format)
 
-        # Store in session.elements
-        self._get_or_create_session_elements().store(var_name, result)
+        runner_elements = self._get_or_create_session_elements()
+        register_secret(runner_elements.secrets, var_name, result)
+        runner_elements.store(var_name, result)
         return result
 
     def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:

@@ -10,6 +10,7 @@ from optics_framework.common.network_capture import check_response_body, prepare
 from optics_framework.common.logging_config import (
     internal_logger,
     is_secret_value,
+    mask_secrets,
     register_marked_secret,
 )
 from optics_framework.common.optics_builder import OpticsBuilder
@@ -763,7 +764,7 @@ class ActionKeyword:
             read_alert=self.driver.read_alert,
             screenshot=self._fresh_screenshot,
             save_image=lambda image, name: utils.save_capture_image(image, name, self.capture_output_dir),
-            save_text=lambda text, name: utils.save_capture_text(text, name, self.capture_output_dir),
+            save_text=lambda text, name: utils.save_capture_text(mask_secrets(text), name, self.capture_output_dir),
             key=lambda key: self._popup_driver_call("press_keycode", key),
         )
 
