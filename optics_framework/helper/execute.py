@@ -1294,7 +1294,7 @@ def run_project(
     )
     runner_instance = ExecuteRunner(args)
     with _trace_project(runner_instance) if repeat > 1 else nullcontext():
-        return _run_project(runner_instance, folder_path)
+        return _run_project(runner_instance, runner_instance.folder_path)
 
 
 @contextmanager

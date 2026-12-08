@@ -202,9 +202,24 @@ def detect() -> Environment:
         creator=creator, pep668_error=error, **shared)
 
 
+# cmd.exe ends or redirects a command at these outside double quotes, while list2cmdline quotes only whitespace.
+_CMD_SPECIAL = frozenset("&|<>^()")
+
+
 def shell_join(args: list[str]) -> str:
     """One command line that the shell of this OS splits back into ``args``."""
-    return list2cmdline(args) if os.name == "nt" else shlex.join(args)
+    if os.name != "nt":
+        return shlex.join(args)
+    return " ".join(_cmd_arg(arg) for arg in args)
+
+
+def _cmd_arg(arg: str) -> str:
+    quoted = list2cmdline([arg])
+    if quoted.startswith('"') or not _CMD_SPECIAL & set(arg):
+        return quoted
+    # Backslashes before the closing quote would escape it, so they are doubled, as list2cmdline does when it quotes.
+    trailing = len(quoted) - len(quoted.rstrip("\\"))
+    return '"' + quoted + "\\" * trailing + '"'
 
 
 def project_add_command(env: Environment) -> str:
