@@ -19,7 +19,8 @@ import pytest
 
 pytestmark = pytest.mark.black_box
 
-STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
+STORE_PAGE = pathlib.Path(__file__).parent / "web_fixture" / "index.html"
+STORE = STORE_PAGE.as_uri()
 SOURCES = ("elements_sources:\n  - playwright_find_element: {enabled: true}\n"
            "  - playwright_page_source: {enabled: true}\n  - playwright_screenshot: {enabled: true}\n")
 CHROME = "    driver_sources:\n      - playwright: {enabled: true, capabilities: {channel: chrome, headless: true}}\n"
@@ -605,15 +606,51 @@ def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_ea
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
 
 
+class _Doorman(BaseHTTPRequestHandler):
+    """The store at /store, and at /held once both devices have opened it: a device that opens /held keeps its test
+    case until the other device has taken one too, so it cannot run the whole suite before the other asks. Past the
+    server's deadline /held answers at once, so a device that never comes fails the test instead of holding it."""
+
+    def do_GET(self):
+        server = self.server
+        if self.path not in ("/store", "/held"):
+            self.send_error(404)
+            return
+        with server.changed:
+            if self.path == "/store":
+                server.stores += 1
+                server.changed.notify_all()
+            else:
+                server.changed.wait_for(lambda: server.stores >= 2, timeout=max(0.0, server.deadline - time.monotonic()))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(server.page)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def doorman():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Doorman)
+    server.stores, server.changed, server.deadline = 0, threading.Condition(), time.monotonic() + 60
+    server.page = STORE_PAGE.read_bytes()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
 @pytest.mark.parametrize(("ph1_ready", "ran", "left"), [
     ("Optics Store", ["Case 1", "Case 2", "Case 3", "Case 4"], set()),
     ("Not here", [], {("E0201", f"No device was left to run it: PH1: {NOT_READY}; PH2: {NOT_READY}.")}),
 ])
-def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, ph1_ready, ran, left):
-    modules = SHOP_MODULES + "Ready,Assert Presence,${ready},2\n"
+def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, doorman, ph1_ready, ran, left):
+    modules = SHOP_MODULES + f"Ready,Assert Presence,${{ready}},2\nStore,Launch App,{doorman}/store\nHeld,Launch App,{doorman}/held\n"
     config = SOURCES + "devices:\n" + "".join(
         f"  {device}:\n{CHROME}    values: {{ready: '{ready}'}}\n" for device, ready in (("PH1", ph1_ready), ("PH2", "Not here")))
-    cases = [("Suite Setup", "Open Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Pause") for n in range(1, 5)),
+    cases = [("Suite Setup", "Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Held") for n in range(1, 5)),
              ("Suite Teardown", "Leave")]
     folder = _project(tmp_path, config, cases, modules)
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")
