@@ -188,9 +188,9 @@ class AppManagement:
         """
         Gets the app's or browser's log lines from this session: logcat on Android and Android TV and the system
         and crash logs on iOS through Appium, the console and uncaught page errors on Playwright (every tab, popup
-        and frame), and Chrome's browser log on Selenium. Secrets are masked. Logcat keeps the lines of the app the
-        session names, a crash included; the iOS system log holds every app on the device, so filter it with
-        contains. A driver that keeps no logs refuses the keyword.
+        and frame), Chrome's browser log on Selenium, and app-scoped Android Logcat for a local BLE session
+        with USB screenshots and app_logs enabled. Secrets are masked. The iOS system log through Appium
+        holds every app on the device, so filter it with contains. A driver that keeps no logs refuses the keyword.
 
         :param level: The lowest level to return: error, warning, info or all.
         :param since_last_call: Only lines that arrived after the last Get Logs that set it. Lines that read filters out are not returned later.

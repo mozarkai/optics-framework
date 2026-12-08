@@ -2,12 +2,14 @@ import json
 import shutil
 import subprocess  # nosec B404 - fixed adb and devicectl argument lists, never a shell
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from optics_framework.common.android_usb import ADB_TIMEOUT_S, adb_selector
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
 from optics_framework.common.error import Code, OpticsError
 
@@ -52,8 +54,14 @@ class UsbScreenshot(EncodedScreenshotSource):
         if shutil.which(self.platform.tool) is None:
             raise OpticsError(Code.E0501, message=self.platform.missing)
         self.serial = caps.serial
+        self._log_device = getattr(driver, "usb_log_device", None)
+        if self._log_device is not None and (name != "android" or self.serial != self._log_device.serial):
+            raise OpticsError(Code.E0501, "usb_screenshot must use the same Android phone as BLE app_logs")
 
     def capture_screenshot_bytes(self) -> bytes:
+        if self._log_device is not None:
+            self._log_device.verify(time.monotonic() + ADB_TIMEOUT_S)
+            return _run(self._log_device.command("exec-out", "screencap", "-p"), "adb").stdout
         if self.serial is None:
             self.serial = only_device(self.platform)
         return self.platform.capture(self.serial)
@@ -90,7 +98,7 @@ def _android_devices() -> list[str]:
 
 
 def _android_capture(serial: str) -> bytes:
-    return _run(["adb", "-s", serial, "exec-out", "screencap", "-p"], "adb").stdout
+    return _run(["adb", *adb_selector(serial), "exec-out", "screencap", "-p"], "adb").stdout
 
 
 def _ios_devices() -> list[str]:

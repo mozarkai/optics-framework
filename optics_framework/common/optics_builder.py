@@ -1,5 +1,6 @@
 from typing import List, Dict, Optional, Type, TypeVar, Any
 from pydantic import BaseModel
+from optics_framework.common.caller_policy import refuse_usb_app_logs
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -117,10 +118,24 @@ class OpticsBuilder:
         normalized_config = self.normalise_config(self.config.driver_config)
         driver: InstanceFallback[DriverInterface] = DeviceFactory.get_driver(
             normalized_config,
-            event_sdk=self.event_sdk
+            event_sdk=self.event_sdk,
+            usb_log_serial=self._ble_usb_log_serial(normalized_config),
         )
         self._instances["driver"] = driver
         return driver
+
+    def _ble_usb_log_serial(self, drivers: list[dict]) -> str | None:
+        if not any(entry.get("ble", {}).get("capabilities", {}).get("app_logs") is not None for entry in drivers):
+            return None
+        refuse_usb_app_logs(not self.session_config.remote_caller)
+        sources = self.normalise_config(self.config.element_source_config or [])
+        if len(drivers) != 1 or len(sources) != 1 or "usb_screenshot" not in sources[0]:
+            raise OpticsError(Code.E0501, "BLE app_logs requires a single BLE driver and one enabled usb_screenshot source")
+        caps = sources[0]["usb_screenshot"].get("capabilities", {})
+        serial = caps.get("serial")
+        if caps.get("platform") not in (None, "android") or not isinstance(serial, str) or not serial.strip():
+            raise OpticsError(Code.E0501, "BLE app_logs requires an Android usb_screenshot with an explicit capabilities.serial")
+        return serial
 
     def instantiate_element_source(self) -> InstanceFallback[ElementSourceInterface]:
         if not self.config.element_source_config:

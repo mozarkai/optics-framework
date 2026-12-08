@@ -35,7 +35,7 @@ from optics_framework.common.image_decode import image_size
 from optics_framework.common import fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
-from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target
+from optics_framework.common.caller_policy import refuse_local_capabilities, refuse_tn3270_remote_target, refuse_usb_app_logs
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
@@ -291,7 +291,10 @@ def _humanize_keyword(name: str) -> str:
     return " ".join(p.capitalize() for p in parts)
 
 
-def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
+def _make_dependency_entry(
+    name: str, cfg: Any, top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None,
+    *, local_stdio: bool = False,
+) -> Dict[str, DependencyConfig]:
     """Create a dependency mapping {name: DependencyConfig} from cfg which may be None, bool, or dict.
 
     This helper centralizes the conversion logic so callers (including SessionConfig._normalize_item)
@@ -315,6 +318,8 @@ def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = N
         # Unknown scalar -> keep enabled True and defaults
         pass
 
+    if name == "ble" and enabled and capabilities.get("app_logs") is not None:
+        refuse_usb_app_logs(local_stdio)
     _refuse_server_side_reads(name, url, capabilities, enabled)
     return {name: DependencyConfig(enabled=enabled, url=url, capabilities=capabilities)}
 
@@ -364,8 +369,6 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
         raise OpticsError(Code.E0501, f"{name}: credentials_path is read only from a project's config.yaml")
     if server_reads_allowed:
         return
-    if name == "ble":
-        _refuse_unknown_dongle(capabilities, enabled)
     if name == "usb_screenshot" and enabled:
         raise OpticsError(Code.E0501, f"{name}: a remote session cannot read a device attached to the server; use a stdio MCP server")
     if name == "camera_screenshot" and (url or capabilities.get("url") or "camera_index" in capabilities):
@@ -461,7 +464,10 @@ class SessionConfig(BaseModel):
     def _only_a_devices_block(cls, value: Any) -> Any:
         return value if isinstance(value, dict) else {}
 
-    def _normalize_item(self, item: str | Dict[str, Any], top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
+    def _normalize_item(
+        self, item: str | Dict[str, Any], top_level_url: Optional[str] = None,
+        top_level_capabilities: Optional[Dict[str, Any]] = None, *, local_stdio: bool = False,
+    ) -> Dict[str, DependencyConfig]:
         """Normalize a single source item into {name: DependencyConfig}.
 
         - If item is a string, return {item: DependencyConfig(enabled=True)}.
@@ -469,26 +475,26 @@ class SessionConfig(BaseModel):
         - For 'appium' string entries, prefer top-level appium_url/appium_config when present.
         """
         if isinstance(item, str):
-            return _make_dependency_entry(item, None, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
+            return _make_dependency_entry(item, None, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities, local_stdio=local_stdio)
 
         if isinstance(item, dict):
             # Expect single key mapping name -> config
             name = next(iter(item.keys()))
             cfg = item[name]
-            return _make_dependency_entry(name, cfg, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities)
+            return _make_dependency_entry(name, cfg, top_level_url=top_level_url, top_level_capabilities=top_level_capabilities, local_stdio=local_stdio)
 
         # Fallback
         raise ValueError(f"Unsupported source item type: {type(item)}")
 
-    def normalize_sources(self) -> Dict[str, List[Dict[str, DependencyConfig]]]:
+    def normalize_sources(self, *, local_stdio: bool = False) -> Dict[str, List[Dict[str, DependencyConfig]]]:
         """Return normalized driver/elements/text/image source lists as expected by internal setup.
 
         Each list item will be a dict mapping source name to a DependencyConfig instance.
         """
-        driver = [self._normalize_item(i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config) for i in (self.driver_sources or [])]
-        elements = [self._normalize_item(i) for i in (self.elements_sources or [])]
-        text = [self._normalize_item(i) for i in (self.text_detection or [])]
-        image = [self._normalize_item(i) for i in (self.image_detection or [])]
+        driver = [self._normalize_item(i, top_level_url=self.appium_url, top_level_capabilities=self.appium_config, local_stdio=local_stdio) for i in (self.driver_sources or [])]
+        elements = [self._normalize_item(i, local_stdio=local_stdio) for i in (self.elements_sources or [])]
+        text = [self._normalize_item(i, local_stdio=local_stdio) for i in (self.text_detection or [])]
+        image = [self._normalize_item(i, local_stdio=local_stdio) for i in (self.image_detection or [])]
         return {
             KEY_DRIVER_SOURCES: driver,
             KEY_ELEMENTS_SOURCES: elements,
@@ -496,11 +502,11 @@ class SessionConfig(BaseModel):
             KEY_IMAGE_DETECTION: image,
         }
 
-    def device_entries(self) -> Dict[str, Dict[str, Any]]:
+    def device_entries(self, *, local_stdio: bool = False) -> Dict[str, Dict[str, Any]]:
         """The ``devices`` block as ``Config`` takes it; each source passes the checks of a top-level source."""
         entries = {identifier: device.model_dump(exclude_none=True) for identifier, device in self.devices.items()}
         for entry in entries.values():
-            entry.update({kind: [self._normalize_item(item) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
+            entry.update({kind: [self._normalize_item(item, local_stdio=local_stdio) for item in entry[kind]] for kind in SOURCE_KINDS if kind in entry})
         return entries
 
 
@@ -823,13 +829,13 @@ async def create_session(config: SessionConfig):
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
 
 
-async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
+async def start_session(config: SessionConfig, client_idle_s: float = 0, *, local_stdio: bool = False) -> SessionResponse:
     """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     server_state.refuse_new_session()
     try:
         _warn_on_start(config)
         # Normalize incoming session config (supports deprecated string lists and new dict format)
-        normalized = config.normalize_sources()
+        normalized = config.normalize_sources(local_stdio=local_stdio)
         driver_sources = normalized.get(KEY_DRIVER_SOURCES, [])
         elements_sources = normalized.get(KEY_ELEMENTS_SOURCES, [])
         text_detection = normalized.get(KEY_TEXT_DETECTION, [])
@@ -838,7 +844,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
 
         if config.project_path and not server_reads_allowed:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
-        devices = config.device_entries()
+        devices = config.device_entries(local_stdio=local_stdio)
+        _verify_remote_dongles(normalized, *devices.values())
         session_config = config_from({
             "remote_caller": not server_reads_allowed,
             "driver_sources": driver_sources,
@@ -920,6 +927,15 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
     except Exception as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
+
+
+def _verify_remote_dongles(*source_groups: dict) -> None:
+    """Check physical dongles only after all requested capabilities have passed caller policy."""
+    if not server_reads_allowed:
+        for sources in source_groups:
+            for entry in sources.get(KEY_DRIVER_SOURCES, []):
+                if ble := entry.get("ble"):
+                    _refuse_unknown_dongle(ble.capabilities, ble.enabled)
 
 
 def _normalize_param_value(name: str, val: str | List[str], is_list_param: bool = False) -> List[str]:
