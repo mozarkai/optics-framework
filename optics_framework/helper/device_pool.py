@@ -25,7 +25,7 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -729,6 +729,12 @@ def dry_run_pool_main(
             outcomes = list(pool.map(_dry_run_entry, per_entry))
         failed = [entry for entry, passed in zip(entries, outcomes) if not passed]
     else:
+        if jobs > 1:
+            internal_logger.warning(
+                "--jobs %d ignored: %s", jobs,
+                "the tree display runs one device at a time; use --output plain"
+                if mode is OutputMode.TREE else "only one device entry is selected",
+            )
         failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
     dry_run_note(mode)
     if failed:

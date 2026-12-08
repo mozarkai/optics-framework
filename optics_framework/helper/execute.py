@@ -14,7 +14,7 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, NamedTuple, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET  # nosec B405 - only reports this run wrote are read
 import yaml
@@ -1282,14 +1282,23 @@ def _store_may_change(runner: BaseRunner) -> bool:
     return False
 
 
-def _dry_run_group(job: tuple[str, list[str], str, OutputMode, str]) -> tuple[bool, dict]:
-    """A worker: dry-run its share of the cases in a runner of its own, writing its report to ``output_dir``."""
-    folder_path, cases, output_dir, output, runner = job
-    if prints_lines(output):
+class _Share(NamedTuple):
+    """One worker's share of a dry run."""
+
+    folder_path: str
+    cases: list[str]
+    output_dir: str
+    output: OutputMode
+    runner: str
+
+
+def _dry_run_group(share: _Share) -> tuple[bool, dict]:
+    """A worker: dry-run its share of the cases in a runner of its own, writing its report to its output dir."""
+    if prints_lines(share.output):
         console_logs_to_stderr()
     args = RunnerArgs(
-        folder_path=folder_path, runner=runner, use_printer=False,
-        output=output, include=cases, output_dir=output_dir,
+        folder_path=share.folder_path, runner=share.runner, use_printer=False,
+        output=share.output, include=share.cases, output_dir=share.output_dir,
     )
     runner = DryRunRunner(args)
     # asyncio.run, not run_until_stopped: the pool owns the process's signals. The run cleans itself up.
@@ -1395,18 +1404,30 @@ def _merged_json_entries(groups: list[list[dict]]) -> list[dict]:
     are kept, and a block that failed still ends the skipping.
     """
     merged: list[dict] = []
+    execution: list[dict] = []
     for index, entries in enumerate(groups):
         skip_setup = index > 0 and any((e.get("extra") or {}).get("kind") == "suite_setup" for e in entries)
         for entry in entries:
             kind = (entry.get("extra") or {}).get("kind")
-            if skip_setup:
-                done = kind == "suite_setup" and entry.get("status") in ("PASS", "FAIL", "ERROR")
-                skip_setup = not done
-                continue
-            if index != len(groups) - 1 and kind == "suite_teardown":
+            if entry.get("entity_type") == "execution":
+                execution.append(entry)
+            elif skip_setup:
+                skip_setup = not (kind == "suite_setup" and entry.get("status") in ("PASS", "FAIL", "ERROR"))
+            elif index != len(groups) - 1 and kind == "suite_teardown":
                 break
-            merged.append(entry)
-    return merged
+            else:
+                merged.append(entry)
+    before, after = _merged_execution(execution)
+    return [*before, *merged, *after]
+
+
+def _merged_execution(execution: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The one start and the worst end, as the sequential log has: each worker opens and ends its own run."""
+    start = next((entry for entry in execution if entry.get("status") == "RUNNING"), None)
+    rank = {"PASS": 0, "NOT_RUN": 1, "FAIL": 2, "ERROR": 3}
+    end = max((entry for entry in execution if entry.get("status") != "RUNNING"),
+              key=lambda entry: rank.get(entry.get("status"), 0), default=None)
+    return ([start] if start else []), ([end] if end else [])
 
 
 def _merge_worker_logs(runner: DryRunRunner, output_dirs: list[str]) -> None:
@@ -1441,9 +1462,9 @@ def _merge_json_logs(runner: DryRunRunner, output_dirs: list[str]) -> None:
     target.write_text(json.dumps(_merged_json_entries(groups), indent=2), encoding="utf-8")
 
 
-def _merge_finished(runner: DryRunRunner, jobs: list[tuple]) -> None:
+def _merge_finished(runner: DryRunRunner, jobs: list[_Share]) -> None:
     """Merge what the finished workers wrote, for a run that stopped: a partial file must not replace the stop."""
-    output_dirs = [output_dir for _, _, output_dir, _, _ in jobs]
+    output_dirs = [share.output_dir for share in jobs]
     for merge in (_merge_junit_reports, _merge_json_logs, _merge_worker_logs):
         try:
             merge(runner, output_dirs)
@@ -1454,7 +1475,7 @@ def _merge_finished(runner: DryRunRunner, jobs: list[tuple]) -> None:
 def _parallel_dry_run(args: RunnerArgs) -> bool:
     """Dry-run the cases in several processes when none can pass a value to another; in order otherwise."""
     runner = DryRunRunner(args)
-    jobs: list[tuple[str, list[str], str, OutputMode]] = []
+    jobs: list[_Share] = []
     cleaned = False
     try:
         if runner.output is OutputMode.TREE:
@@ -1476,7 +1497,7 @@ def _parallel_dry_run(args: RunnerArgs) -> bool:
         size = -(-len(cases) // args.jobs)
         groups = [cases[start:start + size] for start in range(0, len(cases), size)]
         jobs = [
-            (args.folder_path, group, tempfile.mkdtemp(prefix="optics-dry-"), runner.output, args.runner)
+            _Share(args.folder_path, group, tempfile.mkdtemp(prefix="optics-dry-"), runner.output, args.runner)
             for group in groups
         ]
         context = multiprocessing.get_context("spawn")
@@ -1495,17 +1516,17 @@ def _parallel_dry_run(args: RunnerArgs) -> bool:
         passed = all(group_passed for group_passed, _ in batches)
         runner.cleanup()  # writes this run's own (empty) report, replaced below by the merged one
         cleaned = True
-        _merge_junit_reports(runner, [output_dir for _, _, output_dir, _, _ in jobs])
-        _merge_json_logs(runner, [output_dir for _, _, output_dir, _, _ in jobs])
-        _merge_worker_logs(runner, [output_dir for _, _, output_dir, _, _ in jobs])
+        _merge_junit_reports(runner, [share.output_dir for share in jobs])
+        _merge_json_logs(runner, [share.output_dir for share in jobs])
+        _merge_worker_logs(runner, [share.output_dir for share in jobs])
         return passed
     finally:
         if not cleaned:  # an interrupted or refused run still ends the session it opened
             runner.cleanup()
             if jobs:  # a stopped run keeps the report of the shares that finished
                 _merge_finished(runner, jobs)
-        for _, _, output_dir, _, _ in jobs:
-            shutil.rmtree(output_dir, ignore_errors=True)
+        for share in jobs:
+            shutil.rmtree(share.output_dir, ignore_errors=True)
 
 
 def _output_for_process(output: OutputMode | None, use_printer: bool) -> OutputMode:

@@ -511,7 +511,7 @@ class DryRunCommand(Command):
         _add_on_argument(parser, "Check the suite for these devices of the devices block in config.yaml; none is opened or leased.")
         parser.add_argument(
             "--jobs", type=_positive_int, default=1, metavar="N",
-            help="Check up to N test cases at once, when no step can define a variable a later case reads (default: 1).",
+            help="Check up to N test cases (or device entries with --on) at once, when no step can define a variable a later case reads (default: 1).",
         )
         parser.set_defaults(func=self.execute)
         self.parser = parser
