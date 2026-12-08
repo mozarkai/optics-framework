@@ -310,6 +310,8 @@ def _quoted_text(value: Any) -> str:
 LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
 # A pool device leased from an entry is the entry's identifier with this and its number: galaxy-1, galaxy-2.
 LEASED_SEPARATOR = "-"
+# The drivers whose session a provider's WebDriver hub can grant; each provider names those it serves.
+WEBDRIVER_DRIVERS = ("appium", "selenium")
 
 
 def _validate_http_url(url: str, label: str) -> str:
@@ -374,15 +376,16 @@ class DeviceEntry(BaseModel):
         if self.lease is not None:
             enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
             driver = self.leased_driver()
-            if enabled != ["appium"] or driver is None or driver.url is None:
-                raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
-            _validate_http_url(driver.url, "appium.url")
+            if len(enabled) != 1 or driver is None or driver.url is None:
+                raise ValueError(
+                    f"leases its devices, so it needs one enabled {' or '.join(WEBDRIVER_DRIVERS)} driver with the provider's hub URL")
+            _validate_http_url(driver.url, f"{enabled[0]}.url")
         return self
 
-    def leased_driver(self) -> Optional[DependencyConfig]:
-        """The driver a leased device connects with: the provider grants a session on its WebDriver hub."""
+    def leased_driver(self, drivers: tuple[str, ...] = WEBDRIVER_DRIVERS) -> Optional[DependencyConfig]:
+        """The driver a leased device connects with, one of ``drivers``: the provider grants a session on its WebDriver hub."""
         return next((details for source in self.driver_sources for name, details in source.items()
-                     if name == "appium" and details.enabled and details.url), None)
+                     if name in drivers and details.enabled and details.url), None)
 
 
 def _comparable(identifier: str) -> str:

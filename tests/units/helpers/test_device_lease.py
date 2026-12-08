@@ -6,16 +6,23 @@ Whatever the plan and the selector:
 - the pool never asks for a session the plan has no room for, so none waits in the hub's queue;
 - every session a device opened is ended, by the device or by the pool;
 - a selector that matches no device, or credentials the account turns down, refuse the device before any session.
+
+The same hub serves a provider that leases Selenium browser sessions: the pool ends the session of a device whose
+process was killed.
 """
 import json
+import multiprocessing
+import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
 
 import pytest
 
 from optics_framework.helper.device_pool import run_pool
+from optics_framework.helper.leases import WebDriverProvider
 
 pytestmark = pytest.mark.black_box
 
@@ -35,6 +42,8 @@ class Cloud:
         self.plan_status = 200
         # Fields of plan.json this account answers differently, as a malformed reply.
         self.plan_override: dict = {}
+        # A command whose path ends this way kills the device that sent it, which then never ends its own session.
+        self.kill_on, self.killed = None, 0
         self.lock = threading.Condition()
 
     def running(self):
@@ -74,6 +83,8 @@ class CloudHandler(BaseHTTPRequestHandler):
             return self._open()
         if self.command == "DELETE" and path.startswith("/session/"):
             return self._end(path.split("/")[2])
+        if cloud.kill_on and path.endswith(cloud.kill_on):
+            return self._kill()
         return self._reply(200, {"value": {"x": 0, "y": 0, "width": 1080, "height": 2340}})
 
     def _open(self):
@@ -98,6 +109,12 @@ class CloudHandler(BaseHTTPRequestHandler):
         return self._reply(200, {"value": None}) if known else self._reply(
             404, {"value": {"message": "Session not started or terminated"}, "sessionId": "", "status": 13})
 
+    def _kill(self):
+        # The pool's device processes are this process's children.
+        for device in multiprocessing.active_children():
+            device.kill()
+            self.server.cloud.killed += 1
+
     do_GET = do_POST = do_DELETE = _answer
 
     def log_message(self, *args):
@@ -116,7 +133,8 @@ def pool(tmp_path):
     """Run four test cases split over ``galaxy``, an entry that leases ``count`` devices from ``cloud``."""
     servers = []
 
-    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1"):
+    def run(cloud, count, device="Samsung Galaxy S2[3-6]$", key="key", wait_s=60, cases=4, split=True, step="Sleep,1",
+            driver="appium"):
         server = _server(cloud)
         servers.append(server)
         url = f"http://127.0.0.1:{server.server_port}"
@@ -124,7 +142,7 @@ def pool(tmp_path):
             "devices:\n  galaxy:\n"
             f"    lease: {{provider: browserstack, count: {count}, wait_s: {wait_s}, api: '{url}/api'}}\n"
             "    driver_sources:\n"
-            f"      - appium: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
+            f"      - {driver}: {{enabled: true, url: '{url}', capabilities: {{platformName: Android, appPackage: in.app,"
             f" 'bstack:options': {{userName: user, accessKey: '{key}', deviceName: '{device}'}}}}}}\n")
         (tmp_path / "test_cases.csv").write_text("test_case,test_step\n" + "".join(f"Case {n},Pause\n" for n in range(cases)))
         (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1,param_2\nPause,{step}\n")
@@ -166,6 +184,15 @@ def test_a_device_the_provider_cannot_serve_is_refused_before_any_session(pool, 
     assert (passed, codes, cloud.count) == (False, {code}, 0)
 
 
+def test_a_browserstack_device_with_a_selenium_driver_is_refused_before_any_session(pool):
+    """App Automate's plan counts app sessions, and a browser session counts against another plan, so BrowserStack
+    leases Appium sessions only."""
+    cloud = Cloud(5)
+    with pytest.raises(SystemExit) as exited:
+        pool(cloud, 2, driver="selenium")
+    assert (str(exited.value.__context__)[:5], cloud.count) == ("E0104", 0)
+
+
 @pytest.mark.parametrize(("plan_status", "override", "code"), [
     (200, {}, "E0107"),  # the plan is full for longer than wait_s
     (503, {}, "E0102"),  # plan.json outage
@@ -192,3 +219,25 @@ def test_a_replicated_meeting_waits_through_normal_start_pacing_when_the_plan_ha
     cloud = Cloud(5)
     passed, cases, codes = pool(cloud, 2, cases=1, split=False, step="Wait For Devices,sync,10")
     assert (passed, cases, codes, cloud.most) == (True, {("Case 0", "PASS")}, set(), 2)
+
+
+def test_the_pool_ends_the_selenium_session_of_a_device_killed_mid_run(tmp_path, monkeypatch):
+    """A provider whose hub grants Selenium sessions. The device tells the pool each session it opens, so when its
+    process is killed in Launch App, the pool ends the session it left open, which nothing else would end before the
+    hub's idle limit."""
+    grid = types.ModuleType("optics_framework.helper.leases.grid")
+    grid.PROVIDER = type("Grid", (WebDriverProvider,), {"name": "grid"})
+    monkeypatch.setitem(sys.modules, grid.__name__, grid)
+    cloud = Cloud(5)
+    cloud.kill_on = "/url"
+    server = _server(cloud)
+    (tmp_path / "config.yaml").write_text(
+        "devices:\n  browser:\n    lease: {provider: grid}\n    driver_sources:\n"
+        f"      - selenium: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', capabilities: {{browserName: chrome}}}}\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCase 0,Open\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step\nOpen,Launch App\n")
+    try:
+        passed = run_pool(str(tmp_path), ["browser"], use_printer=False)
+    finally:
+        server.shutdown()
+    assert (passed, cloud.count, cloud.killed, cloud.ended, cloud.live) == (False, 1, 1, ["s1"], set())

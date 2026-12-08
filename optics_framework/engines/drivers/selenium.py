@@ -20,6 +20,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+from optics_framework.common import test_context
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
@@ -138,6 +139,9 @@ class SeleniumDriver(DriverInterface):
                 command_executor=self.selenium_server_url,
                 options=options
             )
+            opened = test_context.driver_session_opened.get()
+            if opened is not None:
+                opened(self.driver.session_id)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
