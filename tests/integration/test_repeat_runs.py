@@ -397,3 +397,19 @@ def test_repeat_names_a_cause_before_a_branch_the_outcome_groups_take_differentl
     line, = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Flaky ')]
     assert 'control flow differs at step 3 Review › Condition' in line
     assert 'likely timing' in line
+
+
+@pytest.mark.parametrize(("command", "repeat", "expected"), [("execute", 1, 2), ("execute", 3, 3), ("dry_run", 1, 2)])
+def test_tag_selection_reaches_device_pool_workers_and_dry_run(tmp_path, cli, command, repeat, expected):
+    out = _project(tmp_path, "pool", [("Probe", "Probe"), ("Ignored", "Ignored")], [
+        ("Probe", "Evaluate", "${total}", "1 + 1"),
+        ("Ignored", "Unknown Keyword"),
+    ])
+    (tmp_path / "test_tags.json").write_text('{"Probe": ["smoke"], "Ignored": ["other"]}', encoding="utf-8")
+    extra = ["--repeat", str(repeat)] if command == "execute" else []
+    result = cli(command, str(tmp_path), "--on", "Wide", "Narrow", "--tags", "SMOKE", "--output", "none", *extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+    reports = [out / "junit_output.xml"] if command == "execute" else [out / name / "junit_output.xml" for name in ("Wide", "Narrow")]
+    regular = [case for path in reports for case in ElementTree.parse(path).iter("testcase") if case.get("kind") == "test"]
+    assert len(regular) == expected
+    assert all(case.get("name").startswith("Probe") and case.get("status") == "PASS" for case in regular)

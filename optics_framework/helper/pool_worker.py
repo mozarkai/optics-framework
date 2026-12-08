@@ -24,6 +24,7 @@ from optics_framework.common.runner.repeat_trace import TraceTarget
 from optics_framework.helper.execute import (
     ExecuteRunner,
     RunnerArgs,
+    TagSelectionError,
     ignore_stops,
     run_until_stopped,
     start_problem,
@@ -61,6 +62,7 @@ class Assignment(NamedTuple):
     leased: bool = False
     repeat: int = 1
     trace: TraceTarget | None = None
+    tags: list[str] | None = None
 
 
 class _Link:
@@ -322,9 +324,13 @@ def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignmen
         folder_path=assignment.folder_path, output=OutputMode.NONE,
         include=assignment.include, exclude=assignment.exclude, device=assignment.device, repeat=assignment.repeat,
         leased_from=assignment.entry if assignment.leased else None, leased_capabilities=assignment.capabilities,
+        tags=assignment.tags,
     )
     try:
         runner = _DeviceRun(args)
+    except TagSelectionError as error:
+        _report_problem(link, [str(error)], Code.E0702.value)
+        return
     except OpticsError as error:
         _report_problem(link, [error.summary], error.code.value)
         return
