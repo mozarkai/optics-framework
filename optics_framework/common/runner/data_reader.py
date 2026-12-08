@@ -365,6 +365,14 @@ def yaml_section_name(key: object) -> Optional[str]:
     return _YAML_SECTIONS.get(" ".join(words).casefold())
 
 
+def is_api_section(key: object) -> bool:
+    """Whether a YAML key holds the API definitions: ``api`` or ``apis``, case and spaces ignored.
+
+    ``find_files`` sorts API files with this and ``read_api_data`` reads with it.
+    """
+    return str(key).strip().casefold() in ("api", "apis")
+
+
 def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
     if not isinstance(data, dict):
@@ -699,7 +707,7 @@ class YAMLDataReader(DataReader):
         :rtype: ApiData
         """
         data = self.read_file(file_path)
-        api_data_content = data.get("api", data)
+        api_data_content = next((value for key, value in data.items() if is_api_section(key)), data)
         try:
             new_api_data = ApiData(**api_data_content)
             internal_logger.debug(

@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import console_logs_to_stderr, inter
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
+    is_api_section,
     is_elements_header,
     merge_dicts,
     read_popup_rules,
@@ -346,7 +347,7 @@ def _identify_yaml_content(data: Dict) -> Set[str]:
     keys = _normalize_yaml_keys(data)
     # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
     content_types = {section for key in keys if (section := yaml_section_name(key))}
-    if any(k in keys for k in ("api", "apis")):
+    if any(is_api_section(key) for key in keys):
         content_types.add("api")
 
     return content_types

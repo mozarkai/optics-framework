@@ -209,6 +209,14 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     assert failures == []
 
 
+@pytest.mark.parametrize("key", ["API", "Api", "apis"])
+def test_an_api_file_is_read_by_any_key_that_marks_it_as_one(project, dry_run, key):
+    api_file = API_FILE.replace("api:", f"{key}:", 1)
+    result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.login",), api_file)
+    assert result.returncode == 0, result.stderr
+    assert failures == []
+
+
 @pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
     pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
     pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
