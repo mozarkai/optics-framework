@@ -1580,3 +1580,58 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         raise TimeoutError(
             f"Timeout reached: Elements not found based on rule '{rule}': {elements}"
         )
+
+    # ---------------------------------------------------------
+    # Element bounds
+    # ---------------------------------------------------------
+
+    # Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
+    # Kept here rather than shared with PlaywrightFindElement: that module imports this one.
+    _RECT_SCRIPT = """els => {
+    if (!els.length) return [];
+    if (window !== window.top) return null;
+    const r = els[0].getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+}"""
+
+    def get_element_bboxes(
+        self, elements: List[str]
+    ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
+        """Return a bounding box for each of ``elements``, None where one cannot be read."""
+        self._require_page()
+        from optics_framework.engines.drivers import playwright_locator  # here, so AppiumWeb can import this module without playwright
+        boxes: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
+        for element in elements:
+            try:
+                _, resolved = self._resolve_optics_element(element)
+                handle = playwright_locator.find(
+                    self.driver, resolved, exact=self._strict_element_match()
+                )
+                # Inside the loop: a frame that detaches after find() costs its own box, not the whole list.
+                box = self.get_bbox_for_element(handle)
+            except Exception as e:
+                internal_logger.debug(
+                    "[PlaywrightPageSource] No bounds for '%s': %s", element, e
+                )
+                boxes.append(None)
+                continue
+            boxes.append(box)
+        return boxes
+
+    def get_bbox_for_element(
+        self, element: Any
+    ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        """Return the bounding box of an already-located Playwright locator, or None."""
+        if element is None:
+            return None
+        try:
+            # One round trip; bounding_box() costs several and waits on a missing element.
+            rect = self.driver.run(element.evaluate_all(self._RECT_SCRIPT))
+            if rect is None:
+                box = self.driver.run(element.first.bounding_box())
+                rect = [box["x"], box["y"], box["width"], box["height"]]
+            x, y, width, height = rect
+        except (TypeError, ValueError, AttributeError, KeyError):
+            return None
+        # Far corners off the untruncated origin, as _rect_to_bounds does, or the box loses a pixel.
+        return ((int(x), int(y)), (int(x + width), int(y + height)))

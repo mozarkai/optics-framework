@@ -120,3 +120,104 @@ def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(monkeypatch, frames
 
     assert "Top" in texts
     assert "Inside" not in texts
+
+
+class Located:
+    """A located element whose one-round-trip rect script answers ``rect``.
+
+    ``box`` is what the slower ``bounding_box()`` fallback gives when ``rect`` is None,
+    the answer the script gives from inside an iframe.
+    """
+
+    def __init__(self, rect, box=None):
+        self.rect, self.box = rect, box
+        self.first = self
+
+    async def evaluate_all(self, _script):
+        return self.rect
+
+    async def bounding_box(self):
+        return self.box
+
+
+class Detached:
+    """A located element whose frame went away between ``find`` and the geometry read."""
+
+    def __init__(self):
+        self.first = self
+
+    async def evaluate_all(self, _script):
+        raise PlaywrightError("Frame was detached")
+
+    async def bounding_box(self):
+        raise PlaywrightError("Frame was detached")
+
+
+def _found(monkeypatch, handles):
+    """Make ``playwright_locator.find`` hand back ``handles`` in turn; a None entry raises."""
+    served = iter(handles)
+
+    def find(_driver, element, **_kwargs):
+        handle = next(served)
+        if handle is None:
+            raise RuntimeError(f"not on the page: {element}")
+        return handle
+
+    monkeypatch.setattr(playwright_locator, "find", find)
+
+
+def _plain_source():
+    return _source("<html><body></body></html>", lambda _script, _xpaths: None)[0]
+
+
+# x1,y1 are the rect's origin truncated; x2,y2 the untruncated origin plus the size, then truncated.
+@pytest.mark.parametrize(("rect", "box", "expected"), [
+    ([12.5, 30.0, 100.0, 24.0], None, ((12, 30), (112, 54))),
+    # 12.75 + 10.5 is 23.25 and 30.75 + 24.5 is 55.25: truncating the origin first would lose that pixel.
+    ([12.75, 30.75, 10.5, 24.5], None, ((12, 30), (23, 55))),
+    ([0, 0, 1, 1], None, ((0, 0), (1, 1))),
+    (None, {"x": 5.9, "y": 7.2, "width": 10.0, "height": 20.0}, ((5, 7), (15, 27))),
+    ([], None, None),
+    (None, None, None),
+])
+def test_the_page_source_reads_the_bounds_of_a_located_element(rect, box, expected):
+    source = _plain_source()
+    assert source.get_bbox_for_element(Located(rect, box)) == expected
+
+
+def test_an_element_that_was_never_located_has_no_bounds():
+    assert _plain_source().get_bbox_for_element(None) is None
+
+
+def test_the_page_source_reads_one_box_per_element_and_none_for_what_it_cannot_find(monkeypatch):
+    source = _plain_source()
+    _found(monkeypatch, [Located([4.0, 8.0, 20.0, 10.0]), None, Located([1.0, 2.0, 3.0, 4.0])])
+    assert source.get_element_bboxes(["css=#a", "css=#gone", "css=#b"]) == [
+        ((4, 8), (24, 18)), None, ((1, 2), (4, 6))
+    ]
+
+
+def test_an_element_whose_geometry_cannot_be_read_costs_only_its_own_box(monkeypatch):
+    """A detached frame raises a Playwright error the per-element guard must hold, or every box is lost."""
+    source = _plain_source()
+    _found(monkeypatch, [Located([4.0, 8.0, 20.0, 10.0]), Detached(), Located([1.0, 2.0, 3.0, 4.0])])
+
+    assert source.get_element_bboxes(["css=#a", "css=#torn", "css=#b"]) == [
+        ((4, 8), (24, 18)), None, ((1, 2), (4, 6))
+    ]
+
+
+def test_an_assertion_frame_carries_the_box_the_page_source_read(monkeypatch):
+    """boxed_frame draws for this source, so the saved evidence image marks the element."""
+    import numpy as np
+    from optics_framework.common.strategies import boxed_frame
+
+    source = _plain_source()
+    _found(monkeypatch, [Located([4.0, 6.0, 10.0, 12.0])])
+    frame = np.zeros((40, 40, 3), dtype=np.uint8)
+    boxed = boxed_frame(frame, source, lambda: source.get_element_bboxes(["css=#a"]))
+    assert boxed is not None
+    # A 3px outline from (4,6) to (14,18): green on the edge, untouched in the middle.
+    assert tuple(boxed[6, 4]) == (0, 255, 0)
+    assert tuple(boxed[12, 9]) == (0, 0, 0)
+    assert not frame.any(), "the frame handed in is left alone"
