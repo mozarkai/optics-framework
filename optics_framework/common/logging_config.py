@@ -110,8 +110,9 @@ _MAX_UNSCOPED_SECRETS = 256
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
-# The name excludes every delimiter a match can start at, so a failed match never rescans.
-_QUERY_PARAM = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
+# A parameter of a query or of a fragment, where an OAuth implicit flow returns its token. The name excludes every
+# delimiter a match can start at, so a failed match never rescans.
+_QUERY_PARAM = re.compile(r"([?&;#]([^=&;?#\s'\"<>]+)=)([^&\s'\"<>#]+)")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
@@ -221,7 +222,8 @@ def is_secret_value(text: str) -> bool:
 
 
 def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> str:
-    """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
+    """``text`` with each known secret, URL password, secret-named URL parameter value and ``@:`` value written as
+    ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True)) if known else _process_order
     # A line with no escape mark can hold only the forms without one: a form body's ``+`` for a space, and a URL's form
