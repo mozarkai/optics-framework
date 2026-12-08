@@ -15,7 +15,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, active_redactions, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1176,16 +1176,9 @@ class FlowControl:
         finally:
             self._forget_extracts(api_def)
         internal_logger.debug(
-            f"[INVOKE_API] Prepared request details: url={_redact_url(url, self._redacted_values())}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
+            f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
-        response = self._execute_request(
-            url,
-            headers,
-            body,
-            api_def.request.method,
-            api_def.request.timeout,
-            follow_redirects=api_def.request.follow_redirects,
-        )
+        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout, follow_redirects=api_def.request.follow_redirects)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
             self._process_response(response, api_def)
@@ -1245,7 +1238,7 @@ class FlowControl:
         self, collection, api_def
     ) -> Tuple[str, dict[str, str], Optional[Any]]:
         """Constructs the full request URL, headers, and body."""
-        endpoint = self._resolve_endpoint(api_def.endpoint)
+        endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
         resolved_params = self._resolve_placeholders(api_def.request.params)
         if resolved_params:
@@ -1261,32 +1254,14 @@ class FlowControl:
         )
         return full_url, resolved_headers, body
 
-    def _resolve_endpoint(self, endpoint: str) -> str:
-        """Resolve placeholders in endpoint, percent-encoding ${name} inside query strings."""
-        if "?" not in endpoint:
-            return self._resolve_placeholders(endpoint)
-        path_part, _, rest = endpoint.partition("?")
-        query_part, frag_sep, frag_part = rest.partition("#")
-        resolved_path = self._resolve_placeholders(path_part)
-        resolved_query = utils.substitute_vars(query_part, self._query_placeholder_value)
-        if not frag_sep:
-            return f"{resolved_path}?{resolved_query}"
-        resolved_frag = self._resolve_placeholders(frag_part)
-        return f"{resolved_path}?{resolved_query}#{resolved_frag}"
-
-    def _query_placeholder_value(self, ref: utils.VarRef) -> str:
-        return quote_plus(self._placeholder_value(ref))
-
     def _resolve_placeholders(self, data: Any) -> Any:
-        """Recursively resolves ${...} placeholders in strings, dicts, lists, or tuples."""
+        """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
         if isinstance(data, str):
             return utils.substitute_vars(data, self._placeholder_value)
         if isinstance(data, dict):
             return {k: self._resolve_placeholders(v) for k, v in data.items()}
         if isinstance(data, list):
             return [self._resolve_placeholders(i) for i in data]
-        if isinstance(data, tuple):
-            return tuple(self._resolve_placeholders(i) for i in data)
         return data
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
@@ -1296,16 +1271,7 @@ class FlowControl:
             self._remember_secrets({value}, MIN_SECRET_LENGTH)
         return value
 
-    def _execute_request(
-        self,
-        url: str,
-        headers: dict,
-        body: Optional[Any],
-        method: str,
-        timeout: int | None = None,
-        *,
-        follow_redirects: bool = True,
-    ) -> requests.Response:
+    def _execute_request(self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None, *, follow_redirects: bool = True) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
@@ -1322,15 +1288,7 @@ class FlowControl:
                 api_har_file_path = os.path.join(api_log_dir, "api_details.har")
 
             start_time = datetime.now(timezone.utc)
-            response = _send_api_request(
-                config_handler.config,
-                method,
-                url,
-                headers,
-                body,
-                30 if timeout is None else timeout,
-                follow_redirects=follow_redirects,
-            )
+            response = _send_api_request(config_handler.config, method, url, headers, body, 30 if timeout is None else timeout, follow_redirects=follow_redirects)
             time_taken = response.elapsed.total_seconds() * 1000
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
@@ -1373,7 +1331,7 @@ class FlowControl:
         """Each value whose own key reads as a secret, unless it is plain words; a ``Bearer <token>`` also yields the token."""
         if isinstance(value, dict):
             return {text for key, item in value.items() for text in FlowControl._secret_texts(item, is_secret_name(str(key)))}
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, list):
             return {text for item in value for text in FlowControl._secret_texts(item, secret)}
         text = FlowControl._scalar_text(value)
         if not secret or text is None:
@@ -1389,7 +1347,7 @@ class FlowControl:
         """Every text and number in a value the test stores under a secret name."""
         if isinstance(value, dict):
             value = list(value.values())
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, list):
             return {text for item in value for text in FlowControl._named_texts(item)}
         text = FlowControl._scalar_text(value)
         return set() if text is None else {text}
@@ -1453,24 +1411,12 @@ class FlowControl:
                 })
         use_secrets(elements.secrets)
 
-    def _redacted_values(self) -> tuple[str, ...]:
-        elements = getattr(self.session, "elements", None)
-        session_values = getattr(elements, "secrets", None) if elements is not None else ()
-        raw_values = active_redactions(session_values or ())
-        expanded: set[str] = set()
-        for item in raw_values:
-            expanded.add(item)
-            if len(item) >= MIN_SECRET_LENGTH:
-                expanded.add(quote_plus(item))
-                expanded.add(requests.utils.requote_uri(item))
-        return tuple(sorted(expanded, key=len, reverse=True))
-
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": _redact_url(url, self._redacted_values()),
+            "url": url,
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
@@ -1492,12 +1438,7 @@ class FlowControl:
     ):
         """Writes API request/response details to a HAR file."""
         parsed_url = urlparse(url)
-        redacted_values = self._redacted_values()
-        masked_url = _redact_url(url, redacted_values)
-        query_string = [
-            {"name": k, "value": _MASK_TEXT if is_secret_name(k) else _redact_value(v, redacted_values)}
-            for k, v in parse_qsl(parsed_url.query)
-        ]
+        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
         safe_req_headers = _redact_headers(headers)
         safe_resp_headers = _redact_headers(response.headers)
 
@@ -1518,7 +1459,7 @@ class FlowControl:
             "time": time_taken,
             "request": {
                 "method": method,
-                "url": masked_url,
+                "url": url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
@@ -1533,14 +1474,15 @@ class FlowControl:
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
+                    {"name": k, "value": mask_secrets(v) if k.lower() == "location" else v}
+                    for k, v in safe_resp_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
                     "text": response.text,
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": mask_secrets(response.headers.get("Location", "")),
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },
@@ -1691,46 +1633,32 @@ def _format_query_scalar(value: Any) -> str:
     return str(value)
 
 
+def _param_pairs(key: Any, value: Any) -> list[tuple[str, str]]:
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        raise OpticsError(Code.E0503, message=f"API request param '{key}' cannot be a mapping.")
+    if not isinstance(value, list):
+        return [(str(key), _format_query_scalar(value))]
+    pairs: list[tuple[str, str]] = []
+    for item in value:
+        if item is None:
+            continue
+        if isinstance(item, dict):
+            raise OpticsError(Code.E0503, message=f"API request param '{key}' cannot contain a mapping.")
+        pairs.append((str(key), _format_query_scalar(item)))
+    return pairs
+
+
 def _append_query_params(url: str, params: Mapping[str, Any]) -> str:
     """Percent-encode ``params`` and append them to ``url`` before any fragment."""
-    pairs: list[tuple[str, str]] = []
-    for key, value in params.items():
-        if value is None:
-            continue
-        if isinstance(value, (list, tuple)):
-            pairs.extend((str(key), _format_query_scalar(item)) for item in value if item is not None)
-        else:
-            pairs.append((str(key), _format_query_scalar(value)))
+    pairs = [pair for key, value in params.items() for pair in _param_pairs(key, value)]
     if not pairs:
         return url
     encoded = urlencode(pairs)
     parsed = urlsplit(url)
     query = f"{parsed.query}&{encoded}" if parsed.query else encoded
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
-
-
-_MASK_TEXT = "****"
-_URL_USERINFO_RE = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
-_URL_QUERY_PARAM_RE = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
-_INLINE_MASK_RE = re.compile(r"@:[^\s'\"<>]+")
-
-
-def _redact_value(text: str, known_values: tuple[str, ...] = ()) -> str:
-    """Replace known masked values and inline ``@:`` markers inside ``text``."""
-    redacted = text
-    for item in known_values:
-        redacted = redacted.replace(item, _MASK_TEXT)
-    return _INLINE_MASK_RE.sub(f"@:{_MASK_TEXT}", redacted)
-
-
-def _redact_url(url: str, known_values: tuple[str, ...] = ()) -> str:
-    """Redact userinfo credentials, sensitive query parameters, and known masked values in ``url``."""
-    redacted = _redact_value(url, known_values)
-    redacted = _URL_USERINFO_RE.sub(rf"\1{_MASK_TEXT}@", redacted)
-    return _URL_QUERY_PARAM_RE.sub(
-        lambda m: f"{m.group(1)}{_MASK_TEXT}" if is_secret_name(m.group(2)) else m.group(0),
-        redacted,
-    )
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:
@@ -1804,16 +1732,7 @@ def _hop_timeout(url: str, hop: int, timeout: int, deadline: float) -> float:
     return remaining
 
 
-def _send_api_request(
-    config: Any,
-    method: str,
-    url: str,
-    headers: dict,
-    body: Any,
-    timeout: int,
-    *,
-    follow_redirects: bool = True,
-) -> requests.Response:
+def _send_api_request(config: Any, method: str, url: str, headers: dict, body: Any, timeout: int, *, follow_redirects: bool = True) -> requests.Response:
     """Execute an HTTP request, checking every redirect hop against caller policy and stripping cross-origin credentials."""
     current_url, current_method, current_headers, current_body = url, method, dict(headers), body
     cookies = requests.cookies.RequestsCookieJar()

@@ -564,12 +564,6 @@ def restore_console_logs():
     logging_manager.internal_console_handler.setLevel(internal_logger.level)
 
 
-def active_redactions(extra: Collection[str] = ()) -> tuple[str, ...]:
-    """Return session and process-wide values registered for output redaction, longest first."""
-    known = {*(_active_secrets.get() or ()), *_process_order, *filter(None, extra)}
-    return tuple(sorted(known, key=len, reverse=True)) if known else _process_order
-
-
 __all__ = ["internal_logger","execution_logger",
            "reconfigure_logging", "quiet_console_logs", "restore_console_logs", "console_logs_to_stderr",
            "decouple_console_logs", "drain_console_logs",

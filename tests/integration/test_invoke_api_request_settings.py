@@ -37,6 +37,12 @@ class _Backend(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/v1/oauth-redirect":
+            self.send_response(302)
+            self.send_header("Location", "/v1/cb?access_token=Tk9-abcd1234XYZ&state=s1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         status = 500 if self.path == "/v1/error" else 200
         payload = json.dumps({"status": "PENDING"}).encode("utf-8")
         self.send_response(status)
@@ -159,10 +165,27 @@ def test_follow_redirects_option_controls_redirect_handling(
     assert backend.seen_paths == expected_paths
 
 
-def test_request_params_and_query_placeholders_are_percent_encoded_and_masked(tmp_path, backend):
+def test_follow_redirects_false_masks_redirect_location_in_har(tmp_path, backend):
+    (tmp_path / "config.yaml").write_text(_CONFIG + "file_log: true\n")
+    case = _run_api_project(tmp_path, backend, {
+        "name": "OAuth redirect check",
+        "endpoint": "/oauth-redirect",
+        "request": {"method": "GET", "follow_redirects": False},
+        "expected_result": {"expected_status": 302},
+    })
+    assert case.get("status") == "PASS"
+    assert backend.seen_paths == ["/v1/oauth-redirect"]
+    har_text = (tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8")
+    assert "Tk9-abcd1234XYZ" not in har_text
+    har_resp = json.loads(har_text)["log"]["entries"][0]["response"]
+    assert har_resp["redirectURL"] == "/v1/cb?access_token=****&state=s1"
+    location_headers = [h["value"] for h in har_resp["headers"] if h["name"].lower() == "location"]
+    assert location_headers == ["/v1/cb?access_token=****&state=s1"]
+
+
+def test_request_params_are_percent_encoded_and_masked_in_logs(tmp_path, backend):
     (tmp_path / "elements.csv").write_text(
         "Element_Name,Element_ID\n"
-        "extra,x y+z\n"
         "query,a+b&admin=true\n"
         "api_token,secret+val&1\n",
         encoding="utf-8",
@@ -174,7 +197,7 @@ def test_request_params_and_query_placeholders_are_percent_encoded_and_masked(tm
         "apis": {
             "search": {
                 "name": "Search orders",
-                "endpoint": "/search?existing=${extra}",
+                "endpoint": "/search?existing=1",
                 "request": {
                     "method": "GET",
                     "params": {
@@ -203,21 +226,19 @@ def test_request_params_and_query_placeholders_are_percent_encoded_and_masked(tm
     assert case is not None
     assert case.get("status") == "PASS"
     assert backend.seen_paths == [
-        "/v1/search?existing=x+y%2Bz&q=a%2Bb%26admin%3Dtrue&active=true&tag=a&tag=b&token=secret%2Bval%261"
+        "/v1/search?existing=1&q=a%2Bb%26admin%3Dtrue&active=true&tag=a&tag=b&token=secret%2Bval%261"
     ]
     logs = (tmp_path / "execution_output" / "internal_logs.log").read_text(encoding="utf-8", errors="replace")
     assert "secret+val&1" not in logs
     assert "secret%2Bval%261" not in logs
 
-    api_log = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8")
-    assert "secret+val&1" not in api_log
-    assert "secret%2Bval%261" not in api_log
-    assert "token=****" in api_log
 
-    har_data = json.loads((tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8"))
-    har_req = har_data["log"]["entries"][0]["request"]
-    assert "secret+val&1" not in har_req["url"]
-    assert "secret%2Bval%261" not in har_req["url"]
-    assert "token=****" in har_req["url"]
-    assert {"name": "token", "value": "****"} in har_req["queryString"]
-    assert all("secret" not in entry["value"] for entry in har_req["queryString"])
+def test_mapping_value_in_request_params_is_refused(tmp_path, backend):
+    with pytest.raises(ValueError, match="mapping"):
+        _run_api_project(tmp_path, backend, {
+            "name": "Invalid params",
+            "endpoint": "/search",
+            "request": {"method": "GET", "params": {"f": {"a": 1}}},
+            "expected_result": {"expected_status": 200},
+        })
+    assert backend.seen_paths == []

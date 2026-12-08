@@ -3,7 +3,7 @@ from enum import Enum
 from collections.abc import Iterator, MutableMapping
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from optics_framework.common import test_context
 from optics_framework.common.logging_config import internal_logger, register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code, plain, undefined_element
@@ -305,6 +305,8 @@ class RequestDefinition(BaseModel):
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
     follow_redirects: bool = True
+    @field_validator("params")
+    def _check_params(cls, value: Dict[str, Any]) -> Dict[str, Any]: return _validate_request_params(value)
 
 
 class ExpectedResultDefinition(BaseModel):
@@ -503,3 +505,12 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+def _validate_request_params(params: Dict[str, Any]) -> Dict[str, Any]:
+    for key, value in params.items():
+        if isinstance(value, dict) or (
+            isinstance(value, list) and any(isinstance(item, dict) for item in value)
+        ):
+            raise ValueError(f"request.params['{key}'] cannot be a mapping")
+    return params
