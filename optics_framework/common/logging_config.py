@@ -130,8 +130,9 @@ _MAX_UNSCOPED_SECRETS = 256
 _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
-# The name excludes every delimiter a match can start at, so a failed match never rescans.
-_QUERY_PARAM = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^&\s'\"<>#]+)")
+# A parameter of a query or of a fragment, where an OAuth implicit flow returns its token. The name excludes every
+# delimiter a match can start at, so a failed match never rescans.
+_QUERY_PARAM = re.compile(r"([?&;#]([^=&;?#\s'\"<>]+)=)([^&\s'\"<>#]+)")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
