@@ -14,6 +14,7 @@ import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
+from urllib3.response import HTTPResponse
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
@@ -146,6 +147,16 @@ def _first_param_variable(params: list[str]) -> list[str]:
 def _loop_variables(params: list[str]) -> list[str]:
     """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
+
+
+def _har_response_body_size(response: requests.Response) -> int:
+    """HAR bodySize counts transferred bytes, before requests decodes the content."""
+    if not response.headers.get("Content-Encoding"):
+        return len(response.content)
+    # urllib3's chunk reader bypasses its byte counter. HAR uses -1 for unknown sizes.
+    if isinstance(response.raw, HTTPResponse) and not response.raw.chunked:
+        return response.raw.tell()
+    return -1
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -1473,7 +1484,7 @@ class FlowControl:
                 },
                 "redirectURL": response.headers.get("Location", ""),
                 "headersSize": -1,
-                "bodySize": len(response.content),
+                "bodySize": _har_response_body_size(response),
             },
             "cache": {},
             "timings": {
