@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -54,18 +54,18 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str) -> Any:
+def load_project_yaml(path: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
     """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path)
+        return parse_yaml(stream, path, keep_text)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
+def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors, and what sits at a key path of ``keep_text`` keeps the text written (``_text_kept``)."""
     loader = yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(node)
+        return None if node is None else loader.construct_document(_text_kept(loader, node, set(keep_text), {}))
     finally:
         loader.dispose()
 
@@ -777,3 +777,42 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+ANY_KEY = "*"
+_TYPE_GUESS_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
+
+
+def _text_kept(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], copies: dict[int, yaml.Node]) -> yaml.Node:
+    """``node`` with what sits at a key path of ``paths`` (``ANY_KEY`` for any key) keeping the text written where YAML
+    would guess a number, a boolean or a date, an explicit tag such as ``!!int`` included, since a node does not say
+    whether its tag was written; null, ``~`` and an empty value are still no value.
+
+    Merge keys on the way are expanded in place first, as construction would, so what they bring in is reached too.
+    The rest is rebuilt from copies, since an alias elsewhere, such as in a request body, may share a node; ``copies``
+    keeps a node that several paths share one copy."""
+    if () in paths:
+        return _copy_as_text(node, copies)
+    if not paths or not isinstance(node, yaml.MappingNode):
+        return node
+    loader.flatten_mapping(node)
+    pairs = []
+    for key, value in node.value:
+        below = {path[1:] for path in paths if path[0] in (ANY_KEY, key.value)} if isinstance(key, yaml.ScalarNode) else set()
+        pairs.append((key, _text_kept(loader, value, below, copies)))
+    return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+
+
+def _copy_as_text(node: yaml.Node, copies: dict[int, yaml.Node]) -> yaml.Node:
+    """A copy of ``node`` whose scalars YAML would guess a type for are text; ``copies`` keeps a shared node shared."""
+    if id(node) not in copies:
+        if isinstance(node, yaml.ScalarNode):
+            tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
+            copies[id(node)] = yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
+        elif isinstance(node, yaml.SequenceNode):
+            items = [_copy_as_text(item, copies) for item in node.value]
+            copies[id(node)] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
+        else:
+            pairs = [(_copy_as_text(key, copies), _copy_as_text(value, copies)) for key, value in node.value]
+            copies[id(node)] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+    return copies[id(node)]
