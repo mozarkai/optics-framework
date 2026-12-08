@@ -53,15 +53,21 @@ class _DeclarationFinder(ast.NodeVisitor):
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node):
+        if self.function_depth:
+            return
         if node.name == self.name:
             self.found = True
 
     def visit_Import(self, node):
+        if self.function_depth:
+            return
         for alias in node.names:
             if (alias.asname or alias.name.split(".")[0]) == self.name:
                 self.found = True
 
     def visit_ImportFrom(self, node):
+        if self.function_depth:
+            return
         for alias in node.names:
             if (alias.asname or alias.name) == self.name:
                 self.found = True
@@ -148,8 +154,9 @@ def _symbol_exists(tree: ast.Module, symbol: str, module_name: str) -> bool:
     if matching_classes:
         return any(_declares(cls.body, name) for cls in matching_classes)
 
-    # An explicit class owner must exist in this file.
-    if any(cls.name == owner for cls in classes):
+    # Class-style owners must resolve to an actual class in this file.
+    # Lowercase owners are treated as object-qualified references.
+    if owner[0].isupper():
         return False
 
     if _declares(tree.body, name):
@@ -265,3 +272,34 @@ def configure():
     tree = ast.parse(source)
 
     assert not _symbol_exists(tree, "run", "example")
+
+def test_missing_class_owner_is_rejected_with_one_matching_member():
+    tree = ast.parse("""
+class FirstRunner:
+    def run(self):
+        pass
+""")
+
+    assert _symbol_exists(tree, "FirstRunner.run", "example")
+    assert not _symbol_exists(tree, "ThirdRunner.run", "example")
+
+
+def test_function_local_import_is_not_a_class_member():
+    tree = ast.parse("""
+class FirstRunner:
+    def configure(self):
+        from helpers import run
+""")
+
+    assert not _symbol_exists(tree, "FirstRunner.run", "example")
+
+
+def test_function_local_class_is_not_a_class_member():
+    tree = ast.parse("""
+class FirstRunner:
+    def configure(self):
+        class run:
+            pass
+""")
+
+    assert not _symbol_exists(tree, "FirstRunner.run", "example")
