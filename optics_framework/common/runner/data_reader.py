@@ -707,7 +707,12 @@ class YAMLDataReader(DataReader):
         :rtype: ApiData
         """
         data = self.read_file(file_path)
-        api_data_content = next((value for key, value in data.items() if is_api_section(key)), data)
+        for api_data_content in [value for key, value in data.items() if is_api_section(key)] or [data]:
+            existing_api_data = self._read_api_section(file_path, api_data_content, existing_api_data)
+        return cast(ApiData, existing_api_data)
+
+    def _read_api_section(self, file_path: str, api_data_content: dict, existing_api_data: Optional[ApiData]) -> ApiData:
+        """One API section of a file, merged into what earlier sections and files defined."""
         try:
             new_api_data = ApiData(**api_data_content)
             internal_logger.debug(

@@ -209,9 +209,13 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     assert failures == []
 
 
-@pytest.mark.parametrize("key", ["API", "Api", "apis"])
-def test_an_api_file_is_read_by_any_key_that_marks_it_as_one(project, dry_run, key):
-    api_file = API_FILE.replace("api:", f"{key}:", 1)
+@pytest.mark.parametrize("api_file", [
+    pytest.param(API_FILE.replace("api:", "API:", 1), id="API"),
+    pytest.param(API_FILE.replace("api:", "Api:", 1), id="Api"),
+    pytest.param(API_FILE.replace("api:", "apis:", 1), id="apis"),
+    pytest.param("apis: {}\n" + API_FILE, id="an_empty_apis_before_api"),
+])
+def test_an_api_file_is_read_by_any_key_that_marks_it_as_one(project, dry_run, api_file):
     result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.login",), api_file)
     assert result.returncode == 0, result.stderr
     assert failures == []
