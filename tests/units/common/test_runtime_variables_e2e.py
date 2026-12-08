@@ -190,8 +190,8 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     ([("Condition", "!${stok} > 0", "In Stock")], PASSES_BOTH, None),
     ([("Condition", "Is Ready", "In Stock")], PASSES_BOTH, None),
     ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
-    # A run resolves an escaped name too (the escape bug in #1152); the docs say it is a literal, so a dry run keeps it one.
-    ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", "FAIL"), None),
+    # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
+    ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
 ], ids=["evaluate", "named expression", "its own name", "read data query", "first condition", "correct names", "whole param",
         "an earlier step defines it", "only a condition branch defines it", "a later condition a run skips", "negated condition",
         "module condition", "env source keeps its value", "escaped name"])
@@ -203,8 +203,12 @@ def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, devi
     dry = run(modules, {"TC": ["M"]}, elements=SHOP, dry=True)
     real = run(modules, {"TC": ["M"]}, elements=SHOP)
 
-    assert (dry["TC"].status, real["TC"].status) == statuses
-    assert undefined is None or f"Variable '${{{undefined}}}'" in _reasons(dry, "TC")[0]
+    assert dry["TC"].status == statuses[0]
+    assert statuses[1] is None or real["TC"].status == statuses[1]
+    if undefined is not None:
+        # The dry run fails with the run's own code and message.
+        assert f"Variable '{undefined}' not found" in _reasons(dry, "TC")[0]
+        assert _reasons(dry, "TC")[0] == _reasons(real, "TC")[0]
 
 
 READ = [("Get Text", "${price_label}", "store_as=price")]

@@ -357,24 +357,31 @@ def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[
     return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
 
 
-def resolves_names(texts: Callable[[Any, dict[str, Any]], list[Any]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def resolves_names(
+    texts: Callable[[Any, dict[str, Any]], list[Any]], undefined: Callable[[utils.VarRef, str], OpticsError],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """The keyword resolves the ``${name}``s in ``texts(instance, written)`` itself on every run; a dry run fails one nothing defines.
 
-    ``written`` maps each param to what the step wrote for it, before any ``${name}`` in it is replaced.
+    ``written`` maps each param to what the step wrote for it, before any ``${name}`` in it is replaced. ``undefined(ref, text)``
+    is the error every run raises for such a name, so the dry run fails it with the run's own code and message.
+
+    This is not a ``checked_in_dry_run`` check: that check gets one param's value as the dry run resolves it, while these texts
+    are read as written, a keyword may need two params to know whether a run reads one (``Read Data``'s source and query), and
+    a name in them that another step of the project may define is left to the run.
     """
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        func._resolves_names = texts  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        func._resolves_names = (texts, undefined)  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
 
 def undefined_names(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
-) -> list[tuple[utils.VarRef, str]]:
-    """Each ``${name}`` a ``resolves_names`` keyword resolves on every run that is not defined yet and that no other step
-    of the project may define, with the text it is in; read before the step defines its own names. An escaped one is a literal.
+) -> list[OpticsError]:
+    """What every run raises for each ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that no
+    other step of the project may define; read before the step defines its own names. An escaped one is a literal.
     """
-    texts = getattr(method, "_resolves_names", None)
+    texts, undefined = getattr(method, "_resolves_names", (None, None))
     signature = readable_signature(method) if texts is not None else None
     if signature is None:
         return []
@@ -387,7 +394,7 @@ def undefined_names(
         return []
     others = project_names - Counter(names_a_step_may_define(method, params))
     return [
-        (ref, text)
+        undefined(ref, text)  # type: ignore[misc]
         for text in texts(method.__self__, arguments)  # type: ignore[union-attr]
         if isinstance(text, str)
         for ref in utils.var_refs(text)
