@@ -1933,3 +1933,17 @@ def test_launch_accepts_a_direct_download_url(tmp_path, download_site, engine, l
     assert (
         tmp_path / "execution_output" / "downloads" / "report.zip"
     ).read_bytes() == b"downloaded report"
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_download_launch_keeps_a_page_when_the_previous_tab_was_closed(tmp_path, download_site, engine):
+    project = _project(tmp_path, [
+        "Close Window",
+        f"Launch Other App,{download_site}",
+        "Wait For Download,report,10",
+        "Execute Script,document.title = 'Download tab'",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Download tab""]"',
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
