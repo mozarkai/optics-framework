@@ -305,8 +305,11 @@ class RequestDefinition(BaseModel):
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
     follow_redirects: bool = True
+
     @field_validator("params")
-    def _check_params(cls, value: Dict[str, Any]) -> Dict[str, Any]: return _validate_request_params(value)
+    @classmethod
+    def _check_params(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_request_params(value)
 
 
 class ExpectedResultDefinition(BaseModel):

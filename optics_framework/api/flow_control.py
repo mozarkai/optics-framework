@@ -1636,18 +1636,9 @@ def _format_query_scalar(value: Any) -> str:
 def _param_pairs(key: Any, value: Any) -> list[tuple[str, str]]:
     if value is None:
         return []
-    if isinstance(value, dict):
-        raise OpticsError(Code.E0503, message=f"API request param '{key}' cannot be a mapping.")
     if not isinstance(value, list):
         return [(str(key), _format_query_scalar(value))]
-    pairs: list[tuple[str, str]] = []
-    for item in value:
-        if item is None:
-            continue
-        if isinstance(item, dict):
-            raise OpticsError(Code.E0503, message=f"API request param '{key}' cannot contain a mapping.")
-        pairs.append((str(key), _format_query_scalar(item)))
-    return pairs
+    return [(str(key), _format_query_scalar(item)) for item in value if item is not None]
 
 
 def _append_query_params(url: str, params: Mapping[str, Any]) -> str:
