@@ -93,6 +93,18 @@ class TestReadData:
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
+    @pytest.mark.parametrize("content", [b"", b'a,b\n1,"unclosed\n', b"a,b\n1,\xff\xfe\n"], ids=["empty", "unclosed quote", "invalid UTF-8"])
+    def test_malformed_csv_names_the_file(self, tmp_path, flow_control, content):
+        target = tmp_path / "bad.csv"
+        target.write_bytes(content)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+
+        with pytest.raises(OpticsError) as excinfo:
+            flow_control.read_data("e", "bad.csv")
+
+        assert excinfo.value.code == Code.E0501
+        assert str(target) in excinfo.value.message
+
     @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
     @pytest.mark.parametrize(
         "query, expected",

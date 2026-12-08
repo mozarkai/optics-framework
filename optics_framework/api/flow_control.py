@@ -756,7 +756,10 @@ class FlowControl:
             raise OpticsError(Code.E0501, message=f"File '{file_path}' with extension '{ext}' does not exist.")
 
     def _load_csv_file(self, file_path):
-        return pd.read_csv(file_path, dtype=str, keep_default_na=False)
+        try:
+            return pd.read_csv(file_path, dtype=str, keep_default_na=False)
+        except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError, OSError) as e:
+            raise OpticsError(Code.E0501, message=f"Cannot read CSV file '{file_path}': {e}") from e
 
     def _load_json_file(self, file_path):
         with open(file_path, 'r', encoding='utf-8') as f:
