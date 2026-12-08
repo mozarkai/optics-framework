@@ -986,10 +986,27 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
+        self.test_cases_data: Dict[str, Any] = {}
+        defined_in: Dict[str, str] = {}
         try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
+            for file_path in test_case_files:
+                for name, steps in _reader_for(file_path).read_test_cases(file_path).items():
+                    if name in defined_in:
+                        self._exit_duplicate_test_case(name, defined_in[name], file_path)
+                    defined_in[name] = file_path
+                    self.test_cases_data[name] = steps
         except OpticsError as e:
             abort_with_panel([e.message], e.code.value)
+
+    def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
+        """One of the two would silently not run, and which one depends on the order the files are read in."""
+        first, second = sorted(Path(os.path.relpath(path, self.folder_path)).as_posix() for path in (first, second))
+        error = OpticsError(Code.E0503, message=(
+            f"Test case '{name}' is defined in {first} and {second}.\n"
+            "Rename one, or move its steps into the other."
+        ))
+        internal_logger.error(error.message)
+        abort_with_panel(error.message.splitlines(), error.code.value)
 
     def _load_modules(self, module_files):
         self.modules_data: ModuleData = load_modules(module_files)
