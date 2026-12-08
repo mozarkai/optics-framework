@@ -386,10 +386,11 @@ def test_check_redacts_secret_flag_stored_secret_values_and_filters_saved_text()
         {
             "text": "4819",
             "label": "4819",
-            "cls": "div",
+            "cls": "button",
             "bounds": [10, 10, 110, 50],
-            "xpath": '//div[@data-qa="pin-display"]',
-            "extra": {"tag": "div", "id": "pin-id", "data-qa": "pin-display"},
+            "xpath": '//button[normalize-space(.)="4819"]',
+            "loc": 'xpath=//button[normalize-space(.)="4819"]',
+            "extra": {"tag": "button", "id": "pin-id", "data-qa": "pin-display"},
         }
     ]
     el_data = ElementData()

@@ -287,7 +287,18 @@ def _names(extra: dict[str, Any]) -> Iterator[tuple[str, str]]:
             yield name, value
 
 
-def _own_candidates(target: Target) -> Iterator[Candidate]:
+_SECRET_FORBIDDEN_KINDS = frozenset({Kind.TEXT, Kind.OCR, Kind.IMAGE})
+
+
+def _classification_label(target: Target) -> str:
+    """Original label text for classifying text-bearing locators even when ``target.label`` is redacted."""
+    if target.label and target.label != REDACTED:
+        return target.label
+    fields = normalize(target.row) or {}
+    return str(fields.get("name") or fields.get("label") or target.row.get("text") or target.row.get("label") or "")
+
+
+def _own_candidates(target: Target, cls_label: str) -> Iterator[Candidate]:
     row, tag = target.row, _tag(target.row)
     extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
     for name, value in _names(extra):
@@ -297,7 +308,7 @@ def _own_candidates(target: Target) -> Iterator[Candidate]:
     yield from _text_candidates(target, tag)
     for locator in (row.get("loc"), row.get("xpath")):
         if isinstance(locator, str) and locator:
-            yield Candidate(locator, _kind_of(locator, target.label))
+            yield Candidate(locator, _kind_of(locator, cls_label))
 
 
 def _text_candidates(target: Target, tag: str) -> Iterator[Candidate]:
@@ -315,16 +326,16 @@ def _text_candidates(target: Target, tag: str) -> Iterator[Candidate]:
 def candidates_for(target: Target, saved: Sequence[str] = (), ocr: bool = False, image: str | None = None) -> list[Candidate]:
     """``saved`` in its own order, then what the element's row names it by, then OCR text and an image name.
 
-    A secret field gets no OCR or image candidate: either would carry what the field shows.
+    A secret field gets no text, OCR or image candidate: any of those would carry what the field shows.
     """
+    cls_label = _classification_label(target)
     found: list[Candidate] = [
-        candidate
-        for locator in saved
-        for candidate in (Candidate(locator, _kind_of(locator, target.label), saved=True),)
-        if not (target.secret and candidate.kind in (Kind.TEXT, Kind.OCR, Kind.IMAGE))
+        Candidate(locator, _kind_of(locator, cls_label), saved=True) for locator in saved
     ]
-    found.extend(_own_candidates(target))
-    if not target.secret:
+    found.extend(_own_candidates(target, cls_label))
+    if target.secret:
+        found = [candidate for candidate in found if candidate.kind not in _SECRET_FORBIDDEN_KINDS]
+    else:
         if ocr and target.label:
             found.append(Candidate(f"TEXT_ONLY:{target.label}", Kind.OCR))
         if image:
