@@ -24,7 +24,7 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -146,6 +146,33 @@ def _first_param_variable(params: list[str]) -> list[str]:
 def _loop_variables(params: list[str]) -> list[str]:
     """The variables ``Run Loop`` sets: the first of each variable-values pair after the module; a count sets none."""
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
+
+
+def _expression(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Evaluate`` resolves every ``${name}`` in its expression, even in a branch of it that does not count."""
+    return [written.get("param2")]
+
+
+def _query(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Read Data`` resolves its query, unless an ``ENV:`` source gives one value, which it keeps without reading the query."""
+    source = written.get("file_path")
+    if not isinstance(source, str) or "${" in source or reads_environment(source):
+        return []
+    return [written.get("query", "")]
+
+
+def _first_condition(flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Condition`` evaluates its first written condition on every run; a later one only when those before it are false.
+
+    A module condition resolves no names, and with ``!`` a run takes a condition it cannot evaluate as true.
+    """
+    args = tuple(written.get("args", ()))
+    conditions = args[:-1:2] if len(args) % 2 else args[::2]
+    first = next((text.strip() for text in conditions if isinstance(text, str) and text.strip()), "")
+    modules = getattr(flow, "modules", None)
+    if not first or first.startswith("!") or (modules is not None and modules.get_module_definition(first) is not None):
+        return []
+    return [first]
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
@@ -437,6 +464,7 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
+    @resolves_names(_first_condition)
     @substitutes_own_vars
     def condition(self, *args: str) -> Optional[List[Any]]:
         """Evaluates conditions and executes corresponding targets.
@@ -592,6 +620,7 @@ class FlowControl:
         return resolved, values
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_query)
     @substitutes_own_vars
     @raw_params(0)
     def read_data(
@@ -1008,6 +1037,7 @@ class FlowControl:
         return said
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_expression)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:

@@ -355,3 +355,41 @@ def dry_run_names(method: Callable[..., Any] | None, value: str | None) -> list[
     """The names a checked step defines once its params pass, from its ``checked_in_dry_run`` check; what the check raises fails the step."""
     _, defines = getattr(method, "_dry_run_defines", (None, None))
     return defines(method.__self__, value) if defines is not None else []  # type: ignore[union-attr]
+
+
+def resolves_names(texts: Callable[[Any, dict[str, Any]], list[Any]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """The keyword resolves the ``${name}``s in ``texts(instance, written)`` itself on every run; a dry run fails one nothing defines.
+
+    ``written`` maps each param to what the step wrote for it, before any ``${name}`` in it is replaced.
+    """
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._resolves_names = texts  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
+def undefined_names(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> list[tuple[utils.VarRef, str]]:
+    """Each ``${name}`` a ``resolves_names`` keyword resolves on every run that is not defined yet and that no other step
+    of the project may define, with the text it is in; read before the step defines its own names. An escaped one is a literal.
+    """
+    texts = getattr(method, "_resolves_names", None)
+    signature = readable_signature(method) if texts is not None else None
+    if signature is None:
+        return []
+    written, _ = utils.split_store_as(params)
+    positional, keywords = split_params_by_signature(method, written)
+    try:
+        arguments = dict(signature.bind(*positional, **keywords).arguments)
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check.
+        return []
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    return [
+        (ref, text)
+        for text in texts(method.__self__, arguments)  # type: ignore[union-attr]
+        if isinstance(text, str)
+        for ref in utils.var_refs(text)
+        if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others
+    ]
