@@ -304,6 +304,16 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert "Carry on with your task" in reply.content[0].text
 
 
+def test_start_session_with_a_driver_that_does_not_exist_names_the_drivers():
+    async def go():
+        async with Client(mcp_server.build_server()) as client:
+            return await client.call_tool("start_session", {"driver": "playwrite"}, raise_on_error=False)
+
+    reply = _run(go()).content[0].text
+    assert "E0501" in reply
+    assert "no driver is named 'playwrite'. Did you mean 'playwright'? The drivers are appium, ble, playwright, selenium, tn3270." in reply
+
+
 async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
     from optics_framework.common.models import ElementData
 

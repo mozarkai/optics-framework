@@ -137,7 +137,7 @@ def test_split_runs_each_test_case_once_with_its_own_setup_and_teardown_and_a_su
     assert {device: _own_report(folder, device) for device in ("PH1", "PH2")} == ran
 
 
-BROKEN = "  PH3:\n    driver_sources:\n      - playwrite: {enabled: true}\n"
+BROKEN = "  PH3:\n    driver_sources:\n      - playwright: {enabled: true, capabilities: {trace_on_failure: sometimes}}\n"
 OPEN = [SHOP[0], ("Store Is Open", "Pause"), SHOP[-1]]
 NAMED = 'ERROR    device "PH3": did not start: Device PH3 did not start'
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import pytest
+import yaml
 
 from optics_framework.helper import doctor, project_config
 
@@ -72,3 +73,17 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+    @pytest.mark.parametrize(("field", "written", "meant", "row"), [
+        ("driver_sources", "playwrite", "playwright", "config: driver"),
+        ("elements_sources", "playwright_find_elemnt", "playwright_find_element", "config: playwright element source"),
+    ], ids=["driver", "element source"])
+    def test_an_engine_that_does_not_exist_fails_the_check(self, tmp_path, capsys, field, written, meant, row):
+        stack = {"driver_sources": [{"playwright": {"enabled": True}}], "elements_sources": [{"playwright_find_element": {"enabled": True}}]}
+        folder = _write_config(tmp_path, raw=yaml.safe_dump({**stack, field: [{written: {"enabled": True}}]}))
+        exit_code = doctor.run_doctor(folder, check=True)
+        rows = {shown.name: shown for shown in doctor.validate_project(folder)}
+        assert (exit_code, rows[row].status, "config: project" in rows) == (1, "fail", False)
+        assert f"{field}: no " in rows[row].detail
+        assert f"'{written}'. Did you mean '{meant}'?" in rows[row].detail
+        assert f"❌ {row}" in capsys.readouterr().out

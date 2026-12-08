@@ -305,6 +305,19 @@ def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps
     assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
 
 
+@pytest.mark.parametrize(("config", "expected"), [
+    ({"driver_sources": ["playwrite"]}, "driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
+    ({"driver_sources": ["playwright"], "elements_sources": ["playwright_find_elemnt"]},
+     "elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
+], ids=["driver", "element source"])
+def test_a_start_with_an_engine_that_does_not_exist_is_refused_naming_it(client, config, expected):
+    before = set(expose_api.session_manager.sessions)
+    resp = client.post("/v1/sessions/start", json=config)
+    detail = resp.json()["detail"]
+    assert (resp.status_code, detail["code"], expected in detail["message"]) == (400, "E0501", True)
+    assert set(expose_api.session_manager.sessions) == before
+
+
 def test_a_full_server_refuses_new_sessions_until_one_ends(monkeypatch, client, session):
     monkeypatch.setattr(expose_api.session_manager, "limit", 1)
 

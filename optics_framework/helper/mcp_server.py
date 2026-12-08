@@ -159,10 +159,6 @@ _KEYWORD_PAGES = {"ActionKeyword": "actions", "AppManagement": "app", "Verifier"
 _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
-_DRIVER_HINT = (
-    'The driver is appium, playwright, selenium, ble or tn3270. A desktop app uses driver="appium" with '
-    'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
-)
 SERVER_INSTRUCTIONS = (
     "Drive a desktop app (macOS, Windows, Linux), a phone, a browser or a mainframe terminal with ref-targeted, verified actions.\n"
     "1. `start_session(driver, app=...)` returns a session and the first screen. Web: "
@@ -1245,10 +1241,7 @@ async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfi
         )
     except HTTPException as exc:
         code, message = error_parts(exc)
-        hint = error_hint(exc)
-        if code == "E0601" and "not found in package" in message:
-            message, hint = f"{message}. {_DRIVER_HINT}", "Start the session again with one of these drivers."
-        return _failure_reply(Fail(error_kind(code), message, code=code, hint=hint), setup)
+        return _failure_reply(Fail(error_kind(code), message, code=code, hint=error_hint(exc)), setup)
     except ModuleNotFoundError as exc:
         package = (exc.name or "").split(".")[0]
         drivers = ", ".join(dict.fromkeys(device.driver for device in devices.values()))

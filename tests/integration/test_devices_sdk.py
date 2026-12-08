@@ -120,7 +120,8 @@ def test_apis_error_definitions_and_popup_rules_added_after_setup_reach_every_ph
 
 @pytest.mark.parametrize("refused, sources, error, sessions", [
     ("PH2", [], "Device PH2 did not connect", {"PH1": ["new_session", "quit"], "PH2": ["new_session"]}),
-    (None, [{"no_such_source": {"enabled": True}}], "no_such_source",
+    # camera_lens is a module of the element source package that holds no source, so the config takes it and the factory cannot build it.
+    (None, [{"camera_lens": {"enabled": True}}], "camera_lens",
      {"PH1": ["new_session", "quit"], "PH2": ["new_session", "quit"]}),
 ], ids=["a phone that cannot connect", "an element source that cannot load"])
 def test_a_setup_that_fails_ends_the_session_of_every_phone(servers, refused, sources, error, sessions):

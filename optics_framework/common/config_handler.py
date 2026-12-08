@@ -1,7 +1,12 @@
+import ast
+import difflib
 import json
 import os
+import pkgutil
 import re
 from collections.abc import Mapping
+from functools import cache
+from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -34,6 +39,11 @@ _PHYSICAL_THING = {
 }
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
+# The factories load a driver or an element source from the module that its config key names in these packages.
+_ENGINE_PACKAGES = {"driver_sources": ("drivers", "driver"), "elements_sources": ("elementsources", "element source")}
+_ENGINES = Path(__file__).resolve().parents[1] / "engines"
+# The classes an engine subclasses; a module of an engine package without one is a helper of an engine.
+_ENGINE_BASES = frozenset({"DriverInterface", "ElementSourceInterface", "EncodedScreenshotSource"})
 BASE_KEY = "$from"
 DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
@@ -623,11 +633,45 @@ def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: s
 
 
 def config_from(data: Mapping[str, Any]) -> Config:
-    """``Config(**data)``; a value that is not valid raises E0501 naming its field and the value."""
+    """``Config(**data)``; a value that is not valid, or an enabled engine that does not exist, raises E0501 naming its field and the value."""
     try:
-        return Config(**data)
+        config = Config(**data)
     except ValidationError as e:
         raise OpticsError(Code.E0501, message=invalid_fields(e, data)) from e
+    stacks = {"": config, **{f"devices.{identifier}.": entry for identifier, entry in config.devices.items()}}
+    for prefix, stack in stacks.items():
+        for field in _ENGINE_PACKAGES:
+            for name in (name for source in getattr(stack, field) or [] for name, details in source.items() if details.enabled):
+                if problem := unknown_engine(field, name):
+                    raise OpticsError(Code.E0501, message=f"{prefix}{field}: {problem}")
+    return config
+
+
+def unknown_engine(field: str, name: str) -> Optional[str]:
+    """Why the factory cannot load ``name`` under ``field`` (``driver_sources`` or ``elements_sources``), with the
+    closest name and the engines there are; None when a module of that name exists."""
+    package, kind = _ENGINE_PACKAGES[field]
+    if name in _modules(package):
+        return None
+    known = _engines(package)
+    close = difflib.get_close_matches(name, known, n=1)
+    guess = f" Did you mean '{close[0]}'?" if close else ""
+    return f"no {kind} is named '{name}'.{guess} The {kind}s are {', '.join(known)}."
+
+
+@cache
+def _modules(package: str) -> frozenset[str]:
+    """Every name the factory can import from ``package``, so no engine is refused; a helper module fails later, at its load."""
+    return frozenset(module.name for module in pkgutil.iter_modules([str(_ENGINES / package)]))
+
+
+@cache
+def _engines(package: str) -> list[str]:
+    """The modules of ``package`` that define an engine, read without importing them: an engine may need an extra not installed."""
+    return sorted(path.stem for path in (_ENGINES / package).glob("*.py") if any(
+        isinstance(node, ast.ClassDef) and any(isinstance(base, ast.Name) and base.id in _ENGINE_BASES for base in node.bases)
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+    ))
 
 
 def deep_merge(c1: Config, c2: Config) -> Config:

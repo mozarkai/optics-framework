@@ -37,6 +37,7 @@ from optics_framework.common.config_handler import (
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
+    unknown_engine,
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
@@ -66,6 +67,7 @@ _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_CORRECT_NAME = "Correct the name in config.yaml."
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -449,6 +451,9 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
     rows: list[Check] = []
     drivers = _drivers(stack)
     sources = set(_enabled_entries(stack.get("elements_sources")))
+    unknown = [f"driver_sources: {problem}" for name in sorted(drivers) if (problem := unknown_engine("driver_sources", name))]
+    if unknown:
+        return [Check(_CONFIG_DRIVER, "fail", "; ".join(unknown), _CORRECT_NAME)]
     if not drivers:
         rows.append(Check(
             _CONFIG_DRIVER, "fail", "no driver enabled",
@@ -501,6 +506,10 @@ def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
 
 
 def _source_row(driver: str, enabled_sources: set[str]) -> Check:
+    unknown = [f"elements_sources: {problem}" for name in sorted(enabled_sources)
+               if (problem := unknown_engine("elements_sources", name))]
+    if unknown:
+        return Check(f"config: {driver} element source", "fail", "; ".join(unknown), _CORRECT_NAME)
     matching = sorted(s for s in enabled_sources
                       if s.startswith(f"{driver}_") or s in _ANY_DRIVER_SOURCES)
     if matching:
