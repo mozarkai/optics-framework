@@ -1,3 +1,4 @@
+import gzip
 import json
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
@@ -33,9 +34,18 @@ class _Backend(BaseHTTPRequestHandler):
             self.server.release_slow.wait(timeout=5)
         status = 500 if self.path == "/v1/error" else 200
         payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        if self.path == "/v1/chunked":
+            self.protocol_version = "HTTP/1.1"
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
+        if self.path in ("/v1/compressed", "/v1/chunked"):
+            payload = gzip.compress(payload)
+            self.send_header("Content-Encoding", "gzip")
+        if self.path == "/v1/chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            payload = f"{len(payload):X}\r\n".encode() + payload + b"\r\n0\r\n\r\n"
+        else:
+            self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         try:
             self.wfile.write(payload)
@@ -77,6 +87,22 @@ def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
     case = suite.find("testcase")
     assert case is not None
     return case
+
+
+@pytest.mark.parametrize("endpoint", ["/plain", "/compressed", "/chunked"])
+def test_har_distinguishes_transferred_and_decoded_response_sizes(tmp_path, backend, endpoint):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Get order",
+        "endpoint": endpoint,
+        "request": {"method": "GET"},
+    })
+    assert case.get("status") == "PASS"
+    har = next(tmp_path.rglob("api_details.har"))
+    response = json.loads(har.read_text(encoding="utf-8"))["log"]["entries"][0]["response"]
+    decoded = json.dumps({"status": "PENDING"}).encode("utf-8")
+    sent = gzip.compress(decoded) if endpoint == "/compressed" else decoded
+    assert response["content"]["size"] == len(decoded)
+    assert response["bodySize"] == (-1 if endpoint == "/chunked" else len(sent))
 
 
 def test_relative_and_absolute_urls_reach_expected_wire_path(tmp_path, backend):
