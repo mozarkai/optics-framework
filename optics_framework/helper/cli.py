@@ -537,6 +537,7 @@ class DryRunCommand(Command):
 
 class ExecuteArgs(BaseModel):
     """Arguments for the execute command."""
+    last_failed: bool = False
     folder_path: str
     runner: str = "test_runner"
     output: OutputMode = OutputMode.AUTO
@@ -563,6 +564,7 @@ class ExecuteCommand(Command):
         )
         _add_output_arguments(parser)
         _add_selection_arguments(parser)
+        parser.add_argument("--last-failed", action="store_true", help="Rerun failed cases from the previous JUnit report")
         _add_on_argument(
             parser, "Run the suite on these devices of the devices block in config.yaml, at once. "
             "Each device's own run goes to execution_output/<device>/.")
@@ -580,6 +582,7 @@ class ExecuteCommand(Command):
 
     def execute(self, args):
         execute_args = ExecuteArgs(
+            last_failed=getattr(args, "last_failed", False),
             folder_path=args.folder_path,
             runner=args.runner,
             output=args.output,
@@ -593,6 +596,8 @@ class ExecuteCommand(Command):
             self.parser.error("--repeat requires a positive integer.")
         if execute_args.split and not execute_args.on:
             self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
+        if execute_args.last_failed and (execute_args.on or execute_args.repeat != 1):
+            self.parser.error("--last-failed cannot be combined with --on or --repeat other than 1.")
         if execute_args.on:
             from optics_framework.helper.device_pool import pool_main
 
@@ -616,6 +621,7 @@ class ExecuteCommand(Command):
             include=execute_args.include,
             exclude=execute_args.exclude,
             repeat=execute_args.repeat,
+            **({"last_failed": True} if execute_args.last_failed else {}),
         )
 
 

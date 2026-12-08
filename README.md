@@ -169,6 +169,8 @@ optics dry_run my_test_project    # check keywords, parameters, elements and mod
 optics execute my_test_project    # run the suite
 ```
 
+Use `optics execute my_test_project --last-failed` to rerun regular cases marked FAIL or ERROR in the previous JUnit report, intersected with the current include/exclude selection. Setup and teardown still run. A valid previous report is archived before rerunning; missing, invalid or ambiguous reports fail without replacing it. This option cannot be combined with `--on` or `--repeat` greater than one.
+
 Each run writes to `my_test_project/execution_output/`:
 
 - **`junit_output.xml`**, written once when the run ends, also when you stop the run.

@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
+from uuid import uuid4
 from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
@@ -31,7 +32,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
+from optics_framework.common.Junit_eventhandler import _readable, _xml_chars, get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -900,6 +901,7 @@ class RunnerArgs(BaseModel):
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
     repeat: int = Field(default=1, ge=1, strict=True)
+    last_failed: bool = False
 
     @field_validator("folder_path")
     @classmethod
@@ -973,11 +975,20 @@ class BaseRunner:
         # Load templates after config is set
         self._load_templates()
 
-        # Ensure logging is configured before any test execution
-        initialize_handlers(self.config)
+        if not args.last_failed:
+            initialize_handlers(self.config)
 
         self._ignore_devices_without_a_block()
         self._filter_and_build_execution_queue()
+        if args.last_failed:
+            try:
+                self.filtered_test_cases = _last_failed_selection(
+                    self.config, self.filtered_test_cases, self.test_cases_data,
+                )
+            except (ValueError, OSError) as exc:
+                raise LastFailedSelectionError(str(exc)) from exc
+            self.execution_queue = build_linked_list(self.filtered_test_cases, self.modules_data, repeat=self.repeat)
+            initialize_handlers(self.config)
         self._exit_wrong_devices()
         self._setup_session()
 
@@ -1256,11 +1267,13 @@ def execute_main(
     output: OutputMode | None = None,
     *,
     repeat: int = 1,
+    last_failed: bool = False,
 ):
     """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
     try:
-        passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat)
+        passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat,
+                             **({"last_failed": True} if last_failed else {}))
     except (KeyboardInterrupt, SystemExit):
         # This process ends as stopped: one more stop would only cut its exit short, on Windows with 0xC000013A.
         ignore_stops()
@@ -1278,6 +1291,7 @@ def run_project(
     output: OutputMode | None = None,
     *,
     repeat: int = 1,
+    last_failed: bool = False,
 ) -> bool:
     """Execute a project; True when nothing failed.
 
@@ -1287,11 +1301,18 @@ def run_project(
     report and returns False. Split out of ``execute_main`` so an in-process
     caller can read the outcome instead of catching the ``SystemExit`` the CLI
     reports failure with."""
+    if last_failed and repeat != 1:
+        show_start_panel(["--last-failed cannot be combined with --repeat other than 1."], Code.E0702.value)
+        return False
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude, repeat=repeat,
+        output=output, include=include, exclude=exclude, repeat=repeat, last_failed=last_failed,
     )
-    runner_instance = ExecuteRunner(args)
+    try:
+        runner_instance = ExecuteRunner(args)
+    except LastFailedSelectionError as exc:
+        show_start_panel([str(exc)], Code.E0702.value)
+        return False
     with _trace_project(runner_instance) if repeat > 1 else nullcontext():
         return _run_project(runner_instance, folder_path)
 
@@ -1412,3 +1433,65 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+class LastFailedSelectionError(ValueError):
+    """Previous-report selection failed before a session was created."""
+
+
+def _read_previous_report(report: Path):
+    from lxml import etree
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    try:
+        document = etree.parse(str(report), parser)
+    except (OSError, etree.XMLSyntaxError) as error:
+        raise ValueError(f"Cannot read previous test report: {report}") from error
+    if document.docinfo.doctype or document.getroot().tag not in {"testsuite", "testsuites"}:
+        raise ValueError("Expected a JUnit report without a DTD.")
+    return document
+
+
+def _failed_case_names(report: Path) -> set[str]:
+    document = _read_previous_report(report)
+    failed = set()
+    seen = set()
+    for case in document.iter("testcase"):
+        is_failure = case.get("status") in {"FAIL", "ERROR"}
+        if case.get("kind") != CaseKind.TEST.value or case.find("failure[@type='OnScreenError']") is not None:
+            if is_failure:
+                raise ValueError("A previous setup, teardown or final-screen check failed; rerun the full suite.")
+            continue
+        name = case.get("name", "")
+        if not name or name in seen:
+            raise ValueError("Previous report has a missing or ambiguous regular test identity.")
+        seen.add(name)
+        if is_failure:
+            failed.add(name)
+    if not failed:
+        raise ValueError("No failed regular test cases in the previous report.")
+    return failed
+
+
+def _last_failed_selection(config: Config, cases: dict[str, Any], all_cases: dict[str, Any]) -> dict[str, Any]:
+    if config.execution_output_path is None:
+        directory = Path(config.project_path or os.getcwd()) / "execution_output"
+    else:
+        directory = Path(config.execution_output_path or Path.cwd() / "logs")
+    report = directory / "junit_output.xml"
+    failed = _failed_case_names(report)
+    *_, all_regular = categorize_test_cases(all_cases)
+    *_, regular = categorize_test_cases(cases)
+    identities: dict[str, str] = {}
+    for name in all_regular:
+        rendered = _xml_chars(_readable(name))
+        if rendered in failed and rendered in identities:
+            raise ValueError("A previous failed test has an ambiguous report name; rerun the full suite.")
+        identities[rendered] = name
+    matching = {identities[name] for name in failed if name in identities} & regular.keys()
+    if not matching:
+        raise ValueError("No previous failed cases are in the current selection.")
+    archive = directory / f"junit_previous_{uuid4().hex}.xml"
+    with archive.open("xb") as handle:
+        handle.write(report.read_bytes())
+    return {name: steps for name, steps in cases.items() if name not in regular or name in matching}
