@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dialogs</title></head>
+<body>
+  <h1>Dialogs</h1>
+  <button id="delete" onclick="document.getElementById('answer').textContent = confirm('Delete the draft?') ? 'Deleted' : 'Kept'">Delete</button>
+  <button id="ask" onclick="document.getElementById('answer').textContent = 'Got ' + prompt('Password?')">Ask</button>
+  <p id="answer"></p>
+</body>
+</html>
