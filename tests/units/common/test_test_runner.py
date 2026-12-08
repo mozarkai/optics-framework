@@ -128,3 +128,102 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+class TestCheckedInDryRunThroughRunner:
+    @pytest.mark.parametrize(
+        ("rejects", "expected_calls", "expected_failure", "consumes_outputs"),
+        [
+            ("first", [("first", "one-value")], "first check rejected", False),
+            ("second", [("first", "one-value"), ("second", "two-value")], "second check rejected", False),
+            (None, [("first", "one-value"), ("second", "two-value")], None, True),
+        ],
+    )
+    async def test_stacked_checks_run_in_order_and_stop_on_first_rejection(
+        self, rejects, expected_calls, expected_failure, consumes_outputs
+    ):
+        from optics_framework.common.runner.step_params import checked_in_dry_run
+
+        calls = []
+
+        def first(instance, value):
+            if value is None:
+                return ["first_output"]
+            calls.append(("first", value))
+            if rejects == "first":
+                raise OpticsError(Code.E0403, message="first check rejected")
+            return ["first_output"]
+
+        def second(instance, value):
+            if value is None:
+                return ["second_output"]
+            calls.append(("second", value))
+            if rejects == "second":
+                raise OpticsError(Code.E0403, message="second check rejected")
+            return ["second_output"]
+
+        @checked_in_dry_run("one", first)
+        @checked_in_dry_run("two", second)
+        def checked_keyword(self, one, two):
+            pass
+
+        keyword_functions = {"checked_keyword": checked_keyword}
+        steps = [("Checked Keyword", ["one-value", "two-value"])]
+        if consumes_outputs:
+            def consume_outputs(self, first_output, second_output):
+                pass
+
+            keyword_functions["consume_outputs"] = consume_outputs
+            steps.append(("Consume Outputs", ["${first_output}", "${second_output}"]))
+
+        keyword_instance = type("KeywordSet", (), keyword_functions)()
+        keyword_map = {name: getattr(keyword_instance, name) for name in keyword_functions}
+        runner, events = setup({"T": ["M"]}, {"M": steps}, keyword_map)
+        await runner.dry_run_all()
+
+        assert calls == expected_calls
+        if consumes_outputs:
+            keywords = runner.result_printer.test_state["T"].modules[0].keywords
+            assert keywords[1].resolved_name == "Consume Outputs (<first_output>, <second_output>)"
+
+        records = events.records()
+        failure = next(
+            (event for event in records if event["entity_type"] == "keyword" and event["status"] == FAIL),
+            None,
+        )
+        if expected_failure:
+            assert failure is not None
+            assert failure["code"] == Code.E0403
+            assert failure["message"] == expected_failure
+        else:
+            assert failure is None
+            assert records[-1] == record("test_case", "T", PASS, extra=TEST)
+
+    async def test_optional_checked_parameter_receives_its_typed_default(self):
+        from optics_framework.common.runner.step_params import checked_in_dry_run
+
+        calls = []
+
+        def optional_check(instance, value):
+            if value is not None:
+                calls.append(value)
+            return []
+
+        @checked_in_dry_run("timeout", optional_check)
+        def optional_keyword(self, required, timeout=5):
+            pass
+
+        keyword_instance = type("KeywordSet", (), {"optional_keyword": optional_keyword})()
+        runner, events = setup(
+            {"T": ["M"]},
+            {"M": [("Optional Keyword", ["required-value"])]},
+            {"optional_keyword": keyword_instance.optional_keyword},
+        )
+        await runner.dry_run_all()
+
+        assert calls == [5]
+        assert not any(
+            event["entity_type"] == "keyword" and event["status"] == FAIL
+            for event in events.records()
+        )
+        assert events.records()[-1] == record("test_case", "T", PASS, extra=TEST)
