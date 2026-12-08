@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Named events</title>
+</head>
+<body>
+  <h1>Named events</h1>
+  <button onclick="connect()">Connect</button>
+  <p id="status">Waiting</p>
+  <script>
+    // Listens for the event named in ?name= on /api/named, which sends the ?data= event or fails.
+    function connect() {
+      const source = new EventSource('/api/named' + location.search);
+      source.addEventListener(new URLSearchParams(location.search).get('name'), event => {
+        const kind = event instanceof MessageEvent ? ' with data' : '';
+        document.getElementById('status').textContent = 'Got ' + event.type + kind;
+      });
+    }
+  </script>
+</body>
+</html>
