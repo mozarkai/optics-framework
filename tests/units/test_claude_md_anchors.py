@@ -155,8 +155,9 @@ def _symbol_exists(tree: ast.Module, symbol: str, module_name: str) -> bool:
         return any(_declares(cls.body, name) for cls in matching_classes)
 
     # Class-style owners must resolve to an actual class in this file.
+    # Ignore leading underscores when checking class-name capitalization.
     # Lowercase owners are treated as object-qualified references.
-    if owner[0].isupper():
+    if owner.lstrip("_")[0].isupper():
         return False
 
     if _declares(tree.body, name):
@@ -282,6 +283,17 @@ class FirstRunner:
 
     assert _symbol_exists(tree, "FirstRunner.run", "example")
     assert not _symbol_exists(tree, "ThirdRunner.run", "example")
+    assert not _symbol_exists(tree, "_ThirdRunner.run", "example")
+
+
+def test_private_class_qualified_reference_is_supported():
+    tree = ast.parse("""
+class _FirstRunner:
+    def run(self):
+        pass
+""")
+
+    assert _symbol_exists(tree, "_FirstRunner.run", "example")
 
 
 def test_function_local_import_is_not_a_class_member():
