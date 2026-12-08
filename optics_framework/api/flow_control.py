@@ -56,6 +56,70 @@ def _explicit_content_type(headers: Mapping[str, str]) -> str:
     return next((v for k, v in headers.items() if k.lower() == "content-type"), "")
 
 
+def _merge_headers(*sources: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge header maps case-insensitively, so a later source replaces an earlier Content-Type of any case.
+
+    A plain dict merge keeps both spellings, and requests then sends the later value while body classification
+    reads the earlier one.
+    """
+    merged: dict[str, Any] = {}
+    for source in sources:
+        for name, value in source.items():
+            for earlier in [key for key in merged if key.lower() == name.lower()]:
+                del merged[earlier]
+            merged[name] = value
+    return merged
+
+
+def _content_type_params(content_type: str) -> list[str]:
+    """The ``;``-separated parts of a Content-Type, keeping a quoted value whole."""
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = escaped = False
+    for char in content_type:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return parts
+
+
+def _param_value(value: str) -> str:
+    """A parameter's value without its quotes, with a quoted-string's backslash escapes resolved."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r"\\(.)", r"\1", value[1:-1])
+    return value
+
+
+def _declared_charset(headers: Mapping[str, str]) -> str:
+    """The charset a Content-Type declares, or UTF-8."""
+    for part in _content_type_params(_explicit_content_type(headers))[1:]:
+        name, _, value = part.partition("=")
+        if name.strip().lower() == "charset" and value.strip():
+            return _param_value(value)
+    return "utf-8"
+
+
+def _raw_body_bytes(body: str, headers: Mapping[str, str]) -> bytes:
+    """A raw text body as the request sends it: in the charset its Content-Type declares."""
+    charset = _declared_charset(headers)
+    try:
+        return body.encode(charset)
+    except LookupError as e:
+        raise OpticsError(Code.E0503, message=f"Content-Type names an unknown charset '{charset}'.") from e
+    except UnicodeError as e:  # a codec may fail with more than UnicodeEncodeError, as 'undefined' does
+        raise OpticsError(Code.E0503, message=f"The request body cannot be encoded as '{charset}'.") from e
+
+
 def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
     """True when string ``body`` has an explicit non-JSON ``Content-Type`` header."""
     if not isinstance(body, str):
@@ -1241,7 +1305,7 @@ class FlowControl:
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
-        headers = {**collection.global_headers, **api_def.request.headers}
+        headers = _merge_headers(collection.global_headers, api_def.request.headers)
         resolved_headers = self._resolve_placeholders(headers)
 
         body = self._resolve_placeholders(api_def.request.body)
@@ -1434,14 +1498,16 @@ class FlowControl:
 
         post_data = None
         request_body_size = 0
-        if body:
+        if body or _is_raw_text_request(body, headers):
             if _is_raw_text_request(body, headers):
+                sent = _raw_body_bytes(body, headers)
                 request_body_text = body
                 mime_type = _explicit_content_type(headers) or "text/plain"
+                request_body_size = len(sent)
             else:
                 request_body_text = json.dumps(body)
                 mime_type = "application/json"
-            request_body_size = len(request_body_text.encode("utf-8"))
+                request_body_size = len(request_body_text.encode("utf-8"))
             post_data = {"mimeType": mime_type, "text": request_body_text}
 
         har_entry = {
@@ -1674,7 +1740,7 @@ def _next_redirect_request(
 def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
     if _is_raw_text_request(body, headers):
-        return {"data": body.encode("utf-8")}
+        return {"data": _raw_body_bytes(body, headers)}
     return {"json": body}
 
 
