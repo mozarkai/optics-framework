@@ -149,7 +149,9 @@ TEMPLATE_EXT_PNG = ".png"
 RECORDING_EXT = ".wav"
 MAX_RECORDING_S = 60
 MIN_RECORDING_RATE, MAX_RECORDING_RATE = 4000, 192000
-MAX_RECORDING_BYTES = 12 * 1024 * 1024
+# As base64 in JSON, this is below the size of a request body that the server takes.
+MAX_RECORDING_BYTES = 7 * 1024 * 1024
+MAX_RECORDINGS = 32
 TEMP_DIR_PREFIX = "optics_request_"
 PARAM_FILTER_CONFIG = "filter_config"
 DATA_URL_PREFIX = "data:"
@@ -389,6 +391,8 @@ _LOCAL_ONLY_DRIVER_ERRORS: dict[str, str] = {
     "chrome": "chrome: a remote session cannot drive the browser signed in on the server",
 }
 # A remote caller picks how a speech engine hears or speaks; where it reads from (a url, a key, a model file) is the server's.
+# A larger model takes gigabytes of the server's disk and memory, so the server's owner allows it, not a caller.
+ENV_REMOTE_WHISPER_MODELS, REMOTE_WHISPER_MODELS = "OPTICS_REMOTE_WHISPER_MODELS", "tiny base small"
 _SPEECH_SETTINGS = {"faster_whisper": {"model", "language"}, "speech_server": {"model", "language"}, "system_voice": {"voice"}, "kokoro": {"voice", "language"}}
 
 
@@ -396,6 +400,10 @@ def _refuse_speech_sources(name: str, url: str | None, capabilities: dict[str, A
     settings = _SPEECH_SETTINGS.get(name)
     if settings is not None and (url or capabilities.keys() - settings):
         raise OpticsError(Code.E0501, f"{name}: a remote session sets only {', '.join(sorted(settings))}; the server sets the rest")
+    allowed = os.environ.get(ENV_REMOTE_WHISPER_MODELS, REMOTE_WHISPER_MODELS).replace(",", " ").split()
+    model = capabilities.get("model")
+    if name == "faster_whisper" and model is not None and model not in allowed:
+        raise OpticsError(Code.E0501, f"faster_whisper: a remote session uses one of the models {', '.join(allowed)}; {ENV_REMOTE_WHISPER_MODELS} on the server allows more")
 
 
 _RUN_LOCALLY_HINT = "Run this locally: optics execute, or optics mcp, on the machine with the browser or device."
@@ -686,6 +694,13 @@ def _env_self_heal_defaults() -> Tuple[bool, Optional[str], Optional[str]]:
     return enabled, provider, model
 
 
+def _has_audio_source(config: SessionConfig) -> bool:
+    # A device with no audio_sources of its own has those of the session.
+    own = [device.audio_sources for device in config.devices.values()] or [None]
+    items = [item for sources in own for item in (config.audio_sources if sources is None else sources)]
+    return any(source.enabled for item in items for source in config._normalize_item(item).values())
+
+
 def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[str, DependencyConfig]]]:
     """Resolve a session's effective self-heal enablement and llm_models config.
 
@@ -698,8 +713,8 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     """
     env_enabled, env_provider, env_model = _env_self_heal_defaults()
     enabled = config.ai_self_heal if config.ai_self_heal is not None else env_enabled
-    # A session that names an LLM has it without self-heal too: Assert Speech Means asks it.
-    if not enabled and not (config.llm_provider or env_provider):
+    # A session that names an LLM, or that hears the device, has it without self-heal too: Assert Speech Means asks it.
+    if not enabled and not (config.llm_provider or (env_provider and _has_audio_source(config))):
         return False, []
     provider = config.llm_provider or env_provider or DEFAULT_LLM_PROVIDER
     model = config.llm_model or env_model
@@ -1285,20 +1300,23 @@ async def _keep_upload(session: Session, name: str, raw: bytes, extension: str) 
 @app.post(
     "/v1/sessions/{session_id}/recordings",
     responses={
-        400: {"description": "Not a 16-bit WAV file, too large or too long, or an unsafe name"},
+        400: {"description": "Not a 16-bit WAV file, too large or too long, an unsafe name, or more recordings than a session keeps"},
         404: {"description": SESSION_NOT_FOUND},
     },
 )
 async def upload_recording(session_id: str, body: RecordingUpload):
     """
     Upload a recording for the session: Speak plays it and Assert Sound finds it by its name.
-    A recording is a 16-bit WAV file of at most 60 s and 12 MiB. Overwrites a recording of the same name.
+    A recording is a 16-bit WAV file of at most 60 s and 7 MiB, and a session keeps at most 32. Overwrites a recording of the same name.
     """
     session = _require_session(session_id)
     try:
         raw = _decode_recording(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    held = {name for name, path in session.group.inline_templates.items() if path.endswith(RECORDING_EXT)}
+    if body.name not in held and len(held) >= MAX_RECORDINGS:
+        raise HTTPException(status_code=400, detail=f"A session keeps at most {MAX_RECORDINGS} recordings; send one under a name that it has")
     return await _keep_upload(session, body.name, raw, RECORDING_EXT)
 
 
@@ -1311,7 +1329,7 @@ def _recent_clip(session: Session, last: float) -> Clip:
         raise OpticsError(Code.E0403, f"last={last:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps")
     end = recorder.clock() - LAG_S
     clip = recorder.clip(end - last, end)
-    if clip.gaps and sum(b - a for a, b in clip.gaps) >= clip.end - clip.start - sound_match.LEVEL_BLOCK_S:
+    if not len(clip.samples) or clip.deaf(sound_match.LEVEL_BLOCK_S):
         raise OpticsError(Code.E0109, f"No sound reached the server in the last {last:g} s")
     return clip
 

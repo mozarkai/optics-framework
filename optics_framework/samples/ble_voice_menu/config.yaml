@@ -19,7 +19,3 @@ speech_to_text:
       enabled: true
       capabilities:
         language: en
-
-text_to_speech:
-  - system_voice:
-      enabled: true    # kokoro on Linux

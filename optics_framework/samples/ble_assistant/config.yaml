@@ -1,4 +1,5 @@
 # An ESP32 running airhand starts the phone's assistant, asks it a question and checks the spoken answer.
+# The assistant answers this question with no internet on the phone.
 # In the phone's Bluetooth settings, select airhand audio, and turn on media audio and calls for it.
 driver_sources:
   - ble:
@@ -18,7 +19,3 @@ speech_to_text:
       enabled: true
       capabilities:
         language: en
-
-text_to_speech:
-  - system_voice:
-      enabled: true    # kokoro on Linux
