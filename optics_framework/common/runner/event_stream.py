@@ -110,6 +110,8 @@ class EventStreamPrinter(EventSubscriber):
             line += f" ({event.elapsed:.1f}s)"
         if healed and event.extra.get("heal_summary"):
             return line + ": " + event.extra["heal_summary"]
+        if event.status is EventStatus.PASS and event.extra.get("warning"):
+            return line + ": warning: " + event.extra["warning"]
         if event.status in _PROBLEMS:
             line += self._reason(event)
         return line

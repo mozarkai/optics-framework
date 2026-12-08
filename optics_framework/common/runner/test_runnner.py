@@ -54,8 +54,9 @@ from optics_framework.common.events import (
     Event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define,
-    names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates, undefined_names,
+    bind_params, defined_variables, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, dry_run_warnings,
+    names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates,
+    undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -379,6 +380,8 @@ class TestRunner(Runner):
         self.popup_run = popup_run
         self.heals = heals
         self._project_names: Counter[str] | None = None
+        # What the dry run of the current step found that fails only a run that reaches it.
+        self._dry_run_warnings: list[str] = []
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -543,6 +546,7 @@ class TestRunner(Runner):
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
+        warning: Optional[str] = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -566,6 +570,7 @@ class TestRunner(Runner):
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
             },
             args=args,
@@ -1113,6 +1118,7 @@ class TestRunner(Runner):
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
+        self._dry_run_warnings += dry_run_warnings(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
         self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
@@ -1179,6 +1185,7 @@ class TestRunner(Runner):
         )
         self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
+        self._dry_run_warnings = []
         try:
             self._dry_run_keyword(keyword_node, keyword_result)
         except (ValueError, OpticsError) as e:
@@ -1212,6 +1219,7 @@ class TestRunner(Runner):
             start_time=start_time,
             end_time=time.time(),
             elapsed=time.time() - start_time,
+            warning=mask_secrets(" ".join(self._dry_run_warnings)) or None,
         )
         self._update_status(keyword_result, "PASS", 0.0, test_case_result.name)
         return True
