@@ -182,9 +182,17 @@ READ = [("Get Text", "${price_label}", "store_as=price")]
     ({"Self": [("Run Loop", "Self", "1")], "M": [("Execute Module", "Self")]}, "FAIL", "'Self' runs itself"),
     ({"Read": [("Get Txt", "#price")], "M": [("Execute Module", "Read")]}, "FAIL", "Get Txt"),
     ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
+    ({"Read": READ, "Choose": [("Evaluate", "${target}", "'Read'")],
+      "M": [("Condition", "True", "Choose"), ("Execute Module", "module_name=${target}")]}, "PASS", None),
+    ({"Pick": [("Evaluate", "${idx}", "1")],
+      "M": [("Condition", "True", "Pick"), ("Press Element", "(//row)[${idx}]")]}, "PASS", None),
+    ({"Pick": [("Evaluate", "${idx}", "1")],
+      "M": [("Condition", "True", "Pick"), ("Press Element", "(//row)[${idxx}]")]}, "FAIL", "'${idxx}'"),
+    ({"M": [("Get Text", "(//row)[${idx}]", "store_as=idx")]}, "FAIL", "'${idx}'"),
+    ({"M": [("Enter Text", "#field", "literal $${unknown}")]}, "PASS", None),
     ({"M": [("Execute Module", "${target}")]}, "FAIL", "${target} is not defined"),
     ({"M": [("Execute Module", "${target}", "store_as=target")]}, "FAIL", "${target} is not defined"),
-], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module",
+], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module", "branch names a module", "branch defines an inline index", "inline typo", "own output is not an input", "escaped inline name",
         "name no step defines", "name only the step itself stores"])
 def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
     results = run(modules, {"TC": ["M"]}, dry=True)
