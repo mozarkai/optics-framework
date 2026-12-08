@@ -100,7 +100,7 @@ class TestANameWrittenTwiceInOneYamlFile:
         assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
         assert f"{tmp_path / 'suite.yaml'}: {kind} '{name}' is written twice" in shown
-        assert "Fix that file, then re-run." in shown
+        assert "Fix it, then re-run." in shown
 
 
 class TestPartialConfigIsNamed:

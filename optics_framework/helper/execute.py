@@ -1416,4 +1416,4 @@ def _loaded_or_stop(load: Callable[[List[str]], Any], files: List[str]) -> Any:
     try:
         return load(files)
     except OpticsError as e:
-        abort_with_panel([e.message, "", "Fix that file, then re-run."], e.code.value)
+        abort_with_panel([e.message, "", "Fix it, then re-run."], e.code.value)
