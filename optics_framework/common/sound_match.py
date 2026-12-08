@@ -26,17 +26,20 @@ def _picture(samples: np.ndarray, rate: int) -> np.ndarray:
     frames = np.lib.stride_tricks.sliding_window_view(samples, size)[::hop]
     power = np.abs(np.fft.rfft(frames * np.hanning(size), axis=1)) ** 2
     edges = np.geomspace(LOW_HZ, rate / 2, BANDS + 1) * size / rate
-    cuts = np.maximum.accumulate(np.maximum(np.round(edges).astype(int), np.arange(BANDS + 1) + 1))
-    cuts = np.minimum(cuts, power.shape[1])
+    steps = np.arange(BANDS + 1)
+    # Each band keeps one bin or more: narrow bands at the low end move up, and those at the top move down.
+    cuts = np.maximum.accumulate(np.maximum(np.round(edges).astype(int), steps + 1))
+    cuts = np.minimum(cuts, power.shape[1] - (BANDS - steps))
     sums = np.concatenate([np.zeros((len(power), 1)), np.cumsum(power, axis=1)], axis=1)
     return (sums[:, cuts[1:]] - sums[:, cuts[:-1]]) ** COMPRESS
 
 
-def find(reference: np.ndarray, recording: np.ndarray, rate: int) -> tuple[float, float]:
+def find(reference: np.ndarray, recording: np.ndarray, rate: int, quiet_dbfs: float = SILENCE_DBFS) -> tuple[float, float]:
     """Where ``reference`` fits ``recording`` best: a score from 0 to 1 and the offset in seconds.
 
     The score is the correlation of the two pictures with the mean of each taken out, so a louder or softer
-    copy of the reference scores the same, and a steady sound under it costs little."""
+    copy of the reference scores the same, and a steady sound under it costs little. A part of the recording
+    at or below ``quiet_dbfs`` scores 0: the shape of a sound that nobody can hear is not that sound."""
     wanted, heard = _picture(reference, rate), _picture(recording, rate)
     span = len(wanted)
     if not span or len(heard) < span:
@@ -50,5 +53,10 @@ def find(reference: np.ndarray, recording: np.ndarray, rate: int) -> tuple[float
     spread = (squares[span:] - squares[:-span]) - (total[span:] - total[:-span]) ** 2 / (span * BANDS)
     norms = np.sqrt(np.maximum(spread, 0.0) * np.square(wanted).sum())
     scores = np.where(norms > _FLOOR, fit / np.maximum(norms, _FLOOR), 0.0)
+    energy = np.concatenate([[0.0], np.cumsum(np.square(recording, dtype=np.float64))])
+    window = min(len(reference), len(recording))
+    starts = np.minimum(np.arange(len(scores)) * round(HOP_S * rate), len(recording) - window)
+    level = 10 * np.log10((energy[starts + window] - energy[starts]) / window + _FLOOR**2)
+    scores = np.where(level > quiet_dbfs, scores, 0.0)
     best = int(np.argmax(scores))
     return float(np.clip(scores[best], 0.0, 1.0)), best * HOP_S

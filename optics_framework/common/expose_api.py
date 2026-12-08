@@ -148,6 +148,7 @@ LOG_LEVEL_DEBUG = "DEBUG"
 TEMPLATE_EXT_PNG = ".png"
 RECORDING_EXT = ".wav"
 MAX_RECORDING_S = 60
+MIN_RECORDING_RATE, MAX_RECORDING_RATE = 4000, 192000
 MAX_RECORDING_BYTES = 12 * 1024 * 1024
 TEMP_DIR_PREFIX = "optics_request_"
 PARAM_FILTER_CONFIG = "filter_config"
@@ -511,6 +512,7 @@ class SessionConfig(BaseModel):
     speech_to_text: List[str | Dict[str, Any]] = []
     text_to_speech: List[str | Dict[str, Any]] = []
     speech_match: Optional[Literal["near", "exact"]] = None
+    speech_audio_to_llm: Optional[bool] = None
     image_detection: List[str | Dict[str, Any]] = []
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
@@ -696,13 +698,14 @@ def _resolve_self_heal_settings(config: SessionConfig) -> Tuple[bool, List[Dict[
     """
     env_enabled, env_provider, env_model = _env_self_heal_defaults()
     enabled = config.ai_self_heal if config.ai_self_heal is not None else env_enabled
-    if not enabled:
+    # A session that names an LLM has it without self-heal too: Assert Speech Means asks it.
+    if not enabled and not (config.llm_provider or env_provider):
         return False, []
     provider = config.llm_provider or env_provider or DEFAULT_LLM_PROVIDER
     model = config.llm_model or env_model
     capabilities = {"model": model} if model else {}
     llm_models = [{provider: DependencyConfig(enabled=True, capabilities=capabilities)}]
-    return True, llm_models
+    return enabled, llm_models
 
 
 def _warn_on_start(config: SessionConfig) -> None:
@@ -947,6 +950,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             "speech_to_text": normalized[KEY_SPEECH_TO_TEXT],
             "text_to_speech": normalized[KEY_TEXT_TO_SPEECH],
             **({"speech_match": config.speech_match} if config.speech_match is not None else {}),
+            **({"speech_audio_to_llm": config.speech_audio_to_llm} if config.speech_audio_to_llm is not None else {}),
             "ai_self_heal": ai_self_heal,
             "project_path": config.project_path,
             "log_level": LOG_LEVEL_DEBUG,
@@ -1049,11 +1053,12 @@ def _decode_recording(body: RecordingUpload) -> bytes:
     data = _decode_base64(body.audio_base64)
     try:
         with wave.open(io.BytesIO(data), "rb") as file:
-            width, rate, frames = file.getsampwidth(), file.getframerate(), file.getnframes()
+            width, rate, frames, channels = file.getsampwidth(), file.getframerate(), file.getnframes(), file.getnchannels()
+            whole = len(file.readframes(frames)) == frames * width * channels
     except (wave.Error, EOFError) as e:
         raise ValueError("The recording is not a WAV file") from e
-    if width != 2:
-        raise ValueError("A recording is a 16-bit WAV file")
+    if width != 2 or not whole or not MIN_RECORDING_RATE <= rate <= MAX_RECORDING_RATE:
+        raise ValueError(f"A recording is a whole 16-bit WAV file at a rate from {MIN_RECORDING_RATE} to {MAX_RECORDING_RATE} Hz")
     if not frames or frames / rate > MAX_RECORDING_S:
         raise ValueError(f"A recording is from 0 to {MAX_RECORDING_S} s long, and this one is {frames / rate:.1f} s")
     return data
@@ -1306,7 +1311,7 @@ def _recent_clip(session: Session, last: float) -> Clip:
         raise OpticsError(Code.E0403, f"last={last:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps")
     end = recorder.clock() - LAG_S
     clip = recorder.clip(end - last, end)
-    if sum(b - a for a, b in clip.gaps) >= clip.end - clip.start - sound_match.LEVEL_BLOCK_S:
+    if clip.gaps and sum(b - a for a, b in clip.gaps) >= clip.end - clip.start - sound_match.LEVEL_BLOCK_S:
         raise OpticsError(Code.E0109, f"No sound reached the server in the last {last:g} s")
     return clip
 
@@ -1321,7 +1326,7 @@ def _recent_clip(session: Session, last: float) -> Clip:
         503: {"description": "No sound reached the server in that time"},
     },
 )
-async def recent_audio(session_id: str, last: Annotated[float, Query(gt=0, description="Seconds of sound, back from now")]):
+async def recent_audio(session_id: str, last: Annotated[float, Query(gt=0, le=600, allow_inf_nan=False, description="Seconds of sound, back from now")]):
     """
     The device's sound of the last ``last`` seconds, as a 16-bit mono WAV file.
 

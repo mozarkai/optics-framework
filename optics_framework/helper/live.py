@@ -273,7 +273,7 @@ def _check_stack(config: Config, owner: str, *, allow_driverless: bool = False) 
                 "Enable just one driver_source."
             ),
         )
-    if drivers and not _has_enabled(config.elements_sources):
+    if drivers and not _has_enabled(config.elements_sources) and not _has_enabled(config.audio_sources):
         raise OpticsError(
             Code.E0501, message=f"{owner}No enabled source in config.yaml's elements_sources."
         )
@@ -1197,6 +1197,7 @@ class LiveController:
             curate_on_done=True,
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
+            sounds=self.session.audio is not None,
         )
         return self._nl_agent
 

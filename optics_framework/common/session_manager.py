@@ -93,17 +93,22 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
     return device
 
 
-def _end(session: "Session") -> None:
-    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
-    session.cancel_event.set()
+def _terminate_drivers(session: "Session") -> None:
     # Every fallback driver, not just the first that answers: a later one may have a browser open.
     for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
         try:
             driver.terminate()
         except Exception as e:
             internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+
+
+def _end(session: "Session") -> None:
+    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.cancel_event.set()
+    # An audio source reads through its driver's link, so it stops before the driver closes that link.
     if session.audio is not None:
         session.audio.close()
+    _terminate_drivers(session)
     try:
         session.optics.close_element_sources()
     except Exception as e:
@@ -196,11 +201,13 @@ class Session:
         self.idle = IdleDevices()
         self.cancel_event = threading.Event()
         self.audio: Optional[SessionAudio] = None
+        self.driver: Any = None
         self.timeline = Timeline()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
         except BaseException:
+            _terminate_drivers(self)
             _release(session_id, self._session_dir)
             raise
 

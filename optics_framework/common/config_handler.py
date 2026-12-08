@@ -442,7 +442,7 @@ class Config(BaseModel):
     image_detection: Sources = Field(default_factory=list)
     llm_models: Sources = Field(default_factory=list)
     audio_sources: Sources = Field(default_factory=list)
-    audio_buffer_s: float = Field(default=120, gt=0)
+    audio_buffer_s: float = Field(default=120, gt=0, le=600, allow_inf_nan=False)
     speech_to_text: Sources = Field(default_factory=list)
     text_to_speech: Sources = Field(default_factory=list)
     speech_match: Literal["near", "exact"] = "near"
@@ -531,7 +531,7 @@ class Config(BaseModel):
     def _hardware(self, identifier: str, kind: str) -> List[DependencyConfig]:
         """Each enabled ``kind`` source of a device that is hardware one device alone can use."""
         entry = self.devices[identifier]
-        elements = entry.elements_sources if entry.elements_sources is not None else self._shared_element_sources(identifier)
+        elements = entry.elements_sources if entry.elements_sources is not None else self._shared_sources(self.elements_sources, identifier)
         found = [source[kind] for source in [*entry.driver_sources, *elements] if kind in source and source[kind].enabled]
         if kind != "appium":
             return found
@@ -587,7 +587,8 @@ class Config(BaseModel):
         """The config of one device of the ``devices`` block: its entry laid over the top-level settings."""
         own = {field: value for field, value in self.devices[identifier]
                if field not in ("values", "lease") and value is not None}
-        own.setdefault("elements_sources", self._shared_element_sources(identifier))
+        own.setdefault("elements_sources", self._shared_sources(self.elements_sources, identifier))
+        own.setdefault("audio_sources", self._shared_sources(self.audio_sources, identifier))
         if "popup_rules" in own:
             # The first rule that matches wins, so the device's rules come before the shared ones.
             names = {rule.name for rule in own["popup_rules"]}
@@ -610,13 +611,13 @@ class Config(BaseModel):
         ]
         self.devices = {**self.devices, device: own.model_copy(update={"driver_sources": sources, "lease": None})}
 
-    def _shared_element_sources(self, identifier: str) -> Sources:
-        """The top-level element sources, without those of a driver that only another device has."""
+    def _shared_sources(self, sources: Sources, identifier: str) -> Sources:
+        """Top-level ``sources``, without those of a driver that only another device has."""
         drivers = {
             device: {name for source in entry.driver_sources for name, details in source.items() if details.enabled}
             for device, entry in self.devices.items()
         }
-        return sources_of_device(self.elements_sources, drivers, identifier)
+        return sources_of_device(sources, drivers, identifier)
 
     @property
     def capture_dir(self) -> Optional[str]:
@@ -630,12 +631,16 @@ class Config(BaseModel):
         return getattr(self, key, default)
 
 
+_SOURCE_DRIVERS = {"airhand": "ble"}
+
+
 def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: str) -> list:
-    """``sources`` without the element sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
+    """``sources`` without the sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
     of_others = set().union(*drivers.values()) - drivers[identifier]
-    # An element source is named after its driver: appium_find_element is for the appium driver.
+    # An element source is named after its driver (appium_find_element -> appium); airhand uses the ble board.
     return [kept for source in sources
-            if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
+            if (kept := {name: details for name, details in source.items()
+                         if _SOURCE_DRIVERS.get(name, name.split("_")[0]) not in of_others})]
 
 
 def config_from(data: Mapping[str, Any]) -> Config:

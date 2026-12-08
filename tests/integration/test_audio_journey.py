@@ -122,12 +122,12 @@ def test_a_suite_hears_what_the_device_plays_after_its_last_action(monkeypatch, 
 CALL = "Listen,Dial,+15550100,,\nListen,Send Tones,1#,,\nListen,End Call,,,\n"
 
 
-@pytest.mark.parametrize("hands_free, steps, failed", [
-    ("audio", CALL, {}),
-    ("connected", "Listen,Start Assistant,,,\n", {"Start Assistant": "E0405"}),
-    ("idle", CALL, {"Dial": "E0109"}),
+@pytest.mark.parametrize("hands_free, steps, failed, calls", [
+    ("audio", CALL, {}, [("call", "dial", "+15550100"), ("call", "tones", "1#"), ("call", "end")]),
+    ("connected", "Listen,Start Assistant,,,\n", {"Start Assistant": "E0405"}, [("call", "assistant", "on")]),
+    ("idle", CALL, {"Dial": "E0109"}, [("call", "dial", "+15550100")]),
 ])
-def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_free, steps, failed):
+def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_free, steps, failed, calls):
     monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
     monkeypatch.setattr("optics_framework.engines.drivers.ble.HEADSET_WAIT_S", 0.5)
     fake = FakeDongle(hfp_state=hands_free)
@@ -137,7 +137,6 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
     finally:
         fake.unplug()
 
-    calls = [("call", "dial", "+15550100"), ("call", "tones", "1#"), ("call", "end")] if not failed else sent
     assert (passed, failed_steps(tmp_path), sent) == (not failed, failed, calls)
 
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from optics_framework.common import sound_match
 from optics_framework.common.audio_interface import AudioSourceInterface, CannotPlay
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -18,6 +19,16 @@ JOIN_S = 0.25
 # Sound reaches the host this long after the device makes it, so a judgement of "now" waits for it.
 LAG_S = 0.5
 SPEECH_RATE = 16000
+# The quietest sound of a microphone is the noise of its room, so silence is what stays this close to it.
+QUIET_ABOVE_FLOOR_DB = 10.0
+# The noise floor follows a room that gets louder, this slowly: a long loud sound is not the new floor.
+FLOOR_RISE_DB_S = 0.05
+# No room is louder than this when it is quiet: a sound that plays from the first block on is not the floor.
+FLOOR_MAX_DBFS = -35.0
+# A block of zeros, as a sound card gives when it starts, is not the room.
+FLOOR_MIN_DBFS = sound_match.SILENCE_DBFS - QUIET_ABOVE_FLOOR_DB
+# A low-pass filter of this many taps for each step of the rate keeps sound above the new rate out of the result.
+TAPS_PER_STEP = 8
 
 
 @dataclass
@@ -52,6 +63,7 @@ class Clip:
     start: float
     gaps: tuple[tuple[float, float], ...] = ()
     cut: bool = False
+    quiet_dbfs: float = sound_match.SILENCE_DBFS
 
     @property
     def end(self) -> float:
@@ -79,6 +91,9 @@ class Recorder:
         self._deaf_since: float | None = clock()
         self._gaps: deque[tuple[float, float]] = deque()
         self._lost = 0
+        self._floor: float | None = None
+        # A microphone in a room sends its noise all the time; a digital link sends nothing when the device is silent.
+        self.in_room = False
         self._own: deque[tuple[float, float]] = deque()
         self._last_sound = self._deaf_since
         self.started = self._deaf_since
@@ -87,13 +102,22 @@ class Recorder:
         if not len(samples):
             return
         with self._lock:
-            if lost > self._lost:
-                self._gaps.append((self._last_sound, at))
-            self._lost = max(self._lost, lost)
+            seconds = len(samples) / rate
+            begin = at - seconds
+            # A source counts from 0 again when its stream starts again.
+            missed = lost - self._lost if lost >= self._lost else lost
+            lost_from = max(self._last_sound, begin - missed * seconds)
+            if missed and lost_from < begin:
+                self._gaps.append((lost_from, begin))
+            self._lost = lost
             self._last_sound = at
-            begin = at - len(samples) / rate
+            if self.in_room:
+                level = float(sound_match.levels_dbfs(samples, rate, seconds)[0])
+                floor = level if self._floor is None else min(self._floor + FLOOR_RISE_DB_S * seconds, level)
+                self._floor = min(FLOOR_MAX_DBFS, max(FLOOR_MIN_DBFS, floor))
             last = self._segments[-1] if self._segments else None
-            if last is None or (last.rate, last.channel) != (rate, channel) or abs(last.end - begin) > JOIN_S:
+            # Blocks that arrive early are one sound that came in a burst; only a late block starts a new segment.
+            if last is None or (last.rate, last.channel) != (rate, channel) or begin - last.end > JOIN_S:
                 last = _Segment(max(begin, last.end if last else begin), rate, channel)
                 self._segments.append(last)
             last.add(np.asarray(samples, dtype=np.float32))
@@ -130,22 +154,39 @@ class Recorder:
             oldest = max(self.started, self.clock() - self.buffer_s)
             cut = start < oldest
             start = max(start, oldest)
-            parts = [(s.start, s.rate, np.concatenate(s.blocks)) for s in self._segments if s.end > start and s.start < end and s.blocks]
+            parts = [(s.start, s.rate, list(s.blocks)) for s in self._segments if s.end > start and s.start < end and s.blocks]
             gaps = [*self._gaps, *([(self._deaf_since, end)] if self._deaf_since is not None else [])]
             own = list(self._own)
+            quiet = max(sound_match.SILENCE_DBFS, (self._floor if self._floor is not None else -np.inf) + QUIET_ABOVE_FLOOR_DB)
         rate = rate or (parts[-1][1] if parts else SPEECH_RATE)
         out = np.zeros(max(0, round((end - start) * rate)), dtype=np.float32)
-        for at, source_rate, samples in parts:
-            _paste(out, at_rate(samples, source_rate, rate), round((at - start) * rate))
+        for at, source_rate, blocks in parts:
+            _paste(out, at_rate(np.concatenate(blocks), source_rate, rate), round((at - start) * rate))
         for begin, finish in own:
             out[max(0, round((begin - start) * rate)):max(0, round((finish - start) * rate))] = 0
         inside = tuple((max(a, start), min(b, end)) for a, b in gaps if b > start and a < end)
-        return Clip(out, rate, start, inside, cut)
+        return Clip(out, rate, start, _joined(inside), cut, quiet)
+
+
+def _joined(gaps: tuple[tuple[float, float], ...]) -> tuple[tuple[float, float], ...]:
+    """Gaps that overlap, as one gap, so their lengths add up to no more than the time they cover."""
+    out: list[tuple[float, float]] = []
+    for begin, end in sorted(gaps):
+        if out and begin <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((begin, end))
+    return tuple(out)
 
 
 def at_rate(samples: np.ndarray, source_rate: int, rate: int) -> np.ndarray:
     if source_rate == rate or not len(samples):
         return samples
+    if rate < source_rate:
+        taps = TAPS_PER_STEP * round(source_rate / rate) * 2 + 1
+        reach = np.arange(taps) - taps // 2
+        low_pass = np.sinc(reach * rate / source_rate) * np.hamming(taps)
+        samples = np.convolve(samples, low_pass / low_pass.sum(), mode="same")
     count = round(len(samples) * rate / source_rate)
     return np.interp(np.arange(count) * (source_rate / rate), np.arange(len(samples)), samples).astype(np.float32)
 
@@ -188,18 +229,25 @@ class SessionAudio:
         self.sources = sources
         self.recorder = recorder
         self.recording: AudioSourceInterface | None = None
+        self._starting = threading.Lock()
+        self._started = False
+        self._closed = False
 
     def start(self) -> None:
         """Start to record, once. A source that cannot record leaves the work to the next one; with none, the device only plays."""
-        if self.recording is not None:
-            return
-        for source in self.sources:
-            try:
-                source.listen(self.recorder)
-            except NotImplementedError:
-                continue
-            self.recording = source
-            return
+        with self._starting:
+            if self._started or self._closed:
+                return
+            self._started = True
+            for source in self.sources:
+                self.recorder.in_room = source.HEARS_ITSELF
+                try:
+                    source.listen(self.recorder)
+                except NotImplementedError:
+                    continue
+                self.recording = source
+                return
+            self.recorder.in_room = False
 
     def play(self, samples: np.ndarray, rate: int, source: str = "") -> str:
         """Play into the device through the first source that can (only ``source`` when it is given), and return its name."""
@@ -213,8 +261,8 @@ class SessionAudio:
             except (NotImplementedError, CannotPlay) as error:
                 refused.append(f"{candidate.NAME}: {error}")
                 continue
-            if candidate is self.recording and candidate.HEARS_ITSELF:
-                self.recorder.own_speech(began, self.recorder.clock() + LAG_S)
+            if candidate.HEARS_ITSELF and self.recording is not None and self.recording.HEARS_ITSELF:
+                self.recorder.own_speech(began, self.recorder.clock())
             return candidate.NAME
         raise OpticsError(
             Code.E0109,
@@ -222,8 +270,11 @@ class SessionAudio:
         )
 
     def close(self) -> None:
-        for source in self.sources:
-            try:
-                source.close()
-            except Exception as error:  # noqa: BLE001 - one source that fails to close must not keep the next one open
-                internal_logger.warning("Failed to close the audio source %s: %s", source.NAME, error)
+        # A start that is in progress ends first, so no source opens after its close.
+        with self._starting:
+            self._closed = True
+            for source in self.sources:
+                try:
+                    source.close()
+                except Exception as error:  # noqa: BLE001 - one source that fails to close must not keep the next one open
+                    internal_logger.warning("Failed to close the audio source %s: %s", source.NAME, error)
