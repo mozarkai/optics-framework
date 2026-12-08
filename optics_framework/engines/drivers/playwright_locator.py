@@ -3,6 +3,7 @@
 import contextlib
 import json
 import math
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -43,6 +44,10 @@ _FRAME_BOX_JS = """el => {
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
 _POLL_INTERVAL_S = 0.25
+# How a page says it cannot parse a selector: Playwright's own CSS parser, which words it the same in every browser,
+# and Chromium's document.evaluate (XPath) and querySelectorAll (CSS that Playwright's parser passes on). Any other
+# error still reads as no match.
+_SELECTOR_SYNTAX_ERRORS = ("while parsing css selector", "is not a valid XPath expression", "is not a valid selector")
 
 
 def _strip_prefix(element: str, prefix: str) -> str | None:
@@ -117,12 +122,40 @@ def _framed(scope: Any, element: str) -> tuple[Any, str]:
     return scope, element
 
 
-def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
-    """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
-    page, element = _framed(page, element.strip())
+def _unaliased(element: str) -> str:
+    """``element`` with a short alias written out, ``loc=css:`` as ``css=``."""
     for alias, prefix in _ALIASES.items():
         if (value := _strip_prefix(element, alias)) is not None:
             element = prefix + value
+    return element
+
+
+def _written_selectors(element: str) -> tuple[str, ...]:
+    """The parts of ``element`` written as selectors a browser parses, its ``frame=`` steps first, then its locator.
+
+    Only these may fail with E0205 when the page refuses their syntax; a part only guessed to be CSS stays a miss.
+    """
+    parts = []
+    while step := _frame_step(element.strip()):
+        parts.append(_unaliased(step[0].strip()))
+        element = step[1]
+    parts.append(_unaliased(element.strip()))
+    return tuple(part for part in parts if utils.is_written_selector(part))
+
+
+def _refused_part(written: tuple[str, ...], message: str) -> str | None:
+    """The written selector a syntax error names. A chain is split at ``>>`` first, so ``css=button >> css=]`` is
+    quoted as ``]``; the selector returned is the written one that step belongs to, not a guess beside it."""
+    for part in written:
+        if any(_quoted(message, body) for body in _selector_bodies(part)):
+            return part
+    return None
+
+
+def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
+    """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
+    page, element = _framed(page, element.strip())
+    element = _unaliased(element)
     if (found := _prefixed(page, element, exact)) is not None:
         return found
     if element.lower().startswith(_ENGINE_PREFIXES):
@@ -139,7 +172,10 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
 
 def _nth_match(
     locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+    written: tuple[str, ...] = (),
 ) -> tuple[Any | None, int]:
+    """The ``index``-th match of ``locator`` and the matches counted. ``written`` holds the parts of the element
+    written as selectors (``_written_selectors``): the page refusing the syntax of one fails with E0205 naming it."""
     try:
         if not visible_only:
             count = run(locator.count())
@@ -152,7 +188,9 @@ def _nth_match(
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
-        return None, 0  # an unparsable selector matches nothing
+        if any(sign in str(e) for sign in _SELECTOR_SYNTAX_ERRORS) and (refused := _refused_part(written, str(e))):
+            raise utils.refused_selector(refused, e) from e
+        return None, 0  # a guess the page cannot parse (plain text read as CSS) matches nothing
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
 
 
@@ -230,10 +268,11 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
     seen = 0
+    written = _written_selectors(element)
     for scope in _frames(page, element, visible_only, run):
         framed = scope is not page or _frame_step(element.strip()) is not None
         options = candidates(scope, element, exact=exact)
-        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
+        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed, written)
         if match is not None:
             return match, seen + count
         seen += count
@@ -242,10 +281,11 @@ def _first_in_frames(
 
 def _first_match(
     options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+    written: tuple[str, ...] = (),
 ) -> tuple[Any | None, int]:
     counted = 0
     for locator in options:
-        match, count = _nth_match(locator, index, visible_only, on_screen, run, framed)
+        match, count = _nth_match(locator, index, visible_only, on_screen, run, framed, written)
         if match is not None:
             return match, count
         counted = counted or count  # the most specific candidate that matches is what the document holds
@@ -332,6 +372,74 @@ async def frame_view(frame: Any) -> FrameView | None:
             return None
         view = view.child(box)
     return view
+
+
+_ENGINE_NAME = re.compile(r"^[A-Za-z_0-9+\-:*]+$")
+
+
+def _selector_steps(selector: str) -> tuple[str, ...]:
+    """The ``>>`` steps Playwright parses, leaving a ``>>`` inside quotes in its step.
+
+    The scan follows ``parseSelectorString``: a backslash skips the next character, ``"``, ``'`` and backticks quote,
+    and a ``text=`` step keeps its quotes so they do not hide a later separator.
+    """
+    if ">>" not in selector:
+        stripped = selector.strip()
+        return (stripped,) if stripped else ()
+    steps: list[str] = []
+    quote: str | None = None
+    start = 0
+    index = 0
+    while index < len(selector):
+        char = selector[index]
+        if char == "\\" and index + 1 < len(selector):
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "\"'`" and not _text_step_holds_quotes(selector[start:index]):
+            quote = char
+            index += 1
+            continue
+        if char == ">" and selector.startswith(">>", index):
+            steps.append(selector[start:index].strip())
+            index += 2
+            start = index
+            continue
+        index += 1
+    steps.append(selector[start:].strip())
+    return tuple(step for step in steps if step)
+
+
+def _text_step_holds_quotes(prefix: str) -> bool:
+    """Whether ``prefix`` is a ``text=`` step that has already started, so a quote in it is text, not a string."""
+    match = re.match(r"^\s*text\s*=(.*)$", prefix)
+    return bool(match and match.group(1))
+
+
+def _step_body(step: str) -> str:
+    """The text Playwright parses for one step, which is what a syntax error quotes."""
+    step = step.strip()
+    eq = step.find("=")
+    if eq > 0 and _ENGINE_NAME.fullmatch(step[:eq].strip()):
+        return step[eq + 1:]
+    return step
+
+
+def _selector_bodies(selector: str) -> tuple[str, ...]:
+    """Every text a syntax error may quote for ``selector``: the whole of it, and each ``>>`` step."""
+    bodies = [_step_body(selector)]
+    if ">>" in selector:
+        bodies.extend(_step_body(step) for step in _selector_steps(selector))
+    return tuple(dict.fromkeys(body for body in bodies if body))
+
+
+def _quoted(message: str, text: str) -> bool:
+    """Whether ``message`` quotes ``text`` exactly, as Playwright and the browsers do."""
+    return f"'{text}'" in message or f'"{text}"' in message
 
 
 async def on_iframe(frame: Any, script: str) -> Any | None:

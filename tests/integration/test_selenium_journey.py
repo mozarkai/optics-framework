@@ -247,3 +247,22 @@ def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
         "Assert Presence,Saved,2",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("locator, refused", [
+    ("//form[@id='sign-in'", True),
+    ("css=form[=sign-in]", True),
+    ("//form[@id='no-such-form']", False),
+    ("Sale [50% off]", False),
+], ids=["broken xpath", "broken css", "absent xpath", "text guessed as css"])
+def test_a_selector_the_page_cannot_parse_fails_a_check_that_it_is_gone(tmp_path, server_url, locator, refused):
+    project = _project(tmp_path, server_url, [f"Is Element,{locator},invisible,1"])
+
+    assert run_project(project, use_printer=False) is not refused
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    step = report.find(".//kw[@name='Is Element']")
+    if refused:
+        assert step.get("code") == "E0205"
+        assert "the browser refused it" in step.get("message", "")
+    else:
+        assert step.get("status") == "PASS"

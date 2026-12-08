@@ -1,7 +1,7 @@
 """Find web elements for the Selenium element sources."""
 
 import time
-from typing import Any
+from typing import Any, Optional
 
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
@@ -17,10 +17,11 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
     queries = _queries(element, _strict_element_match(driver))
+    written = utils.is_written_selector(element)
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
-            matches = _matches(webdriver, query, visible)
+            matches = _matches(webdriver, query, visible, element if written else None)
             if len(matches) > index:
                 return matches[index]
         if looks.over():
@@ -30,7 +31,8 @@ def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, ti
 def count(driver: Any, element: str) -> int:
     """How many nodes the first query of ``element`` that matches anything finds."""
     webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
+    written = element if utils.is_written_selector(element) else None
+    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, False, written))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
@@ -50,13 +52,19 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]:
+def _matches(webdriver: Any, query: tuple[str, str], visible: bool, written: Optional[str] = None) -> list[Any]:
+    """The nodes ``query`` finds. ``written`` is the element when it was written as a selector: the browser
+    refusing it then fails with E0205, where a refused guess at a plain value only finds nothing."""
     try:
         matches = webdriver.find_elements(*query)
         if visible and matches:
             flags = webdriver.execute_script(_ON_SCREEN_FLAGS, matches)
             matches = [match for match, shown in zip(matches, flags) if shown]
-    except (InvalidSelectorException, StaleElementReferenceException):
+    except InvalidSelectorException as e:
+        if written is not None:
+            raise utils.refused_selector(written, e) from e
+        return []
+    except StaleElementReferenceException:
         return []
     return matches
 

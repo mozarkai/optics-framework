@@ -107,6 +107,8 @@ class PlaywrightFindElement(ElementSourceInterface):
                 warn_if_ambiguous=True,
             )
         except Exception as e:
+            if isinstance(e, OpticsError) and e.code == Code.E0205:
+                raise  # the browser refused a written selector: a wrong locator, which a miss would hide
             internal_logger.error(f"Error locating element: {element}", exc_info=True)
             raise ElementNotFound(element, cause=e) from e
 

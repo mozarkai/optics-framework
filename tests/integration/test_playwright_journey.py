@@ -533,6 +533,34 @@ def test_a_suite_acts_inside_nested_iframes(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("step, refused", [
+    # An action reports the refused selector too, not a miss that popup handling and self-heal would take on.
+    ("Press Element,css=form[=sign-in]", "css=form[=sign-in]"),
+    # Playwright splits a chain at >> and quotes only the step it refused.
+    ("Press Element,css=button >> css=]", "css=button >> css=]"),
+    ("Is Element,css=button >> css=],invisible,1", "css=button >> css=]"),
+    # A chain the browser accepts, and a value only guessed to be one, are still a miss.
+    ("Is Element,css=button >> css=#not-on-the-page,invisible,1", None),
+    ("Is Element,button >> ],invisible,1", None),
+    # A frame step the browser refuses is named, whether the locator after it is text or a written selector.
+    ("Press Element,frame=css=iframe[=bad] >> Pay now", "css=iframe[=bad]"),
+    ("Press Element,frame=css=iframe[=bad] >> css=button", "css=iframe[=bad]"),
+    ("Is Element,frame=css=iframe[=bad] >> Pay now,invisible,1", "css=iframe[=bad]"),
+    ("Press Element,frame=#checkout >> css=button[=x]", "css=button[=x]"),
+    ("Press Element,frame=#checkout >> Pay now", None),
+], ids=["action with broken css", "broken chain pressed", "broken chain checked gone", "chain that misses",
+        "guessed chain", "broken frame then text", "broken frame then css", "broken frame checked gone",
+        "broken css in a frame", "frame and text"])
+def test_a_refused_selector_in_an_action_or_a_frame_step_names_that_selector(tmp_path, step, refused):
+    project = _project(tmp_path, [f"Launch App,{(FIXTURE / 'frames.html').as_uri()}", step])
+
+    assert run_project(project, use_printer=False) is (refused is None)
+    if refused:
+        failed = _report(project).find(".//kw[@code='E0205']")
+        assert failed is not None
+        assert f"'{refused}' is not a valid CSS selector" in failed.get("message", "")
+
+
 def test_assert_text_reads_a_field_and_fails_on_a_wrong_value(tmp_path):
     fields = (FIXTURE / "fields.html").as_uri()
     steps = [f"Launch App,{fields}", "Enter Text,Mobile Number,9876543210"]
@@ -1932,3 +1960,21 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("locator, refused", [
+    ("//form[@id='sign-in'", True),
+    ("css=form[=sign-in]", True),
+    ("//form[@id='no-such-form']", False),
+    ("Sale [50% off]", False),
+], ids=["broken xpath", "broken css", "absent xpath", "text guessed as css"])
+def test_a_selector_the_page_cannot_parse_fails_a_check_that_it_is_gone(tmp_path, locator, refused):
+    project = _project(tmp_path, [_step("Is Element", locator, "invisible", "1")])
+
+    assert run_project(project, use_printer=False) is not refused
+    step = _report(project).find(".//kw[@name='Is Element']")
+    if refused:
+        assert step.get("code") == "E0205"
+        assert "the browser refused it" in step.get("message", "")
+    else:
+        assert step.get("status") == "PASS"
