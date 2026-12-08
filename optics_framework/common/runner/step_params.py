@@ -283,11 +283,37 @@ def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
     )
 
 
+def _in_param_order(method: Callable[..., Any], written: list[str]) -> list[str]:
+    """``written`` in the order of the params a run binds it to, so a value written by name (``param1=${x}``) stands at its
+    param's place; ``written`` itself when it names no param or does not bind.
+    """
+    signature = readable_signature(method)
+    if signature is None:
+        return written
+    positional, keywords = split_params_by_signature(method, written)
+    if not keywords:
+        return written
+    try:
+        arguments = signature.bind(*positional, **keywords).arguments
+    except TypeError:
+        return written
+    kinds = {name: param.kind for name, param in signature.parameters.items()}
+    return [
+        value
+        for name, bound in arguments.items()
+        if kinds[name] is not inspect.Parameter.VAR_KEYWORD
+        for value in (bound if kinds[name] is inspect.Parameter.VAR_POSITIONAL else (bound,))
+    ]
+
+
 def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
-    """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
+    """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``.
+
+    The keyword's declaration reads the params in its signature's order, as the run binds them, named ones included.
+    """
     written, store_as = utils.split_store_as(params)
     declared = getattr(method, "_defined_variables", None)
-    names = [name for name in declared(written) if name] if declared is not None else []
+    names = [name for name in declared(_in_param_order(method, written)) if name] if declared is not None else []  # type: ignore[arg-type]
     return [*names, store_as] if store_as else names
 
 
@@ -378,8 +404,8 @@ def resolves_names(
 def undefined_names(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
 ) -> list[OpticsError]:
-    """What every run raises for each ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that no
-    other step of the project may define; read before the step defines its own names. An escaped one is a literal.
+    """What every run raises for the first ``${name}`` a ``resolves_names`` keyword resolves that is not defined yet and that
+    no other step of the project may define, or nothing; read before the step defines its own names. An escaped one is a literal.
     """
     texts, undefined = getattr(method, "_resolves_names", (None, None))
     signature = readable_signature(method) if texts is not None else None
@@ -393,10 +419,10 @@ def undefined_names(
         # Params the keyword cannot take fail the step's own check.
         return []
     others = project_names - Counter(names_a_step_may_define(method, params))
-    return [
-        undefined(ref, text)  # type: ignore[misc]
-        for text in texts(method.__self__, arguments)  # type: ignore[union-attr]
-        if isinstance(text, str)
-        for ref in utils.var_refs(text)
-        if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others
-    ]
+    for text in texts(method.__self__, arguments):  # type: ignore[union-attr]
+        if not isinstance(text, str):
+            continue
+        for ref in utils.var_refs(text):
+            if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others:
+                return [undefined(ref, text)]  # type: ignore[misc]
+    return []

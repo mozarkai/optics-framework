@@ -185,6 +185,9 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
       ("Condition", "${stock} > 0", "In Stock")], PASSES_BOTH, None),
     ([("Evaluate", "${total}", "${price}")], PASSES_BOTH, None),
     ([("Evaluate", "${t}", "2"), ("Evaluate", "${u}", "${t} * 2")], PASSES_BOTH, None),
+    ([("Evaluate", "param1=${n}", "param2=5"), ("Evaluate", "${m}", "${n} + 1")], PASSES_BOTH, None),
+    ([("Read Data", "input_element=${row}", "file_path=buyers.csv", "query=name == ${buyer_name}"),
+      ("Evaluate", "${same}", "'${row}' == '${row}'")], PASSES_BOTH, None),
     ([("Condition", "True", "Set X"), ("Evaluate", "${y}", "${x} + 1")], PASSES_BOTH, None),
     ([("Condition", "${stock} > 0", "In Stock", "${stok} > 0", "In Stock")], PASSES_BOTH, None),
     ([("Condition", "!${stok} > 0", "In Stock")], PASSES_BOTH, None),
@@ -193,7 +196,8 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
     ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
 ], ids=["evaluate", "named expression", "its own name", "read data query", "first condition", "correct names", "whole param",
-        "an earlier step defines it", "only a condition branch defines it", "a later condition a run skips", "negated condition",
+        "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
+        "only a condition branch defines it", "a later condition a run skips", "negated condition",
         "module condition", "env source keeps its value", "escaped name"])
 def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, device, tmp_path, monkeypatch, steps, statuses, undefined):
     (tmp_path / "buyers.csv").write_text("name,age\nAsha,30\n", encoding="utf-8")
