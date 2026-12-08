@@ -959,6 +959,9 @@ class BaseRunner:
             self.config.project_path = self.folder_path
         else:
             self.config = Config()
+        if self.config.execution_output_path:
+            # A devices run names its report and each device's folder from this path before any ConfigHandler expands `~`.
+            self.config.execution_output_path = os.path.expanduser(self.config.execution_output_path)
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
