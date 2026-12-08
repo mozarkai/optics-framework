@@ -121,8 +121,11 @@ class TestReadData:
         assert flow_control.read_data("e", path, query) == [expected]
 
     @pytest.mark.parametrize("path", ["people.csv", "ENV:PEOPLE_CSV"])
-    def test_a_row_that_ends_with_a_comma_keeps_its_columns(self, tmp_path, flow_control, monkeypatch, path):
-        as_csv = "email,password,tier\nana@birch.example,pw-ana,gold,\nben@birch.example,pw-ben,silver,\n"
+    @pytest.mark.parametrize("as_csv", [
+        pytest.param("email,password,tier\nben@birch.example,pw-ben,silver,\nana@birch.example,pw-ana,gold,\n", id="every_row"),
+        pytest.param("email,password,tier\nben@birch.example,pw-ben,silver\nana@birch.example,pw-ana,gold,\n", id="a_later_row"),
+    ])
+    def test_a_row_that_ends_with_a_comma_keeps_its_columns(self, tmp_path, flow_control, monkeypatch, path, as_csv):
         (tmp_path / "people.csv").write_text(as_csv)
         monkeypatch.setenv("PEOPLE_CSV", as_csv)
         flow_control.session.config_handler.config.project_path = str(tmp_path)

@@ -1724,10 +1724,11 @@ def _send_api_request(
 
 def _csv_rows(source: Any, name: str) -> pd.DataFrame:
     """A CSV's rows under its header. A field past the header, such as the empty one a trailing comma adds,
-    is dropped: pandas would otherwise read the first column as the index and shift every column by one."""
+    is dropped, whichever rows have one: pandas would otherwise read the first column as the index and shift
+    every column by one, and its C parser refuses a row longer than the first."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", pd.errors.ParserWarning)
-        rows = pd.read_csv(source, dtype=str, keep_default_na=False, index_col=False)
+        rows = pd.read_csv(source, dtype=str, keep_default_na=False, index_col=False, engine="python")
     if any(issubclass(warning.category, pd.errors.ParserWarning) for warning in caught):
         internal_logger.warning(f"[READ_DATA] {name} has a row with more fields than its header; the fields past the header are ignored.")
     return rows
