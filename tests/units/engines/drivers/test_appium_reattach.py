@@ -1,5 +1,6 @@
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer, appium_driver, started_driver
@@ -26,9 +27,12 @@ def test_a_detached_session_keeps_running_on_the_driver_that_reattaches(monkeypa
 @pytest.mark.parametrize(("answers", "handover", "code"), [
     ({"get_window_size": InvalidSessionIdException("A session is either terminated or not started")},
      {"reattach_handle": "session-1"}, Code.E0102),
+    # a server that cannot be reached may still hold the session, so the handoff can be tried again
+    ({"get_window_size": MaxRetryError(None, "http://appium.test/session/session-1/window/rect", NewConnectionError(None, "refused"))},
+     {"reattach_handle": "session-1"}, Code.E0101),
     ({}, {}, Code.E0104),
     ({}, {"reattach_handle": ""}, Code.E0104),
-], ids=["the server dropped the session", "no handle", "an empty handle"])
+], ids=["the server dropped the session", "the server cannot be reached", "no handle", "an empty handle"])
 def test_a_reattach_that_cannot_find_the_session_fails_and_starts_none(monkeypatch, answers, handover, code):
     server = AppiumServer(answers)
     driver = appium_driver(monkeypatch, server, ANDROID)

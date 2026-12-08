@@ -25,6 +25,7 @@ from selenium.common.exceptions import (
     InvalidSessionIdException,
     NoSuchWindowException,
     TimeoutException,
+    UnknownMethodException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
 from appium.options.android.uiautomator2.base import UiAutomator2Options
@@ -2671,13 +2672,26 @@ class Appium(DriverInterface):
         if held != session_id:
             self.attach_to_session(session_id, executor_url=self.appium_server_url)
         # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
-        if not self._is_session_alive():
+        try:
+            self.driver.get_window_size()
+        except InvalidSessionIdException as e:
             self.driver = None
             raise OpticsError(
                 Code.E0102,
                 message=f"Appium session {session_id} is gone from {redact_url(self.appium_server_url)}; "
                         "no new session was started in its place.",
-            )
+                cause=e,
+            ) from e
+        except (NoSuchWindowException, UnknownMethodException):
+            pass  # the server answered for this session: it has it, with no window open or without this command
+        except Exception as e:  # nothing else proves the session still runs or is gone: keep it for the next request
+            self.driver = None
+            raise OpticsError(
+                Code.E0101,
+                message=f"Could not ask {redact_url(self.appium_server_url)} whether Appium session {session_id} "
+                        "still runs; send the request again.",
+                cause=e,
+            ) from e
         internal_logger.info("Reattached to Appium session %s.", session_id)
         return session_id
 
