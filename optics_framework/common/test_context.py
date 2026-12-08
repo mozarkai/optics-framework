@@ -19,8 +19,6 @@ case_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = Conte
     "case_start_guard", default=nullcontext,
 )
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
-# The names a dry run's check of the step in progress reads as known though they have no value yet: another step may define them first.
-dry_run_deferred_names: ContextVar[frozenset[str]] = ContextVar("dry_run_deferred_names", default=frozenset())
 
 
 def observe_nested_step(module: str, index: int, keyword: str):
