@@ -75,6 +75,10 @@ class TestYAMLDataReader:
     def test_parse_module_step_splits_only_at_a_keyword_a_session_can_run(self, step):
         assert parse_module_step(step) == (step, [])
 
+    def test_read_elements_drops_an_empty_item_of_a_fallback_list(self, tmp_path):
+        path = _write(tmp_path, "e.yaml", "Elements:\n  login_button:\n    -\n    - //button[@id='login']\n    - text=Log in\n")
+        assert self.reader.read_elements(path) == {"login_button": ["//button[@id='login']", "text=Log in"]}
+
     def test_read_modules_takes_module_names_from_other_files(self, tmp_path):
         caller = _write(tmp_path, "a.yaml", "Modules:\n  - Caller:\n      - Sleep Well\n")
         defined = _write(tmp_path, "b.yaml", "Modules:\n  - Sleep Well:\n      - Sleep 1\n")

@@ -678,7 +678,7 @@ class YAMLDataReader(DataReader):
             name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
-                values = [str(v).strip() for v in value if str(v).strip()]
+                values = [text for v in value if v is not None and (text := str(v).strip())]
             elif value is not None:
                 values = [str(value).strip()] if str(value).strip() else []
             else:
