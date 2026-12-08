@@ -12,7 +12,8 @@ from typing import Any, Callable, Dict, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.factories import DeviceFactory
+from optics_framework.common.audio_recorder import Recorder, SessionAudio, Timeline
+from optics_framework.common.factories import AudioSourceFactory, DeviceFactory
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
@@ -101,6 +102,8 @@ def _end(session: "Session") -> None:
             driver.terminate()
         except Exception as e:
             internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+    if session.audio is not None:
+        session.audio.close()
     try:
         session.optics.close_element_sources()
     except Exception as e:
@@ -192,6 +195,8 @@ class Session:
         self.device: Optional[str] = None
         self.idle = IdleDevices()
         self.cancel_event = threading.Event()
+        self.audio: Optional[SessionAudio] = None
+        self.timeline = Timeline()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
@@ -292,6 +297,10 @@ class Session:
         if enabled_driver_configs and not open_devices:
             _check_driver_names(enabled_driver_configs)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
+        audio_configs = _get_enabled_config_list(self.config, "audio_sources")
+        if audio_configs and open_devices:
+            self.audio = SessionAudio(
+                AudioSourceFactory.get_sources(audio_configs, self.driver), Recorder(self.config.audio_buffer_s))
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()

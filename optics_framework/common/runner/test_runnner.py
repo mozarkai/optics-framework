@@ -331,6 +331,7 @@ class TestRunner(Runner):
         self.config = session.config
         self.event_manager = event_manager
         self._clear_failure()
+        self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
         self._project_names: Counter[str] | None = None
@@ -873,6 +874,16 @@ class TestRunner(Runner):
             current = current.next
         return True
 
+    def _case_entered(self, kind: CaseKind) -> float:
+        """The start of what this case can hear: a setup or a test hears what the setups directly before it made the device say."""
+        carried, self._setup_entered = self._setup_entered, None
+        entered = time.monotonic()
+        if carried is not None and kind in (CaseKind.SETUP, CaseKind.TEST):
+            entered = carried
+        if kind in (CaseKind.SUITE_SETUP, CaseKind.SETUP):
+            self._setup_entered = entered
+        return entered
+
     async def _process_test_case(
         self, test_case: str, dry_run: bool = False
     ) -> TestCaseResult:
@@ -905,6 +916,7 @@ class TestRunner(Runner):
 
         if current.logical_case is not None and current.kind is CaseKind.TEST:
             test_context.current_test_case.set(current.logical_case)
+        test_context.case_started.set(self._case_entered(current.kind))
         current.id = testcase_id
         test_case_result = TestCaseResult(
             id=testcase_id,
@@ -1125,6 +1137,8 @@ class TestRunner(Runner):
             current = current.next
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
+        # The case after this one must not hear the setup that failed.
+        self._setup_entered = None
         node.state = State.SKIPPED
         await self._send_event(EntityType.TEST_CASE, node, EventStatus.NOT_RUN, reason=reason)
         result = self.result_printer.test_state.get(node.name)

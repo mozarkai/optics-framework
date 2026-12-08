@@ -355,6 +355,7 @@ class DeviceEntry(BaseModel):
     text_detection: Optional[Sources] = None
     image_detection: Optional[Sources] = None
     llm_models: Optional[Sources] = None
+    audio_sources: Optional[Sources] = None
     permissions: Optional[Permissions] = None
     popup_rules: Optional[List[PopupRule]] = None
     values: Dict[str, Annotated[str, BeforeValidator(_quoted_text)]] = Field(default_factory=dict)
@@ -438,6 +439,8 @@ class Config(BaseModel):
     text_detection: Sources = Field(default_factory=list)
     image_detection: Sources = Field(default_factory=list)
     llm_models: Sources = Field(default_factory=list)
+    audio_sources: Sources = Field(default_factory=list)
+    audio_buffer_s: float = Field(default=120, gt=0)
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
@@ -651,7 +654,8 @@ class ConfigHandler:
         "elements_sources",
         "text_detection",
         "image_detection",
-        "llm_models"
+        "llm_models",
+        "audio_sources",
     ]
 
     def __init__(self, config: Config):

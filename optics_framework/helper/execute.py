@@ -124,7 +124,7 @@ def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
     project_dir = Path(project_path)
 
-    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
+    image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
 
     for image_file in project_dir.rglob('*'):
         if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(

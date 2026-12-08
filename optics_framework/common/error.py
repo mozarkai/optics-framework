@@ -32,6 +32,7 @@ class Code(StrEnum):
     E0106 = "E0106"
     E0107 = "E0107"
     E0108 = "E0108"
+    E0109 = "E0109"
     W0104 = "W0104"
 
     # Element location issue
@@ -42,6 +43,7 @@ class Code(StrEnum):
     E0204 = "E0204"
     E0205 = "E0205"
     E0206 = "E0206"
+    E0207 = "E0207"
 
     # Screenshot issues
     E0301 = "E0301"
@@ -126,6 +128,8 @@ _SPECS = (
      "Other runs use the plan's parallel sessions. Raise lease.wait_s in config.yaml, or run when they are free."),
     (Code.E0108, Category.DRIVER, 400, "The provider has no device that the entry asks for",
      "Widen the device selector of the entry in config.yaml to devices the provider lists."),
+    (Code.E0109, Category.DRIVER, 503, "The device's sound did not reach the host",
+     "Make sure the device is connected to the audio source for the whole step: the board's sound link, or the cable."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
     (Code.E0201, Category.ELEMENT, 404, "The element is not on the screen", _NOT_FOUND_HINT),
     (Code.X0201, Category.ELEMENT, 500, "The element was not found with any of its locators", _NOT_FOUND_HINT),
@@ -137,6 +141,8 @@ _SPECS = (
      "Use text, an XPath, css=, id: or the file name of an image."),
     (Code.E0206, Category.ELEMENT, 409, "Unknown popup on screen",
      "Add a rule for this popup to popup_rules.json, or close it before this step."),
+    (Code.E0207, Category.ELEMENT, 404, "The device's sound is not what the step expects",
+     "Listen to the clip that the step saved. Raise the timeout if the sound comes later, or correct the reference."),
     (Code.E0301, Category.SCREENSHOT, 400, "Screenshots are off", None),
     (Code.W0302, Category.SCREENSHOT, 200, "Using the next camera driver", None),
     (Code.E0303, Category.SCREENSHOT, 500, "The screenshot is empty or black",
