@@ -43,6 +43,10 @@ _FRAME_BOX_JS = """el => {
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
 _POLL_INTERVAL_S = 0.25
+# How a page says it cannot parse a selector: Playwright's own CSS parser, which words it the same in every browser,
+# and Chromium's document.evaluate (XPath) and querySelectorAll (CSS that Playwright's parser passes on). Any other
+# error still reads as no match.
+_SELECTOR_SYNTAX_ERRORS = ("while parsing css selector", "is not a valid XPath expression", "is not a valid selector")
 
 
 def _strip_prefix(element: str, prefix: str) -> str | None:
@@ -117,12 +121,25 @@ def _framed(scope: Any, element: str) -> tuple[Any, str]:
     return scope, element
 
 
-def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
-    """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
-    page, element = _framed(page, element.strip())
+def _unaliased(element: str) -> str:
+    """``element`` with a short alias written out, ``loc=css:`` as ``css=``."""
     for alias, prefix in _ALIASES.items():
         if (value := _strip_prefix(element, alias)) is not None:
             element = prefix + value
+    return element
+
+
+def _selector_of(element: str) -> str:
+    """The locator ``element`` names inside its ``frame=`` steps, with its alias written out."""
+    while step := _frame_step(element.strip()):
+        element = step[1]
+    return _unaliased(element.strip())
+
+
+def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
+    """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
+    page, element = _framed(page, element.strip())
+    element = _unaliased(element)
     if (found := _prefixed(page, element, exact)) is not None:
         return found
     if element.lower().startswith(_ENGINE_PREFIXES):
@@ -139,7 +156,10 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
 
 def _nth_match(
     locator: Any, index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+    written: str | None = None,
 ) -> tuple[Any | None, int]:
+    """The ``index``-th match of ``locator`` and the matches counted. ``written`` is the selector when the
+    element was written as one: the page refusing its syntax then fails with E0205."""
     try:
         if not visible_only:
             count = run(locator.count())
@@ -152,7 +172,9 @@ def _nth_match(
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
             raise
-        return None, 0  # an unparsable selector matches nothing
+        if written is not None and any(sign in str(e) for sign in _SELECTOR_SYNTAX_ERRORS):
+            raise utils.refused_selector(written, e) from e
+        return None, 0  # a guess the page cannot parse (plain text read as CSS) matches nothing
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
 
 
@@ -230,10 +252,12 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
     seen = 0
+    selector = _selector_of(element)
+    written = selector if utils.is_written_selector(selector) else None
     for scope in _frames(page, element, visible_only, run):
         framed = scope is not page or _frame_step(element.strip()) is not None
         options = candidates(scope, element, exact=exact)
-        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
+        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed, written)
         if match is not None:
             return match, seen + count
         seen += count
@@ -242,10 +266,11 @@ def _first_in_frames(
 
 def _first_match(
     options: list[Any], index: int, visible_only: bool, on_screen: bool, run: Callable, framed: bool = False,
+    written: str | None = None,
 ) -> tuple[Any | None, int]:
     counted = 0
     for locator in options:
-        match, count = _nth_match(locator, index, visible_only, on_screen, run, framed)
+        match, count = _nth_match(locator, index, visible_only, on_screen, run, framed, written)
         if match is not None:
             return match, count
         counted = counted or count  # the most specific candidate that matches is what the document holds

@@ -484,6 +484,26 @@ def xpath_problem(xpath: str) -> Optional[str]:
     return None
 
 
+def is_written_selector(element: str) -> bool:
+    """Whether ``element`` was written as a selector a browser parses: an XPath, or CSS with its ``css=`` prefix.
+
+    A browser that refuses one of these says the locator itself is wrong. A value only guessed to be CSS
+    (``Total [incl. tax]``, ``.5 off``) may be plain text, so a browser that refuses that guess only means
+    the guess finds nothing.
+    """
+    kind = determine_element_type(element)
+    return kind == "XPath" or (kind == "CSS" and element.strip().lower().startswith("css="))
+
+
+def refused_selector(element: str, cause: BaseException) -> OpticsError:
+    """The E0205 for a written selector the browser refused, so a typo is not reported as an element not on the page."""
+    if determine_element_type(element) == "XPath":
+        kind, hint = "XPath", "Correct the XPath. Each [ and ( needs its ] and ), and each quote needs its closing quote."
+    else:
+        kind, hint = "CSS selector", "Correct the CSS selector. Each [ and ( needs its ] and ), and each quote needs its closing quote."
+    return OpticsError(Code.E0205, message=f"'{element}' is not a valid {kind}: the browser refused it.", cause=cause, hint=hint)
+
+
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
     stripped = element.strip()

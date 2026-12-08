@@ -1932,3 +1932,21 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("locator, refused", [
+    ("//form[@id='sign-in'", True),
+    ("css=form[=sign-in]", True),
+    ("//form[@id='no-such-form']", False),
+    ("Sale [50% off]", False),
+], ids=["broken xpath", "broken css", "absent xpath", "text guessed as css"])
+def test_a_selector_the_page_cannot_parse_fails_a_check_that_it_is_gone(tmp_path, locator, refused):
+    project = _project(tmp_path, [_step("Is Element", locator, "invisible", "1")])
+
+    assert run_project(project, use_printer=False) is not refused
+    step = _report(project).find(".//kw[@name='Is Element']")
+    if refused:
+        assert step.get("code") == "E0205"
+        assert "the browser refused it" in step.get("message", "")
+    else:
+        assert step.get("status") == "PASS"
