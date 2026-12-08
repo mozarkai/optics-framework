@@ -1111,7 +1111,8 @@ class TestRunner(Runner):
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
-        self._hold_placeholders(dry_run_names(method, value))
+        others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
+        self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
             self._dry_run_steps(module, path)
 
