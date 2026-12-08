@@ -1,7 +1,6 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
 import inspect
 import math
-import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -198,20 +197,21 @@ class _Ladder:
         """Whether the error names only locators of the step's other params, such as a drag's target.
 
         Not "does not name this value": a value with an inline ``${var}`` is looked for, and named, expanded.
-        The ladder holds values as written, so each is matched as a pattern in which an inline ``${var}`` is any text."""
-        if not miss.locators or any(self._shape(miss.combo[position]).fullmatch(locator) for locator in miss.locators):
+        The ladder holds values as written, so an inline ``${var}`` in one matches any text (``_fits``)."""
+        if not miss.locators or any(_fits(self._shape(miss.combo[position]), locator) for locator in miss.locators):
             return False
         others = [self._shape(miss.combo[other]) for other in range(len(miss.combo)) if other != position]
-        return all(any(shape.fullmatch(locator) for shape in others) for locator in miss.locators)
+        return all(any(_fits(shape, locator) for shape in others) for locator in miss.locators)
 
-    def _shape(self, value: Any) -> re.Pattern[str]:
-        """The locators ``value`` can be looked for as: an inline ``${var}`` is filled in only when the step runs."""
+    def _shape(self, value: Any) -> tuple[str, ...]:
+        """The text around each inline ``${var}`` of ``value``, which is filled in only when the step runs."""
         text = self._locator(value)
-        pattern, pos = [], 0
+        parts, pos = [], 0
         for ref in utils.var_refs(text):
-            pattern += (re.escape(text[pos:ref.start]), re.escape(text[ref.start:ref.end]) if ref.escaped else ".+")
-            pos = ref.end
-        return re.compile("".join(pattern) + re.escape(text[pos:]), re.DOTALL)
+            if not ref.escaped:
+                parts.append(text[pos:ref.start])
+                pos = ref.end
+        return (*parts, text[pos:])
 
     def _locator(self, value: Any) -> str:
         """The locator a value holds: ``key=${name}`` steps pass ``key=<locator>``."""
@@ -222,6 +222,24 @@ class _Ladder:
     def exhausted(self) -> FallbackExhausted:
         varying = [i for i, values in enumerate(self.candidates) if len(values) > 1]
         return FallbackExhausted(self.subject, list(self._failures), self.tried, self.total, varying)
+
+
+def _fits(shape: tuple[str, ...], locator: str) -> bool:
+    """Whether ``locator`` is ``shape``'s parts with any text between them: each part found after the last, so the time
+    grows with the locator's length, however many ``${var}`` the value holds."""
+    if len(shape) == 1:
+        return locator == shape[0]
+    first, last = shape[0], shape[-1]
+    end = len(locator) - len(last)
+    if end < len(first) or not locator.startswith(first) or not locator.endswith(last):
+        return False
+    pos = len(first)
+    for part in shape[1:-1]:
+        found = locator.find(part, pos, end)
+        if found < 0:
+            return False
+        pos = found + len(part)
+    return True
 
 
 @contextmanager
