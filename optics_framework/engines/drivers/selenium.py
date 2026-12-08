@@ -42,6 +42,8 @@ from optics_framework.common.error import Code, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+# A swipe turns the wheel the way Playwright's does: down and right scroll the content down and right.
+_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -655,13 +657,25 @@ class SeleniumDriver(DriverInterface):
 
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe")
+        """Turn the mouse wheel at a point of the viewport, as Playwright does, so whatever is under it scrolls. The point
+        is rounded because W3C wheel actions take whole CSS pixels."""
+        self._wheel("viewport", round(x_coor), round(y_coor), direction, swipe_length, event_name)
 
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_percentage")
+        width, height = self.require_webdriver().execute_script("return [window.innerWidth, window.innerHeight];")
+        length = int((width if direction in ("left", "right") else height) * swipe_length_percentage / 100)
+        self.swipe(width * x_percentage / 100, height * y_percentage / 100, direction, length, event_name)
 
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_element")
+        """Turn the wheel over the element, so the nearest container that can scroll that way scrolls, as Playwright's
+        does."""
+        self._wheel(element, 0, 0, direction, swipe_length, event_name)
+
+    def _wheel(self, origin: Any, x: int, y: int, direction: str, length: int, event_name: str | None) -> None:
+        step_x, step_y = _WHEEL[direction]
+        actions = ActionBuilder(self.require_webdriver())
+        actions.wheel_action.scroll(x=x, y=y, delta_x=length * step_x, delta_y=length * step_y, origin=origin)
+        self._perform(actions, "swipe", event_name)
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:

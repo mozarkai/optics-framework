@@ -1,4 +1,4 @@
-"""Long press and drag on a local page in headless Chrome, through each web driver with the same suite."""
+"""Long press, drag and swipe on a local page in headless Chrome, through each web driver with the same suite."""
 
 import asyncio
 import os
@@ -89,10 +89,10 @@ def config(request):
     return CONFIG.format(driver=driver, name=request.param)
 
 
-def _project(tmp_path, config, steps):
+def _project(tmp_path, config, steps, page=GESTURES_URL):
     modules = [
         "module_name,module_step,param_1,param_2",
-        f"Open Gestures,Launch App,{GESTURES_URL}",
+        f"Open Gestures,Launch App,{page}",
         *(f"Gestures,{step}" for step in steps),
         "Close Gestures,Close And Terminate App",
     ]
@@ -124,6 +124,30 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
         "Switch Window,Gestures",
         "Assert Presence,Released after opening help,5",
     ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_suite_swipes_the_page_and_a_pane_by_point_percentage_and_element(tmp_path, config):
+    """Each swipe turns the wheel where it starts, so the page or the pane under that point scrolls by its length."""
+    project = _project(tmp_path, config, [
+        "Swipe,100,100,down,120",
+        "Assert Presence,Page 0 120,5",
+        "Swipe,100,100,right,80",
+        "Assert Presence,Page 80 120,5",
+        "Swipe,100,100,up,120",
+        "Assert Presence,Page 80 0,5",
+        "Swipe,100,100,left,80",
+        "Assert Presence,Page 0 0,5",
+        "Swipe From Element,Swipe me,down,80",
+        "Assert Presence,Pane 0 80,5",
+        "Swipe From Element,Swipe me,right,60",
+        "Assert Presence,Pane 60 80,5",
+        "Assert Presence,Page 0 0,1",
+        "Swipe By Percentage,50,50,down,10",
+        "Assert Presence,Screens 0% 10%,5",
+        "Swipe By Percentage,50,50,right,10",
+        "Assert Presence,Screens 10% 10%,5",
+    ], page=(FIXTURE / "swipe.html").as_uri())
     assert run_project(project, use_printer=False) is True
 
 
