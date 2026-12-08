@@ -34,10 +34,21 @@ class _DeclarationFinder(ast.NodeVisitor):
     def __init__(self, name: str):
         self.name = name
         self.found = False
+        self.function_depth = 0
 
     def visit_FunctionDef(self, node):
+        if self.function_depth:
+            return
+
         if node.name == self.name:
             self.found = True
+
+        self.function_depth += 1
+        try:
+            for statement in node.body:
+                self.visit(statement)
+        finally:
+            self.function_depth -= 1
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -57,12 +68,37 @@ class _DeclarationFinder(ast.NodeVisitor):
 
     def visit_Assign(self, node):
         for target in node.targets:
-            if isinstance(target, ast.Name) and target.id == self.name:
+            if (
+                not self.function_depth
+                and isinstance(target, ast.Name)
+                and target.id == self.name
+            ):
+                self.found = True
+            elif (
+                self.function_depth
+                and isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in {"self", "cls"}
+                and target.attr == self.name
+            ):
                 self.found = True
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node):
-        if isinstance(node.target, ast.Name) and node.target.id == self.name:
+        target = node.target
+        if (
+            not self.function_depth
+            and isinstance(target, ast.Name)
+            and target.id == self.name
+        ):
+            self.found = True
+        elif (
+            self.function_depth
+            and isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in {"self", "cls"}
+            and target.attr == self.name
+        ):
             self.found = True
         self.generic_visit(node)
 
@@ -90,20 +126,29 @@ def _symbol_exists(tree: ast.Module, symbol: str, module_name: str) -> bool:
     classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
 
     if len(parts) == 1:
-        return _declares(tree.body, name) or any(
-            _declares(cls.body, name) for cls in classes
-        )
+        if _declares(tree.body, name):
+            return True
+        return len(_class_members(tree, name)) == 1
 
     owner = parts[-2]
 
     if owner in {"self", "cls"}:
         return bool(_class_members(tree, name))
 
+    matching_functions = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == owner
+    ]
+    if matching_functions:
+        return any(_declares(function.body, name) for function in matching_functions)
+
     matching_classes = [cls for cls in classes if cls.name == owner]
     if matching_classes:
         return any(_declares(cls.body, name) for cls in matching_classes)
 
-    # Do not fall back to another class when the named owner exists.
+    # An explicit class owner must exist in this file.
     if any(cls.name == owner for cls in classes):
         return False
 
@@ -159,7 +204,6 @@ class SecondRunner:
     assert _symbol_exists(tree, "SecondRunner.run", "example")
     assert not _symbol_exists(tree, "ThirdRunner.run", "example")
 
-
 def test_object_qualified_symbols_resolve_across_multiple_classes():
     source = """
 class FirstRunner:
@@ -174,3 +218,50 @@ class SecondRunner:
 
     assert _symbol_exists(tree, "self.run", "example")
     assert not _symbol_exists(tree, "self.missing", "example")
+
+
+
+def test_unrelated_object_attributes_are_not_class_members():
+    source = """
+class FirstRunner:
+    def configure(self, other):
+        other.run = lambda: None
+"""
+    tree = ast.parse(source)
+
+    assert not _symbol_exists(tree, "FirstRunner.run", "example")
+
+
+def test_nested_function_is_not_treated_as_class_member():
+    source = """
+class FirstRunner:
+    def configure(self):
+        def run():
+            pass
+"""
+    tree = ast.parse(source)
+
+    assert not _symbol_exists(tree, "FirstRunner.run", "example")
+
+
+
+def test_nested_function_in_control_flow_is_not_a_class_member():
+    source = """
+class FirstRunner:
+    def configure(self):
+        if True:
+            def run():
+                pass
+"""
+    tree = ast.parse(source)
+
+    assert not _symbol_exists(tree, "FirstRunner.run", "example")
+
+def test_function_local_assignment_is_not_a_module_symbol():
+    source = """
+def configure():
+    run = lambda: None
+"""
+    tree = ast.parse(source)
+
+    assert not _symbol_exists(tree, "run", "example")
