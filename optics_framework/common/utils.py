@@ -700,7 +700,12 @@ def capture_time_stamp() -> str:
 
 
 def capture_file_label(name: str) -> str:
-    return re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+    """``name`` as the label part of a capture's file name: its letters and digits in any script, ``_`` and spaces.
+
+    The runner writes failure captures under this label and the pool report finds them by it, so a test case named
+    ``登录失败`` or ``Café`` keeps its name instead of sharing ``failure_`` with every other such case.
+    """
+    return re.sub(r'[^\w\s]', '', name)
 
 
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:

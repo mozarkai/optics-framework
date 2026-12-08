@@ -1,10 +1,12 @@
 """Which failure captures the report shows under each case, from a real JUnit report and capture files."""
 
 from datetime import datetime, timedelta
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.helper.pool_report import PoolRun, write_report
 
 START = datetime.now().astimezone().replace(microsecond=0)
@@ -61,3 +63,18 @@ def test_a_capture_an_earlier_run_left_in_the_output_folder_is_not_shown(tmp_pat
 
     images, links = _shown((tmp_path / 'report.html').read_text(), 'Checkout')
     assert (images, links) == (1, [f"{_stamp(START + timedelta(seconds=0.2))}-failure_Checkout.html"])
+
+
+def test_cases_named_in_any_script_each_keep_their_own_capture(tmp_path):
+    cases = [('登录失败', 0.0), ('Café', 0.3), ('Оплата', 0.6)]
+    taken = _stamp(START + timedelta(seconds=0.9))
+    for name, _ in cases:
+        utils.save_page_source_file(f'<html><body>{name}</body></html>', f'failure_{name}', str(tmp_path), taken)
+
+    write_report(_run(tmp_path, cases))
+
+    report = (tmp_path / 'report.html').read_text(encoding='utf-8')
+    for name, _ in cases:
+        _, links = _shown(report, name)
+        assert [unquote(link) for link in links] == [f'{taken}-failure_{name}.html']
+        assert name in (tmp_path / unquote(links[0])).read_text(encoding='utf-8')
