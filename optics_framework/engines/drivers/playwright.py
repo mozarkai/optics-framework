@@ -840,14 +840,24 @@ class Playwright(DriverInterface):
                 internal_logger.info("[Playwright] No existing context, initializing browser")
                 await self._launch_app_async(None, event_name=event_name)
 
+            previous_page = self.page
+
             # Create a new page (tab) in the existing context
             internal_logger.debug("[Playwright] Creating new tab for %s", app_name)
-            self.page = await self._context.new_page()
+            new_page = await self._context.new_page()
+            self.page = new_page
 
             # Navigate to the new URL
+            download_started = False
             if app_name:
                 internal_logger.debug("[Playwright] Navigating to %s", app_name)
-                await self._navigate_to(app_name)
+                download_started = await self._navigate_to(app_name)
+
+            if download_started:
+                await new_page.close()
+                if previous_page is not None and not previous_page.is_closed():
+                    self.page = previous_page
+                    await previous_page.bring_to_front()
 
             if event_name and self.event_sdk:
                 self.event_sdk.capture_event(event_name)
@@ -867,10 +877,11 @@ class Playwright(DriverInterface):
             timeout_s=self._launch_budget_s(),
         )
 
-    async def _navigate_to(self, url: str):
+    async def _navigate_to(self, url: str) -> bool:
         """
         Navigate to a URL with configurable timeout and wait condition.
         If navigation times out but the URL is reached, continue with a warning.
+        Return whether the URL started a direct download instead of opening a page.
         """
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
@@ -894,15 +905,16 @@ class Playwright(DriverInterface):
                     wait_until,
                     timeout_ms,
                 )
-                return
+                return False
             raise OpticsError(Code.E0102, str(e), cause=e)
         except PlaywrightError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
             primary_error = str(e).partition("\n")[0].strip()
             if primary_error == "Page.goto: Download is starting":
-                return
+                return True
             raise
+        return False
 
     def window_titles(self) -> list[str]:
         return [title for _, title in self.run(self._titled_pages())]
