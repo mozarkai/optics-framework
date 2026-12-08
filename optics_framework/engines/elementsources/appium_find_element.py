@@ -3,7 +3,6 @@ from typing import Optional, Any, List, Tuple, Callable
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
-from lxml import etree # type: ignore
 from selenium.common.exceptions import NoSuchElementException
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, plain
@@ -11,6 +10,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.common.page_masking import masked_appium_source
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -61,9 +61,8 @@ class AppiumFindElement(ElementSourceInterface):
         """
         # Fetch the current UI tree (page source) from the Appium driver.
         self._require_driver()
-        page_source = utils.appium_page_source(self.driver)
+        self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
         timestamp = utils.get_timestamp()
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:
@@ -94,19 +93,20 @@ class AppiumFindElement(ElementSourceInterface):
         element_type = utils.determine_element_type(element)
         if element_type == "XPath":
             return not (utils.is_dom_only_xpath(element) and self.driver is not None and self.driver.native_ui_platform())
-        return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_ui())
+        return element_type in ("Text", "Class") or (element_type == "CSS" and self._web_page())
 
-    def _web_ui(self) -> bool:
-        return bool(getattr(self.driver, "is_web_ui", lambda: False)())
+    def _web_page(self) -> bool:
+        """Whether the session's own context is a web page (a TV app, an iOS browser or web view), so the DOM is what it finds in."""
+        return bool(getattr(self.driver, "is_web_page", lambda: False)())
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
-        """How the driver looks ``element`` up; on a TV the app's DOM holds the text."""
+        """How the driver looks ``element`` up; on a web page the DOM holds the text."""
         if element_type == "CSS":
             return AppiumBy.CSS_SELECTOR, utils.without_prefix(element, "css=")
         if element_type == "Class":
             return AppiumBy.CLASS_NAME, element
         text = utils.without_prefix(element, "text=")
-        if self._web_ui():
+        if self._web_page():
             return AppiumBy.XPATH, utils.dom_text_xpath(text)
         return AppiumBy.ACCESSIBILITY_ID, text
 
@@ -127,7 +127,7 @@ class AppiumFindElement(ElementSourceInterface):
             return None
         elif element_type == 'XPath':
             return self._locate_xpath(driver, element)
-        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_ui()):
+        elif element_type in ('Text', 'Class') or (element_type == 'CSS' and self._web_page()):
             by, value = self._query(element, element_type)
             position = 0 if index is None else index
             try:
