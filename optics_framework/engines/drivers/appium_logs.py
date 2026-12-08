@@ -44,6 +44,8 @@ def device_log_level(kind: str, line: str) -> Optional[str]:
     """
     if kind == "crashlog":
         return "error"
+    if kind == "browser":
+        return None
     pattern, levels = (_LOGCAT, _LOGCAT_LEVELS) if kind == "logcat" else (_SYSLOG, _SYSLOG_LEVELS)
     found = pattern.search(line)
     return levels[found.group(1) or found.group(2)] if found else None

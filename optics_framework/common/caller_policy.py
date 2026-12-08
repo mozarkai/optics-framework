@@ -37,6 +37,10 @@ def refuse_server_read(config: Any, what: str) -> None:
     """Refuse a read of the server's files or environment when the caller is remote."""
     if _is_remote(config):
         raise OpticsError(Code.E0501, f"{what} reads the server's files or environment; a remote session must send the data itself")
+def refuse_local_logs(config: Any, what: str) -> None:
+    """Refuse a read of the host machine's OS or desktop logs when the caller is remote."""
+    if _is_remote(config):
+        raise OpticsError(Code.E0501, f"{what} reads logs from the server machine; a remote session cannot read host logs")
 
 
 def refuse_host_clipboard(config: Any, driver: Any) -> None:

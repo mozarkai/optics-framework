@@ -90,6 +90,10 @@ class PlatformProfile:
     native_screenshot: bool = True
     select_all_chord: str | None = None  # desktop: clear_text selects all with this chord, then deletes
     app_at_start: bool = False  # the driver attaches when the session starts, so the app (or appName) must be in the capabilities then
+    log_types: tuple[str, ...] = ()  # ordered Appium getLog types supported on this platform
+    skip_log_cap: str | None = None  # capability that disables log capture when all log_types fail
+    local_logs: bool = False  # logs come from the host machine running Appium (refused to remote callers)
+    require_driver_log_types: bool = False  # advertise read_logs only when the active backend reports matching log_types
 
     def resolve_rc_key(self, keycode: str) -> str:
         key = str(keycode).strip().upper()
@@ -185,6 +189,8 @@ register_profile(PlatformProfile(
         "ignoreHiddenApiPolicyError": True,
         "settings": {"waitForIdleTimeout": 1000},  # milliseconds
     },
+    log_types=("logcat",),
+    skip_log_cap="appium:skipLogcatCapture",
 ))
 
 register_profile(PlatformProfile(
@@ -195,6 +201,8 @@ register_profile(PlatformProfile(
     keycode_strategy=KEYCODE_ANDROID_INT,
     default_options={**_MOBILE_DEFAULT_OPTIONS, "settings": {"waitForIdleTimeout": 1}},  # seconds
     native_session_options=_IOS_CONTEXT_OPTIONS,
+    log_types=("syslog", "crashlog"),
+    skip_log_cap="appium:skipLogCapture",
 ))
 
 # D-pad / OK -> Samsung remote key names (values from @headspinio/tizen-remote).
@@ -216,6 +224,7 @@ register_profile(PlatformProfile(
     rc_key_map=_TIZEN_KEYS,
     web_ui=True,
     native_screenshot=False,  # hangs on the TV's hardware compositor and stalls every later command
+    log_types=("browser",),
 ))
 
 # The webOS driver's remote buttons and media keys; it sends any other name to the TV, which ignores it.
@@ -242,6 +251,7 @@ register_profile(PlatformProfile(
     rc_key_map=_WEBOS_KEYS,
     rc_extra_payload={"duration": 200},
     web_ui=True,
+    log_types=("browser",),
 ))
 
 # Desktop apps through appium-xa11y-driver: keys are chords, text goes to the focused control.
@@ -255,4 +265,7 @@ for _name, _label, _select_all in ((MAC, "Mac", "cmd+a"), (WINDOWS, "Windows", "
         default_options={"automationName": "Xa11y", "newCommandTimeout": 3600},
         select_all_chord=_select_all,
         app_at_start=True,
+        log_types=("syslog",),
+        local_logs=True,
+        require_driver_log_types=True,
     ))
