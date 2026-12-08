@@ -395,6 +395,9 @@ def test_check_redacts_secret_flag_stored_secret_values_and_filters_saved_text()
     ]
     el_data = ElementData()
     el_data.add_element("pay_btn", 'css=[data-qa="pay-btn"]')
+    el_data.add_element(
+        "pay_btn", 'xpath=//button[@id="pay-id" and normalize-space(.)="Pay now"]'
+    )
     el_data.add_element("pay_btn", "Pay now")
     el_data.add_element("pay_btn", "TEXT_ONLY:Pay now")
     el_data.add_element("pay_btn", "pay.png")

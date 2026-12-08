@@ -334,7 +334,12 @@ def candidates_for(target: Target, saved: Sequence[str] = (), ocr: bool = False,
     ]
     found.extend(_own_candidates(target, cls_label))
     if target.secret:
-        found = [candidate for candidate in found if candidate.kind not in _SECRET_FORBIDDEN_KINDS]
+        found = [
+            candidate
+            for candidate in found
+            if candidate.kind not in _SECRET_FORBIDDEN_KINDS
+            and not (cls_label and _names_by_text(candidate.locator, cls_label))
+        ]
     else:
         if ocr and target.label:
             found.append(Candidate(f"TEXT_ONLY:{target.label}", Kind.OCR))
