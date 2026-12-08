@@ -120,6 +120,14 @@ class TestReadData:
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
 
+    @pytest.mark.parametrize("path", ["people.csv", "ENV:PEOPLE_CSV"])
+    def test_a_row_that_ends_with_a_comma_keeps_its_columns(self, tmp_path, flow_control, monkeypatch, path):
+        as_csv = "email,password,tier\nana@birch.example,pw-ana,gold,\nben@birch.example,pw-ben,silver,\n"
+        (tmp_path / "people.csv").write_text(as_csv)
+        monkeypatch.setenv("PEOPLE_CSV", as_csv)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        assert flow_control.read_data("e", path, "tier == 'gold';select=email") == ["ana@birch.example"]
+
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
     api_def = ApiDefinition(
