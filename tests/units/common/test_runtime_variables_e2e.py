@@ -144,12 +144,14 @@ def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, 
 
 @pytest.mark.parametrize("source", ["users.csv", "ENV:USERS_JSON"])
 def test_a_secret_read_data_reads_is_masked_in_every_log_line(run, tmp_path, monkeypatch, source):
-    (tmp_path / "users.csv").write_text("user,password\nalice,Hunter2Secret!\n", encoding="utf-8")
-    monkeypatch.setenv("USERS_JSON", '[{"user": "alice", "password": "Hunter2Secret!"}]')
+    (tmp_path / "users.csv").write_text("user,password\nalice,Hunter2Secret!\nbob,Other9Secret!\n", encoding="utf-8")
+    monkeypatch.setenv("USERS_JSON", '[{"user": "alice", "password": "Hunter2Secret!"}, {"user": "bob", "password": "Other9Secret!"}]')
     results = run({"M": [("Read Data", "${password}", source, "user == 'alice';select=password")]}, {"TC": ["M"]})
 
     assert results["TC"].status == "PASS"
-    assert "Hunter2Secret!" not in _logs(tmp_path)
+    logs = _logs(tmp_path)
+    assert "Hunter2Secret!" not in logs
+    assert "Other9Secret!" not in logs
 
 
 @pytest.mark.parametrize("name", ["password1", "OTPCode"])
