@@ -193,7 +193,14 @@ def _bind_combo(
         element_slot = pos_slots[0]
     else:
         element_slot = None
-    return args, kwargs, element_slot, params
+    # Each value as the step looks for it, in its own slot: a whole ``${name}`` resolved too, as an element whose value
+    # is another element's ``${name}``.
+    looked_for = list(params)
+    for slot, value in zip(pos_slots, args):
+        looked_for[slot] = value
+    for key, slot in named_slots.items():
+        looked_for[slot] = kwargs[key]
+    return args, kwargs, element_slot, looked_for
 
 
 def step_arguments(method: Callable, combo: Iterable[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> Tuple[List[Any], Dict[str, Any]]:

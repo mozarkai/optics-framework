@@ -63,6 +63,12 @@ def _keyword(method, screen, variables):
         [("css=#good", ["css=#${id}"])],
         id="a text param written as the missing locator does not take the element's miss",
     ),
+    pytest.param(
+        enter_text, {"css=#good"},
+        [["${alias}", "css=#good"], ["css=#${v}"]], {"alias": "css=#gone", "v": "gone"},
+        [("css=#good", ["${alias}"])],
+        id="an element whose value is another element's ${name} keeps its miss",
+    ),
 ])
 def test_a_step_reports_each_missed_value_against_its_own_element(method, screen, candidates, variables, reported):
     with keyword_outcome.capture() as outcome:
