@@ -403,7 +403,7 @@ def yaml_section_kinds(data: object) -> set[SectionKind]:
     A data file beside the project may use one of these words as a key (``elements: [Hydrogen, Helium]``), so a key
     counts only when it holds a mapping, or for named entries a list with a mapping in it; API definitions are always
     a mapping. A key with no value still counts, so its reader reports the empty section as before. An api key that
-    holds data beside top-level ``collections:`` or ``global_defaults:`` counts too, as ``api_data_from`` reads that
+    holds anything beside top-level ``collections:`` or ``global_defaults:`` counts too, as ``api_data_from`` reads that
     document whole.
     """
     if not isinstance(data, dict):
@@ -422,9 +422,9 @@ def api_data_from(data: object) -> ApiData:
 
     Every api key holding a mapping holds definitions. When the document also holds ``collections:`` or
     ``global_defaults:`` itself, an api key holds definitions only if its mapping holds one of them too. Any other api
-    key there is data, as discovery reads it: a list, a plain value or a mapping of API names (``apis: [users]``
-    beside ``collections:``). An api key with no value, or a document with neither, holds no definitions and is
-    refused.
+    key there is data, as discovery reads it: a list, a plain value, a mapping of API names or no value
+    (``apis: [users]`` beside ``collections:``, or an ``api:`` with no value above unindented definitions). An api key
+    holding no mapping in a document with neither top-level key is refused.
 
     The parts merge in this order: an ``api:`` key spelled exactly so that holds definitions, which leaves the top
     level out as it always did, or else the top-level definitions; then the other api keys, in file order. A later
@@ -447,7 +447,7 @@ def api_data_from(data: object) -> ApiData:
         for more in later:
             _merge_api_data(merged, more, keep_headers=True)
         return merged
-    if sections and (None in sections.values() or not top_level):
+    if sections and not top_level:
         raise ValueError(_NOT_API_DEFINITIONS)
     return ApiData.model_validate(data)
 

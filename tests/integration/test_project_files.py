@@ -239,6 +239,7 @@ _MORE_APIS = """apis:
         id="global_defaults_under_apis_beside_top_level_collections",
     ),
     pytest.param("apis: {}\n" + API_FILE, ("Press Seven,Invoke API,shop.login",), id="an_empty_apis_before_api"),
+    pytest.param("api:\n" + _TOP_LEVEL_API_FILE, ("Press Seven,Invoke API,shop.login",), id="no_value_under_api_beside_top_level_collections"),
     pytest.param(
         API_FILE + _MORE_APIS,
         ("Press Seven,Invoke API,shop.login", "Press Seven,Invoke API,shop.checkout", "Press Seven,Invoke API,orders.list"),
