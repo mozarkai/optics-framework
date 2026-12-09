@@ -3,6 +3,7 @@ import difflib
 import hashlib
 from fuzzywuzzy import fuzz
 import re
+import unicodedata
 import os
 import cv2
 import json
@@ -699,8 +700,39 @@ def capture_time_stamp() -> str:
     return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
+# A capture file is ``{stamp}-{label}.{extension}``. The stamp is ``capture_time_stamp`` (the report reads the same
+# 26 bytes), and the longest extension written this way is html. The jpg and the page source share one label, so the
+# budget is the one that still fits the longer name. 255 bytes is one file name.
+_CAPTURE_STAMP_BYTES = len("2000-01-01T00-00-00-000000")
+_LONGEST_CAPTURE_EXTENSION = "html"
+_FILE_NAME_MAX_BYTES = 255
+_LABEL_MAX_BYTES = (
+    _FILE_NAME_MAX_BYTES - _CAPTURE_STAMP_BYTES - len("-") - len(".") - len(_LONGEST_CAPTURE_EXTENSION)
+)
+_LABEL_HASH_CHARS = 8
+
+
+def _kept_in_label(ch: str) -> bool:
+    # Marks (category M) too: a Devanagari vowel sign is no letter, and without it दिन and दान both read दन.
+    return unicodedata.category(ch)[0] in "LMN" or ch == "_" or ch.isspace()
+
+
 def capture_file_label(name: str) -> str:
-    return re.sub(r'[^a-zA-Z0-9\s_]', '', name)
+    """``name`` as the label part of a capture's file name: its letters, marks and digits in any script, ``_`` and spaces.
+
+    The runner writes failure captures under this label and the pool report finds them by it, so a test case named
+    ``登录失败``, ``नमस्ते`` or ``Café`` keeps its name instead of sharing ``failure_`` with every other such case. A label
+    whose ``{stamp}-{label}.{extension}`` would pass 255 bytes keeps its start and ends with ``_`` and a hash of the
+    whole label, so the file can be written and two long names that start alike still get files of their own. A label
+    that still fits, including an ASCII one, is kept as written.
+    """
+    label = "".join(ch for ch in name if _kept_in_label(ch))
+    encoded = label.encode("utf-8")
+    if len(encoded) <= _LABEL_MAX_BYTES:
+        return label
+    digest = hashlib.sha1(encoded, usedforsecurity=False).hexdigest()[:_LABEL_HASH_CHARS]
+    start = encoded[: _LABEL_MAX_BYTES - _LABEL_HASH_CHARS - 1].decode("utf-8", errors="ignore")
+    return f"{start}_{digest}"
 
 
 def _capture_file_path(name: str, output_dir: str, extension: str, time_stamp=None) -> str:

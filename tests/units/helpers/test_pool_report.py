@@ -1,10 +1,12 @@
 """Which failure captures the report shows under each case, from a real JUnit report and capture files."""
 
 from datetime import datetime, timedelta
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.helper.pool_report import PoolRun, write_report
 
 START = datetime.now().astimezone().replace(microsecond=0)
@@ -61,3 +63,39 @@ def test_a_capture_an_earlier_run_left_in_the_output_folder_is_not_shown(tmp_pat
 
     images, links = _shown((tmp_path / 'report.html').read_text(), 'Checkout')
     assert (images, links) == (1, [f"{_stamp(START + timedelta(seconds=0.2))}-failure_Checkout.html"])
+
+
+def test_cases_named_in_any_script_each_keep_their_own_capture(tmp_path):
+    # काल and कल differ only by a vowel sign, a mark that no letter class holds; the last two names fill more than a
+    # file name's 255 bytes and differ only at their end.
+    cases = [('登录失败', 0.0), ('Café', 0.1), ('Оплата', 0.2), ('काल', 0.3), ('कल', 0.4), ('नमस्ते', 0.5),
+             ('登录失败' * 20, 0.6), ('登录失败' * 19 + '登录成功', 0.7)]
+    taken = _stamp(START + timedelta(seconds=0.9))
+    for name, _ in cases:
+        utils.save_page_source_file(f'<html><body>{name}</body></html>', f'failure_{name}', str(tmp_path), taken)
+
+    write_report(_run(tmp_path, cases))
+
+    report = (tmp_path / 'report.html').read_text(encoding='utf-8')
+    for name, _ in cases:
+        _, links = _shown(report, name)
+        assert len(links) == 1
+        assert name in (tmp_path / unquote(links[0])).read_text(encoding='utf-8')
+    short = [unquote(_shown(report, name)[1][0]) for name, _ in cases[:6]]
+    assert short == [f'{taken}-failure_{name}.html' for name, _ in cases[:6]]
+
+
+def test_an_ascii_label_that_still_fits_in_the_file_name_is_kept():
+    # failure_ plus 193 letters is 201 bytes. With the stamp and .html that is 233, which a 200-byte cap used to hash.
+    fitting = "failure_" + "A" * 193
+    stamp = "2000-01-01T00-00-00-000000"
+    assert utils.capture_file_label(fitting) == fitting
+    assert len(f"{stamp}-{fitting}.html".encode()) == 233
+
+    too_long = "A" * 400
+    shortened = utils.capture_file_label(too_long)
+    other = utils.capture_file_label(too_long[:-1] + "B")
+    assert shortened != too_long
+    assert shortened != other
+    for extension in ("html", "jpg", "xml"):
+        assert len(f"{stamp}-{shortened}.{extension}".encode()) <= 255
