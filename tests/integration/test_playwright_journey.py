@@ -434,7 +434,8 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         "headless": True,
         "trace_on_failure": True,
         "connect_timeout_ms": 1000,
-        "navigation_timeout_ms": 1000,
+        # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
+        "navigation_timeout_ms": 200,
         "action_timeout_ms": 1000,
     }})
 
