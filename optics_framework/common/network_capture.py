@@ -23,6 +23,7 @@ _BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
+_TOO_LARGE = "too large"
 
 
 def network_action(method):
@@ -50,6 +51,7 @@ class RawResponse:
     headers: dict[str, str]
     read_body: Callable[[], Awaitable[bytes | None]]
     redirected: bool = False
+    body_size: int | None = None
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -121,12 +123,16 @@ def _media_type(header: str) -> str:
 def _body_skip_reason(response: RawResponse) -> str | None:
     if response.redirected:
         return "redirect"
+    if response.body_size == 0:
+        return "empty"
+    if response.body_size is not None and response.body_size > BODY_LIMIT:
+        return _TOO_LARGE
     headers = response.headers
     length = headers.get("content-length", "").strip()
     if length.isascii() and length.isdecimal():
         length = length.lstrip("0") or "0"
         if len(length) > len(str(BODY_LIMIT)) or int(length) > BODY_LIMIT:
-            return "too large"
+            return _TOO_LARGE
         if length == "0":
             return "empty"
     content_type = _media_type(headers.get("content-type", ""))
@@ -159,7 +165,7 @@ async def _read_body(response: RawResponse) -> tuple[Any, str | None, int]:
     if not raw:
         return None, "empty", 0
     if len(raw) > BODY_LIMIT:
-        return None, "too large", 0
+        return None, _TOO_LARGE, 0
     return (
         _decode(raw, response.headers.get("content-type", "").lower()),
         None,
@@ -210,14 +216,16 @@ class NetworkCapture:
     async def request_finished(
         self,
         start: RequestStart,
-        describe: Callable[[], Awaitable[RawResponse | None]],
+        describe: RawResponse | Callable[[], Awaitable[RawResponse | None]],
     ) -> None:
         # Serialise transfers so a later completion cannot overtake an earlier one
         # during browser I/O or allocate another body while it is being decoded.
         async with self._completion_lock:
-            if start.scope not in self._scopes or (raw := await describe()) is None:
+            if start.scope not in self._scopes:
                 return
-            await self._capture(start, raw)
+            raw = describe if isinstance(describe, RawResponse) else await describe()
+            if raw is not None:
+                await self._capture(start, raw)
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
         if start.scope not in self._scopes:
@@ -250,15 +258,22 @@ class NetworkCapture:
         method: str | None,
         status: int | None,
         timeout_s: float,
+        *,
+        poll: Callable[[], Awaitable[None]] | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
         method = method.upper() if method else None
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_s
+        deadline = loop.time() + timeout_s if deadline is None else deadline
         while (found := self._claim(scope, url, method, status)) is None:
             remaining = deadline - loop.time()
             if remaining <= 0 or scope not in self._scopes:
                 raise self._timeout(scope, url, method, status, timeout_s)
-            await asyncio.sleep(min(0.1, remaining))
+            if poll is not None:
+                await poll()
+                if (found := self._claim(scope, url, method, status)) is not None:
+                    return found
+            await asyncio.sleep(max(0, min(0.1, deadline - loop.time())))
         return found
 
     def _claim(
