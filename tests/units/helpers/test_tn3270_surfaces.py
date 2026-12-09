@@ -112,10 +112,13 @@ def test_tn3270_remote_security_policy(monkeypatch: pytest.MonkeyPatch) -> None:
         elements_sources=[{"tn3270_screen": DependencyConfig(enabled=True)}],
         remote_caller=True,
     )
+    # No verified-TLS requirement here, so only the host allowlist can refuse the launch override.
+    monkeypatch.delenv(caller_policy.ENV_TN3270_REQUIRE_TLS, raising=False)
     driver = Tn3270({"url": "tn3270://127.0.0.1:3270"}, event_sdk=EventSDK(ConfigHandler(cfg)))
     with pytest.raises(OpticsError) as app_id_err:
-        driver.launch_app("tn3270://evil.example.com:3270")
+        driver.launch_app("tn3270://127.0.0.1:9999")
     assert app_id_err.value.code == Code.E0501
+    assert "127.0.0.1:9999" in str(app_id_err.value)
 
 
 def _serve_tn3270(client, url: str | None, caps: dict | None = None) -> dict:
@@ -204,8 +207,9 @@ def test_doctor_validate_and_check_mainframe_reachability(tmp_path: Path) -> Non
         extra_caps="        ca_cert: ca.pem",
     )
     (present_cert_dir / "ca.pem").write_text("dummy", encoding="utf-8")
-    present_rows = doctor.validate_project(str(present_cert_dir))
-    assert all(r.status == "ok" for r in present_rows if r.name == "config: tn3270 settings")
+    present_rows = [r for r in doctor.validate_project(str(present_cert_dir)) if r.name == "config: tn3270 settings"]
+    assert present_rows
+    assert all(r.status == "ok" for r in present_rows)
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))

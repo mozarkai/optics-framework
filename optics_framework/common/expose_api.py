@@ -315,8 +315,10 @@ def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = N
         # Unknown scalar -> keep enabled True and defaults
         pass
 
-    _refuse_server_side_reads(name, url, capabilities, enabled)
-    return {name: DependencyConfig(enabled=enabled, url=url, capabilities=capabilities)}
+    dependency = DependencyConfig(enabled=enabled, url=url, capabilities=capabilities)
+    # The guards judge the values the session will use: "false" as a string is a disabled source.
+    _refuse_server_side_reads(name, dependency.url, dependency.capabilities, dependency.enabled)
+    return {name: dependency}
 
 
 server_reads_allowed = False

@@ -91,29 +91,29 @@ def _argument_value(value: Any) -> Any:
     return value
 
 
-def _parse_port(text: str, entry: str) -> int:
+def _parse_port(text: str, entry: str, *, env_var: str = ENV_API_ALLOWED_HOSTS) -> int:
     try:
         port = int(text)
     except ValueError as exc:
-        raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid port") from exc
+        raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid port") from exc
     if not 1 <= port <= 65535:
-        raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' port must be between 1 and 65535")
+        raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' port must be between 1 and 65535")
     return port
 
 
-def _split_allowed_host_port(entry: str) -> tuple[str, int | None]:
+def _split_allowed_host_port(entry: str, *, env_var: str = ENV_API_ALLOWED_HOSTS) -> tuple[str, int | None]:
     if entry.startswith("["):
         host, sep, rest = entry[1:].partition("]")
         if not sep or not host:
-            raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid IPv6 host")
+            raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid IPv6 host")
         if rest:
             if not rest.startswith(":"):
-                raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid port")
-            return host, _parse_port(rest[1:], entry)
+                raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid port")
+            return host, _parse_port(rest[1:], entry, env_var=env_var)
         return host, None
     if entry.count(":") == 1:
         host, port_text = entry.rsplit(":", 1)
-        return host, _parse_port(port_text, entry)
+        return host, _parse_port(port_text, entry, env_var=env_var)
     return entry, None
 
 
@@ -347,16 +347,8 @@ def _split_pattern(pattern: str) -> tuple[str, int | None]:
     pat = pattern.strip()
     if not pat:
         return "", None
-    if pat.startswith("[") and "]" in pat:
-        end = pat.index("]")
-        host_part, rest = pat[1:end], pat[end + 1 :]
-        if rest.startswith(":") and rest[1:].isdigit():
-            return host_part, int(rest[1:])
-        return host_part, None
-    if pat.count(":") == 1 and pat.rsplit(":", 1)[1].isdigit():
-        host_part, port_part = pat.rsplit(":", 1)
-        return host_part, int(port_part)
-    return pat, None
+    host_part, port_part = _split_allowed_host_port(pat, env_var=ENV_TN3270_ALLOWED_HOSTS)
+    return host_part.rstrip("."), port_part
 
 
 def _is_ip_pattern(pat_host: str) -> bool:
@@ -368,10 +360,17 @@ def _is_ip_pattern(pat_host: str) -> bool:
 
 
 def _host_matches_pattern(host: str, pat_host: str) -> bool:
+    host_norm = host.rstrip(".")
+    pat_norm = pat_host.rstrip(".")
+    if not host_norm or not pat_norm:
+        return False
     try:
-        return ipaddress.ip_address(host) in ipaddress.ip_network(pat_host, strict=False)
+        address = ipaddress.ip_address(host_norm)
+        network = ipaddress.ip_network(pat_norm, strict=False)
     except ValueError:
-        return fnmatch.fnmatchcase(host.casefold(), pat_host.casefold())
+        return fnmatch.fnmatchcase(host_norm.casefold(), pat_norm.casefold())
+    # A v4 address and a v6 network raise on membership, so a rule of the other family simply does not match.
+    return address.version == network.version and address in network
 
 
 def _pattern_matches_target(host: str, port: int, pattern: str) -> bool:
@@ -381,12 +380,20 @@ def _pattern_matches_target(host: str, port: int, pattern: str) -> bool:
     return _host_matches_pattern(host, pat_host)
 
 
+def _ip_in_pattern(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, pat_host: str) -> bool:
+    try:
+        network = ipaddress.ip_network(pat_host, strict=False)
+    except ValueError:
+        return False
+    return ip.version == network.version and ip in network
+
+
 def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int, patterns: list[str]) -> bool:
     for pat in patterns:
         pat_host, pat_port = _split_pattern(pat)
         if pat_port is not None and pat_port != port:
             continue
-        if _is_ip_pattern(pat_host) and ip in ipaddress.ip_network(pat_host, strict=False):
+        if _ip_in_pattern(ip, pat_host):
             return True
         if ip.is_loopback and pat_host.casefold() == "localhost":
             return True
@@ -396,13 +403,16 @@ def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, po
 def _validate_resolved_ip(
     raw_addr: str, host: str, port: int, patterns: list[str], ip_only_allowlist: bool
 ) -> None:
-    ip = _ipv4_inside(ipaddress.ip_address(raw_addr.split("%", 1)[0]))
-    is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified
-    if is_restricted and not _ip_explicitly_allowed(ip, port, patterns):
+    original = ipaddress.ip_address(raw_addr.split("%", 1)[0])
+    ip = _ipv4_inside(original)
+    # An operator may write the same address in either form (::ffff:192.0.2.10 or 192.0.2.10), so both are matched.
+    forms = (ip,) if ip == original else (ip, original)
+    is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified or ip.is_multicast
+    if ip.is_multicast or (is_restricted and not any(_ip_explicitly_allowed(form, port, patterns) for form in forms)):
         raise OpticsError(
             Code.E0501, f"tn3270: resolved address '{raw_addr}' for '{host}' is blocked for remote callers.", hint=_ALLOWED_HOSTS_HINT
         )
-    if ip_only_allowlist and not any(_pattern_matches_target(str(ip), port, p) for p in patterns):
+    if ip_only_allowlist and not any(_pattern_matches_target(str(form), port, p) for form in forms for p in patterns):
         raise OpticsError(
             Code.E0501, f"tn3270: resolved address '{raw_addr}' is not allowed by {ENV_TN3270_ALLOWED_HOSTS}.", hint=_ALLOWED_HOSTS_HINT
         )
@@ -422,8 +432,31 @@ def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
     return addrs[0]
 
 
+def _parse_tn3270_port(port: Any) -> int:
+    if isinstance(port, (bool, float)):
+        raise OpticsError(
+            Code.E0501, f"tn3270 port must be an integer between 1 and 65535, got {port!r}.", hint=_URL_HINT
+        )
+    if isinstance(port, int):
+        resolved = port
+    elif isinstance(port, str) and port.strip().isascii() and port.strip().isdigit():
+        resolved = int(port.strip())
+    else:
+        raise OpticsError(
+            Code.E0501, f"tn3270 port must be an integer between 1 and 65535, got {port!r}.", hint=_URL_HINT
+        )
+    if not 1 <= resolved <= 65535:
+        raise OpticsError(
+            Code.E0501, f"tn3270 port must be between 1 and 65535, got {resolved}.", hint=_URL_HINT
+        )
+    return resolved
+
+
 def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tuple[str, Any, bool]:
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError as exc:
+        raise OpticsError(Code.E0501, f"tn3270 URL is not valid: '{url}'.", cause=exc, hint=_URL_HINT) from exc
     scheme = parts.scheme.lower()
     if scheme not in ("tn3270", "tn3270s"):
         raise OpticsError(Code.E0501, f"tn3270 URL must use tn3270:// or tn3270s://, got '{url}'.", hint=_URL_HINT)
@@ -431,7 +464,9 @@ def _url_endpoint_overrides(url: str, host: str, port: Any, use_tls: bool) -> tu
         url_port = parts.port
     except ValueError as exc:
         raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", cause=exc, hint=_URL_HINT) from exc
-    return parts.hostname or host, url_port or port, (scheme == "tn3270s" or use_tls)
+    if url_port is not None and not 1 <= url_port <= 65535:
+        raise OpticsError(Code.E0501, f"tn3270 URL has an invalid port: '{url}'.", hint=_URL_HINT)
+    return parts.hostname or host, (port if url_port is None else url_port), (scheme == "tn3270s" or use_tls)
 
 
 def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[str, int, bool]:
@@ -441,10 +476,10 @@ def parse_tn3270_target(url: str | None, capabilities: dict[str, Any]) -> tuple[
     port = capabilities.get("port")
     if url:
         host, port, use_tls = _url_endpoint_overrides(url, host, port, use_tls)
-    if not host:
+    if not host.rstrip("."):
         raise OpticsError(Code.E0501, "tn3270 requires either url (tn3270://host:port) or capabilities.host.", hint=_URL_HINT)
     default_port = 992 if use_tls else 23
-    resolved_port = default_port if port is None else int(port)
+    resolved_port = default_port if port is None else _parse_tn3270_port(port)
     return host, resolved_port, use_tls
 
 
