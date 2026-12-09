@@ -113,6 +113,8 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     return name, value
 
 _OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "element"}
+# These keywords run a module that a param names, from the modules of the session.
+_RUNS_MODULES = frozenset({"run_loop", "condition"})
 
 TestCaseKey = "Test Cases"
 
@@ -358,6 +360,12 @@ def _is_output(arg: _Arg, position: int, method_name: str) -> bool:
     return parameter is not None and (arg.name == parameter or (arg.name is None and position == 0))
 
 
+def _is_raw(arg: _Arg, position: int, method_name: str) -> bool:
+    """True where the runner hands the keyword the param as written, such as the loop variable of Run Loop."""
+    keyword = _runner_keyword(method_name)
+    return arg.name is None and keyword is not None and position in raw_param_indices(keyword)
+
+
 def _runtime_names(modules: Modules) -> set[str]:
     names = set()
     for steps in modules.values():
@@ -397,7 +405,7 @@ def _resolve_argument(
     by_name: frozenset[str] = frozenset(),
 ) -> _Arg:
     """``arg`` as the generated call passes it; a ``${name}`` of ``by_name`` stays as written where the SDK or the keyword fills it."""
-    if _is_output(arg, position, method):
+    if _is_output(arg, position, method) or _is_raw(arg, position, method):
         return arg
 
     runtime_names = runtime_names or set()
@@ -473,16 +481,24 @@ def _inline_parts(text: str, refs: Iterable[VarRef]) -> tuple[tuple[str, bool], 
     return tuple(parts)
 
 
+def _runs_modules(modules: Modules) -> bool:
+    """Whether a step runs a module by its name, which the keyword looks up in the session."""
+    return any(
+        keyword not in modules and "_".join(keyword.lower().split()) in _RUNS_MODULES
+        for steps in modules.values() for keyword, _ in steps
+    )
+
+
 def _session_data(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
-    """Seed variables for runtime expressions and modules that popup rules may call."""
+    """Seed variables for runtime expressions and the modules that a popup rule, Run Loop or Condition runs by name."""
     holders = [config, *(entry for entry in _devices(config).values() if isinstance(entry, dict))]
     rules = [rule for holder in holders for rule in holder.get("popup_rules") or []]
-    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in rules)
-    if not popup_modules and not elements:
+    run_by_name = _runs_modules(modules) or any((rule.get("action") or {}).get("type") == "module" for rule in rules)
+    if not run_by_name and not elements:
         return {}
     return {
         "modules": {name: [[keyword, list(params)] for keyword, params in steps]
-                    for name, steps in modules.items()} if popup_modules else {},
+                    for name, steps in modules.items()} if run_by_name else {},
         # The devices block of the generated file holds a device's value, and the SDK adds no element of that name.
         "elements": {name: values for name, values in _element_values(elements).items() if name not in _device_values(config)},
     }

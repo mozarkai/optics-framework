@@ -144,6 +144,29 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
+    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
+    def test_generated_suite_runs_the_modules_run_loop_and_condition_name(self, csv_project, framework, extension):
+        if framework == "robot":
+            pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\ntotal,0\nwho,nobody\nseen,x\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nFlow,Steps\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2,param_3\n"
+               "Steps,Run Loop,Add One,2,\n"
+               "Steps,Assert Equality,${total},2,\n"
+               "Steps,Run Loop,Greet,${who},ann|bob\n"
+               "Steps,Assert Equality,${seen},x-ann-bob,\n"
+               "Steps,Condition,${total} == 2,Add One,\n"
+               "Steps,Assert Equality,${total},3,\n"
+               "Add One,Evaluate,${total},${total} + 1,\n"
+               "Greet,Evaluate,${seen},'${seen}' + '-' + '${who}',\n")
+
+        result = self._run_generated(csv_project, framework, extension)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+
     @staticmethod
     def _run_generated(csv_project, framework, extension):
         generate_test_file(str(csv_project), framework=framework)
