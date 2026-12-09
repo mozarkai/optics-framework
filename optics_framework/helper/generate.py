@@ -1070,6 +1070,7 @@ _PASSWORD_TEXT = re.compile(r"[^/\s'\"?#]+")
 _QUERY_VALUE_MARK = re.compile(r"[$&;\s'\"<>#{}]")
 # What opens a default, what closes one, and what is neither: ``$$`` and a whole ``${NAME}``.
 _DEFAULT_MARK = re.compile(r"\$\$|\$\{[A-Za-z_]\w*(?::-|\})|\}")
+_NEXT_PARAMETER = re.compile(r";[^=&;?#\s'\"<>]+=")
 
 
 def _is_pure_env_ref(value: str) -> bool:
@@ -1197,9 +1198,10 @@ def _mask_url_passwords(text: str) -> str:
 
 class _QueryValueEnd:
     """Where a secret parameter's value ends in generated code, for the calls ``mask_secret_url_params`` makes on one
-    text, left to right. A value runs to ``&``, ``;``, ``#``, whitespace, a quote or ``<>`` and takes whole
-    ``${NAME:-default}`` references, whatever their default holds. A parameter inside a ``${NAME:-`` default also ends
-    at the ``}`` that closes it, so the ``}`` stays and a parameter after it is read on its own."""
+    text, left to right. A value runs to ``&``, ``#``, whitespace, a quote, ``<>`` or a ``;`` that starts another
+    ``name=`` (``;page=1`` stays, ``alpha;omega`` is one value) and takes whole ``${NAME:-default}`` references,
+    whatever their default holds. A parameter inside a ``${NAME:-`` default also ends at the ``}`` that closes it, so
+    the ``}`` stays and a parameter after it is read on its own."""
 
     def __init__(self, text: str) -> None:
         self._text = text
@@ -1220,6 +1222,9 @@ class _QueryValueEnd:
                 continue
             if char == "}" and in_default and not depth:
                 return pos
+            if char == ";" and not _NEXT_PARAMETER.match(text, pos):
+                pos += 1
+                continue
             if char not in "{}":
                 return pos
             depth = depth + 1 if char == "{" else max(depth - 1, 0)

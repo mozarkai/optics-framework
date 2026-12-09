@@ -467,6 +467,8 @@ elements_sources:
         ("https://${AUTH:-user:raw-pass}@h/", "https://${AUTH:-user:****}@h/"),
         ("https://${CREDS:-user:raw-pass@h?page=1}", "https://${CREDS:-user:****@h?page=1}"),
         ("https://${GH:-raw-token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
+        # A ; ends a value only where another parameter starts.
+        ("https://h/?token=alpha;omega&page=1", "https://h/?token=****&page=1"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
