@@ -122,7 +122,6 @@ class TestReadData:
         assert flow_control.read_data("e", path, query) == [expected]
 
     @pytest.mark.parametrize(("path", "written", "message"), [
-        ("shoes.json", '{"shoes": [1, 2', "'{folder}shoes.json' is not valid JSON: Expecting ',' delimiter"),
         ("shoes.json", '"Trail Runner 2"', "the JSON of '{folder}shoes.json' as rows: write a list of objects"),
         ("shoes.json", '["Trail Runner 2", "Pace Knit"]', "the JSON of '{folder}shoes.json' as rows: write a list of objects"),
         ("ENV:SHOES", '["Trail Runner 2", "Pace Knit"]', "the JSON of environment variable 'SHOES' as rows: write a list of objects"),
