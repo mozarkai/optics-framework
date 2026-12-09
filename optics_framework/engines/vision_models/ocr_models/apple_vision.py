@@ -32,6 +32,9 @@ class AppleVisionHelper(TextInterface):
     def _busy_read_error(self) -> OpticsError:
         return OpticsError(Code.E0401, message=_BUSY_MESSAGE)
 
+    def _read_wait_s(self) -> float:
+        return self._timeout_s
+
     def __init__(self, config=None):
         """``capabilities.recognition_level`` is ``accurate`` (default) or ``fast``; ``capabilities.languages`` defaults to ``["en-US"]``."""
         caps = (config or {}).get("capabilities") or {}
@@ -53,6 +56,7 @@ class AppleVisionHelper(TextInterface):
         self._inflight = threading.Lock()
 
     def detect_text(self, input_data: np.ndarray):
+        # The read slot is held here, so this fails only while a worker whose read already timed out runs.
         if not self._inflight.acquire(blocking=False):
             raise self._busy_read_error()
         done, results, errors = threading.Event(), [], []

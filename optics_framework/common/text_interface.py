@@ -31,14 +31,16 @@ def _engine_lock(engine: Any) -> Any:
 
 @contextmanager
 def _read_slot(engine: Any):
-    """Hold ``engine``'s read lock; fail immediately when the engine rejects overlapping reads."""
+    """Hold ``engine``'s read lock, waiting no longer than the engine allows for the read in flight."""
     lock = _engine_lock(engine)
     busy = engine._busy_read_error()
     if busy is None:
         with lock:
             yield
         return
-    if not lock.acquire(blocking=False):
+    wait = engine._read_wait_s()
+    acquired = lock.acquire() if wait is None else lock.acquire(timeout=wait)
+    if not acquired:
         raise busy
     try:
         yield
@@ -91,7 +93,11 @@ class TextInterface(ABC):
     runs_locally = True
 
     def _busy_read_error(self) -> Optional[Exception]:
-        """Exception to raise immediately when another uncached read is in flight, or None to wait."""
+        """Exception to raise when the engine is not free within ``_read_wait_s``, or None to always wait."""
+        return None
+
+    def _read_wait_s(self) -> Optional[float]:
+        """Seconds to wait for a read in flight before raising ``_busy_read_error``; None waits until it ends."""
         return None
 
     def __init_subclass__(cls, **kwargs):
