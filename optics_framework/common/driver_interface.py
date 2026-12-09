@@ -461,3 +461,7 @@ class DriverInterface(ABC):
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
         self._unsupported("read_logs")
+
+    def why_no_value(self, script: str) -> Optional[str]:
+        """Why ``execute_script`` gave no value for ``script``, or None when the driver cannot tell."""
+        return None
