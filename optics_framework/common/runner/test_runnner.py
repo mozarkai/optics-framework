@@ -249,7 +249,8 @@ async def queue_event(event: Event, event_manager) -> None:
     recorder = test_context.repeat_recorder.get()
     if recorder is not None:
         recorder.event(event)
-    internal_logger.debug(f"Queueing event: {event.model_dump()}")
+    if internal_logger.isEnabledFor(logging.DEBUG):
+        internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
 
@@ -263,7 +264,8 @@ def queue_event_sync(event: Event, event_manager) -> None:
     if recorder is not None:
         recorder.event(event)
     event = redact_event(event)
-    internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
+    if internal_logger.isEnabledFor(logging.DEBUG):
+        internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
     for _, subscriber in event_manager.subscribers.items():
         try:
             _run_to_completion(subscriber.on_event(event))
