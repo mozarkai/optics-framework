@@ -87,6 +87,7 @@ def _write_api_project(tmp_path, backend: _Server, api_def: dict) -> None:
     (tmp_path / "modules").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(_CONFIG)
     (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\norder_id,101\n")
     (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,orders.call\n")
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Call\n")
 
@@ -99,6 +100,17 @@ def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
     case = suite.find("testcase")
     assert case is not None
     return case
+
+
+def test_an_escaped_placeholder_goes_as_the_literal_name_in_the_url(tmp_path, backend):
+    # $${name} goes as the literal ${name}, which a URL writes encoded.
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Escaped placeholder",
+        "endpoint": "/orders/${order_id}/$${order_id}?id=${order_id}&template=$${order_id}",
+        "request": {"method": "GET"},
+        "expected_result": {"expected_status": 200},
+    })
+    assert (case.get("status"), backend.seen_paths) == ("PASS", ["/v1/orders/101/$%7Border_id%7D?id=101&template=$%7Border_id%7D"])
 
 
 def test_configured_request_timeout_is_honored_end_to_end(tmp_path, backend):

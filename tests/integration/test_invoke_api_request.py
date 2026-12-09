@@ -113,6 +113,13 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
     # The request's Content-Type replaces the collection's whatever their case, and decides how the body is filled.
     pytest.param({"content-type": "text/plain"}, {"headers": {"Content-Type": _JSON}, "body": '{"note": "${note}"}'},
                  {"Content-Type": _JSON}, rb'{"note": "a\"b"}', id="request_content_type_replaces_the_collections"),
+    # $${name} goes as the literal ${name} wherever the file writes it, whether or not the name is defined.
+    pytest.param({"X-Template": "$${qty}"}, {"headers": {"X-Note": "${qty} of $${qty}"}, "body": {"template": "$${unset}", "qty": "${qty}"}},
+                 {"X-Template": "${qty}", "X-Note": "2 of ${qty}"}, {"template": "${unset}", "qty": "2"}, id="escaped_value_in_headers_and_mapping_body"),
+    pytest.param({}, {"body": '{"template": "$${note}", "note": "${note}", "qty": ${qty}}'}, {"Content-Type": _JSON},
+                 rb'{"template": "${note}", "note": "a\"b", "qty": 2}', id="escaped_value_in_json_text_body"),
+    pytest.param({}, {"headers": {"Content-Type": _FORM}, "body": "qty=${qty}&template=$${qty}"}, {"Content-Type": _FORM},
+                 b"qty=2&template=${qty}", id="escaped_value_in_text_body"),
     # A header goes as the file writes it, where unquoted YAML would read a number, a boolean or a date
     # (1.10 as 1.1, 0123 as 83, 12:30 as 750, yes as true).
     *(pytest.param({}, {"headers": {"X-Value": _Unquoted(text)}, "body": {"sku": "A1"}}, {"X-Value": text}, {"sku": "A1"},

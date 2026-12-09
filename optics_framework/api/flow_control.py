@@ -1234,12 +1234,13 @@ class FlowControl:
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
+        literals = _escaped_literals([api_def.endpoint, collection.global_headers, api_def.request.headers, api_def.request.body])
 
         try:
-            url, headers, payload = self._prepare_request_details(collection, api_def)
+            url, headers, payload = self._prepare_request_details(collection, api_def, literals)
         finally:
             self._forget_extracts(api_def)
-        response, elapsed_ms = self._execute_request(url, headers, payload, api_def.request.method, api_def.request.timeout)
+        response, elapsed_ms = self._execute_request(url, headers, payload, api_def.request.method, api_def.request.timeout, literals)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
             self._process_response(response, api_def, elapsed_ms)
@@ -1295,14 +1296,14 @@ class FlowControl:
             raise OpticsError(Code.E0601, message=f"API '{name}' not found in collection '{collection_key}'.{utils.did_you_mean(name, list(collection.apis))}")
         return api_def
 
-    def _prepare_request_details(self, collection, api_def) -> tuple[str, dict[str, str], bytes | None]:
+    def _prepare_request_details(self, collection, api_def, literals: set[str]) -> tuple[str, dict[str, str], bytes | None]:
         """Constructs the full request URL, the headers and the body's bytes as sent."""
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
         headers = self._resolve_placeholders(self._merged_headers(collection.global_headers, api_def.request.headers))
         held, payload = self._request_body(api_def.name, api_def.request.body, headers)
-        self._remember_secrets(self._sent_secrets(headers, held), self.LEARNED_SECRET_MIN_LENGTH)
+        self._learn_secrets(self._sent_secrets(headers, held), literals)
         # What the body holds rather than its text, so a secret written with an escape such as \/ is masked here too.
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={full_url}, headers={_redact_headers(headers)}, body={held}, method={api_def.request.method}")
         return full_url, headers, payload
@@ -1400,7 +1401,7 @@ class FlowControl:
             value = self._placeholder_value(ref)
             return self._json_string_content(value) if quoted else value
 
-        return utils.substitute_vars(written, fill)
+        return utils.substitute_vars(written, fill, unescape=True)
 
     @staticmethod
     def _json_string_content(value: str) -> str:
@@ -1432,14 +1433,25 @@ class FlowControl:
         return fields
 
     def _resolve_placeholders(self, data: Any) -> Any:
-        """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
+        """Recursively resolves ${...} placeholders in strings, dicts, or lists; a $${name} is the literal ${name}."""
         if isinstance(data, str):
-            return utils.substitute_vars(data, self._placeholder_value)
+            return utils.substitute_vars(data, self._placeholder_value, unescape=True)
         if isinstance(data, dict):
             return {k: self._resolve_placeholders(v) for k, v in data.items()}
         if isinstance(data, list):
             return [self._resolve_placeholders(i) for i in data]
         return data
+
+    def _learn_secrets(self, texts: set[str], literals: set[str]) -> None:
+        """Mask each text a call teaches, measured as sent, but not one made only of ``${name}``s its file escapes (with
+        spaces or quotes around them): masking that would hide every later ``${name}`` in the logs. A credential that
+        holds one is masked whole."""
+        def kept(text: str) -> bool:
+            rest = text
+            for literal in literals:
+                rest = rest.replace(literal, "")
+            return bool(rest.strip(" \t\r\n\"'"))
+        self._remember_secrets({text for text in texts if kept(text)}, self.LEARNED_SECRET_MIN_LENGTH)
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
         """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
@@ -1449,9 +1461,10 @@ class FlowControl:
         return value
 
     def _execute_request(
-        self, url: str, headers: Mapping[str, str], payload: bytes | None, method: str, timeout: int | None = None,
+        self, url: str, headers: Mapping[str, str], payload: bytes | None, method: str, timeout: int | None, literals: set[str],
     ) -> tuple[requests.Response, float]:
-        """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``)."""
+        """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``); ``literals``
+        are the ``${name}`` texts the file escapes, which a response that echoes them does not teach as secrets."""
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
@@ -1471,7 +1484,7 @@ class FlowControl:
                 config_handler.config, method, url, headers, payload, 30 if timeout is None else timeout
             )
             time_taken = _answer_ms(response)
-            self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
+            self._learn_secrets(self._received_secrets(response), literals)
 
             if api_log_dir and api_log_file_path is not None:
                 body = None if payload is None else payload.decode("utf-8")
@@ -1789,6 +1802,17 @@ class FlowControl:
         if matches[0].value is None:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' is null in the response.")
         return matches[0].value
+
+
+def _escaped_literals(written: Any) -> set[str]:
+    """Each ``${name}`` an API file's value escapes as ``$${name}``, at any depth: text it sends as it is, never a credential."""
+    if isinstance(written, str):
+        return {written[ref.start:ref.end] for ref in utils.var_refs(written) if ref.escaped}
+    if isinstance(written, dict):
+        written = list(written.values())
+    if not isinstance(written, list):
+        return set()
+    return {literal for item in written for literal in _escaped_literals(item)}
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:

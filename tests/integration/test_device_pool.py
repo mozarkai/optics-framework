@@ -584,6 +584,9 @@ SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
     pytest.param("${ticket},timeout=60,rule=${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named"),
     pytest.param("timeout=60,${ticket},${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named first"),
     pytest.param("${ticket},${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET], id="shared-positional"),
+    # $${ticket} is the literal ${ticket} in the rule, as it is in the value.
+    pytest.param("$${ticket}-${ticket},$${ticket}-${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T1"}, 1, "FAIL",
+                 ["'${ticket}-T1: exactly 1' does not hold: ${ticket}-T1 on PH1, PH2."], id="shared-escaped name"),
 ])
 def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, code, status, failures):
     config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{ticket: {ticket}}}\n" for device, ticket in tickets.items())

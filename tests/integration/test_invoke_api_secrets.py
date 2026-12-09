@@ -3,6 +3,7 @@ import socket
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -24,6 +25,10 @@ BEACON_PASSWORD = "the-beacon-password-9"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
+# Each holds a ${q}, which the file writes escaped, and is masked whole, measured as sent: the short one is a
+# credential only with its ${q}.
+BRACED_PASSWORD = "Xk9${q}7Lm2pZ"
+SHORT_BRACED_PASSWORD = "Xk9${q}7L"
 # Only letters, as some issuers make them: a credential after its scheme all the same.
 BEARER = "thebearerinthefileonlyletters"
 JWT = "the-json-web-token-5"
@@ -37,7 +42,7 @@ COOKIE = "the-session-cookie"
 REFUSED_COOKIE = "sid-from-another-domain"
 QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
-SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP),
+SECRETS = (PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, API_KEY, CLIENT_SECRET, BRACED_PASSWORD, SHORT_BRACED_PASSWORD, BEARER, JWT, str(PIN), str(OTP),
            FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE)
 
 _CONFIG = """\
@@ -78,7 +83,8 @@ class _Backend(BaseHTTPRequestHandler):
         answer = {
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"id_token": JWT, "issued_at": "2026-12-02T10:00:00Z"}, "code": SHORT_OTP, "user": {"id": 7},
             "seen": BEARER, "renewal": {"value": NESTED}, "echo": QUOTED_COOKIE, "otp": OTP,
-            "items": [{"key": "environment", "value": "production"}],
+            "items": [{"key": "environment", "value": "production"}], "refresh_token_template": body.get("refresh_token_template"),
+            "session_token_template": parse_qs(urlparse(self.path).query).get("template", [None])[0],
         }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
                                                        f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
@@ -104,11 +110,13 @@ def _project(tmp_path, port: int) -> None:
     apis = {
         "login": {
             "name": "Sign in",
-            "endpoint": "/login",
+            "endpoint": "/login?template=$${session_token}",
             "request": {
                 "method": "POST",
-                "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}"},
-                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"},
+                "headers": {"X-Api-Key": API_KEY, "Authorization": f"Bearer {BEARER}", "Cookie": 'template="$${refresh_token}"'},
+                "body": {"user": "asha", "p": "${api_password}", "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
+                         "refresh_token_template": "$${refresh_token}", "new_password": BRACED_PASSWORD.replace("${", "$${"),
+                         "old_password": SHORT_BRACED_PASSWORD.replace("${", "$${")},
             },
             "expected_result": {
                 "expected_status": 200,
@@ -158,7 +166,9 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
 
     (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (_, _, renew_body), (_, _, beacon_body) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
-        "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"})
+        "/login?template=$%7Bsession_token%7D", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
+                                                "refresh_token_template": "${refresh_token}", "new_password": BRACED_PASSWORD,
+                                                "old_password": SHORT_BRACED_PASSWORD})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     assert (renew_body, beacon_body) == ({"refresh_token": TEXT_BODY_TOKEN, "password": "the-slashed/password-4"}, {"password": BEACON_PASSWORD})
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
@@ -173,7 +183,10 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert {name: part for name, text in written.items() for part in parts if part in text} == {}
     logs = written["internal_logs.log"].replace("\\", "")
     assert '"grant": "****", "token_type": "Bearer", "remember": "true"' in logs
-    # Words under a secret-looking key, and a value under a secret-looking parent, stay readable.
-    assert "'token_type_hint': 'refresh_token'" in logs
+    # Words and an escaped ${name} under a secret-looking key, also echoed from the body or the endpoint or sent quoted
+    # in a cookie, and a value under a secret-looking parent, stay readable.
+    assert "'token_type_hint': 'refresh_token', 'refresh_token_template': '${refresh_token}'" in logs
     assert '"key": "environment"' in logs
+    assert '"refresh_token_template": "${refresh_token}"' in logs
+    assert '"session_token_template": "${session_token}"' in logs
     assert '"issued_at": "2026-12-02T10:00:00Z"' in logs

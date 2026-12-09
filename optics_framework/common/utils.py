@@ -59,11 +59,15 @@ def var_refs(text: str) -> Iterator[VarRef]:
         pos = close + 1
 
 
-def substitute_vars(text: str, value: Callable[[VarRef], str]) -> str:
-    """Replace each ``${name}`` in ``text`` with ``value(ref)``."""
+def substitute_vars(text: str, value: Callable[[VarRef], str], *, unescape: bool = False) -> str:
+    """Replace each ``${name}`` in ``text`` with ``value(ref)``. An escaped ``$${name}`` reaches ``value`` too, with its
+    ``$`` kept, unless ``unescape`` writes it as the literal ``${name}``."""
     parts, pos = [], 0
     for ref in var_refs(text):
-        parts += (text[pos:ref.start], value(ref))
+        if unescape and ref.escaped:
+            parts += (text[pos:ref.start - 1], text[ref.start:ref.end])
+        else:
+            parts += (text[pos:ref.start], value(ref))
         pos = ref.end
     parts.append(text[pos:])
     return "".join(parts)
@@ -131,28 +135,15 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
 
 def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
     """``values`` with each ``${name}`` that ``elements`` holds replaced as the runner does; any other ``${...}`` stays as written."""
+    def known(ref: VarRef) -> str:
+        held = elements.get_element(ref.name.strip())
+        return str(held[0]) if held else f"${{{ref.name}}}"
     found: list[str] = []
     for value in values:
         name = whole_var_name(value)
         held = elements.get_element(name) if name else None
-        found.extend(held or [_with_known_inline(elements, value)])
+        found.extend(held or [substitute_vars(value, known, unescape=True)])
     return found
-
-
-def _with_known_inline(elements: ElementStore, text: str) -> str:
-    parts, pos = [], 0
-    for ref in var_refs(text):
-        if ref.escaped:
-            parts += (text[pos:ref.start - 1], f"${{{ref.name}}}")
-            pos = ref.end
-            continue
-        held = elements.get_element(ref.name.strip())
-        if not held:
-            continue
-        parts += (text[pos:ref.start], str(held[0]))
-        pos = ref.end
-    parts.append(text[pos:])
-    return "".join(parts)
 
 
 def unescape_vars(method: Any, params: list) -> list:
