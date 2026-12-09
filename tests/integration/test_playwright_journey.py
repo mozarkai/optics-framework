@@ -1311,6 +1311,31 @@ async def test_mcp_get_app_version_reports_the_browsers_version():
     assert re.search(r"^result: \d+(\.\d+)+$", ran.content[0].text, re.MULTILINE), ran.content[0].text
 
 
+@pytest.mark.parametrize("context_names_browser", [True, False], ids=["playwright 1.53+", "before playwright 1.53"])
+def test_get_app_version_with_a_user_data_dir(tmp_path, monkeypatch, context_names_browser):
+    if not context_names_browser:
+        # Before 1.53 a persistent context belongs to the browser type, so its browser is None.
+        monkeypatch.setattr(playwright_api.BrowserContext, "browser", property(lambda _: None))
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+            "headless": True, "user_data_dir": str(tmp_path / "profile"),
+        }}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app(STORE_URL)
+        if context_names_browser:
+            assert re.fullmatch(r"\d+(\.\d+)+", optics.get_app_version())
+        else:
+            with pytest.raises(OpticsError) as refused:
+                optics.get_app_version()
+            assert refused.value.code == Code.E0105
+    finally:
+        optics.quit()
+
+
 def _scroll_page(tmp_path, container):
     content = '<div id="target" style="width:2000px;height:2000px">Content</div>'
     if container in {"visible", "clip"}:

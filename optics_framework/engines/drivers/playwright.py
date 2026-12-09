@@ -1006,8 +1006,16 @@ class Playwright(DriverInterface):
             self._unsupported("get_app_version")
         if self._context is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        # A user data directory opens a persistent context, whose browser only the context names.
-        return (self._browser or self._context.browser).version
+        # A user data directory opens a persistent context, whose browser only the context names,
+        # and before Playwright 1.53 not even the context does.
+        browser = self._browser or self._context.browser
+        if browser is None:
+            raise OpticsError(
+                Code.E0105,
+                "This Playwright release names no browser for a user data directory; "
+                "Playwright 1.53 or later reports its version",
+            )
+        return browser.version
 
 
     def _normalize_locator(self, element):
