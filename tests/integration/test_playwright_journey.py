@@ -552,6 +552,38 @@ def test_visibility_fails_for_an_element_its_parent_clips(tmp_path):
     assert run_project(clipped, use_printer=False) is False
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("label, shown", [
+    ("How do refunds work?", True),
+    ("Refunds take five days", False),
+    ("Abroad too?", False),
+    ("Shipping is free", True),
+])
+def test_visibility_follows_whether_a_details_element_is_open(tmp_path, engine, label, shown):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'faq.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = _report(project)
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+def test_a_press_passes_over_a_match_that_a_closed_details_folds_away(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'faq.html').as_uri()}",
+        "Press Element,Ask support",
+        "Assert Presence,Asked from the page,2",
+        "Press Element,How do refunds work?",
+        "Press Element,Ask support",
+        "Assert Presence,Asked about refunds,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.fixture
 def site_headers():
     """A local site and the identity headers every request to it carried."""

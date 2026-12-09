@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Questions</title></head>
+<body>
+  <h1>Questions</h1>
+  <details>
+    <summary>How do refunds work?</summary>
+    <p>Refunds take five days</p>
+    <button onclick="document.getElementById('asked').textContent = 'Asked about refunds'">Ask support</button>
+    <details open>
+      <summary>Abroad too?</summary>
+      <p>Not abroad</p>
+    </details>
+  </details>
+  <details open>
+    <summary>Is shipping free?</summary>
+    <p>Shipping is free</p>
+  </details>
+  <button onclick="document.getElementById('asked').textContent = 'Asked from the page'">Ask support</button>
+  <p id="asked"></p>
+</body>
+</html>
