@@ -135,6 +135,18 @@ class HealResult:
     suggested_steps: List[Tuple[str, List[str]]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class UnusableReply:
+    """A model reply that names no action Optics can run.
+
+    Distinct from ``give_up``: an unusable reply says nothing about the screen, so the loop
+    asks again inside its step budget instead of reading it as the model giving up. Only a
+    fixed description is kept, never the reply or the prompt (the reply may quote the screen).
+    """
+
+    reason: str = "the reply named no action Optics can run"
+
+
 @dataclass
 class _DispatchOutcome:
     """Outcome of dispatching one keyword during a heal.
@@ -323,7 +335,8 @@ class AISelfHealHandler:
         self.curate = curate
         self.guide = guide
 
-    def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
+    def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult | UnusableReply:
+        """The action the model's reply names, the terminal result of an LLM error, or why the reply is unusable."""
         try:
             raw = self.llm.generate_json(prompt, HEAL_ACTION_SCHEMA, images=[png], system=system)
         except OpticsError as exc:
@@ -360,6 +373,7 @@ class AISelfHealHandler:
         attempted: List[str],
         succeeded: List[Tuple[str, List[str]]],
         heal_log: List[str],
+        unusable: List[str],
         refs: screen_snapshot.RefTable,
         snapshot_provider: SnapshotProvider | None = None,
     ) -> Optional[HealResult]:
@@ -367,7 +381,8 @@ class AISelfHealHandler:
 
         Each dispatched line is recorded in ``attempted`` for the diagnostic; only the
         ones that passed are recorded in ``succeeded`` as the clean recovery. Returning
-        None means an intermediate or failed step changed the UI, so the loop re-observes.
+        None means an intermediate or failed step changed the UI, or the reply named no
+        usable action and the loop asks again, so it re-observes.
         """
         png = self._safe_call(screenshot_provider)
         if not png:
@@ -378,6 +393,16 @@ class AISelfHealHandler:
         action = self._ask(self._build_prompt(ctx, page_source, catalog, heal_log, snap), png, system_prompt(snap, self.guide))
         if isinstance(action, HealResult):
             return action
+        if isinstance(action, UnusableReply):
+            # Ask again rather than end the heal: one bad reply is not the model giving up.
+            # Neither the reply nor the prompt goes to the log, since the reply may quote the screen.
+            internal_logger.info(
+                "AI self-heal step %d/%d for '%s': %s; asking again",
+                step + 1, self.max_steps, ctx.intent_keyword, action.reason,
+            )
+            unusable.append(action.reason)
+            heal_log.append(f"(unusable reply: {action.reason}) -> ASK AGAIN")
+            return None
         internal_logger.info(
             "AI self-heal step %d/%d for '%s': action=%s keyword=%s params=%s reason=%s",
             step + 1, self.max_steps, ctx.intent_keyword, action.action,
@@ -417,17 +442,22 @@ class AISelfHealHandler:
         pagesource_provider: PagesourceProvider,
         snapshot_provider: SnapshotProvider | None = None,
     ) -> HealResult:
-        """Attempt to recover the failed keyword. Never raises — returns ok=False on any problem."""
+        """Attempt to recover the failed keyword. Never raises — returns ok=False on any problem.
+
+        A reply that names no usable action is asked again inside ``max_steps``, so it costs
+        no extra LLM call; an explicit ``give_up`` still ends the heal at once.
+        """
         catalog = self.keyword_catalog()
         attempted: List[str] = []
         succeeded: List[Tuple[str, List[str]]] = []
         heal_log: List[str] = []
+        unusable: List[str] = []
         refs = screen_snapshot.RefTable()
 
         for step in range(self.max_steps):
             result = self._execute_single_step(
                 step, ctx, screenshot_provider, pagesource_provider, catalog, attempted,
-                succeeded, heal_log, refs, snapshot_provider,
+                succeeded, heal_log, unusable, refs, snapshot_provider,
             )
             if result is not None:
                 result.steps_taken = list(attempted)
@@ -435,9 +465,16 @@ class AISelfHealHandler:
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
+        message = f"Self-heal step budget exhausted. Tried: {tried}"
+        if unusable:
+            replies = "reply" if len(unusable) == 1 else "replies"
+            message = (
+                f"Self-heal step budget exhausted after {len(unusable)} unusable {replies}: "
+                f"the model named no action Optics can run. Tried: {tried}"
+            )
         return HealResult(
             False,
-            message=f"Self-heal step budget exhausted. Tried: {tried}",
+            message=message,
             steps_taken=list(attempted),
             suggested_steps=list(succeeded),
         )
@@ -536,12 +573,16 @@ class AISelfHealHandler:
         return _DispatchOutcome(ok=True, done=False)
 
     @staticmethod
-    def _validate(raw: Dict[str, Any]) -> HealAction:
+    def _validate(raw: Any) -> HealAction | UnusableReply:
+        """The action a reply names, or :class:`UnusableReply` when it names none of the three.
+
+        An unusable reply is not the model's ``give_up``: the loop asks again within its budget.
+        """
         if not isinstance(raw, dict):
-            raw = {}
+            return UnusableReply("the reply was not a JSON object")
         action = raw.get("action")
         if action not in ("keyword", "done", "give_up"):
-            action = "give_up"
+            return UnusableReply("the reply named no action Optics can run")
 
         params_raw = raw.get("params") or []
         params = [str(p) for p in params_raw] if isinstance(params_raw, list) else []
