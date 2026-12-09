@@ -78,7 +78,7 @@ def test_a_ble_project_reads_the_screen_over_usb_and_taps_through_the_dongle(pho
     }.items():
         (project / folder).mkdir()
         (project / folder / f"{folder}.csv").write_text(text)
-    with FakeDongle(firmware="airhand 0.1.6") as dongle:
+    with FakeDongle() as dongle:
         (project / "config.yaml").write_text(
             "driver_sources:\n"
             f"  - ble: {{enabled: true, capabilities: {{port: '{dongle.port}', platform: android, frame: {{width: {WIDTH}, height: {HEIGHT}}}}}}}\n"
