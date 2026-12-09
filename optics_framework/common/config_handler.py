@@ -16,7 +16,7 @@ from optics_framework.common.models import PopupRule, invalid_fields, require_un
 from optics_framework.common.permissions import Permissions
 from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
 
-# Stop at another \${ so malformed references cannot make later matches quadratic.
+# Stop at another '${' so malformed references cannot make later matches quadratic.
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-((?:(?!\$\{)[^}])*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
