@@ -170,7 +170,8 @@ class _Ladder:
         """Record, for each element with more than one value, the value that passed and the values that missed before it.
 
         Only a value a lookup found counts as passed: Validate Screen, Detect And Press and an assertion with
-        ``fail=false`` end without raising when their last value is missing too."""
+        ``fail=false`` end without raising when their last value is missing too, in whole or, under ``rule=all``, in
+        part (``keyword_outcome.check_missed``)."""
         if not keyword_outcome.found():
             return
         varying = [position for position, values in enumerate(self.candidates) if len(values) > 1]

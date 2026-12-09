@@ -99,3 +99,25 @@ def test_the_end_of_a_run_leaves_what_each_device_shows_and_names_the_device_of_
     assert (_saved(folder, "end_of_run"), step["device"], shown.get("device"), shown.get("message")) == (
         [f"end_of_run_{device}.{kind}" for device in ("PH1", "PH2") for kind in ("html", "jpg")],
         "PH2", "PH1", "PH1 | E900 | low | rider@example.com | Signed in")
+
+
+@RUNNERS
+def test_the_locator_health_summary_names_the_device_whose_value_missed(tmp_path, chromium, runner):
+    browser = BROWSER.replace("headless: true", "headless: true, element_timeout_ms: 1000")
+    devices = "".join(f"  {device}:\n{browser}    values: {{box: {box}}}\n" for device, box in [("PH1", "email"), ("PH2", "stale-box")])
+    (tmp_path / "config.yaml").write_text(SOURCES + "file_log: true\ndevices:\n" + devices)
+    (tmp_path / "modules.csv").write_text(
+        f"module_name,module_step,param_1,param_2\nOpen Store,Launch App,{STORE}\n"
+        "Type,Enter Text,${email_box},rider@example.com\nLeave,Close And Terminate App\n")
+    # ${box} is each device's own: the first value of ${email_box} is right on PH1 and stale on PH2.
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nemail_box,#${box},Email\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\n" + "".join(
+        f"{case},{module},{device}\n" for case, module in [("Suite Setup", "Open Store"), ("Type", "Type"), ("Suite Teardown", "Leave")]
+        for device in ("PH1", "PH2")))
+
+    assert run_project(str(tmp_path), runner=runner, use_printer=False) is True
+
+    log = (tmp_path / "execution_output" / "execution_logs.log").read_text(encoding="utf-8")
+    [line] = [line.split("Locator health: ")[1] for line in log.splitlines() if "Locator health: " in line]
+    assert line.startswith("${email_box} on PH2 passed on 'Email' in 1 of 1 step; '#${box}' missed every time")
+    assert line.endswith("Put 'Email' first, or fix '#${box}'.")

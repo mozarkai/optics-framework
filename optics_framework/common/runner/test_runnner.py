@@ -751,7 +751,7 @@ class TestRunner(Runner):
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
-        self.locator_health.add(outcome.locators)
+        self.locator_health.add(outcome.locators, self._device)
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -1400,7 +1400,7 @@ class PytestRunner(Runner):
             failure = exc
             lookups = outcome.lookup_s
         else:
-            self.locator_health.add(outcome.locators)
+            self.locator_health.add(outcome.locators, self._device)
             self._queue_keyword_pass_event(
                 keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed,
                 rescued=locator_health.step_extra(outcome.locators),

@@ -65,14 +65,16 @@ def _how_often(value: _Value) -> str:
 
 
 class LocatorHealth:
-    """The passing steps of a run that used an element with more than one value, and which of its values missed."""
+    """The passing steps of a run that used an element with more than one value, and which of its values missed, on each
+    device: a value can be right on one device of the run and stale on another."""
 
     def __init__(self) -> None:
         self._elements: dict[str, _Element] = {}
 
-    def add(self, uses: Iterable[LocatorUse]) -> None:
+    def add(self, uses: Iterable[LocatorUse], device: str | None = None) -> None:
+        on = f" on {device}" if device else ""
         for use in uses:
-            element = self._elements.setdefault(_label(use.element, mask_secret_values(use.locator)), _Element())
+            element = self._elements.setdefault(_label(use.element, mask_secret_values(use.locator)) + on, _Element())
             element.steps += 1
             element.value(use.locator).passed += 1
             for miss in use.missed:

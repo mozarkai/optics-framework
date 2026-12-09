@@ -113,6 +113,14 @@ def found() -> bool:
     return o is not None and o.found
 
 
+def check_missed() -> None:
+    """The current try's check missed what it looked for, whatever a lookup in it found: under ``rule=all``, one kind of
+    locator can be found and another missed."""
+    o = _outcome.get()
+    if o is not None:
+        o.found = False
+
+
 def used(use: LocatorUse) -> None:
     """Record an element of the passing keyword, for the report."""
     o = _outcome.get()

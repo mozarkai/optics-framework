@@ -511,14 +511,16 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
     project = _project(
         tmp_path,
         [
-            "Press Element,${sign_in}", "Validate Screen,${gone},1", "Assert Presence,elements=${welcome_banner},timeout_str=2",
+            "Press Element,${sign_in}", "Validate Screen,${gone},1", "Validate Screen,${half_there},1,all",
+            "Assert Presence,elements=${welcome_banner},timeout_str=2",
             "Run Loop,Check Banner,1",
         ],
         config=CONFIG + "file_log: true\n",
     )
     with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
         elements.write(
-            "gone,#not-on-the-page,#not-there-either\nwelcome_banner,@:#stale-welcome-id,#welcome\n"
+            "gone,#not-on-the-page,#not-there-either\nhalf_there,Sign in|//missing-one,Sign in|//missing-two\n"
+            "welcome_banner,@:#stale-welcome-id,#welcome\n"
             "stale_part,stale-banner-id\nbanner,#${stale_part},#welcome\n")
     with open(tmp_path / "modules" / "modules.csv", "a", encoding="utf-8") as modules:
         modules.write("Check Banner,Assert Presence,${banner},2\n")
@@ -528,7 +530,7 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
     assert result.returncode == 0
     output = tmp_path / "execution_output"
     report = ElementTree.parse(output / "junit_output.xml")
-    pressed, validated, asserted = [
+    pressed, validated, half_there, asserted = [
         kw for kw in report.iter("kw") if kw.get("name") in ("Press Element", "Validate Screen", "Assert Presence")]
     assert pressed.get("fallback") == "true"
     rescue = pressed.find("fallback")
@@ -537,8 +539,9 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
     assert (missed.get("locator"), missed.get("position"), missed.get("code")) == ("#stale-sign-in-id", "1", "E0201")
     # The stale id waits out element_timeout_ms before "Sign in" matches.
     assert float(missed.get("time")) >= 3.0
-    # Validate Screen passes without raising when no value of ${gone} is on the page, so no value of it passed.
-    assert validated.get("fallback") is None
+    # Validate Screen passes without raising when no value of ${gone} is on the page, or, under rule=all, only the text
+    # of each value of ${half_there} is, so no value of either passed.
+    assert (validated.get("fallback"), half_there.get("fallback")) == (None, None)
     # A named param's values arrive as elements=<value>, and still name their element.
     assert (asserted.find("fallback").get("element"), asserted.find("fallback/missed").get("locator")) == ("welcome_banner", "@:****")
     # The step inside Run Loop runs its own ladder; its rescue shows on the Run Loop keyword, under its own element.
@@ -551,6 +554,7 @@ def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_pat
     assert "Put 'Sign in' first, or fix '#stale-sign-in-id'." in log
     assert "Locator health: ${welcome_banner} passed on '#welcome' in 1 of 1 step; '@:****' missed every time" in log
     assert "${gone}" not in log
+    assert "${half_there}" not in log
     for text in (result.stdout, log, (output / "junit_output.xml").read_text(encoding="utf-8")):
         assert "stale-welcome-id" not in text
 
