@@ -228,8 +228,9 @@ class Session:
                 prefix = f"Device {part.device}: " if part.device else ""
                 raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
 
-    def start_isolated_case(self) -> None:
-        for part in self.devices.values() if self.devices else (self,):
+    def start_isolated_case(self, devices: set[str] | None) -> None:
+        parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
+        for part in parts:
             try:
                 part.on_device(part._case_browser().start_isolated_case)
             except Exception as error:

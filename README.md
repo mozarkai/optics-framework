@@ -199,7 +199,10 @@ temporary Chrome profile. Persistent profiles, browser attachments, Electron,
 leased devices and driver fallback are refused. An environment that cannot be
 created is reported as an error before its keywords run. Cookies, site
 storage and tabs written by earlier cases disappear at the boundary.
-Server data, Optics variables and host state are outside this setting.
+For steps that name devices, a case opens fresh browsers only on the devices
+its steps and hooks use. Failure captures and final screen checks read the
+browsers from that case. Server data, Optics variables and host state are
+outside this setting.
 
 ## One suite, many targets
 

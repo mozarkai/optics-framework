@@ -82,20 +82,38 @@ class Runner:
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
     _browser_start_error: str | None = None
+    _browser_scope_devices: set[str] | None = None
 
     def _prepare_case_browser(self, node: TestCaseNode, dry_run: bool) -> bool:
         if dry_run or not self.config.browser_case_isolation or not node.starts_browser_scope:
             return True
         self._browser_start_error = None
+        self._browser_scope_devices = self._devices_for_browser_scope(node) if self._devices else None
         try:
             with test_context.browser_start_guard.get()():
-                self.session.start_isolated_case()
+                self.session.start_isolated_case(self._browser_scope_devices)
         except OpticsError as error:
             self._browser_start_error = explain(error).summary
             self._note_failure(self._browser_start_error, error.code, EventStatus.ERROR)
             self._last_failure_device = None
             return False
         return True
+
+    @staticmethod
+    def _devices_for_browser_scope(node: TestCaseNode) -> set[str]:
+        """Collect the devices used by the case and both of its hooks."""
+        devices: set[str] = set()
+        current: TestCaseNode | None = node
+        while current is not None:
+            module = current.modules_head
+            while module is not None:
+                if module.device is not None:
+                    devices.add(module.device)
+                module = module.next
+            current = current.next
+            if current is not None and current.starts_browser_scope:
+                break
+        return devices
 
     def _browser_skip(self, kind: CaseKind) -> str | None:
         if kind is CaseKind.TEARDOWN and self._browser_start_error:
@@ -146,10 +164,15 @@ class Runner:
         return {name: value for name, value in known.items() if value}
 
     def _screens(self) -> list[tuple[Optional[str], Session]]:
-        """The session of each device of the run, by its identifier; a project with no devices block has one session and no identifier."""
+        """Screens for the current case when isolated, or for every device in a shared run."""
+        if self._browser_start_error is not None:
+            return []
         if not self._devices:
             return [(None, self.screen)]
-        return [(identifier, session) for identifier, (session, _) in self._devices.items()]
+        return [
+            (identifier, session) for identifier, (session, _) in self._devices.items()
+            if self._browser_scope_devices is None or identifier in self._browser_scope_devices
+        ]
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
         """Where a failure's captures go, or None when captures are off or the driver is closed."""

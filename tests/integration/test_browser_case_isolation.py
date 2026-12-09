@@ -159,3 +159,56 @@ def test_case_startup_failure_cannot_run_hooks_on_an_old_browser(tmp_path, monke
         "Test Setup (Third)": "PASS", "Third": "PASS", "Test Teardown (Third)": "PASS",
     }
     assert "demo startup failure" in cases["Test Setup (Second)"].find("error").get("message", "")
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_unavailable_browser_only_fails_the_case_that_uses_it(tmp_path, server_url, checkout, runner):
+    # The checkout HTTP server rejects WebDriver's session request for Backup.
+    unavailable = checkout.rsplit("/", 1)[0]
+    config = {
+        "browser_case_isolation": True,
+        "save_captures": False,
+        "halt_duration": 0,
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}],
+        "devices": {
+            name: {"driver_sources": [{"selenium": {
+                "enabled": True,
+                "url": endpoint,
+                "capabilities": {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}},
+            }}]}
+            for name, endpoint in [("Primary", server_url), ("Backup", unavailable), ("Hooks", server_url)]
+        },
+    }
+    (tmp_path / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    _write_csv(tmp_path / "cases.csv", ("test_case", "test_step", "device"), [
+        ("Test Setup", "Open hook", "Hooks"),
+        ("Write receipt", "Write", "Primary"),
+        ("Use backup", "Check", "Backup"),
+        ("Check fresh browser", "Check", "Primary"),
+        ("Test Teardown", "Verify hook", "Hooks"),
+    ])
+    _write_csv(tmp_path / "modules.csv", ("module_name", "module_step", "param_1", "param_2"), [
+        ("Write", "Launch App", checkout),
+        ("Write", "Press Element", "css=#checkout"),
+        ("Write", "Assert Presence", "css=#receipt:not([hidden])", "0"),
+        ("Check", "Launch App", checkout),
+        ("Check", "Assert Presence", "css=#empty:not([hidden])", "0"),
+        ("Open hook", "Launch App", checkout),
+        ("Open hook", "Press Element", "css=#checkout"),
+        ("Verify hook", "Assert Presence", "css=#receipt:not([hidden])", "0"),
+    ])
+
+    assert run_project(str(tmp_path), runner=runner, use_printer=False) is False
+    cases = _cases(tmp_path)
+    assert {name: case.get("status") for name, case in cases.items()} == {
+        "Test Setup (Write receipt)": "PASS",
+        "Write receipt": "PASS",
+        "Test Teardown (Write receipt)": "PASS",
+        "Test Setup (Use backup)": "ERROR",
+        "Use backup": "NOT_RUN",
+        "Test Teardown (Use backup)": "NOT_RUN",
+        "Test Setup (Check fresh browser)": "PASS",
+        "Check fresh browser": "PASS",
+        "Test Teardown (Check fresh browser)": "PASS",
+    }
+    assert "on device Backup" in cases["Test Setup (Use backup)"].find("error").get("message", "")
