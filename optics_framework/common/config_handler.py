@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -17,6 +17,7 @@ from optics_framework.common.permissions import Permissions
 from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
+_UNBRACED_ENV_REFERENCE = re.compile(r"\$(?:\$|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -39,14 +40,29 @@ DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
 
+def _env_references(value: str) -> Iterator[tuple[re.Match[str], str | None, str | None]]:
+    # An unterminated default cannot match past the last closing brace. Scan
+    # that suffix without trying the braced alternative at every opener.
+    boundary = value.rfind("}") + 1
+    for match in _ENV_REFERENCE.finditer(value, 0, boundary):
+        yield match, match[1] or match[3], match[2]
+    for match in _UNBRACED_ENV_REFERENCE.finditer(value, boundary):
+        yield match, match[1], None
+
+
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+    parts: list[str] = []
+    pos = 0
+    for match, name, default in _env_references(value):
+        parts.extend((value[pos:match.start()], _env_value(match[0], name, default)))
+        pos = match.end()
+    return "".join(parts) + value[pos:]
 
 
 def env_names(value: str) -> list[str]:
     """The NAMEs of the environment references in ``value``."""
-    return [braced or bare for braced, _default, bare in _ENV_REFERENCE.findall(value) if braced or bare]
+    return [name for _, name, _ in _env_references(value) if name]
 
 
 class ProjectYamlError(OpticsError, yaml.YAMLError):
@@ -249,16 +265,14 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
-    if reference.group(0) == "$$":
+def _env_value(reference: str, name: str | None, default: str | None) -> str:
+    if name is None:
         return "$"
-    braced, default, bare = reference.groups()
-    name = braced or bare
     value = os.environ.get(name) or default
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"The config uses {reference}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value
@@ -755,13 +769,12 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     rest = value[len(prefix):]
     parts: list[str] = []
     pos = 0
-    for match in _ENV_REFERENCE.finditer(rest):
+    for match, name, default in _env_references(rest):
         if match.start() > pos:
             parts.append(mask)
-        braced, default, bare = match.groups()
-        if braced and default and default != mask:
-            parts.append(f"${{{braced}:-{mask}}}")
-        elif braced or bare:
+        if name and default and default != mask:
+            parts.append(f"${{{name}:-{mask}}}")
+        elif name:
             parts.append(match.group(0))
         else:
             parts.append(mask)

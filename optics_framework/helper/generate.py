@@ -1056,14 +1056,16 @@ def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) ->
 
 
 # Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
-_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-[^}/\s'\"?#\r\n]*)?\}"
-_URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
+_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-[^}/\s'\"\r\n]*)?\}"
+_URL_ENV_QUERY_BODY = re.compile(r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}")
 _URL_PASSWORD = re.compile(
     rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
 )
-_QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
-)
+_QUERY_PARAM = re.compile(r"[?&;]([^=&;?\s'\"<>}]+)=")
+# Generated URLs preserve named semicolon parameters such as ;page=1. Log
+# masking consumes semicolons until the next ampersand or fragment.
+_QUERY_VALUE_PART = re.compile(r"\$\{|\$\$|[\${};]|[^\${}&;\s'\"<>#]+")
+_ENV_MARKER = re.compile(r"\$\$|\$\{|\}")
 
 
 def _is_pure_env_ref(value: str) -> bool:
@@ -1076,48 +1078,59 @@ def _redact_secret_value(value: str) -> str:
     return mask_env_defaults(value) if env_names(value) else "****"
 
 
-def _has_open_env_ref(prefix_text: str) -> bool:
-    """True when ``prefix_text`` leaves an unclosed ``${...`` env reference open."""
-    open_refs = 0
-    for marker in re.findall(r"\$\$|\$\{|\}", prefix_text):
-        if marker == "${":
-            open_refs += 1
-        elif marker == "}" and open_refs:
-            open_refs -= 1
-    return open_refs > 0
-
-
-def _split_trailing_env_braces(prefix_text: str, value: str) -> tuple[str, str]:
-    """Keep trailing ``}`` characters that close an outer ``${VAR:-...}`` wrapper out of a matched secret."""
-    if not _has_open_env_ref(prefix_text):
-        return value, ""
+def _query_value_end(text: str, start: int, last_brace: int, inside_env: bool) -> int:
+    """Scan one secret value, leaving the closing brace of its env wrapper in place."""
     depth = 0
-    for pos, ch in enumerate(value):
-        if ch == "{":
+    pos = start
+    while part := _QUERY_VALUE_PART.match(text, pos):
+        token = part.group()
+        if token == ";" and _QUERY_PARAM.match(text, pos):
+            break
+        if token == "${" and part.end() <= last_brace:
+            # The last brace bounds the scan. Successful references advance
+            # straight past their default, including any URL delimiters.
+            reference = _URL_ENV_QUERY_BODY.match(text, part.end())
+            if reference:
+                pos = reference.end()
+                continue
+        if token in ("{", "${"):
             depth += 1
-        elif ch == "}":
-            if depth == 0:
-                return value[:pos], value[pos:]
-            depth -= 1
-    return value, ""
+        elif token == "}":
+            if inside_env and depth == 0:
+                break
+            depth = max(0, depth - 1)
+        pos = part.end()
+    return pos
+
+
+def _mask_query_secrets(text: str) -> str:
+    last_brace = text.rfind("}")
+    parts: list[str] = []
+    written = scanned = marked = open_refs = 0
+    while match := _QUERY_PARAM.search(text, scanned):
+        start = match.end()
+        for marker in _ENV_MARKER.finditer(text, marked, start):
+            if marker.group() == "${":
+                open_refs += 1
+            elif marker.group() == "}":
+                open_refs = max(0, open_refs - 1)
+        marked = scanned = start
+        if not is_secret_name(unquote(match[1])):
+            continue
+        end = _query_value_end(text, start, last_brace, inside_env=bool(open_refs))
+        if end > start:
+            parts.extend((text[written:start], _redact_secret_value(text[start:end])))
+            written = scanned = end
+    return "".join(parts) + text[written:]
 
 
 def _mask_url_secrets(text: str) -> str:
     """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references."""
-    def mask_val(val: str) -> str:
-        return val if _is_pure_env_ref(val) else _redact_secret_value(val)
-
-    def mask_query(match: re.Match[str]) -> str:
-        if not is_secret_name(unquote(match.group(2))):
-            return match.group(0)
-        secret, suffix = _split_trailing_env_braces(text[: match.start()], match.group(3))
-        return f"{match.group(1)}{mask_val(secret)}{suffix}"
-
     text = _URL_PASSWORD.sub(
-        lambda m: f"{m.group(1)}{mask_val(m.group(0)[len(m.group(1)):-1])}@",
+        lambda m: f"{m[1]}{_redact_secret_value(m[0][len(m[1]):-1])}@",
         text,
     )
-    return _QUERY_PARAM.sub(mask_query, text)
+    return "".join(_mask_query_secrets(part) for part in re.split(r"(\r\n?|\n)", text))
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:

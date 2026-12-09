@@ -441,7 +441,24 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "${U:-https://hub.example.com/?token=fake-token}?password=fake-password",
+            "${U:-https://hub.example.com/?token=****}?password=****",
+        ),
+        (
+            "https://${U:-user?token=fake-token}:fake-password@hub.example.com/",
+            "https://${U:-user?token=****}:****@hub.example.com/",
+        ),
+        (
+            "https://hub.example.com/?token=fake;secret;page=1",
+            "https://hub.example.com/?token=****;page=1",
+        ),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+def test_mask_url_secrets_handles_many_unterminated_defaults():
+    url = "https://hub.example.com/?token=" + "${VAR:-" * 8_000 + ";page=1"
+    assert _mask_url_secrets(url) == "https://hub.example.com/?token=****;page=1"
