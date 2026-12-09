@@ -1090,10 +1090,11 @@ class AgentSession:
         bad = next((a for a in absent if _is_locator(a)), None)
         if bad:
             raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
-        texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
+        texts = [_check_text(p) for p in present if not _is_locator(p)]
+        absent_texts = [_check_text(a) for a in absent]
         deadline = time.monotonic() + timeout_s
         last = self.refs.latest
-        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent).checks, deadline)
+        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent_texts).checks, deadline)
         if snap is None:
             raise Fail("other", UNREADABLE)
         checks += await self._look(list(filter(_is_locator, present)), deadline)
@@ -1106,3 +1107,10 @@ class AgentSession:
             self.steps.append(step)
         self._fresh = len(self.steps)
         return step
+
+
+def _check_text(expectation: str) -> str:
+    text = expectation.removeprefix("text=").strip()
+    if not text:
+        raise _invalid("text= needs non-empty text in a screen check")
+    return text
