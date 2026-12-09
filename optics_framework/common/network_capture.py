@@ -216,14 +216,16 @@ class NetworkCapture:
     async def request_finished(
         self,
         start: RequestStart,
-        describe: Callable[[], Awaitable[RawResponse | None]],
+        describe: RawResponse | Callable[[], Awaitable[RawResponse | None]],
     ) -> None:
         # Serialise transfers so a later completion cannot overtake an earlier one
         # during browser I/O or allocate another body while it is being decoded.
         async with self._completion_lock:
-            if start.scope not in self._scopes or (raw := await describe()) is None:
+            if start.scope not in self._scopes:
                 return
-            await self._capture(start, raw)
+            raw = describe if isinstance(describe, RawResponse) else await describe()
+            if raw is not None:
+                await self._capture(start, raw)
 
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
         if start.scope not in self._scopes:
