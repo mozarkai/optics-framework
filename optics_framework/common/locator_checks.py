@@ -288,10 +288,8 @@ def _names(extra: dict[str, Any]) -> Iterator[tuple[str, str]]:
 
 
 _SECRET_FORBIDDEN_KINDS = frozenset({Kind.TEXT, Kind.OCR, Kind.IMAGE})
-_TEXT_PREDICATE = re.compile(
-    r"(?:normalize-space\s*\(|text\s*\(\)|@text\b|:has-text\(|^text=)",
-    re.IGNORECASE,
-)
+_TEXT_PREDICATE = re.compile(r"(?:normalize-space\s*\(|text\s*\(\)|@text\b|:has-text\(|^text=)", re.IGNORECASE)
+_VALUE_PREDICATE = re.compile(r"(?:@value\b|\[\s*value\s*[~|^$*]?=)", re.IGNORECASE)
 
 
 def _classification_label(target: Target) -> str:
@@ -342,6 +340,7 @@ def candidates_for(target: Target, saved: Sequence[str] = (), ocr: bool = False,
             candidate
             for candidate in found
             if candidate.kind not in _SECRET_FORBIDDEN_KINDS
+            and not _VALUE_PREDICATE.search(candidate.locator)
             and not (
                 cls_label
                 and _TEXT_PREDICATE.search(candidate.locator)
