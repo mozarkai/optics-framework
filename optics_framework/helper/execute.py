@@ -18,7 +18,7 @@ from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, config_from, is_devices_block, load_api_yaml, load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -582,7 +582,7 @@ def load_api_data(file_path: str) -> ApiData:
     if not os.path.exists(file_path):
         raise OpticsError(Code.E0501, message=f"API specification file not found: {file_path}")
     try:
-        return ApiData(**load_project_yaml(file_path))
+        return ApiData(**load_api_yaml(file_path))
     except yaml.YAMLError as e:
         raise OpticsError(Code.E0503, message=f"Error parsing YAML file: {e}", details={"exception": str(e)})
     except Exception as e:

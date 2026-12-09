@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import load_api_yaml, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -698,7 +698,7 @@ class YAMLDataReader(DataReader):
         :return: An ApiData object representing the merged API definitions.
         :rtype: ApiData
         """
-        data = self.read_file(file_path)
+        data = load_api_yaml(file_path)
         api_data_content = data.get("api", data)
         try:
             new_api_data = ApiData(**api_data_content)

@@ -27,7 +27,7 @@ from optics_framework.common.config_handler import (
     DependencyConfig,
     config_from,
     is_devices_block,
-    load_project_yaml,
+    load_api_yaml,
     parse_yaml,
     resolve_config_file,
 )
@@ -510,7 +510,7 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
             api_data_content = data.get("api", data)

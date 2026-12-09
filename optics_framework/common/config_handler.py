@@ -1,8 +1,9 @@
 import json
+import math
 import os
 import re
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Collection, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -38,6 +39,8 @@ BASE_KEY = "$from"
 DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
+ANY_KEY = "*"
+
 
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
@@ -53,18 +56,28 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str) -> Any:
-    """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
+def load_project_yaml(path: str, json_scalars: Collection[tuple[str, ...]] = ()) -> Any:
+    """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes.
+
+    ``json_scalars``: key paths at which plain scalars are read by JSON's grammar instead of YAML 1.1's.
+    """
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path)
+        return parse_yaml(stream, path, json_scalars)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
+def parse_yaml(source: Any, name: str, json_scalars: Collection[tuple[str, ...]] = ()) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors.
+
+    ``json_scalars``: key paths at which plain scalars are read by JSON's grammar instead of YAML 1.1's.
+    """
     loader = yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(node)
+        if node is None:
+            return None
+        if json_scalars:
+            node = _json_scalars(loader, node, set(json_scalars), {})
+        return loader.construct_document(node)
     finally:
         loader.dispose()
 
@@ -115,6 +128,99 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     if isinstance(node, yaml.MappingNode):
         return [item for pair in node.value for item in pair]
     return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+# YAML type-guess tags that cause YAML 1.1 to interpret a plain scalar as a number, bool, or date.
+_TYPE_GUESS_TAGS = frozenset(
+    f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp")
+)
+
+
+def _json_scalars(
+    loader: yaml.SafeLoader,
+    node: yaml.Node,
+    paths: set[tuple[str, ...]],
+    copies: dict[int, yaml.Node],
+) -> yaml.Node:
+    """``node`` with plain scalars at key paths of ``paths`` (``ANY_KEY`` for any key) read by JSON's grammar.
+
+    A plain scalar is kept as the value JSON reads from its text when JSON writes that value back
+    identically; otherwise the text as written. Quoted scalars, null/empty scalars, and non-scalar
+    nodes are unchanged. Merge keys on the way are expanded in place first, so what they bring in
+    is reached too. ``copies`` keeps a node that several paths share one copy.
+    """
+    if () in paths:
+        return _json_read(node, loader, copies)
+    if not paths or not isinstance(node, yaml.MappingNode):
+        return node
+    loader.flatten_mapping(node)
+    pairs = []
+    for key, value in node.value:
+        below = {
+            path[1:] for path in paths if path[0] in (ANY_KEY, key.value)
+        } if isinstance(key, yaml.ScalarNode) else set()
+        pairs.append((key, _json_scalars(loader, value, below, copies)))
+    return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+
+
+def _json_read(
+    node: yaml.Node,
+    loader: yaml.SafeLoader,
+    copies: dict[int, yaml.Node],
+) -> yaml.Node:
+    """A copy of ``node`` whose plain scalars YAML would guess a type for are read by JSON's grammar."""
+    if id(node) not in copies:
+        if isinstance(node, yaml.ScalarNode):
+            copies[id(node)] = _json_scalar(node)
+        elif isinstance(node, yaml.SequenceNode):
+            items = [_json_read(item, loader, copies) for item in node.value]
+            copies[id(node)] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
+        else:  # MappingNode
+            loader.flatten_mapping(node)
+            pairs = [(_json_read(key, loader, copies), _json_read(value, loader, copies)) for key, value in node.value]
+            copies[id(node)] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+    return copies[id(node)]
+
+
+_NOT_JSON = object()
+_YAML_NULL_WORDS = frozenset(("", "~", "null", "Null", "NULL"))
+
+
+def _json_value(text: str) -> object:
+    """The JSON value of a plain scalar's text, or ``_NOT_JSON`` when it is not a JSON literal."""
+    try:
+        # json.loads accepts NaN/Infinity; reject those via parse_constant.
+        return json.loads(text, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+    except ValueError:
+        return _NOT_JSON
+
+
+def _json_scalar_tag(text: str, value: object) -> str:
+    """The tag a plain scalar's text should carry when read by JSON's grammar."""
+    if value is _NOT_JSON:
+        return "tag:yaml.org,2002:str"
+    if value is None:
+        return "tag:yaml.org,2002:null"
+    if isinstance(value, bool) and json.dumps(value) == text:
+        return "tag:yaml.org,2002:bool"
+    if isinstance(value, int) and json.dumps(value) == text:
+        return "tag:yaml.org,2002:int"
+    if isinstance(value, float) and math.isfinite(value) and json.dumps(value) == text:
+        return "tag:yaml.org,2002:float"
+    # Any other JSON type (array, object) stays text.
+    return "tag:yaml.org,2002:str"
+
+
+def _json_scalar(node: yaml.ScalarNode) -> yaml.ScalarNode:
+    """Rewrite a plain scalar node by JSON's grammar; quoted or null scalars keep their tag."""
+    # Quoted scalars (style != None) stay as written.
+    if node.style is not None:
+        return node
+    # Empty/plain-null scalars are "no value" in YAML; keep null.
+    if node.tag == "tag:yaml.org,2002:null" and node.value in _YAML_NULL_WORDS:
+        return node
+    tag = _json_scalar_tag(node.value, _json_value(node.value))
+    return yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
 
 
 def resolve_config_file(data: dict, base_dir: Optional[str] = None) -> dict:
@@ -657,6 +763,21 @@ def deep_merge(c1: Config, c2: Config) -> Config:
 
     merged_dict = _merge_dicts(d1, d2)
     return Config(**merged_dict)
+
+
+# API file paths for request body: a mapping body's plain scalars read by JSON grammar.
+_API_BODY_PATHS = frozenset(
+    prefix + path
+    for prefix in ((), ("api",))
+    for path in (("collections", ANY_KEY, "apis", ANY_KEY, "request", "body"),)
+)
+
+
+def load_api_yaml(path: str) -> Any:
+    """An API file's content. A mapping request body's plain scalars are read by JSON's grammar:
+    numbers as JSON writes them, ``true``/``false``/``null`` only, anything else as text as written.
+    """
+    return load_project_yaml(path, _API_BODY_PATHS)
 
 
 class ConfigHandler:
