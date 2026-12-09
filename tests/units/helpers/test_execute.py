@@ -147,6 +147,23 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
+@pytest.mark.parametrize("config_name", ["config.yaml", "config.yml", "staging.yaml"])
+def test_no_enabled_driver_names_the_config_file_the_run_read(tmp_path, monkeypatch, capsys, config_name):
+    monkeypatch.setenv("COLUMNS", "400")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC One,Launch App\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step\nLaunch App,Launch App,\n")
+    (tmp_path / config_name).write_text(_ALL_DISABLED_CONFIG)
+    folder = str(tmp_path)
+
+    with pytest.raises(SystemExit) as stopped:
+        execute_module.run_project(folder, use_printer=False)
+
+    shown = capsys.readouterr().err
+    assert stopped.value.code == 1
+    assert "Cannot start: E0104" in shown
+    assert f"No driver enabled in {tmp_path / config_name}." in shown
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a

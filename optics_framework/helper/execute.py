@@ -1110,7 +1110,7 @@ class BaseRunner:
         ], error.code.value, status=3)
 
     def _setup_session(self):
-        config_path = os.path.join(self.folder_path, "config.yaml")
+        config_path = self._config_path or os.path.join(self.folder_path, "config.yaml")
         if not (self.config.devices or self._has_enabled_driver()) and self._needs_driver():
             abort_with_panel([
                 f"No driver enabled in {config_path}.",
