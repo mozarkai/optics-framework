@@ -24,7 +24,7 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, mask_secrets
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -458,6 +458,8 @@ class _Pool:
             self._commit(event)
 
     def _note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
+        # A device masks its events itself; why it did not start comes as it was raised, with the URL of its hub.
+        message = mask_secrets(message)
         self.notes[device].append(message + (f" [{code}]" if code else ""))
         self.view.note(device, message, code, status)
 
