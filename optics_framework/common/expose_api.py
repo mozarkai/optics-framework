@@ -30,6 +30,7 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common import session_owners
 from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.rate_limit import validate as validate_rate_limits
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
@@ -64,6 +65,7 @@ _launches: set[asyncio.Future] = set()  # app launches still running, which shut
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     session_owners.max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    validate_rate_limits()
     session_manager.limit = max_sessions()
     try:
         yield
