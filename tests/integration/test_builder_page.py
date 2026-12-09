@@ -133,7 +133,8 @@ def chrome():
 
 
 @pytest.fixture
-def served():
+def served(monkeypatch):
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
     with static_site(FIXTURE) as site, serving(expose_api.app) as url:
         try:
             yield site, url

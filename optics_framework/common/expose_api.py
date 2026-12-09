@@ -37,6 +37,7 @@ from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
     refuse_local_capabilities,
+    refuse_private_capabilities,
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
@@ -319,8 +320,9 @@ def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = N
         # Unknown scalar -> keep enabled True and defaults
         pass
 
-    _refuse_server_side_reads(name, url, capabilities, enabled)
-    return {name: DependencyConfig(enabled=enabled, url=url, capabilities=capabilities)}
+    dep = DependencyConfig(enabled=enabled, url=url, capabilities=capabilities)
+    _refuse_server_side_reads(name, dep.url, dep.capabilities, dep.enabled)
+    return {name: dep}
 
 
 server_reads_allowed = False
@@ -393,6 +395,7 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
     _refuse_tn3270_remote(name, url, capabilities, enabled)
     _refuse_remote_endpoint(name, url, enabled)
     refuse_local_capabilities(name, capabilities)
+    refuse_private_capabilities(capabilities, enabled=enabled)
 
 
 def _loggable(sources: dict[str, list[dict[str, DependencyConfig]]]) -> dict:

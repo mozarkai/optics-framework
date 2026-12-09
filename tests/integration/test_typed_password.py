@@ -61,13 +61,13 @@ def _texts(reply):
     pytest.param(_selenium(["selenium_page_source", "selenium_find_element"]), id="selenium page source"),
     pytest.param(_selenium(["selenium_find_element"]), id="selenium find element"),
 ])
-def test_serve_never_returns_a_typed_password(request, site, session_config):
+def test_serve_never_returns_a_typed_password(request, monkeypatch, site, session_config):
     """The page writes each typed value back to its HTML, as React does for a controlled input."""
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
 
     password = "Hun\"ter&2<Se>k'ret"
-
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
     config = session_config(request)
     lists_elements = any(source.endswith("page_source") for source in config["elements_sources"])
     form = [
