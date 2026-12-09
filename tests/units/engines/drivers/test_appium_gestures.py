@@ -3,6 +3,7 @@ import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
 
+from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fake_appium import AppiumServer, appium_driver, started_driver
 
@@ -77,3 +78,61 @@ def test_a_tv_has_no_pointer_for_a_gesture(monkeypatch, gesture):
         gesture(driver)
     assert refused.value.code == Code.E0105
     assert (driver.supports("long_press"), driver.supports("drag"), server.commands("actions")) == (False, False, [])
+
+
+def fingers(start, end, y=1800):
+    """The two touch pointers of a W3C pinch: side by side through the middle, each from ``start`` to ``end`` px out,
+    resting down first."""
+    return [("touch", [move(500 + side * start, y), DOWN, pause(100), move(500 + side * end, y, 500), UP])
+            for side in (-1, 1)]
+
+
+# Notes shows 1000 x 400 px of itself, so the fingers stay in the 400 px square at its middle: 200 px each way.
+@pytest.mark.parametrize(("capabilities", "zoom", "start", "end"), [
+    pytest.param(ANDROID, "out", 100, 20, id="Android zooms out by bringing two fingers together"),
+    pytest.param(IOS, "out", 100, 20, id="iOS zooms out by bringing two fingers together"),
+    pytest.param(IOS, "in", 20, 100, id="iOS zooms in by spreading two fingers"),
+])
+def test_a_pinch_moves_two_fingers_across_the_middle_of_the_element(monkeypatch, capabilities, zoom, start, end):
+    server = AppiumServer(page=PAGE)
+    started_driver(monkeypatch, server, capabilities).pinch(row(server, "Notes"), zoom, 50)
+    assert gestures(server) == fingers(start, end)
+
+
+@pytest.mark.parametrize(("target", "area"), [
+    pytest.param("Notes", {"left": 300, "top": 1600, "width": 400, "height": 400}, id="an element"),
+    pytest.param((100, 1000), {"left": 0, "top": 900, "width": 200, "height": 200}, id="a point near the screen's edge"),
+    pytest.param(ScreenPoint(500, 1000, bounds={"x": 400, "y": 950, "width": 200, "height": 100}),
+                 {"left": 450, "top": 950, "width": 100, "height": 100}, id="a web element's point, inside its bounds"),
+    pytest.param(ScreenPoint(500, 1000, bounds={"x": -500, "y": 0, "width": 2000, "height": 2000}),
+                 {"left": 0, "top": 500, "width": 1000, "height": 1000}, id="a web element wider than the screen"),
+    pytest.param(ScreenPoint(10, 1000, bounds={"x": -990, "y": 500, "width": 2000, "height": 1000}),
+                 {"left": 0, "top": 500, "width": 1000, "height": 1000}, id="a web element mostly off the screen"),
+])
+def test_android_zooms_in_with_its_own_pinch_open_over_a_square_on_the_screen(monkeypatch, target, area):
+    server = AppiumServer(page=PAGE)
+    located = row(server, target) if isinstance(target, str) else target
+    started_driver(monkeypatch, server, ANDROID).pinch(located, "in", 50)
+    assert (server.commands("mobile: pinchOpenGesture"), gestures(server)) == (
+        [("mobile: pinchOpenGesture", {**area, "percent": 0.5})], [])
+
+
+@pytest.mark.parametrize("answers", [
+    pytest.param({}, id="a point too close to the edge"),
+    pytest.param({"mobile: pinchOpenGesture": WebDriverException("refused")}, id="a pinch the server refuses"),
+])
+def test_a_pinch_that_cannot_be_done_fails_the_step(monkeypatch, answers):
+    server = AppiumServer(answers, page=PAGE)
+    driver = started_driver(monkeypatch, server, ANDROID)
+    with pytest.raises(OpticsError) as refused:
+        driver.pinch((5, 1000) if not answers else (500, 1000), "in", 100)
+    assert (refused.value.code, gestures(server)) == (Code.E0401, [])
+
+
+@pytest.mark.parametrize("capabilities", [pytest.param(MAC, id="a desktop"), pytest.param(TIZEN, id="a TV")])
+def test_only_a_phone_or_tablet_has_two_fingers_for_a_pinch(monkeypatch, capabilities):
+    server = AppiumServer(WINDOWS)
+    driver = appium_driver(monkeypatch, server, capabilities)
+    with pytest.raises(OpticsError) as refused:
+        driver.pinch((500, 500), "in", 50)
+    assert (refused.value.code, driver.supports("pinch"), server.commands("actions")) == (Code.E0105, False, [])

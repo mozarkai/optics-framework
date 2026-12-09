@@ -31,6 +31,7 @@ from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
+from selenium.webdriver.common.actions.pointer_actions import PointerActions  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
@@ -89,6 +90,11 @@ _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)
 _TOUCH_DRAG_HOLD_S = 1.0
 _DRAG_MOVE_MS = 1000
 _DROP_PAUSE_S = 0.5
+_PINCH_MOVE_MS = 500
+_PINCH_REST_S = 0.1
+# Where the fingers are closest, as a fraction of the reach: two touches on one point read as one.
+_PINCH_NEAR = 0.1
+_MIN_PINCH_TRAVEL_PX = 10
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -2193,6 +2199,66 @@ class Appium(DriverInterface):
         pointer.pause(_DROP_PAUSE_S).pointer_up()
         internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
         self._perform_gesture(actions, "drag", event_name)
+
+    @supported_on(*MOBILE)
+    def pinch(self, target: Any, zoom: str, percent: float, event_name: Optional[str] = None) -> None:
+        rect = self._pinch_area(target)
+        # One pixel short of the square's edge: its right edge is the first column past it, off a full-width screen.
+        reach = (rect["width"] - 1) // 2
+        far, near = round(reach * percent / 100), round(reach * _PINCH_NEAR)
+        if far - near < _MIN_PINCH_TRAVEL_PX or rect["height"] < 2 * _MIN_PINCH_TRAVEL_PX:
+            raise OpticsError(Code.E0401, message=f"The target is {rect['width']} x {rect['height']} px, too small to pinch.")
+        if zoom == "in" and self._active_platform() == ANDROID:
+            self._spread_android(rect, percent, event_name)
+            return
+        x, y = rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
+        start, end = (near, far) if zoom == "in" else (far, near)
+        actions = ActionBuilder(self._require_driver(), mouse=PointerInput(interaction.POINTER_TOUCH, "finger1"), duration=0)
+        second = PointerActions(actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2"), duration=0)
+        # The fingers move side by side through the middle, one to each side, in the same ticks; both rest down
+        # first, since a gesture recogniser that sees them move at once may take the pinch for a pan.
+        for finger, side in ((actions.pointer_action, -1), (second, 1)):
+            finger.move_to_location(x + side * start, y).pointer_down().pause(_PINCH_REST_S)
+            finger.source.create_pointer_move(duration=_PINCH_MOVE_MS, x=x + side * end, y=y, origin="viewport")
+            finger.pointer_up()
+        internal_logger.debug(f"Pinching {zoom} at ({x}, {y}) from {start} to {end} px each side")
+        self._perform_gesture(actions, "pinch", event_name)
+
+    def _spread_android(self, rect: dict, percent: float, event_name: Optional[str]) -> None:
+        """Zoom in with UiAutomator2's own pinch open. W3C fingers that start close together reach Android apps as a
+        pan, since Android reads two nearby touches as one. Zoom out stays on W3C: UiAutomator2's pinch close panned
+        Google Maps where the W3C fingers zoomed it out."""
+        timestamp = self.event_sdk.get_current_time_for_events()
+        area = {"left": rect["x"], "top": rect["y"], "width": rect["width"], "height": rect["height"]}
+        internal_logger.debug(f"Pinching in over {area}")
+        try:
+            self._require_driver().execute_script("mobile: pinchOpenGesture", {**area, "percent": percent / 100})
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"The pinch failed: {plain(e)}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+
+    def _pinch_area(self, located: Any) -> dict:
+        """Where a pinch's fingers may go: the largest square centred on an element's visible part, on the middle of a
+        web element's bounds clipped to the app's area, or on a point inside the app's area. A square keeps the fingers
+        off what a tall element's ends hold, such as the search bar and the sheet over a full-screen map."""
+        if isinstance(located, tuple):
+            x, y = int(located[0]), int(located[1])
+            area = self.app_area()
+            bounds = getattr(located, "bounds", None)
+            if bounds:
+                left, top = max(area["x"], bounds["x"]), max(area["y"], bounds["y"])
+                right = min(area["x"] + area["width"], bounds["x"] + bounds["width"])
+                bottom = min(area["y"] + area["height"], bounds["y"] + bounds["height"])
+                area = {"x": left, "y": top, "width": right - left, "height": bottom - top}
+                x, y = left + area["width"] // 2, top + area["height"] // 2
+            half = min(x - area["x"], area["x"] + area["width"] - x, y - area["y"], area["y"] + area["height"] - y)
+        else:
+            part = self._visible_part(located)
+            x, y = part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
+            half = min(part["width"], part["height"]) // 2
+        return {"x": x - half, "y": y - half, "width": 2 * half, "height": 2 * half}
 
     def _gesture_point(self, located: Any) -> tuple[int, int]:
         """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""

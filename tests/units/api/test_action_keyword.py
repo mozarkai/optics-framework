@@ -46,6 +46,29 @@ class TestLongPressElement:
         assert (refused.value.code, phone.lookups, phone.holds) == (Code.E0403, [], [])
 
 
+class TestPinchElement:
+    @pytest.mark.parametrize(("args", "pinched"), [
+        pytest.param({}, "in", id="zooms in by default"),
+        pytest.param({"zoom": " OUT "}, "out", id="zooms out, whatever the case and spaces"),
+    ])
+    def test_the_element_is_pinched_the_way_and_as_far_as_asked(self, keywords, args, pinched):
+        phone, action = keywords(Node("Map", GROCERIES))
+        action.pinch_element("Map", percent="80", event_name="zoomed", **args)
+        assert (phone.pinches, phone.named) == ([(GROCERIES, pinched, 80.0)], ["zoomed"])
+
+    @pytest.mark.parametrize("args", [
+        pytest.param({"zoom": "closer"}, id="a zoom that is not in or out"),
+        pytest.param({"percent": "10"}, id="a percent below 20"),
+        pytest.param({"percent": "101"}, id="a percent above 100"),
+        pytest.param({"percent": "far"}, id="a percent that is not a number"),
+    ])
+    def test_a_bad_value_is_refused_before_the_lookup(self, keywords, args):
+        phone, action = keywords(Node("Map", GROCERIES))
+        with pytest.raises(OpticsError) as refused:
+            action.pinch_element("Map", **args)
+        assert (refused.value.code, phone.lookups, phone.pinches) == (Code.E0403, [], [])
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 

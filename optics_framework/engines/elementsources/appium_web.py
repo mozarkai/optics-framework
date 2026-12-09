@@ -133,7 +133,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
         return ScreenPoint(
             rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2,
-            text=text, covered=not reachable, enabled=enabled, checked=checked,
+            text=text, covered=not reachable, enabled=enabled, checked=checked, bounds=rect,
         )
 
     @staticmethod
