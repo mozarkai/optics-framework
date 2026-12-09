@@ -29,6 +29,18 @@ def _driver():
         (SpecialKey.BACKSPACE, Keys.BACKSPACE),
         (SpecialKey.SPACE, Keys.SPACE),
         (SpecialKey.ESCAPE, Keys.ESCAPE),
+        (SpecialKey.LEFT, Keys.ARROW_LEFT),
+        (SpecialKey.RIGHT, Keys.ARROW_RIGHT),
+        (SpecialKey.UP, Keys.ARROW_UP),
+        (SpecialKey.DOWN, Keys.ARROW_DOWN),
+        (SpecialKey.INSERT, Keys.INSERT),
+        (SpecialKey.DELETE, Keys.DELETE),
+        (SpecialKey.HOME, Keys.HOME),
+        (SpecialKey.END, Keys.END),
+        (SpecialKey.PAGE_UP, Keys.PAGE_UP),
+        (SpecialKey.PAGE_DOWN, Keys.PAGE_DOWN),
+        (SpecialKey.F1, Keys.F1),
+        (SpecialKey.F12, Keys.F12),
     ],
 )
 def test_enter_text_sends_the_key_not_the_enum(key, expected):
@@ -86,7 +98,7 @@ def test_an_unsupported_special_key_is_refused():
     driver, _ = _driver()
 
     with pytest.raises(OpticsError) as excinfo:
-        driver.enter_text(SpecialKey.F1)
+        driver.enter_text(SpecialKey.PRINT_SCREEN)
 
     assert excinfo.value.code == Code.E0403
 
@@ -95,7 +107,7 @@ def test_an_unsupported_key_in_keyboard_entry_keeps_its_code():
     driver, _ = _driver()
 
     with pytest.raises(OpticsError) as excinfo:
-        driver.enter_text_using_keyboard(SpecialKey.F1)
+        driver.enter_text_using_keyboard(SpecialKey.PRINT_SCREEN)
 
     assert excinfo.value.code == Code.E0403
 
@@ -104,7 +116,7 @@ def test_an_unsupported_key_does_not_clear_the_element():
     driver, element = _driver()
 
     with pytest.raises(OpticsError):
-        driver.enter_text_element(element, SpecialKey.F1)
+        driver.enter_text_element(element, SpecialKey.PRINT_SCREEN)
 
     element.clear.assert_not_called()
     element.send_keys.assert_not_called()

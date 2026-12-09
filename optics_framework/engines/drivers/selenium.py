@@ -72,6 +72,17 @@ class SeleniumDriver(DriverInterface):
         SpecialKey.BACKSPACE: Keys.BACKSPACE,
         SpecialKey.SPACE: Keys.SPACE,
         SpecialKey.ESCAPE: Keys.ESCAPE,
+        SpecialKey.LEFT: Keys.ARROW_LEFT,
+        SpecialKey.RIGHT: Keys.ARROW_RIGHT,
+        SpecialKey.UP: Keys.ARROW_UP,
+        SpecialKey.DOWN: Keys.ARROW_DOWN,
+        SpecialKey.INSERT: Keys.INSERT,
+        SpecialKey.DELETE: Keys.DELETE,
+        SpecialKey.HOME: Keys.HOME,
+        SpecialKey.END: Keys.END,
+        SpecialKey.PAGE_UP: Keys.PAGE_UP,
+        SpecialKey.PAGE_DOWN: Keys.PAGE_DOWN,
+        **{SpecialKey(f"f{n}"): getattr(Keys, f"F{n}") for n in range(1, 13)},
     }
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
