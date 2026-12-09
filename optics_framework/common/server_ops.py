@@ -1,0 +1,152 @@
+"""Probes, a session limit and a graceful drain, so ``optics serve`` can run behind a load balancer."""
+import math
+import os
+import signal
+import time
+from types import FrameType
+from typing import Callable, Literal, Optional
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Response, status
+from pydantic import BaseModel
+
+from optics_framework.common.logging_config import internal_logger
+
+ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
+ENV_DRAIN_TIMEOUT_S = "OPTICS_DRAIN_TIMEOUT_S"
+RETRY_AFTER_S = 5
+
+Readiness = Literal["ready", "full", "draining"]
+
+
+def _env_number(name: str, cast: Callable[[str], float]) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return 0
+    try:
+        value = cast(raw)
+    except ValueError:
+        value = -1
+    # nan would turn the drain off unnoticed and inf would never end it
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite number of 0 or more, not {raw!r}")
+    return value
+
+
+def max_sessions() -> int:
+    """Sessions one process holds at once, from ``OPTICS_MAX_SESSIONS``; 0 (the default) is no limit."""
+    return int(_env_number(ENV_MAX_SESSIONS, int))
+
+
+def drain_timeout_s() -> float:
+    """Seconds a SIGTERM waits for open sessions to end, from ``OPTICS_DRAIN_TIMEOUT_S``; 0 (the default) stops at once."""
+    return _env_number(ENV_DRAIN_TIMEOUT_S, float)
+
+
+class ServerState:
+    """Whether this process takes new sessions: it stops when it is full or draining, and keeps serving open ones."""
+
+    def __init__(self, in_use: Callable[[], int], limit: Callable[[], int]) -> None:
+        self.in_use = in_use  # open sessions plus those still opening
+        self._limit = limit
+        self.draining = False
+
+    def readiness(self) -> Readiness:
+        if self.draining:
+            return "draining"
+        limit = self._limit()
+        return "full" if limit and self.in_use() >= limit else "ready"
+
+    def refuse_new_session(self) -> None:
+        """Raise 503 with ``Retry-After`` while draining, so a client tries another instance."""
+        if self.draining:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The server is shutting down and takes no new sessions; start the session on another instance.",
+                headers={"Retry-After": str(RETRY_AFTER_S)},
+            )
+
+
+def session_limit_reached(limit: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=f"The server holds its limit of {limit} sessions ({ENV_MAX_SESSIONS}); stop one or retry later.",
+        headers={"Retry-After": str(RETRY_AFTER_S)},
+    )
+
+
+class Liveness(BaseModel):
+    status: Literal["alive"] = "alive"
+
+
+class ReadinessResponse(BaseModel):
+    status: Readiness
+
+
+def add_probes(app: FastAPI, state: ServerState) -> None:
+    """``/livez`` answers while the process serves; ``/readyz`` turns 503 when it is full or draining."""
+
+    @app.get("/livez", tags=["probes"])
+    async def livez() -> Liveness:
+        return Liveness()
+
+    @app.get(
+        "/readyz",
+        response_model=ReadinessResponse,
+        responses={503: {"model": ReadinessResponse, "description": "Full or draining: send new sessions elsewhere"}},
+        tags=["probes"],
+    )
+    async def readyz(response: Response) -> ReadinessResponse:
+        readiness = state.readiness()
+        if readiness != "ready":
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return ReadinessResponse(status=readiness)
+
+
+class DrainingServer(uvicorn.Server):
+    """A uvicorn server whose first SIGTERM drains: it keeps serving open sessions until they end or the timeout.
+
+    A second SIGTERM, or Ctrl-C, stops at once, as plain uvicorn does. However a drain ends, the requests still
+    running are cancelled, since an event stream never ends by itself, and the sessions are ended as at any shutdown.
+    """
+
+    def __init__(self, config: uvicorn.Config, state: ServerState, timeout_s: float) -> None:
+        super().__init__(config)
+        self._state = state
+        self._timeout_s = timeout_s
+        self._deadline: Optional[float] = None
+        self._drain_logged = False
+
+    def handle_exit(self, sig: int, frame: Optional[FrameType]) -> None:
+        # Runs inside uvicorn's OS signal handler: only flip flags here, never acquire locks or log.
+        self._state.draining = True
+        if self._deadline is not None:
+            self._stop_now()
+        elif sig == signal.SIGTERM and self._timeout_s > 0:
+            self._deadline = time.monotonic() + self._timeout_s
+            return
+        super().handle_exit(sig, frame)
+
+    def _stop_now(self) -> None:
+        # uvicorn otherwise waits on running requests without a bound; the lifespan shutdown still ends the sessions
+        self.config.timeout_graceful_shutdown = 0
+
+    async def on_tick(self, counter: int) -> bool:
+        if self._deadline is not None and not self.should_exit:
+            active = self._state.in_use()
+            if not active:
+                if self._drain_logged:
+                    internal_logger.info("Drained: every session has ended; stopping.")
+                self._stop_now()
+                self.should_exit = True
+            elif time.monotonic() >= self._deadline:
+                internal_logger.warning("Drain timed out with %d open session(s); ending them.", active)
+                self._stop_now()
+                self.should_exit = True
+            elif not self._drain_logged:
+                self._drain_logged = True
+                internal_logger.warning(
+                    "SIGTERM: draining %d open session(s) for up to %ss; new sessions are refused. "
+                    "Send SIGTERM again to stop now.", active, self._timeout_s,
+                )
+        return await super().on_tick(counter)

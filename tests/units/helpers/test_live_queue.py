@@ -22,6 +22,7 @@ class Controller:
         self.loop = asyncio.get_running_loop()
         self.outcome = ActionStatus.PASS
         self.target = "first"
+        self.device = None
         self.record_result = False
         self.save_error = None
         self.saved_batches = []

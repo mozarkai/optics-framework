@@ -161,3 +161,17 @@ def _available(names: Sequence[str]) -> str:
     if len(names) > _MAX_LISTED_NAMES:
         listed.append(f"  ... and {len(names) - _MAX_LISTED_NAMES} more")
     return "\n".join(["Available test cases:", *listed])
+
+
+def select_devices(devices: Sequence[str], patterns: Iterable[str]) -> list[str]:
+    """The devices that ``patterns`` name, in the order of ``devices``; a pattern that names none raises E0503."""
+    parsed = []
+    for text in patterns:
+        if not normalize_name(text):
+            raise OpticsError(Code.E0503, message="A device given to --on must not be empty.")
+        parsed.append(NamePattern(text, normalize_name(text)))
+    problems = [f"--on '{pattern.text}' matches no device.{_suggestion(pattern, devices)}"
+                for pattern in parsed if not any(pattern.matches(device) for device in devices)]
+    if problems:
+        raise OpticsError(Code.E0503, message="\n".join([*problems, "", f"config.yaml has {', '.join(devices)}."]))
+    return [device for device in devices if any(pattern.matches(device) for pattern in parsed)]

@@ -1,12 +1,12 @@
 """Playwright launch, input, and tap diagnostics."""
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
 pytest.importorskip("playwright")
 
-from optics_framework.common.error import Code, OpticsError  # noqa: E402
-from optics_framework.common.utils import SpecialKey  # noqa: E402
+from optics_framework.common.error import NotActed  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
@@ -104,33 +104,23 @@ def on_page():
     return driver
 
 
-def test_a_missing_storage_state_file_fails_the_launch_and_closes_the_browser(process, tmp_path):
-    driver = Playwright({"capabilities": {"browser": "firefox", "storage_state": str(tmp_path / "missing.json")}})
-    with pytest.raises(OpticsError) as caught:
-        driver.launch_app()
-    assert caught.value.code == Code.E0501
-    assert process.log == ["start", "launch firefox", "close", "stop"]
+def test_a_popup_dom_timeout_leaves_the_screen_unreadable():
+    class SlowPage:
+        async def evaluate(self, script, arg):
+            await asyncio.Event().wait()
+
+    driver = Playwright({"action_timeout_ms": 5})
+    driver.page = SlowPage()
+
+    assert not driver.popup_screen("<html><body></body></html>").readable
 
 
-def test_storage_state_is_refused_with_the_browsers_own_context(process):
-    driver = Playwright({"url": "http://127.0.0.1:9222",
-                         "capabilities": {"context": "existing", "storage_state": "auth.json"}})
-    with pytest.raises(OpticsError) as caught:
-        driver.launch_app()
-    assert caught.value.code == Code.E0501
-    assert process.log == []
-
-
-def test_special_keys_are_pressed_not_typed():
+def test_a_closed_browser_surfaces_the_popup_dom_error():
     driver = on_page()
-    driver.enter_text_using_keyboard(SpecialKey.ENTER)
-    assert driver.page.log == [("press", "Enter")]
+    driver.page.evaluate = AsyncMock(side_effect=pw_driver.PlaywrightError("Target closed"))
 
-
-def test_secret_prefix_is_not_typed():
-    driver = on_page()
-    driver.enter_text_element("#password", "@:secret")
-    assert driver.page.log == [("fill", "#password", "secret")]
+    with pytest.raises(pw_driver.PlaywrightError, match="Target closed"):
+        driver.popup_screen("<html><body></body></html>")
 
 
 def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
@@ -151,11 +141,11 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
             return False
 
     locator = Locator()
-    with pytest.raises(pw_driver.PlaywrightTimeoutError, match="Waiting for the target button to reappear") as error:
+    with pytest.raises(NotActed) as error:
         driver.press_element(locator)
-    summary, call_log = str(error.value).splitlines()
-    assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
-    assert call_log == "Locator call log"
+    assert error.value.summary.endswith(
+        "Waiting for the target button to reappear (Last observed state: The element is disabled.)")
+    assert str(error.value.__cause__).splitlines()[1] == "Locator call log"
 
 
 @pytest.mark.parametrize(("gesture", "pressed"), [

@@ -17,10 +17,12 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
+from optics_framework.optics import Optics, _Target
 
 UNTIMED = ("entity_id", "parent_id", "timestamp", "start_time", "end_time", "elapsed", "logs")
 
@@ -113,6 +115,7 @@ class Phone:
     def __init__(self, app, *layers, below=(), drawing=0, far=0, loading=(), scrolls=False):
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
+        self.clipboard = ""
         self.holds, self.drags = [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
@@ -231,6 +234,13 @@ class PhoneDriver(DriverInterface):
         if not element.readable:
             raise RuntimeError("stale element")
         return element.value or element.text
+
+    def get_clipboard_text(self):
+        return self.phone.clipboard
+
+    def set_clipboard_text(self, text, event_name=None):
+        self._name(event_name)
+        self.phone.clipboard = text
 
     def is_element_enabled(self, element):
         return element.enabled
@@ -398,10 +408,20 @@ def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, i
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
-    builder = PhoneBuilder(phone, config, llm, ocr, images, camera, second)
-    session = SimpleNamespace(optics=builder, modules=ModuleData(modules=modules or {}),
+    optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second)
+    session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
+    optics.session = session
     return build_keywords(session)
+
+
+def optics_over(**keyword_objects):
+    """The Optics facade with these keyword objects (``action_keyword``, ``verifier``, ...) in place of those a setup builds."""
+    facade = Optics()
+    parts = {"action_keyword": None, "app_management": None, "verifier": None, "flow_control": None} | keyword_objects
+    session = SimpleNamespace(elements=ElementData())
+    facade._targets[None] = _Target(None, session, SimpleNamespace(**parts), IdleDevices())
+    return facade
 
 
 class FakeTime:

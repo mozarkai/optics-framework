@@ -77,6 +77,9 @@ ACTION_DRIVERS = EngineCategory(
         "BLE": EngineBackend(name="BLE", extra="ble", packages=["airhand"], aliases=["bluetooth"]),
         "Selenium": EngineBackend(name="Selenium", extra="selenium", packages=["selenium"]),
         "Playwright": EngineBackend(name="Playwright", extra="playwright", packages=["playwright"]),
+        "TN3270": EngineBackend(
+            name="TN3270", extra="tn3270", packages=["tnz", "ebcdic"], aliases=["tn3270e"]
+        ),
     }
 )
 
@@ -108,7 +111,10 @@ LLM_ENGINES = EngineCategory(
 
 SERVERS = EngineCategory(
     name="Server",
-    engines={"MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"])},
+    engines={
+        "MCP server": EngineBackend(name="MCP server", extra="mcp", packages=["fastmcp"]),
+        "Prometheus metrics": EngineBackend(name="Prometheus metrics", extra="metrics", packages=["prometheus-client"]),
+    },
 )
 
 # Keyed by the checkbox-id prefix of the TUI.
@@ -126,6 +132,7 @@ ALL_ENGINES: Dict[str, EngineBackend] = {
 _BUNDLES: Dict[str, List[EngineBackend]] = {
     "mobile": [ACTION_DRIVERS.engines["Appium"]],
     "web": [ACTION_DRIVERS.engines["Selenium"], ACTION_DRIVERS.engines["Playwright"]],
+    "mainframe": [ACTION_DRIVERS.engines["TN3270"]],
     "vision": list(TEXT_ENGINES.engines.values()),
     "llm": list(LLM_ENGINES.engines.values()),
     "all": [*ACTION_DRIVERS.engines.values(), *TEXT_ENGINES.engines.values(), *LLM_ENGINES.engines.values()],
