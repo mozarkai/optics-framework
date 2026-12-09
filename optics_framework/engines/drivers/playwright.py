@@ -195,7 +195,17 @@ class Playwright(DriverInterface):
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
     # WebKit rejects "clipboard-write" (the whole context fails), and lets a page write without it.
-    _CLIPBOARD_PERMISSIONS = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
+    # Firefox has no Permissions-API clipboard names; launch sets firefox_user_prefs instead (empty grant list).
+    _CLIPBOARD_PERMISSIONS = {
+        "chromium": ["clipboard-read", "clipboard-write"],
+        "webkit": ["clipboard-read"],
+        "firefox": [],
+    }
+    # Testing prefs: skip Firefox's paste prompt / user-activation checks for navigator.clipboard in automation.
+    _FIREFOX_CLIPBOARD_PREFS = {
+        "dom.events.testing.asyncClipboard": True,
+        "dom.events.asyncClipboard.readText": True,
+    }
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
     _CLIPBOARD_CLEAR_URL = "https://clipboard.optics.invalid/"
     _CLIPBOARD_CLEAR_TIMEOUT_S = 5
@@ -533,7 +543,14 @@ class Playwright(DriverInterface):
         channel = channel or self._setting("channel", None)
         # Playwright's own launch timeout (180 s) outlasts the launch budget, so a stuck start would never fail here.
         options = {"timeout": self._connect_timeout_ms(), **({"channel": channel} if channel else {})}
-        if self._setting("browser", "chromium") != "chromium":
+        browser = self._setting("browser", "chromium")
+        if browser == "firefox":
+            # Testing prefs bypass Firefox clipboard checks for every page in the profile. Only a
+            # headless browser Optics launches (no shared host clipboard) may use them.
+            if self.uses_host_clipboard():
+                return options
+            return options | {"firefox_user_prefs": dict(self._FIREFOX_CLIPBOARD_PREFS)}
+        if browser != "chromium":
             return options
         # Sites block a browser that reports navigator.webdriver; Playwright's own MCP hides it the same way.
         return options | {
@@ -1279,8 +1296,13 @@ class Playwright(DriverInterface):
         """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
         if capability in ("long_press", "drag") and self._has_touch():
             return False
-        if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
-            return False
+        if capability in self._CLIPBOARD_METHODS:
+            browser = self._setting("browser", "chromium")
+            if browser not in self._CLIPBOARD_PERMISSIONS:
+                return False
+            # Firefox needs launch prefs that would let any page read the host clipboard when headed.
+            if browser == "firefox" and self.uses_host_clipboard():
+                return False
         return super().supports(capability)
 
     def _has_touch(self) -> bool:
@@ -1574,12 +1596,21 @@ class Playwright(DriverInterface):
         browser = self._setting("browser", "chromium")
         permissions = self._CLIPBOARD_PERMISSIONS.get(browser)
         if permissions is None:
-            raise OpticsError(Code.E0105, f"The clipboard is not supported in {browser}; use chromium or webkit.")
+            raise OpticsError(
+                Code.E0105, f"The clipboard is not supported in {browser}; use chromium, webkit, or firefox."
+            )
+        if browser == "firefox" and self.uses_host_clipboard():
+            raise OpticsError(
+                Code.E0105,
+                "Firefox clipboard needs a headless browser Optics launches; a headed or connected "
+                "browser shares the host clipboard and cannot use the testing preferences safely.",
+            )
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
         action = "set" if write else "read"
         try:
-            await self._grant_clipboard(permissions)
+            if permissions:
+                await self._grant_clipboard(permissions)
             reply = await self.page.evaluate(self._CLIPBOARD_JS, [write, text])
         except PlaywrightError as e:
             raise_if_session_dead(e)

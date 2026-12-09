@@ -52,7 +52,7 @@ class Page:
 
 
 class Context:
-    """Chromium writes only where ``clipboard-write`` was granted; WebKit writes without a grant and knows no such name."""
+    """Chromium writes only where ``clipboard-write`` was granted; WebKit/Firefox write without a grant."""
 
     def __init__(self, clipboard, grant_error=None, hang=False, refuse=False, browser="chromium"):
         self.clipboard = clipboard
@@ -67,10 +67,15 @@ class Context:
             raise self.grant_error
         if self.browser == "webkit" and "clipboard-write" in permissions:
             raise PlaywrightError("Unknown permission: clipboard-write")
+        if self.browser == "firefox" and (
+            "clipboard-read" in permissions or "clipboard-write" in permissions
+        ):
+            raise PlaywrightError("Unknown permission: clipboard-read")
         self.grants.append((list(permissions), origin))
 
     def may_write(self, url):
-        if self.browser == "webkit":
+        # WebKit and Firefox (testing prefs) write without a Permissions-API grant.
+        if self.browser in ("webkit", "firefox"):
             return True
         parts = urlsplit(url)
         return any("clipboard-write" in names and origin in (None, f"{parts.scheme}://{parts.netloc}") for names, origin in self.grants)
@@ -87,8 +92,17 @@ class Browser:
         self.closed = True
 
 
-def session(browser="chromium", url="https://shop.example/invite", reply=None, grant_error=None, hang=False, refuse=False):
-    driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": 400}})
+def session(
+    browser="chromium",
+    url="https://shop.example/invite",
+    reply=None,
+    grant_error=None,
+    hang=False,
+    refuse=False,
+    headless=True,
+):
+    # Firefox clipboard needs headless (testing prefs are unsafe on a shared host clipboard).
+    driver = Playwright({"capabilities": {"browser": browser, "action_timeout_ms": 400, "headless": headless}})
     clipboard = []
     driver.page = Page(clipboard, url=url, reply=reply)
     driver._context = Context(clipboard, grant_error, hang, refuse, browser)
@@ -96,7 +110,10 @@ def session(browser="chromium", url="https://shop.example/invite", reply=None, g
     return driver, clipboard
 
 
-@pytest.mark.parametrize(("browser", "supported"), [("chromium", True), ("webkit", True), ("firefox", False)])
+@pytest.mark.parametrize(
+    ("browser", "supported"),
+    [("chromium", True), ("webkit", True), ("firefox", True), ("edge", False)],
+)
 def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, supported):
     driver, _ = session(browser)
 
@@ -105,14 +122,90 @@ def test_a_session_offers_the_clipboard_only_in_a_browser_that_has_it(browser, s
 
 
 @pytest.mark.parametrize("use", [lambda d: d.get_clipboard_text(), lambda d: d.set_clipboard_text("x")], ids=["get", "set"])
-def test_firefox_refuses_the_clipboard_with_e0105(use):
-    driver, _ = session("firefox")
+def test_firefox_uses_the_clipboard_without_grant_permissions(use):
+    """Firefox has no clipboard permission names; Optics relies on launch prefs and skips grant_permissions."""
+    driver, _ = session("firefox", reply={"text": "REF-2026"})
 
+    use(driver)
+
+    assert driver._context.grants == []
+    assert driver._clipboard_used is True
+
+
+def test_firefox_launch_app_passes_clipboard_prefs_at_the_browser_boundary(monkeypatch):
+    """Inspect launch kwargs (not _FIREFOX_CLIPBOARD_PREFS) so a missing key fails the test."""
+    from optics_framework.engines.drivers import playwright as pw_driver
+
+    launched: dict = {}
+
+    class Process:
+        async def start(self):
+            return self
+
+        async def stop(self):
+            pass
+
+        @property
+        def devices(self):
+            return {}
+
+        def __getattr__(self, browser_type):
+            class Browser:
+                async def new_context(self, **kwargs):
+                    return Context()
+
+                async def close(self):
+                    pass
+
+            class Context:
+                pages = []
+
+                def set_default_timeout(self, timeout):
+                    pass
+
+                def on(self, *args, **kwargs):
+                    pass
+
+                async def new_page(self):
+                    return Page([])
+
+                async def grant_permissions(self, *args, **kwargs):
+                    pass
+
+                async def tracing(self):
+                    return None
+
+            class BrowserType:
+                async def launch(self, **options):
+                    launched.update(options)
+                    return Browser()
+
+            return BrowserType()
+
+    monkeypatch.setattr(pw_driver, "async_playwright", lambda: Process())
+    monkeypatch.setattr(Playwright, "_start_failure_trace", lambda self: asyncio.sleep(0))
+
+    driver = Playwright({"capabilities": {"browser": "firefox", "headless": True}})
+    driver.launch_app(None)
+
+    prefs = launched.get("firefox_user_prefs") or {}
+    assert prefs.get("dom.events.testing.asyncClipboard") is True
+    assert prefs.get("dom.events.asyncClipboard.readText") is True
+
+    headed = Playwright({"capabilities": {"browser": "firefox", "headless": False}})
+    assert "firefox_user_prefs" not in headed._launch_options()
+
+
+def test_headed_or_remote_firefox_refuses_the_clipboard_with_e0105():
+    headed, _ = session("firefox", headless=False)
+    remote = Playwright({"url": "ws://browser.example:3000", "capabilities": {"browser": "firefox", "headless": True}})
+
+    assert headed.supports("get_clipboard_text") is False
+    assert remote.supports("get_clipboard_text") is False
     with pytest.raises(OpticsError) as refused:
-        use(driver)
-
+        headed.get_clipboard_text()
     assert refused.value.code == Code.E0105
-    assert "firefox" in str(refused.value)
+    assert "headless" in str(refused.value).lower()
 
 
 @pytest.mark.parametrize(("url", "reply", "grant_error", "says"), [
@@ -160,9 +253,10 @@ def test_about_blank_does_not_grant_context_wide_or_mark_clipboard_used():
     ("chromium", True, "https://shop.example/invite", False, [""]),
     ("chromium", True, "http://plain.example/", False, [""]),
     ("webkit", True, "https://shop.example/invite", False, [""]),
+    ("firefox", True, "https://shop.example/invite", False, [""]),
     ("chromium", False, "https://shop.example/invite", False, []),
     ("chromium", True, "https://shop.example/invite", True, []),
-], ids=["used", "used, then an insecure page", "webkit", "untouched", "clear refused"])
+], ids=["used", "used, then an insecure page", "webkit", "firefox", "untouched", "clear refused"])
 def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(internal_log, browser, used, last_url, refuse, cleared):
     driver, clipboard = session(browser, reply={"text": "REF-2026"}, refuse=refuse)
     if used:
