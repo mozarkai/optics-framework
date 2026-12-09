@@ -111,8 +111,6 @@ class _Device:
     # The code of its last failed test case: a failed suite setup's code is why it hands its cases back.
     failed_code: str = ""
     running: bool = False
-    # How many cases the pool has handed this device; used so a late start still opens its suite under --split.
-    cases_taken: int = 0
     meeting: Optional[Connection] = None
     finished: set[Optional[str]] = field(default_factory=set)
 
@@ -413,24 +411,11 @@ class _Pool:
         if device.lost or self.stopping:
             return (Answer.LOST,)
         if queue:
-            # Under --split, a fast device must not drain the queue before a slower sibling's first TAKE: that sibling
-            # would get DONE with no suite, skip suite setup, and miss a failed-setup hand-back.
-            if self.split and device.cases_taken > 0 and self._awaiting_first_case(device):
-                return None
             device.assigned = self._take(queue, device)
-            if device.assigned is not None:
-                device.cases_taken += 1
             return None if device.assigned is None else (Answer.RUN, device.assigned)
         if self.split and any(other.assigned for other in self.devices.values()):
             return None
         return (Answer.DONE,)
-
-    def _awaiting_first_case(self, device: _Device) -> bool:
-        """True while another live device has not yet been handed its first case."""
-        return any(
-            other is not device and not other.lost and other.name not in self.stopped and other.cases_taken == 0
-            for other in self.devices.values()
-        )
 
     def _take(self, queue: deque[str], device: _Device) -> Optional[str]:
         """The first queued case ``device`` is not ahead on; every case outside a repeat qualifies."""
