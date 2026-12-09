@@ -197,6 +197,20 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, s
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("label, shown", [("Shown slot", True), ("Folded slot", False)])
+def test_visibility_follows_what_hides_a_slot(tmp_path, server_url, label, shown):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'shadow_cards.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ])
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
 def test_a_drag_that_fails_after_the_press_lets_go_of_the_button(server_url):
     from selenium.webdriver.common.by import By
 

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cards</title></head>
+<body>
+  <h1>Cards</h1>
+  <note-card title="Shown card"><span>Shown slot</span></note-card>
+  <div style="height: 0; overflow: hidden"><note-card title="Collapsed card"></note-card></div>
+  <div style="opacity: 0"><note-card title="Faded card"></note-card></div>
+  <note-card title="Clipped card" style="display: block; height: 0; overflow: hidden"></note-card>
+  <fold-box><span>Folded slot</span></fold-box>
+  <clip-slot><span>Slot with overflow</span></clip-slot>
+  <styled-slot slot-style="content-visibility: hidden"><span>Slot with content-visibility</span></styled-slot>
+  <styled-slot slot-style="opacity: 0"><span>Slot with opacity</span></styled-slot>
+  <styled-slot slot-style="display: block; content-visibility: hidden"><span>Skipped block slot</span></styled-slot>
+  <script>
+    customElements.define("note-card", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = `<h2>${this.getAttribute("title")}</h2><slot></slot>`;
+      }
+    });
+    customElements.define("clip-slot", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<slot style="overflow: hidden"></slot>';
+      }
+    });
+    customElements.define("styled-slot", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = `<slot style="${this.getAttribute("slot-style")}"></slot>`;
+      }
+    });
+    customElements.define("fold-box", class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: "open" }).innerHTML = '<div style="height: 0; overflow: hidden"><slot></slot></div>';
+      }
+    });
+  </script>
+</body>
+</html>

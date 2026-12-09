@@ -832,6 +832,32 @@ def test_filtered_list_reads_a_shadow_buttons_text_from_its_own_tree(tmp_path):
     assert "Save draft" in [el["text"] for el in buttons]
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("label, shown", [
+    ("Shown card", True),
+    ("Shown slot", True),
+    ("Collapsed card", False),
+    ("Faded card", False),
+    ("Clipped card", False),
+    ("Folded slot", False),
+    ("Slot with overflow", True),
+    ("Slot with content-visibility", True),
+    ("Slot with opacity", True),
+    ("Skipped block slot", False),
+])
+def test_visibility_follows_what_hides_a_shadow_host_or_a_slot(tmp_path, engine, label, shown):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'shadow_cards.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = _report(project)
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
 async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",

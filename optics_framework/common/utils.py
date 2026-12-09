@@ -52,8 +52,12 @@ VISIBLE_RECTS_JS = """
         || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
         || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
     let position = style.position;
-    for (let node = el.parentElement; node; node = node.parentElement) {
+    // A slotted node is laid out inside its slot, and a shadow tree inside its host.
+    const up = (node) => node.assignedSlot || node.parentElement || node.getRootNode().host;
+    for (let node = up(el); node; node = up(node)) {
         const nodeStyle = window.getComputedStyle(node);
+        // display: contents (a slot's default) makes no box, so nothing set on it hides, clips or holds what is inside.
+        if (nodeStyle.display === 'contents') continue;
         if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
         if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
         position = nodeStyle.position;
