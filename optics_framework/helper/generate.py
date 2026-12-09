@@ -1062,7 +1062,7 @@ _URL_PASSWORD = re.compile(
     rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
 )
 _QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|(?!;[A-Za-z_][A-Za-z0-9_.-]*=)[^&\s'\"<>#$])+)"
+    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|(?!;[^=&;?\s'\"<>]+=)[^&\s'\"<>#$])+)"
 )
 
 
