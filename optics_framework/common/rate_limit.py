@@ -154,14 +154,10 @@ def _retry_after(bucket: _Bucket, limit: Limit) -> int:
 
 
 def _overflow_retry(store: dict[str, _Bucket], limit: Limit, now: float) -> int:
-    """How long until some held bucket can be dropped or refill a token."""
-    waits: list[float] = []
-    for bucket in store.values():
-        waits.append(max(0.0, limit.window_s - (now - bucket.updated)))
-        if bucket.tokens < 1.0:
-            waits.append(float(_retry_after(bucket, limit)))
-    if not waits:
+    """How long until ``_drop_idle`` can free a store slot for a new key."""
+    if not store:
         return 1
+    waits = [max(0.0, limit.window_s - (now - bucket.updated)) for bucket in store.values()]
     return max(1, int(math.ceil(min(waits))))
 
 

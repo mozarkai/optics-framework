@@ -154,16 +154,19 @@ def test_a_good_token_does_not_reset_auth_failures(monkeypatch):
 def test_a_full_store_keeps_an_exhausted_auth_lock(monkeypatch):
     now = {"t": 2_000.0}
     monkeypatch.setattr(rate_limit, "_now", lambda: now["t"])
-    monkeypatch.setattr(rate_limit, "_MAX_BUCKETS", 2)
+    monkeypatch.setattr(rate_limit, "_MAX_BUCKETS", 1)
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret-token-value")
-    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, "1/hour")
+    # 2/min: one more token refill is ~30s, but a store slot frees only after 60s.
+    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, "2/min")
     locked = TestClient(expose_api.app, client=("10.6.0.1", 5000))
     good = {"Authorization": "Bearer s3cret-token-value"}
 
     assert locked.get("/v1/keywords").status_code == 401
+    assert locked.get("/v1/keywords").status_code == 401
     assert locked.get("/v1/keywords", headers=good).status_code == 429
-    for index in range(2):
-        other = TestClient(expose_api.app, client=(f"10.6.0.{index + 2}", 5000))
-        assert other.get("/v1/keywords").status_code in {401, 429}
 
+    flooded = TestClient(expose_api.app, client=("10.6.0.2", 5000))
+    response = flooded.get("/v1/keywords", headers=good)
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) == 60
     assert locked.get("/v1/keywords", headers=good).status_code == 429
