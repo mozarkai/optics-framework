@@ -1,5 +1,6 @@
 """Find web elements for the Selenium element sources."""
 
+import re
 import time
 from typing import Any
 
@@ -11,6 +12,8 @@ from optics_framework.common import poll_wait, utils
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 _ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
+# A tag followed by #id or .class parts, such as li.item: tried as CSS, since it names more than a tag.
+_COMPOUND_SELECTOR = re.compile(r"[A-Za-z][\w-]*(?:[.#][A-Za-z_-][\w-]*)+")
 
 
 def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
@@ -82,9 +85,11 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
     exact = (By.XPATH, f"{_RENDERED}[normalize-space(text())={literal}]")
     if strict:
         return [exact]
-    # No By.TAG_NAME or By.CSS_SELECTOR: HTML tag names ignore case, so text such as "Title" would match <title>.
+    # No By.TAG_NAME, bare By.CSS_SELECTOR or bare By.XPATH: HTML tag names ignore case, so "Title" would match
+    # <title> and "HTML" (a relative XPath) the root <html>. A compound selector such as li.item names no tag alone.
+    compound = [(By.CSS_SELECTOR, value)] if _COMPOUND_SELECTOR.fullmatch(value) else []
     return [
         exact, (By.XPATH, f"{_RENDERED}[contains(text(), {literal})]"),
         (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value),
-        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.XPATH, value),
+        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), *compound,
     ]

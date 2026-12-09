@@ -102,11 +102,28 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
 
 
-@pytest.mark.parametrize("element", ["css=#not-on-the-page", "Title", "Form", "Label"],
-                         ids=["css", "head tag name", "body tag name", "repeated tag name"])
+@pytest.mark.parametrize("element", ["css=#not-on-the-page", "Title", "Form", "Label", "HTML", "Html"],
+                         ids=["css", "head tag name", "body tag name", "repeated tag name", "root tag name",
+                              "root tag name in mixed case"])
 def test_a_missing_element_fails_the_run(tmp_path, server_url, element):
     project = _project(tmp_path, server_url, [f"Assert Presence,{element},2"])
+
     assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    failure = report.find(".//kw[@name='Assert Presence'][@status='FAIL']")
+    assert failure is not None
+    assert failure.get("code") == "E0201"
+
+
+def test_a_tag_with_its_id_still_finds_the_element(tmp_path, server_url):
+    # section is no tag the locator reads as CSS on its own, so section#welcome reaches the text lookups.
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret",
+        "Press Element,Sign in",
+        "Assert Presence,section#welcome,3",
+    ])
+
+    assert run_project(project, use_printer=False) is True
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
