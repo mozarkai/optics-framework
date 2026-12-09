@@ -884,7 +884,7 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
         if is_elements_header(set(headers)):
             return "csv", "elements"
     except Exception as e:
-        logger.exception(f"Error reading CSV {file_path}: {e}")
+        logger.warning(f"Error reading CSV {file_path}: {e}")
     return None
 
 
@@ -900,7 +900,7 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
         if "Elements" in data:
             return "yaml", "elements"
     except Exception as e:
-        logger.exception(f"Error reading YAML {file_path}: {e}")
+        logger.warning(f"Error reading YAML {file_path}: {e}")
     return None
 
 
