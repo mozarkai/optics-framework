@@ -64,3 +64,19 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     )
     src = source(strict=True, page=mixed_page)
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
+
+
+@pytest.mark.parametrize(("on_screen", "typed"), [
+    pytest.param("Don’t Allow", "Don't Allow", id="curly apostrophe on the screen"),
+    pytest.param("Don't Allow", "Don’t Allow", id="curly apostrophe in the locator"),
+    pytest.param("“OK”", '"OK"', id="curly double quotes on the screen"),
+    pytest.param("Mon – Fri", "Mon - Fri", id="en dash on the screen"),
+    pytest.param("Wi-Fi", "Wi‑Fi", id="non-breaking hyphen in the locator"),
+    pytest.param("−5", "-5", id="minus sign on the screen"),
+])
+def test_a_strict_text_locator_ignores_the_quote_and_dash_style(source, on_screen, typed):
+    src = source(strict=True, page=PAGE.replace("Buy 101 devices", on_screen))
+    button = {"x": 0, "y": 0, "width": 200, "height": 50}
+    assert src.locate(typed).rect == button
+    assert src.locate(typed, index=0).rect == button
+    assert src.check_elements([typed]) == [True]

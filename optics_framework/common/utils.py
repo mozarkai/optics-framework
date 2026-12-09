@@ -26,6 +26,7 @@ from optics_framework.common.logging_config import (
     mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.text_match import plain_punctuation
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 TEXT_ONLY_PREFIX = "text_only:"
@@ -656,8 +657,8 @@ def compare_text(given_text, target_text, strict: bool = False):
     or fuzzy fallback -- for presence/assertion checks where a false positive is unacceptable.
     """
     # Normalize both texts (case insensitive, strip whitespace)
-    given_text = given_text.strip().lower()
-    target_text = target_text.strip().lower()
+    given_text = plain_punctuation(given_text.strip().lower())
+    target_text = plain_punctuation(target_text.strip().lower())
 
     # Check if either of the strings is empty and return False if so
     if not given_text or not target_text:
