@@ -554,3 +554,7 @@ __all__ = [
     "undefined_element",
     "ErrorPayload",
 ]
+
+
+class ConfigFileError(OpticsError, ValueError):
+    """A coded SDK configuration-file failure that existing ValueError handlers still catch."""

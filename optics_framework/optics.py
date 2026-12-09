@@ -21,7 +21,7 @@ import yaml
 from optics_framework.common.utils import walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
-from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
     ConfigHandler,
     DependencyConfig,
@@ -246,7 +246,7 @@ class Optics:
         """The keywords after this one act on ``identifier``, a device of the config's devices block."""
         self._device = self._known_device(identifier)
 
-    def _parse_config_string(self, config_string: str) -> Dict[str, Any]:
+    def _parse_config_string(self, config_string: str, source: str | None = None) -> Dict[str, Any]:
         """
         Parse a JSON or YAML configuration string.
         """
@@ -255,8 +255,10 @@ class Optics:
             if config_string.startswith(("{", "[")):
                 return json.loads(config_string)
             else:
-                return parse_yaml(config_string, "the config string")
+                return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
+            if source is not None and isinstance(e, OpticsError):
+                raise
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid configuration format: {e}",
@@ -427,20 +429,28 @@ class Optics:
         Configure the Optics Framework from a JSON or YAML configuration file.
 
         :param config_file_path: Path to the configuration file (JSON or YAML).
-        :raises ValueError: If the file cannot be read or parsed.
+        :raises ValueError: If the file cannot be read.
+        :raises ConfigFileError: A coded Optics error (also a ValueError) from loading the configuration.
         :raises FileNotFoundError: If the configuration file doesn't exist.
         """
         try:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            config = self._parse_config_string(config_content)
+            config = self._parse_config_string(config_content, source=str(config_file_path))
             self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
                 f"Configuration file not found: {config_file_path}"
             ) from exc
+        except OpticsError as e:
+            message = e.message
+            if not message.startswith((f"{config_file_path}:", f"{config_file_path} ")):
+                message = f"{config_file_path}: {message}"
+            raise ConfigFileError(
+                e.code, message=message, details=e.details, meta=e.meta, hint=e.own_hint,
+            ) from e
         except Exception as e:
             raise ValueError(
                 f"Failed to read configuration file {config_file_path}: {e}"
