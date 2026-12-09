@@ -38,6 +38,10 @@ class TestComposeConfig:
     def test_ocr_while_waiting_in_config_yaml_reaches_the_live_session(self, extra, expected):
         assert live_mod._compose_config(_project(_PLAYWRIGHT + extra)).ocr_while_waiting is expected
 
+    def test_a_config_yaml_holding_a_value_yaml_cannot_build_as_a_date_starts_the_live_session(self):
+        config = live_mod._compose_config(_project(_PLAYWRIGHT + "Elements:\n  day: 2024-02-30\n"))
+        assert [name for source in config.driver_sources for name in source] == ["playwright"]
+
 
 class TestConfigErrorSurfacing:
     def test_optics_live_stops_on_a_bad_popup_rule_naming_the_rule_field_and_value(self, capsys):

@@ -33,7 +33,7 @@ import yaml
 
 from optics_framework.common import fallback, keyword_outcome, test_context, utils
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, config_from, is_devices_block, resolve_config_file,
 )
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
@@ -62,6 +62,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     DataReader,
     csv_rows,
+    read_suite_yaml,
     test_steps,
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
@@ -233,11 +234,11 @@ def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
     """
     is_named_config = os.path.basename(path).lower() in ("config.yaml", "config.yml")
     try:
-        data = load_project_yaml(path) or {}
+        data = read_suite_yaml(path) or {}
     except OSError as exc:
         internal_logger.debug("Skipping unreadable YAML %s: %s", path, exc)
         return None
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         if is_named_config:
             raise OpticsError(Code.E0501, message=f"Failed to parse {path}: {exc}") from exc
         internal_logger.debug("Skipping malformed YAML %s: %s", path, exc)

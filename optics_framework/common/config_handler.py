@@ -1,7 +1,8 @@
+import copy
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -19,6 +20,7 @@ from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_opt
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
+_GUESSED_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
 # Expanded by the driver at connect time, which also masks the referenced values out of its errors.
 _DRIVER_EXPANDED = {
@@ -59,12 +61,20 @@ def load_project_yaml(path: str) -> Any:
         return parse_yaml(stream, path)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
+def parse_yaml(source: Any, name: str, keep_text: Callable[[str], bool] | None = None) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors.
+
+    With ``keep_text``, what a top-level key it accepts holds keeps the text written where YAML would guess a
+    number, a boolean or a date; an unquoted ``null``, ``~`` or empty value is still no value."""
     loader = yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(node)
+        if node is None:
+            return None
+        if keep_text is not None and isinstance(node, yaml.MappingNode):
+            loader.flatten_mapping(node)
+            node.value = [(key, _as_text(value) if _is_section(key, keep_text) else value) for key, value in node.value]
+        return loader.construct_document(node)
     finally:
         loader.dispose()
 
@@ -115,6 +125,23 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     if isinstance(node, yaml.MappingNode):
         return [item for pair in node.value for item in pair]
     return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def _is_section(key: yaml.Node, keep_text: Callable[[str], bool]) -> bool:
+    return isinstance(key, yaml.ScalarNode) and keep_text(key.value)
+
+
+def _as_text(section: yaml.Node) -> yaml.Node:
+    section = copy.deepcopy(section)
+    _keep_text(section)
+    return section
+
+
+def _keep_text(node: yaml.Node) -> None:
+    if node.tag in _GUESSED_TAGS:
+        node.tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG
+    for child in _children(node):
+        _keep_text(child)
 
 
 def resolve_config_file(data: dict, base_dir: Optional[str] = None) -> dict:

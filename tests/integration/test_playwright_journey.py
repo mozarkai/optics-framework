@@ -517,6 +517,25 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_yaml_suite_types_an_element_as_it_is_written(tmp_path):
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    (tmp_path / "suite.yaml").write_text("\n".join([
+        "Test Cases:",
+        "  - Sign in:",
+        "      - Enter PIN",
+        "Modules:",
+        "  - Enter PIN:",
+        f"      - Launch App {(FIXTURE / 'fields.html').as_uri()}",
+        '      - Enter Text "Mobile Number" ${pin}',
+        "      - Assert Presence text=0123// 2",
+        "      - Close And Terminate App",
+        "Elements:",
+        "  pin: 0123",
+    ]) + "\n", encoding="utf-8")
+
+    assert run_project(str(tmp_path), use_printer=False) is True
+
+
 def test_a_suite_acts_inside_nested_iframes(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'frames.html').as_uri()}",

@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, read_suite_yaml
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
@@ -890,7 +890,7 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
 
 def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     try:
-        data = load_project_yaml(file_path) or {}
+        data = read_suite_yaml(file_path) or {}
         if os.path.basename(file_path).lower() == "config.yaml":
             return "yaml", "config"
         if TestCaseKey in data:

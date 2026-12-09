@@ -155,6 +155,14 @@ Elements:
     assert elements == {"user": ["//input[@id='user']"], "cart": ["css=#cart"]}
 
 
+def test_a_value_yaml_cannot_build_as_a_date_is_kept_and_saved_as_written(tmp_path):
+    files = {"suite.yaml": "Test Cases:\n  Smoke: [Login]\nModules:\n  Login:\n    - Press Element ${day}\nElements:\n  day: 2024-02-30\n"}
+    reply = edits(files, [{"add": "element", "name": "due", "locators": ["2024-02-31"]}])
+    assert reply.status_code == 200, reply.text
+    _, _, elements = saved(tmp_path, files, reply)
+    assert elements == {"day": ["2024-02-30"], "due": ["2024-02-31"]}
+
+
 SPLIT_PROJECT = {
     "elements_a.csv": "Element_Name,Element_ID\nsubmit,css=#submit\n",
     "more/elements_b.yaml": "Elements:\n  submit:\n    - xpath=//button[@type='submit']\n",
@@ -321,6 +329,9 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     assert_refused(edits(empty, mixed), "name their devices")
     test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
     assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
+    # A config.yaml that also holds a value YAML cannot build as a date still gives the block its devices.
+    dated = {**csv_files, "config.yaml": devices + "Elements:\n  day: 2024-02-30\n"}
+    assert_refused(edits(dated, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH3"}]), "no device PH3")
 
     # A CSV test cases file without a device column refuses a device-tagged step.
     assert_refused(edits(CSV_PROJECT, [{"add": "test_step", "test_case": "Smoke", "module": "Login", "device": "PH1"}]), "device")
