@@ -122,8 +122,8 @@ _process_order: tuple[str, ...] = ()
 _secrets_lock = threading.Lock()
 _URL_PASSWORD = re.compile(r"(://[^/\s:@'\"]+:)[^/\s@'\"]+@")
 # The name excludes every delimiter a match can start at, so a failed match never rescans.
-# Match the same query separators and value boundaries used by code generation.
-_QUERY_PARAM = re.compile(r"([?&;]([^=&;?\s'\"<>]+)=)([^?&;\s'\"<>#]+)")
+# Log lines need to hide the entire value; only '&' ends a query value here.
+_QUERY_PARAM = re.compile(r"([?&]([^=&?\s'\"<>]+)=)([^&\s'\"<>#]+)")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
