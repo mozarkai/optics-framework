@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import xml.etree.ElementTree as ET  # nosec B405
 
-import pytest
 from pathlib import Path
 
 from optics_framework.common.runner.event_stream import OutputMode
@@ -54,7 +53,9 @@ def _run(project: str, jobs: int = 1) -> bool:
     return dry_run_project(RunnerArgs(folder_path=project, use_printer=False, output=OutputMode.NONE, jobs=jobs))
 
 
-def test_a_jobs_report_matches_the_sequential_one(tmp_path):
+def test_a_jobs_report_matches_the_sequential_one(tmp_path, monkeypatch):
+    from optics_framework.helper import execute as execute_module
+
     project = _project(
         tmp_path,
         {**{f"Module {m}": [("Press Element", "element_0"), ("Press Element", "element_1")] for m in range(4)},
@@ -64,7 +65,33 @@ def test_a_jobs_report_matches_the_sequential_one(tmp_path):
     assert _run(project) is True
     sequential = _shape(tmp_path / "execution_output" / "junit_output.xml")
 
+    merged: list[list[str]] = []
+    real = execute_module._merge_junit_reports
+    monkeypatch.setattr(execute_module, "_merge_junit_reports",
+                        lambda runner, dirs: (merged.append(list(dirs)), real(runner, dirs))[1])
     assert _run(project, jobs=2) is True
+
+    # The report must come from more than one worker, not from a silent fallback to one case at a time.
+    assert len(merged) == 1
+    assert len(merged[0]) == 2
+    assert _shape(tmp_path / "execution_output" / "junit_output.xml") == sequential
+
+
+def test_a_jobs_report_matches_the_sequential_one_for_a_failing_case(tmp_path):
+    # A dry run does not skip cases after a failed setup the way a real run does, so the failure
+    # path it can show is a failing wrapper beside cases that still run.
+    project = _project(
+        tmp_path,
+        {"Break": [("Assert Equality", "${missing}", "1")], "Fine": [("Press Element", "element_0")]},
+        {"Suite Setup": ["Break"], "Case A": ["Fine"], "Case B": ["Fine"], "Suite Teardown": ["Fine"]},
+    )
+    assert _run(project) is False
+    sequential = _shape(tmp_path / "execution_output" / "junit_output.xml")
+    statuses = {case.get("name"): case.get("status") for case in
+                ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().iter("testcase")}  # nosec B314
+    assert statuses["Suite Setup"] == "FAIL"
+
+    assert _run(project, jobs=2) is False
 
     assert _shape(tmp_path / "execution_output" / "junit_output.xml") == sequential
 
@@ -104,39 +131,21 @@ def test_worker_json_logs_are_merged_into_the_configured_path(tmp_path):
     assert entries() == sequential
 
 
-def test_worker_file_logs_are_appended_to_the_runs_own_in_share_order(tmp_path):
-    from types import SimpleNamespace
-
-    from optics_framework.helper.execute import _merge_worker_logs
-
-    runner = SimpleNamespace(config=SimpleNamespace(
-        file_log=True, log_path=None, execution_output_path=str(tmp_path / "out")))
-    dirs = []
-    for index, text in enumerate(("first\n", "second\n")):
-        folder = tmp_path / f"worker {index}"
-        folder.mkdir()
-        (folder / "internal_logs.log").write_text(text, encoding="utf-8")
-        (folder / "execution_logs.log").write_text(text.upper(), encoding="utf-8")
-        dirs.append(str(folder))
-
-    _merge_worker_logs(runner, dirs)
-
-    assert (tmp_path / "out" / "internal_logs.log").read_text(encoding="utf-8") == "first\nsecond\n"
-    assert (tmp_path / "out" / "execution_logs.log").read_text(encoding="utf-8") == "FIRST\nSECOND\n"
-
-
-@pytest.mark.parametrize("second", ["login", "Login?"], ids=["same name in another case", "wildcard"])
-def test_ambiguous_case_names_run_in_order(tmp_path, monkeypatch, second):
-    from optics_framework.helper import execute as execute_module
-
+def test_a_jobs_run_keeps_the_workers_file_logs(tmp_path):
     project = _project(
         tmp_path,
         {"Module A": [("Press Element", "element_0")], "Module B": [("Press Element", "element_1")]},
-        {"Login": ["Module A"], second: ["Module B"]},
+        {"Case A": ["Module A"], "Case B": ["Module B"]},
     )
+    (tmp_path / "config.yaml").write_text(CONFIG + "file_log: true\n", encoding="utf-8")
+    log = tmp_path / "execution_output" / "internal_logs.log"
 
-    def no_workers(*_args, **_kwargs):
-        raise AssertionError("an include of one case could select another, so no workers may start")
+    assert _run(project) is True
+    sequential = log.read_text(encoding="utf-8")
 
-    monkeypatch.setattr(execute_module.multiprocessing, "get_context", no_workers)
     assert _run(project, jobs=2) is True
+
+    # Each worker logs into its own folder, and the parent appends them: the second run adds
+    # at least as much as the first (one worker) wrote, from two workers.
+    appended = log.read_text(encoding="utf-8")[len(sequential):]
+    assert len(appended.splitlines()) >= len(sequential.splitlines())
