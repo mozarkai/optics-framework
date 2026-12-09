@@ -13,7 +13,6 @@ import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
-import pytest
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
 from optics_framework.common.runner.keyword_register import keyword_not_found, suggest_keyword
@@ -1241,6 +1240,8 @@ class TestRunner(Runner):
 
 def _fail(reason: str) -> NoReturn:
     """Fail the pytest case with the reason alone: its frames add nothing and would print their arguments unmasked."""
+    import pytest
+
     pytest.fail(mask_secrets(reason), pytrace=False)
 
 
@@ -1497,6 +1498,8 @@ class PytestRunner(Runner):
             return self._execute_case(test_case, dry_run)
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
+        import pytest
+
         start_time = time.time()
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
@@ -1600,6 +1603,8 @@ class PytestRunner(Runner):
             current = current.next
 
     def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
+        import pytest
+
         """Run a test suite using pytest, generating test files and handling results.
 
         Args:

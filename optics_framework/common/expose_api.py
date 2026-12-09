@@ -42,7 +42,9 @@ from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common import utils
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
 from optics_framework.api import Verifier
-from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
+from optics_framework.api.keywords import (  # noqa: F401 - _humanize_keyword is read by mcp_server
+    KeywordInfo, _humanize_keyword, build_keywords, discover_keywords,
+)
 from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper import builder
 from optics_framework.helper.execute import discover_templates
@@ -259,36 +261,6 @@ class ExecutionEvent(BaseModel):
 class HealthCheckResponse(BaseModel):
     status: str
     version: str
-
-
-class KeywordParameter(BaseModel):
-    name: str
-    type: str
-    default: Any = None
-    required: bool = False
-    variadic: bool = False
-
-
-class KeywordInfo(BaseModel):
-    keyword: str
-    keyword_slug: str
-    description: str
-    parameters: List[KeywordParameter]
-    # Lets a client offer store_as only where there is a value to keep.
-    returns: bool = True
-    deprecated: bool = False
-
-
-def _humanize_keyword(name: str) -> str:
-    """Convert a snake_case method name into a human-friendly title.
-
-    Examples:
-      press_element -> Press Element
-      get_driver_session_id -> Get Driver Session Id
-    """
-    # Replace underscores with spaces, split on spaces and capitalize each word
-    parts = [p for p in name.replace("_", " ").split(" ") if p]
-    return " ".join(p.capitalize() for p in parts)
 
 
 def _make_dependency_entry(name: str, cfg: Any, top_level_url: Optional[str] = None, top_level_capabilities: Optional[Dict[str, Any]] = None) -> Dict[str, DependencyConfig]:
@@ -517,56 +489,6 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     except ValidationError as e:
         raise ValueError(str(e)) from e
 
-
-def _get_keyword_parameters(sig: inspect.Signature) -> List[KeywordParameter]:
-    """Extract parameter info from a method signature."""
-    params = []
-    for pname, param in sig.parameters.items():
-        if pname == "self":
-            continue
-        param_type = (
-            str(param.annotation)
-            if param.annotation != inspect.Parameter.empty
-            else "Any"
-        )
-        default = (
-            param.default
-            if param.default != inspect.Parameter.empty
-            else None
-        )
-        params.append(
-            KeywordParameter(
-                name=pname, type=param_type, default=default,
-                required=param.default is inspect.Parameter.empty and param.kind is not param.VAR_POSITIONAL,
-                variadic=param.kind is param.VAR_POSITIONAL,
-            )
-        )
-    return params
-
-def _extract_keywords_from_class(cls) -> List[KeywordInfo]:
-    """Extract keyword info from a class."""
-    keywords = []
-    for meth_name, meth in inspect.getmembers(cls, predicate=inspect.isfunction):
-        if meth_name.startswith(("_", "test")):
-            continue
-        sig = inspect.signature(meth)
-        params = _get_keyword_parameters(sig)
-        doc = inspect.getdoc(meth) or ""
-        keywords.append(
-            KeywordInfo(
-                keyword=_humanize_keyword(meth_name),
-                keyword_slug=meth_name,
-                description=doc,
-                parameters=params,
-                returns=sig.return_annotation not in (None, type(None), "None"),
-                deprecated=".. deprecated::" in doc,
-            )
-        )
-    return keywords
-
-def discover_keywords() -> List[KeywordInfo]:
-    """Every keyword a session runs, read from the classes ``build_keywords`` registers."""
-    return [info for cls in KEYWORD_SOURCES for info in _extract_keywords_from_class(cls)]
 
 @app.get("/", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
 @app.get("/health", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)

@@ -1,4 +1,6 @@
 """The one evaluator for expressions that arrive as data: Evaluate, Condition, JSONPath assertions and Read Data filters."""
+from __future__ import annotations
+
 import ast
 import itertools
 import operator
@@ -7,10 +9,13 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-import pandas as pd
 from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.utils import LazyModule
+
+# The CLI imports this module for every command, and only Read Data filters ask for pandas.
+pd = LazyModule("pandas")
 
 MAX_CHARS = 100_000
 MAX_NODES = 2_000
