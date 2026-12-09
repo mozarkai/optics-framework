@@ -6,6 +6,7 @@ import functools
 import csv
 import gzip
 import http.server
+import importlib.metadata
 import io
 import itertools
 import json
@@ -1311,7 +1312,15 @@ async def test_mcp_get_app_version_reports_the_browsers_version():
     assert re.search(r"^result: \d+(\.\d+)+$", ran.content[0].text, re.MULTILINE), ran.content[0].text
 
 
-@pytest.mark.parametrize("context_names_browser", [True, False], ids=["playwright 1.53+", "before playwright 1.53"])
+# Before 1.53 a persistent context has no browser on any Playwright, so only the refusal row runs there.
+_CONTEXT_NAMES_ITS_BROWSER = tuple(int(part) for part in importlib.metadata.version("playwright").split(".")[:2]) >= (1, 53)
+
+
+@pytest.mark.parametrize("context_names_browser", [
+    pytest.param(True, id="playwright 1.53+", marks=pytest.mark.skipif(
+        not _CONTEXT_NAMES_ITS_BROWSER, reason="before Playwright 1.53 a persistent context names no browser")),
+    pytest.param(False, id="before playwright 1.53"),
+])
 def test_get_app_version_with_a_user_data_dir(tmp_path, monkeypatch, context_names_browser):
     if not context_names_browser:
         # Before 1.53 a persistent context belongs to the browser type, so its browser is None.
