@@ -150,6 +150,7 @@ def test_a_browser_journey_runs_nested_loops_with_runtime_variables(tmp_path):
         "Journey,Run Loop,Region,${region},north|south",
         "Region,Run Loop,Credentials,${account},one|two",
         "Credentials,Enter Text,${email_field},${region}-${account}@example.com",
+        "Credentials,Assert Text,${email_field},${region}-${account}@example.com",
         "Journey,Press Element,${sign_in}",
         'Journey,Assert Text,${welcome},"Welcome, south-two@example.com"',
         "Close Store,Close And Terminate App",
