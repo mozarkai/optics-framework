@@ -113,9 +113,12 @@ class Runner:
         if execution_logger.hasHandlers():
             execution_logger.error(reason)
 
-    def _unknown_step_reason(self, name: str) -> str:
-        """Reason for a step that resolves to neither a module nor a keyword."""
-        return f"'{name}' is not a keyword or a module.{suggest_keyword(name, self.keyword_map)}"
+    def _unknown_step(self, name: str) -> tuple[str, Optional[str]]:
+        """Reason and hint for a test case step that names no module."""
+        if "_".join(name.split()).lower() in self.keyword_map:
+            return (f"'{name}' is a keyword, not a module. A test case step names a module.",
+                    "Put the keyword in a module, and name that module in the test case.")
+        return f"'{name}' is not a keyword or a module.{suggest_keyword(name, self.keyword_map)}", None
 
     def _failure_extra(self, status: EventStatus, reason: Optional[str]) -> dict[str, str]:
         """What the runner knows of the failure this event reports: the next step, and the device of the step that failed."""
@@ -510,15 +513,8 @@ class TestRunner(Runner):
         raise ValueError(f"Module {module.name} not found in test_state")
 
     def _step_resolves(self, module_name: str) -> bool:
-        definition = (
-            self.modules.get_module_definition(module_name)
-            if self.modules is not None
-            else None
-        )
-        if definition:
-            return True
-        func_name = "_".join(module_name.split()).lower()
-        return func_name in self.keyword_map
+        """A test case step runs only a module; a keyword named there has nothing to run it."""
+        return bool(self.modules.get_module_definition(module_name) if self.modules is not None else None)
 
     def _update_status(
         self,
@@ -950,8 +946,8 @@ class TestRunner(Runner):
         dry_run: bool,
     ) -> bool:
         if not self._step_resolves(module_node.name):
-            reason = self._unknown_step_reason(module_node.name)
-            self._note_failure(reason, Code.E0402)
+            reason, hint = self._unknown_step(module_node.name)
+            self._note_failure(reason, Code.E0402, hint=hint)
             module_result.reason = reason
             module_result.hint = self._last_failure_hint or ""
             return False
@@ -1441,8 +1437,8 @@ class PytestRunner(Runner):
 
         module_steps = self.modules.modules.get(module_name)
         if module_steps is None:
-            reason = self._unknown_step_reason(module_name)
-            self._note_failure(reason, Code.E0402)
+            reason, hint = self._unknown_step(module_name)
+            self._note_failure(reason, Code.E0402, hint=hint)
             queue_event_sync(
                 Event(
                     entity_type=EntityType.MODULE,
@@ -1452,7 +1448,8 @@ class PytestRunner(Runner):
                     message=reason,
                     code=Code.E0402,
                     parent_id=testcase_id,
-                    extra=self._step_extra(self.session.session_id),
+                    extra={**self._step_extra(self.session.session_id),
+                           **self._failure_extra(EventStatus.FAIL, reason)},
                 ),
                 self.event_manager
             )
