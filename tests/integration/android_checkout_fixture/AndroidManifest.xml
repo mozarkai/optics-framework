@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.optics.checkout">
   <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
-  <application android:label="Optics Checkout" android:usesCleartextTraffic="true">
+  <application android:label="Optics Checkout" android:allowBackup="false"
+      android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security_config">
     <activity android:name=".CheckoutActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
