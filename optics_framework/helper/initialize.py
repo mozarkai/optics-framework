@@ -131,6 +131,13 @@ driver_sources:
       capabilities:
         browser: chromium
         headless: false
+  # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270
+  - tn3270:
+      enabled: false
+      url: "tn3270://127.0.0.1:3270"
+      capabilities:
+        model: IBM-3278-2-E
+        codepage: cp037
 
 elements_sources:
   # Appium locators / page source / web pages / screenshots:
@@ -156,6 +163,9 @@ elements_sources:
       enabled: false
   - playwright_screenshot:
       enabled: false
+  # Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):
+  - tn3270_screen:
+      enabled: false
 
 # Optional vision fallbacks: locate elements by on-screen text (OCR) or image.
 text_detection:
@@ -171,13 +181,39 @@ file_log: true
 """
 
 
+def _contains_cwd(project_path: str) -> bool:
+    """Return True if ``project_path`` is the current directory or an ancestor of it, or if that cannot be checked.
+
+    Checks both lexical containment and inode identity (``os.path.samestat``) so
+    case-insensitive filesystems (macOS APFS, Windows NTFS) cannot bypass the guard
+    with a differently cased path. When the current directory or a path cannot be read,
+    it counts as containing the current directory, so ``--force`` never deletes a folder
+    it could not check.
+    """
+    try:
+        cwd = pathlib.Path.cwd().resolve()
+        target = pathlib.Path(project_path).resolve()
+        if cwd.is_relative_to(target):
+            return True
+        target_stat = target.stat()
+        return any(os.path.samestat(target_stat, ancestor.stat()) for ancestor in (cwd, *cwd.parents))
+    except OSError:
+        return True
+
+
 def _check_and_prepare_directory(project_path: str, force: bool) -> None:
     """Check if project directory exists and prepare it based on force flag.
 
-    Raises ``ValueError`` when the path exists and ``force`` is False, so the
-    CLI maps it to a non-zero exit instead of silently skipping creation."""
+    Raises ``ValueError`` when the path exists and ``force`` is False, or when
+    ``force`` would delete the current folder, so the CLI maps it to a non-zero
+    exit instead of silently skipping creation."""
     if os.path.exists(project_path):
         if force:
+            if _contains_cwd(project_path):
+                raise ValueError(
+                    f"--force cannot delete '{project_path}': it is the current folder or contains it,"
+                    " or Optics could not check that, so the files there could be lost. Run `optics init` from the folder that should"
+                    " hold the project, and pass a new project name.")
             shutil.rmtree(project_path)
             print(
                 f"Existing project folder removed due to --force: {project_path}")

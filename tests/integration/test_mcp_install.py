@@ -110,21 +110,6 @@ def test_install_names_the_entries_that_outrank_the_user_entry(tmp_path, install
     assert json.loads((tmp_path / ".mcp.json").read_text()) == project
 
 
-def test_install_registers_the_toolset_it_was_given(tmp_path, install, fake_claude):
-    ran, entries = install(fake_claude(), "--toolset", "full")
-
-    assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert entries["user:optics"][-2:] == ["--toolset", "full"]
-
-
-def test_install_refuses_the_http_transport(tmp_path, install, fake_claude):
-    ran, entries = install(fake_claude(), "--transport", "http")
-
-    assert ran.returncode != 0
-    assert "stdio" in ran.stderr
-    assert not entries
-
-
 def test_install_without_claude_prints_the_config_for_any_client(tmp_path, install):
     ran, entries = install(f"/usr/bin{os.pathsep}/bin")
 

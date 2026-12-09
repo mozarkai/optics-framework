@@ -1,0 +1,85 @@
+from types import SimpleNamespace
+
+import pytest
+
+from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.eventSDK import EventSDK
+from optics_framework.common.logging_config import use_secrets
+from optics_framework.common.session_logs import select_logs
+from optics_framework.engines.drivers.selenium import SeleniumDriver
+
+
+@pytest.mark.parametrize(("configured", "running", "supported"), [
+    ("chrome", None, True),
+    ("firefox", None, False),
+    ("firefox", "chrome", True),
+    ("chrome", "firefox", False),
+], ids=["chrome before start", "firefox before start", "started as chrome", "started as firefox"])
+def test_browser_logs_are_offered_for_the_browser_the_session_runs(configured, running, supported):
+    driver = SeleniumDriver({"capabilities": {"browserName": configured}}, event_sdk=EventSDK(ConfigHandler(Config())))
+    if running:
+        # start_session(browser_name=...) overrides the configured browser.
+        driver.driver = SimpleNamespace(capabilities={"browserName": running})
+
+    assert driver.supports("read_logs") is supported
+
+
+class _Browser:
+    """A chromedriver session whose browser log hands out each line once."""
+
+    def __init__(self, *messages):
+        self.pending = [{"level": "WARNING", "source": "console-api", "message": m, "timestamp": 1_796_000_000_000}
+                        for m in messages]
+        self.capabilities = {"browserName": "chrome"}
+
+    def execute(self, command, params):
+        lines, self.pending = self.pending, []
+        return {"value": lines}
+
+    def quit(self):
+        pass
+
+
+def _chrome(monkeypatch, *browsers):
+    sessions = iter(browsers)
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: next(sessions))
+    return SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=EventSDK(ConfigHandler(Config())))
+
+
+def test_a_secret_in_a_console_message_is_masked_as_json_wrote_it_or_as_typed(monkeypatch):
+    browser = _Browser(
+        'http://app.test/app.js 12:5 "submitted" "pa\\"ss"',
+        'http://app.test/app.js 13:5 "submitted" "pa\\"ss" undefined',
+        'http://app.test/app.js 14:5 "failed" Error: bad "cart" id\n    at http://app.test/app.js:14:13',
+        'http://app.test/app.js 15:5 "one string with pa\\"ss"',
+        'http://app.test/app.js 16:5 "count" 3',
+    )
+    browser.pending.append({"level": "SEVERE", "source": "javascript", "timestamp": 1_796_000_000_000,
+                            "message": 'http://app.test/app.js 17:5 Uncaught Error: bad "cart" id'})
+    driver = _chrome(monkeypatch, browser)
+    driver.start_session()
+    captured = driver.read_logs()
+    # The secrets register after their lines arrived, as a store_as secret does when it is read later.
+    use_secrets({'pa"ss', 'bad "cart" id'})
+    try:
+        shown = [r["message"] for r in select_logs(captured, "all", None, 10, False)]
+    finally:
+        use_secrets(set())
+
+    assert shown == [
+        '"submitted" "****"', '"submitted" "****" undefined',
+        '"failed" Error: ****\n    at http://app.test/app.js:14:13', "one string with ****", '"count" 3',
+        "Uncaught Error: ****",
+    ]
+
+
+def test_a_new_browser_session_starts_a_new_log(monkeypatch):
+    driver = _chrome(monkeypatch, _Browser('http://app.test/a.js 1:1 "first session"'),
+                     _Browser('http://app.test/a.js 1:1 "second session"'))
+    driver.start_session()
+    first = driver.read_logs(since_last_call=True)
+    driver.terminate()
+    driver.start_session()
+
+    assert [r["message"] for r in first] == ["first session"]
+    assert [r["message"] for r in driver.read_logs()] == ["second session"]

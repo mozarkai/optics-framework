@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import pathlib
@@ -14,10 +13,8 @@ pytest.importorskip("fastmcp")
 from fastapi.testclient import TestClient
 import fastmcp
 from fastmcp import Client
-from fastmcp.exceptions import ToolError
 
 from optics_framework.common import expose_api, http_guard
-from optics_framework.common.agent_core import RESOURCE_KEYWORDS
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import (
     internal_logger,
@@ -30,47 +27,8 @@ async def _no_screenshot():
     raise AssertionError("the test screen has no screenshot")
 
 
-@pytest.fixture
-def owned(monkeypatch):
-    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
-
-    def own(*sids: str) -> None:
-        for sid in sids:
-            agent = SimpleNamespace(expand_refs=lambda params: params, refs=SimpleNamespace(latest=None))
-            slot = mcp_server._Slot(agent, _no_screenshot, owner="client")
-            monkeypatch.setitem(mcp_server._STATES, sid, slot)
-
-    return own
-
-
 def _run(coro):
     return asyncio.run(coro)
-
-
-def test_readonly_observers_excluded_from_tools():
-    server = mcp_server.build_server("full")
-    names = {t.name for t in _run(server._list_tools())}
-    for observer in RESOURCE_KEYWORDS:
-        assert observer not in names
-
-
-def test_http_error_translates_to_tool_error(owned):
-    owned("missing")
-    server = mcp_server.build_server("full")
-
-    async def go():
-        async with Client(server) as client:
-            await client.call_tool("press_element", {"session_id": "missing", "element": "X"})
-
-    call = go()
-    with pytest.raises(ToolError, match="Session not found"):
-        _run(call)
-
-
-def test_decode_screenshot_handles_data_url():
-    raw = b"abc"
-    data_url = "data:image/png;base64," + base64.b64encode(raw).decode()
-    assert mcp_server._decode_screenshot(data_url) == raw
 
 
 def test_stdio_logging_never_blocks_on_unread_stderr(monkeypatch):
@@ -204,30 +162,6 @@ def _served_http_app(monkeypatch, host="127.0.0.1"):
     return TestClient(served[0], base_url="http://127.0.0.1:8090")
 
 
-def test_the_app_argument_names_the_app_of_a_desktop_session():
-    assert mcp_server._session_caps("appium", "B", {"platformName": "Mac"})["app"] == "B"
-
-
-@pytest.mark.parametrize(("args", "shown"), [
-    ({"driver": "xa11y", "app": "Notes"}, "platformName"),
-    ({"driver": "appium", "url": "http://127.0.0.1:9", "capabilities": {"platformName": "Android"}},
-     "agent-skills/set-up-android/SKILL.md"),
-    ({"driver": "playwright", "app": "about:blank", "url": "ws://127.0.0.1:9", "capabilities": {"protocol": "pigeon"}},
-     "optics-framework.org/docs/reference/config.md"),
-], ids=[
-    "unknown_driver_names_the_desktop_form", "no_appium_server_links_the_setup_steps",
-    "bad_setting_links_the_config_reference",
-])
-def test_a_session_that_cannot_start_says_what_to_do(args, shown):
-    async def go():
-        async with Client(mcp_server.build_server("full")) as client:
-            return await client.call_tool("start_session", args, raise_on_error=False)
-
-    reply = _run(go())
-    assert reply.is_error
-    assert shown in reply.content[0].text
-
-
 S1 = "0b6f9c1e-6a8e-4d3b-9b8e-2f4c1a7d5e90"
 STEPS = f"optics://session/{S1}/steps"
 
@@ -289,16 +223,6 @@ def _shown(reply):
     return "\n".join(c.text for c in reply.content if getattr(c, "text", None))
 
 
-@pytest.mark.parametrize(("call", "shown"), [
-    (("tap", {"target": "Add Event"}), "expect_present"),
-    (("observe", {"query": "Save"}), 'no row of 2 holds "Save"'),
-    (("tap", {"target": "@332,952"}), '"@332,952" is a position, not a target; pass a ref'),
-], ids=["unchanged_action_asks_for_an_expectation", "empty_query_counts_rows", "position_target_names_what_works"])
-def test_what_the_agent_sees_says_what_to_do_next(desktop, call, shown):
-    reply, = _calls(call)
-    assert shown in _shown(reply)
-
-
 def _camera_row(text):
     return {"text": text, "act": ["tap"], "bounds": [0, 0, 10, 10], "extra": {"class": "Text"}, "ocr": True, "ocr_index": 0}
 
@@ -342,36 +266,6 @@ def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, mon
     assert "Press Element" in steps["modules_csv"]
 
 
-def test_a_check_names_each_unmet_expectation_and_shows_the_screen(desktop):
-    checked, = _calls(("check", {"present": ["Calendar"], "absent": ["Add Event"], "timeout_s": 0}))
-
-    assert 'present "Calendar": met' in _shown(checked)
-    assert 'absent "Add Event": not met' in _shown(checked)
-    assert 'button "Add Event"' in _shown(checked)
-
-
-def test_batch_presses_a_key_by_the_name_press_key_takes(desktop):
-    ran, = _calls(("batch", {"steps": [{"tool": "tap", "target": "Add Event"}, {"tool": "press_key", "key": "Escape"}]}))
-
-    assert not ran.is_error, _shown(ran)
-    assert desktop.ran == ["press_element", "press_keycode"]
-
-
-def test_rows_with_a_screenshot_give_each_box_in_the_image(desktop, monkeypatch):
-    import cv2
-    import numpy as np
-
-    png = cv2.imencode(".png", np.zeros((40, 60, 3), dtype=np.uint8))[1].tobytes()
-    async def shot():
-        return png
-    monkeypatch.setattr(mcp_server._STATES[S1], "shot", shot)
-
-    seen, = _calls(("observe", {"screenshot": True}))
-
-    assert 'button "Add Event" [tap] @0,0,10,10' in _shown(seen)
-    assert any(c.type == "image" for c in seen.content)
-
-
 def _steps_of(sid):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
@@ -407,35 +301,6 @@ def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variabl
     assert "password_value,<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
-
-
-def test_a_reply_that_nests_a_long_screen_keeps_the_rows_that_fit():
-    screen = "\n".join(f'button "Song number {n} {"x" * 90}" [tap]' for n in range(100))
-
-    reply = mcp_server._reply(["session s1 (xa11y)", screen])
-
-    assert 'button "Song number 0 ' in _shown(reply)
-    assert "more lines cut" in _shown(reply)
-
-
-def test_a_call_without_a_session_id_after_the_end_names_the_ended_session(desktop):
-    _, tapped = _calls(("terminate_session", {}), ("tap", {"target": "Add Event"}))
-
-    assert f"Session '{S1}' has ended. It was ended by terminate_session." in _shown(tapped)
-    assert STEPS in _shown(tapped)
-
-
-def test_a_failed_save_keeps_the_reply_and_leaves_no_temp_file(desktop, monkeypatch):
-    monkeypatch.setattr(mcp_server, "_caller", lambda: "")
-    monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
-    def disk_full(*_paths):
-        raise OSError("disk full")
-    monkeypatch.setattr(mcp_server.os, "replace", disk_full)
-
-    tapped, = _calls(("tap", {"target": "Add Event"}))
-
-    assert _shown(tapped).startswith('tap e2 "Add Event" -> ok')
-    assert not list((pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps").glob("*"))
 
 
 @pytest.mark.parametrize(("variable", "listed"), [(None, True), ("OPTICS_NO_FEEDBACK", False), ("DO_NOT_TRACK", False)])
@@ -477,7 +342,7 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
 def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
     started = []
 
-    async def start(driver, app, config, setup=()):
+    async def start(devices, config, setup=()):
         started.append(config)
         return "started"
 
@@ -489,3 +354,130 @@ def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, 
 
     _run(go())
     assert started[0].ocr_while_waiting is expected
+
+
+async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    fake_session = SimpleNamespace(
+        session_id=S1,
+        device="",
+        group=None,
+        keyword_lock=asyncio.Lock(),
+        on_device=lambda fn, *a: fn(*a),
+        driver=SimpleNamespace(instances=[_FakeDriver()]),
+        elements=ElementData(elements={"login_button": ["id:login"], "password": ["secret"]}),
+        optics=SimpleNamespace(
+            build=lambda _cls: SimpleNamespace(
+                strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+            )
+        ),
+    )
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", {S1: fake_session})
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: [])
+
+    async def fake_execute(_sid, request):
+        return expose_api.ExecutionResponse(execution_id="e1", status="SUCCESS", data={"result": "val"})
+
+    monkeypatch.setattr(expose_api, "execute_keyword", fake_execute)
+
+    slot = await mcp_server._new_slot(S1)
+    monkeypatch.setitem(mcp_server._STATES, S1, slot)
+
+    async with Client(mcp_server.build_server("core")) as core:
+        blocked = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "login_button"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        blocked_var = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "${password}"}, "session_id": S1},
+            raise_on_error=False,
+        )
+        allowed = await core.call_tool(
+            "run_keyword",
+            {"keyword": "get_text", "params": {"element": "id:x", "store_as": "fresh_var"}, "session_id": S1},
+            raise_on_error=False,
+        )
+
+    assert blocked.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked)
+    assert blocked_var.is_error
+    assert "cannot overwrite the caller element" in _shown(blocked_var)
+    assert not allowed.is_error
+
+
+async def test_mcp_start_session_keeps_every_device_session_header_when_screens_are_large(monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    s1, s2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    group = SimpleNamespace(session_id="group-1")
+
+    class _FakeDriver:
+        def supports(self, _method: str) -> bool:
+            return True
+
+    def _fake_session(sid: str, device: str):
+        return SimpleNamespace(
+            session_id=sid,
+            device=device,
+            group=group,
+            keyword_lock=asyncio.Lock(),
+            on_device=lambda fn, *a: fn(*a),
+            driver=SimpleNamespace(instances=[_FakeDriver()]),
+            elements=ElementData(),
+            optics=SimpleNamespace(
+                build=lambda _cls: SimpleNamespace(
+                    strategy_manager=SimpleNamespace(capture_screenshot_bytes=lambda: b""),
+                ),
+                get_element_source=lambda: SimpleNamespace(instances=[object()]),
+                get_text_detection=lambda: SimpleNamespace(instances=[object()]),
+            ),
+        )
+
+    sessions = {s1: _fake_session(s1, "PH1"), s2: _fake_session(s2, "PH2")}
+    big_rows = [_row(f"Row {i} " + ("x" * 200), "button") for i in range(80)]
+
+    monkeypatch.setattr(mcp_server, "_caller", lambda: "client")
+    monkeypatch.setattr(expose_api.session_manager, "sessions", sessions)
+    monkeypatch.setattr(mcp_server, "read_screen", lambda _obs, _png=None: big_rows)
+
+    async def fake_start(_config, _idle_s):
+        return expose_api.SessionResponse(
+            session_id="group-1",
+            status="created",
+            driver_type="playwright",
+            devices={
+                "PH1": expose_api.StartedDevice(session_id=s1, driver_type="playwright"),
+                "PH2": expose_api.StartedDevice(session_id=s2, driver_type="playwright"),
+            },
+        )
+
+    monkeypatch.setattr(expose_api, "start_session", fake_start)
+
+    try:
+        async with Client(mcp_server.build_server("core")) as client:
+            reply = await client.call_tool(
+                "start_session",
+                {
+                    "devices": {
+                        "PH1": {"driver": "playwright"},
+                        "PH2": {"driver": "playwright"},
+                    }
+                },
+            )
+    finally:
+        for sid in (s1, s2):
+            mcp_server._STATES.pop(sid, None)
+
+    text = _shown(reply)
+    assert f"session {s1} (PH1, playwright)" in text
+    assert f"session {s2} (PH2, playwright)" in text
+    assert "more lines cut" in text

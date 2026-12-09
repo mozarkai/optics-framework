@@ -9,6 +9,7 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.llm_interface import LLMInterface
+from optics_framework.common.logging_config import internal_logger
 
 
 class DeviceFactory(GenericFactory[DriverInterface]):
@@ -60,15 +61,32 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
         driver: InstanceFallback[DriverInterface]
     ) -> InstanceFallback[ElementSourceInterface]:
         driver_instances = driver.instances if hasattr(driver, "instances") else [driver]
-        instances = []
-        for config_dict in name:
-            es_name = next(iter(config_dict.keys()))
-            implementation = cls._load_element_source_implementation(es_name)
-            matched_driver = cls._find_matching_driver(implementation, driver_instances)
-            extra_kwargs = {"driver": matched_driver} if matched_driver is not None else {}
-            instance = cls.create_instance_dynamic(config_dict, ElementSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs)
-            instances.append(instance)
-        return InstanceFallback(instances)
+        built: list[tuple[str, ElementSourceInterface]] = []
+        try:
+            for config_dict in name:
+                es_name = next(iter(config_dict.keys()))
+                implementation = cls._load_element_source_implementation(es_name)
+                matched_driver = cls._find_matching_driver(implementation, driver_instances)
+                extra_kwargs = {"driver": matched_driver} if matched_driver is not None else {}
+                instance = cls.create_instance_dynamic(config_dict, ElementSourceInterface, cls.DEFAULT_PACKAGE, extra_kwargs=extra_kwargs)
+                built.append((es_name, instance))
+            return InstanceFallback([instance for _, instance in built])
+        except BaseException:
+            cls._discard_sources(built)
+            raise
+
+    @classmethod
+    def _discard_sources(cls, built: list[tuple[str, ElementSourceInterface]]) -> None:
+        """Release a batch its builder never received, preserving the error that stopped construction."""
+        for name, source in reversed(built):
+            if cls._registry.instances.get(name) is source:
+                del cls._registry.instances[name]
+            try:
+                close = getattr(source, "close", None)
+                if close is not None:
+                    close()
+            except Exception as exc:
+                internal_logger.warning("Failed to close element source %s after initialization failed: %s", name, exc)
 
     @classmethod
     def _load_element_source_implementation(cls, es_name: str):

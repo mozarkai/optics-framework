@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import pathlib
+import secrets
 import shutil
 import subprocess  # nosec
 import threading
@@ -29,7 +30,7 @@ driver_sources:
         automationName: UiAutomator2
         udid: {udid}
         deviceName: {udid}
-elements_sources:
+{browser}elements_sources:
   - appium_find_element:
       enabled: true
   - appium_page_source:
@@ -38,6 +39,13 @@ elements_sources:
       enabled: true
   - appium_screenshot:
       enabled: true
+"""
+
+# With this switch Chrome keeps the page out of Android's accessibility tree, as it does on some phones.
+UNLISTED_PAGE = """\
+        browserName: Chrome
+        goog:chromeOptions:
+          args: ["--disable-platform-accessibility-integration"]
 """
 
 TEST_CASES = """\
@@ -89,8 +97,10 @@ def order_link(emulator, site):
         _adb(emulator, "shell", "pm", "clear", package)
     # Chrome asks for notifications at a varying delay after a wipe, sometimes over the page.
     _adb(emulator, "shell", "pm", "grant", CHROME, "android.permission.POST_NOTIFICATIONS")
-    link = f"{site}/"
-    _adb(emulator, "emu", "sms", "send", "5551234", link)
+    # Each test opens its own conversation; Android keeps SMS history across app-data clears.
+    sender = f"555{secrets.randbelow(10**7):07d}"
+    link = f"{site}/?order={sender}"
+    _adb(emulator, "emu", "sms", "send", sender, link)
     return link
 
 
@@ -100,15 +110,22 @@ def _project(tmp_path, emulator, link, steps):
         f"Open Messages,Launch App,{MESSAGES}",
         # Messages and Chrome take up to half a minute to show first-run screens after a wipe.
         "Open Messages,Detect And Press,Use Messages without an account,40",
+        f"Journey,Assert Presence,{link},40",
         f"Journey,Press Element,{link}",
-        "Journey,Sleep,2",
-        f"Journey,Press Element,{link}",
-        "Journey,Detect And Press,Stay signed out,40",
+        f"Journey,Assert Presence,//*[@text='{link}' and @resource-id='message_text'],40",
+        # Messages lays out a link preview after the message first appears.
+        "Journey,Sleep,5",
+        f"Journey,Press Element,//*[@text='{link}' and @resource-id='message_text']",
+        "Journey,Detect And Press,//*[@resource-id='com.android.chrome:id/signin_fre_dismiss_button' or @text='Stay signed out'],40",
         *(f"Journey,{step}" for step in steps),
     ]
+    return _write(tmp_path, CONFIG.format(url=APPIUM_URL, udid=emulator, browser=""), TEST_CASES, modules)
+
+
+def _write(tmp_path, config, test_cases, modules):
     files = {
-        "config.yaml": CONFIG.format(url=APPIUM_URL, udid=emulator),
-        "test_cases/test_cases.csv": TEST_CASES,
+        "config.yaml": config,
+        "test_cases/test_cases.csv": test_cases,
         "modules/modules.csv": "\n".join(modules) + "\n",
     }
     for name, content in files.items():
@@ -120,7 +137,7 @@ def _project(tmp_path, emulator, link, steps):
 
 def test_app_script_continues_into_chrome_and_back(tmp_path, emulator, order_link):
     project = _project(tmp_path, emulator, order_link, [
-        "Assert Presence,Optics Shop|css=#email,20,all",
+        "Assert Presence,//h1[normalize-space()='Optics Shop']|css=#email,20,all",
         "Enter Text,css=#email,ava@example.com",
         "Press Element,//button[@type='submit']",
         "Assert Visibility,css=#welcome,10",
@@ -174,3 +191,35 @@ def test_full_screen_elements_keep_the_webview_to_scroll(tmp_path, emulator, ord
             if element.get("xpath", "").startswith("//android.webkit.WebView")
             and element["extra"].get("class") == "android.webkit.WebView"] == ["android.webkit.WebView"]
     assert any(element.get("loc") == "css=#email" for element in elements)
+
+
+@pytest.fixture
+def browser_session_flags(emulator):
+    yield
+    # Chrome keeps a browser session's switches for its later launches.
+    _adb(emulator, "shell", "am", "force-stop", CHROME)
+    _adb(emulator, "shell", "am", "clear-debug-app")
+    _adb(emulator, "shell", "rm", "-f", "/data/local/tmp/chrome-command-line")
+
+
+def test_web_locators_act_on_a_chrome_page_android_does_not_list(tmp_path, emulator, site, browser_session_flags):
+    project = _write(
+        tmp_path,
+        CONFIG.format(url=APPIUM_URL, udid=emulator, browser=UNLISTED_PAGE),
+        "test_case,test_step\nSuite Setup,Open Page\nSign In,Journey\n",
+        [
+            "module_name,module_step,param_1,param_2",
+            f"Open Page,Launch App,{site}/",
+            "Journey,Assert Presence,css=#email,20",
+            "Journey,Enter Text,css=#email,ava@example.com",
+            "Journey,Press Element,//button[@type='submit']",
+            "Journey,Assert Visibility,css=#welcome,10",
+            "Journey,Assert Presence,\"//p[normalize-space()='Welcome, ava@example.com']\",10",
+        ],
+    )
+
+    assert run_project(project, use_printer=False) is True
+    screen = (tmp_path / "execution_output" / "page_sources_log.xml").read_text(encoding="utf-8")
+    # A Chrome that ignores the switch lists the page, and then the journey says nothing about this path.
+    assert "compositor_view_holder" in screen
+    assert "android.webkit.WebView" not in screen
