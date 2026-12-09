@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.json_text import JsonNumber
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
@@ -54,18 +55,18 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
-    """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
+def load_project_yaml(path: str, scalars: "ScalarRules | None" = None) -> Any:
+    """Parse a project YAML file as ``parse_yaml`` does, refusing alias graphs that expand past ``MAX_YAML_NODES`` nodes."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path, keep_text)
+        return parse_yaml(stream, path, scalars)
 
 
-def parse_yaml(source: Any, name: str, keep_text: Collection[tuple[str, ...]] = ()) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors, and what sits at a key path of ``keep_text`` keeps the text written (``_text_kept``)."""
-    loader = yaml.SafeLoader(source)
+def parse_yaml(source: Any, name: str, scalars: "ScalarRules | None" = None) -> Any:
+    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors, and the scalars at a key path of ``scalars`` are typed by its rule (``_ProjectLoader.retyped``)."""
+    loader = _ProjectLoader(source)
     try:
         node = _checked_node(loader, name)
-        return None if node is None else loader.construct_document(_text_kept(loader, node, set(keep_text), {}))
+        return None if node is None else loader.construct_document(loader.retyped(node, scalars or {}))
     finally:
         loader.dispose()
 
@@ -780,39 +781,121 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
 
 
 ANY_KEY = "*"
-_TYPE_GUESS_TAGS = frozenset(f"tag:yaml.org,2002:{kind}" for kind in ("bool", "float", "int", "timestamp"))
+# How a scalar at a key path is typed (``_ProjectLoader._text_tag`` and ``_json_tag``).
+ScalarRule = Literal["text", "json"]
+ScalarRules = Mapping[tuple[str, ...], ScalarRule]
+_YAML_TAG = "tag:yaml.org,2002:"
+_STR_TAG, _BOOL_TAG, _NULL_TAG, _INT_TAG, _MERGE_TAG = (_YAML_TAG + kind for kind in ("str", "bool", "null", "int", "merge"))
+_JSON_NUMBER_TAG = "tag:optics-framework.org,2026:json-number"
+_TYPE_GUESS_TAGS = frozenset(_YAML_TAG + kind for kind in ("bool", "float", "int", "timestamp"))
+_BOOL_SPELLINGS = frozenset({"true", "True", "TRUE", "false", "False", "FALSE"})
+_NULL_SPELLINGS = frozenset({"", "~", "null", "Null", "NULL"})
 
 
-def _text_kept(loader: yaml.SafeLoader, node: yaml.Node, paths: set[tuple[str, ...]], copies: dict[int, yaml.Node]) -> yaml.Node:
-    """``node`` with what sits at a key path of ``paths`` (``ANY_KEY`` for any key) keeping the text written where YAML
-    would guess a number, a boolean or a date, an explicit tag such as ``!!int`` included, since a node does not say
-    whether its tag was written; null, ``~`` and an empty value are still no value.
+class _ProjectLoader(yaml.SafeLoader):
+    """A SafeLoader that notes the tag a file writes on each scalar, which a node does not say, and types the scalars at
+    the key paths ``parse_yaml`` names by their rule (``retyped``), constructing a number the "json" rule keeps the
+    text of as a ``JsonNumber``."""
 
-    Merge keys on the way are expanded in place first, as construction would, so what they bring in is reached too.
-    The rest is rebuilt from copies, since an alias elsewhere, such as in a request body, may share a node; ``copies``
-    keeps a node that several paths share one copy."""
-    if () in paths:
-        return _copy_as_text(node, copies)
-    if not paths or not isinstance(node, yaml.MappingNode):
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._tags: dict[yaml.Node, str] = {}
+        self._copies: dict[tuple[yaml.Node, ScalarRule], yaml.Node] = {}
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        tag = self.peek_event().tag
+        node = super().compose_scalar_node(anchor)
+        if tag is not None:
+            self._tags[node] = tag
         return node
-    loader.flatten_mapping(node)
-    pairs = []
-    for key, value in node.value:
-        below = {path[1:] for path in paths if path[0] in (ANY_KEY, key.value)} if isinstance(key, yaml.ScalarNode) else set()
-        pairs.append((key, _text_kept(loader, value, below, copies)))
-    return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+
+    def retyped(self, node: yaml.Node, scalars: ScalarRules) -> yaml.Node:
+        """``node`` with what sits at a key path of ``scalars`` (``ANY_KEY`` for any key) typed by that path's rule.
+
+        Merge keys on the way are expanded in place first, as construction would, so what they bring in is reached too.
+        The rest is rebuilt from copies, since an alias elsewhere, such as a header shared with a body, may share a
+        node; a node that several paths of one rule share gets one copy."""
+        if () in scalars:
+            return self._copy(node, scalars[()])
+        if not scalars or not isinstance(node, yaml.MappingNode):
+            return node
+        self.flatten_mapping(node)
+        pairs = []
+        for key, value in node.value:
+            below: dict[tuple[str, ...], ScalarRule] = {}
+            if isinstance(key, yaml.ScalarNode):
+                below = {path[1:]: rule for path, rule in scalars.items() if path[0] in (ANY_KEY, key.value)}
+            pairs.append((key, self.retyped(value, below)))
+        return yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+
+    def _guessed(self, node: yaml.ScalarNode) -> bool:
+        """Whether YAML guessed the scalar's type: it is neither quoted, a block nor tagged."""
+        return node.style is None and node not in self._tags
+
+    def _copy(self, node: yaml.Node, rule: ScalarRule) -> yaml.Node:
+        shared = (node, rule)
+        if shared not in self._copies:
+            if isinstance(node, yaml.ScalarNode):
+                tag = self._json_tag(node) if rule == "json" else self._text_tag(node)
+                self._copies[shared] = yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
+            elif isinstance(node, yaml.SequenceNode):
+                items = [self._copy(item, rule) for item in node.value]
+                self._copies[shared] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
+            else:
+                pairs = [(self._key(key, rule), self._copy(value, rule)) for key, value in node.value]
+                self._copies[shared] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
+        return self._copies[shared]
+
+    def _key(self, key: yaml.Node, rule: ScalarRule) -> yaml.Node:
+        """A merge key stays one; under the JSON rule any other unquoted, untagged key is text, as JSON's keys are,
+        ``~`` and ``null`` included."""
+        if not isinstance(key, yaml.ScalarNode):
+            return self._copy(key, rule)
+        if key.tag == _MERGE_TAG:
+            return key
+        if rule == "json" and self._guessed(key):
+            return yaml.ScalarNode(_STR_TAG, key.value, key.start_mark, key.end_mark, key.style)
+        return self._copy(key, rule)
+
+    @staticmethod
+    def _text_tag(node: yaml.ScalarNode) -> str:
+        """The "text" rule: text where YAML would read a number, a boolean or a date, an explicit tag such as ``!!int``
+        included; null, ``~`` and an empty value are still no value."""
+        return _STR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
+
+    def _json_tag(self, node: yaml.ScalarNode) -> str:
+        """The "json" rule: a value written with the non-specific tag ``!`` is text, as YAML says, and one YAML would
+        guess a type for is typed by ``_guessed_json_tag``. Any other quoted, block or tagged value is read as YAML reads it."""
+        if self._tags.get(node) == "!":
+            return _STR_TAG
+        return self._guessed_json_tag(node.value) if self._guessed(node) else node.tag
+
+    @staticmethod
+    def _guessed_json_tag(text: str) -> str:
+        """A boolean or no value as YAML 1.2 spells them (``true``, ``False``, ``NULL``, ``~``, an empty value; not YAML
+        1.1's ``yes``, ``no``, ``on`` and ``off``), a number as JSON writes one, with a fraction, an exponent or ``-0`` as
+        a ``JsonNumber`` that keeps its text, and anything else (``0123``, ``12:30``, ``NO``, ``1_000``, ``.5``, ``1.``,
+        ``.nan``, ``NaN``, ``+1``, a date) as the text written."""
+        if text in _BOOL_SPELLINGS:
+            return _BOOL_TAG
+        if text in _NULL_SPELLINGS:
+            return _NULL_TAG
+        try:
+            number = json.loads(text, parse_constant=_ProjectLoader._refuse_constant)
+        except ValueError:
+            return _STR_TAG
+        return _JSON_NUMBER_TAG if isinstance(number, float) or text.startswith("-0") else _INT_TAG
+
+    @staticmethod
+    def _refuse_constant(name: str) -> Any:
+        raise ValueError(f"{name} is not a JSON number")
+
+    def _json_number(self, node: yaml.ScalarNode) -> JsonNumber:
+        """The constructor of ``_JSON_NUMBER_TAG``, which a file can also write by hand, so the text must be a number
+        JSON writes with a fraction or an exponent: the body sends it as it is."""
+        if self._guessed_json_tag(node.value) != _JSON_NUMBER_TAG:
+            raise yaml.constructor.ConstructorError(None, None, f"{node.value!r} is not a JSON number", node.start_mark)
+        return JsonNumber(node.value)
 
 
-def _copy_as_text(node: yaml.Node, copies: dict[int, yaml.Node]) -> yaml.Node:
-    """A copy of ``node`` whose scalars YAML would guess a type for are text; ``copies`` keeps a shared node shared."""
-    if id(node) not in copies:
-        if isinstance(node, yaml.ScalarNode):
-            tag = yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG if node.tag in _TYPE_GUESS_TAGS else node.tag
-            copies[id(node)] = yaml.ScalarNode(tag, node.value, node.start_mark, node.end_mark, node.style)
-        elif isinstance(node, yaml.SequenceNode):
-            items = [_copy_as_text(item, copies) for item in node.value]
-            copies[id(node)] = yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark, node.flow_style)
-        else:
-            pairs = [(_copy_as_text(key, copies), _copy_as_text(value, copies)) for key, value in node.value]
-            copies[id(node)] = yaml.MappingNode(node.tag, pairs, node.start_mark, node.end_mark, node.flow_style)
-    return copies[id(node)]
+_ProjectLoader.add_constructor(_JSON_NUMBER_TAG, _ProjectLoader._json_number)

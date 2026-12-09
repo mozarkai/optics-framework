@@ -8,7 +8,7 @@ import os
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
 import csv
@@ -24,7 +24,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import expression, fallback, utils
+from optics_framework.common import expression, fallback, json_text, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
     step_candidates,
@@ -1352,10 +1352,10 @@ class FlowControl:
         subtype = media_type.partition("/")[2]
         if not isinstance(written, str):
             try:
-                text = json.dumps(self._iso_dates(self._resolve_placeholders(written)), allow_nan=False)
+                text = json_text.dumps(self._resolve_placeholders(written))
+                held = json_text.loads(text)
             except (TypeError, ValueError) as e:
                 raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
-            held = json.loads(text)
         elif subtype.endswith("json") or subtype in JSON_SEQUENCE_SUBTYPES:
             text = self._json_body_text(written)
             held, is_json = self._json_or_text(text)
@@ -1374,20 +1374,9 @@ class FlowControl:
     def _json_or_text(text: str) -> tuple[Any, bool]:
         """What ``text`` holds and whether it is JSON: its JSON when it is, else the text."""
         try:
-            return json.loads(text), True
+            return json_text.loads(text), True
         except ValueError:
             return text, False
-
-    @staticmethod
-    def _iso_dates(value: Any) -> Any:
-        """YAML reads an unquoted 2026-12-24 as a date, which JSON has no type for, so it is sent as ISO 8601 text."""
-        if isinstance(value, date):
-            return value.isoformat()
-        if isinstance(value, dict):
-            return {key: FlowControl._iso_dates(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [FlowControl._iso_dates(item) for item in value]
-        return value
 
     def _json_body_text(self, written: str) -> str:
         """The text with each value escaped as a JSON string's content inside a string literal, and as it is outside one."""

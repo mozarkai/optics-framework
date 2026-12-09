@@ -1,5 +1,4 @@
 """What Invoke API sends: an API file's values reach the server as the file writes them."""
-import datetime
 import json
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
@@ -74,6 +73,17 @@ class _Dumper(yaml.SafeDumper):
 _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(dumper.resolve(yaml.ScalarNode, text, (True, False)), text))
 
 
+# What an unquoted body value is sent as: a boolean or null as YAML 1.2 spells them and a JSON number keep their type,
+# and anything else is the text written, where YAML 1.1 would read 0123 as 83, 12:30 as 750, NO as false, 1_000 as
+# 1000, .nan as NaN and a date or a timestamp as one, and JSON would read NaN as a number it cannot write.
+_UNQUOTED_BODY = [
+    ("leading_zero", "0123", "0123"), ("clock_time", "12:30", "12:30"), ("no", "NO", "NO"), ("yes", "yes", "yes"),
+    ("underscore", "1_000", "1_000"), ("dot_nan", ".nan", ".nan"), ("nan", "NaN", "NaN"),
+    ("plus", "+1", "+1"), ("date", "2026-12-24", "2026-12-24"), ("timestamp", "2026-12-24 09:30:00", "2026-12-24 09:30:00"),
+    ("integer", "2", 2), ("true", "true", True), ("title_true", "True", True), ("null", "null", None), ("tilde", "~", None),
+]
+
+
 # A bytes body is compared as sent; a mapping or list as the JSON it parses to; None means no body went.
 @pytest.mark.parametrize(("collection_headers", "request_fields", "sent_headers", "sent_body"), [
     pytest.param({}, {"body": {"sku": "A1"}}, {"Content-Type": _JSON}, {"sku": "A1"}, id="mapping_body"),
@@ -121,9 +131,22 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
                           ("clock_time", "12:30"), ("yes", "yes"), ("exponent", "1.0e+3")]),
     pytest.param({"X-Since": _Unquoted("2026-12-24")}, {"body": {"sku": "A1"}}, {"X-Since": "2026-12-24"}, {"sku": "A1"},
                  id="unquoted_date_collection_header"),
-    # Unquoted, YAML reads these as a date and a timestamp.
-    pytest.param({}, {"body": {"checkin": datetime.date(2026, 12, 24), "at": [datetime.datetime(2026, 12, 24, 9, 30)]}},
-                 {"Content-Type": _JSON}, {"checkin": "2026-12-24", "at": ["2026-12-24T09:30:00"]}, id="date_and_timestamp_body"),
+    # A mapping body goes as JSON, so an unquoted value goes as JSON reads it.
+    pytest.param({}, {"body": {name: _Unquoted(text) for name, text, _ in _UNQUOTED_BODY}}, {"Content-Type": _JSON},
+                 {name: sent for name, _, sent in _UNQUOTED_BODY}, id="unquoted_body_values"),
+    # A number goes as written, which a float would change: 1.10 to 1.1, 1E+2 to 100.0, 1e400 to inf, 1e-400 and -0 to 0.
+    pytest.param({}, {"body": {name: _Unquoted(text) for name, text in [("version", "1.10"), ("e", "1E+2"), ("max", "1e400"),
+                                                                          ("tiny", "1e-400"), ("neg", "-0")]}},
+                 {"Content-Type": _JSON}, b'{"e": 1E+2, "max": 1e400, "neg": -0, "tiny": 1e-400, "version": 1.10}',
+                 id="unquoted_body_numbers_as_written"),
+    # A whole body written unquoted too: it is the text 0123, which is not JSON, so it goes as one JSON string.
+    pytest.param({}, {"body": _Unquoted("0123")}, {"Content-Type": _JSON}, b'"0123"', id="unquoted_scalar_body"),
+    pytest.param({}, {"body": _Unquoted("1.10")}, {"Content-Type": _JSON}, b"1.10", id="unquoted_scalar_number_body"),
+    # Nested maps and lists too, and a key is text, as a JSON key is.
+    pytest.param({}, {"body": {"items": [{"sku": _Unquoted("0123")}, _Unquoted("1.10")],
+                               "by": {_Unquoted("1.10"): "a", _Unquoted("yes"): "b", _Unquoted("~"): "c", _Unquoted("null"): "d"}}},
+                 {"Content-Type": _JSON}, b'{"by": {"1.10": "a", "null": "d", "yes": "b", "~": "c"}, "items": [{"sku": "0123"}, 1.10]}',
+                 id="unquoted_nested_body"),
 ])
 def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_headers, request_fields, sent_headers, sent_body):
     _project(tmp_path, backend.server_port, collection_headers, request_fields)
@@ -138,44 +161,61 @@ def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_he
     assert (entry["request"]["postData"], entry["request"]["bodySize"]) == (recorded, len(raw))
 
 
-# YAML writes these as .nan and !!binary, which JSON cannot hold.
-@pytest.mark.parametrize("value", [pytest.param(float("nan"), id="nan"), pytest.param(b"\x00\x01", id="binary")])
-def test_a_mapping_body_json_cannot_hold_stops_the_step(tmp_path, backend, value):
-    _project(tmp_path, backend.server_port, {}, {"body": {"sku": "A1", "value": value}})
+# What JSON cannot hold stops the step: bytes and a NaN the file asks for with a tag (E0403). Text tagged by hand as a
+# number JSON writes, which the body would send as it is, makes the file unreadable, so the API is not found (E0601).
+@pytest.mark.parametrize(("value", "code"), [
+    pytest.param("!!binary AAE=", "E0403", id="binary"),
+    pytest.param("!!float .nan", "E0403", id="tagged_nan"),
+    pytest.param("!<tag:optics-framework.org,2026:json-number> NaN", "E0601", id="number_tag_by_hand"),
+])
+def test_a_mapping_body_json_cannot_hold_stops_the_step(tmp_path, backend, value, code):
+    _write_body_project(tmp_path, backend.server_port, f"{{sku: A1, value: {value}}}")
 
     assert run_project(str(tmp_path), use_printer=False) is False
     failure = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase/failure")  # nosec B314
-    assert (failure is not None and failure.get("code"), backend.received) == ("E0403", [])
+    assert (failure is not None and failure.get("code"), backend.received) == (code, [])
 
 
-# A header is text wherever the file writes it, an alias shared with the body and a merge key included, and the
-# body that alias reaches is still JSON, so its 1.10 is a number.
-def test_a_header_reached_through_an_alias_or_a_merge_key_goes_as_written(tmp_path, backend):
+# Each path keeps its rule through aliases and merge keys. A header is text, an alias shared with the body included.
+# A body reached through an alias or a merge key is read as JSON reads it: its 1.10 is that number, its 0123 text.
+# Two collections that share one aliased map of APIs each keep the whole of it.
+def test_aliases_and_merge_keys_keep_each_paths_rule(tmp_path, backend):
     _write_project(tmp_path, f"""\
 x-json-post: &json_post
   method: POST
   headers:
     X-Api-Version: &version 1.10
+    X-Zip: &zip 0123
+x-apis: &apis
+  order:
+    name: Create order
+    endpoint: /orders
+    request:
+      <<: *json_post
+      body:
+        <<: {{zip: *zip}}
+        version: *version
+    expected_result:
+      expected_status: 201
 api:
   collections:
-    shop:
-      name: Shop
-      base_url: http://127.0.0.1:{backend.server_port}
-      apis:
-        order:
-          name: Create order
-          endpoint: /orders
-          request:
-            <<: *json_post
-            body:
-              version: *version
-          expected_result:
-            expected_status: 201
-""")
+    shop: {{name: Shop, base_url: "http://127.0.0.1:{backend.server_port}", apis: *apis}}
+    outlet: {{name: Outlet, base_url: "http://127.0.0.1:{backend.server_port}", apis: *apis}}
+""", calls=("shop.order", "outlet.order"))
 
     assert run_project(str(tmp_path), use_printer=False) is True
-    [(headers, raw)] = backend.received
-    assert (headers.get("X-Api-Version"), json.loads(raw)) == ("1.10", {"version": 1.1})
+    sent = [(headers.get("X-Api-Version"), headers.get("X-Zip"), raw) for headers, raw in backend.received]
+    assert sent == [("1.10", "0123", b'{"zip": "0123", "version": 1.10}')] * 2
+
+
+# A value the file quotes or tags is read as YAML reads it, so a file can still send 0123 as 83 or 12 as text.
+def test_a_quoted_or_tagged_body_value_goes_as_yaml_reads_it(tmp_path, backend):
+    _write_body_project(tmp_path, backend.server_port,
+                        "{zip: '0123', code: !!int 0123, label: !!str 12, plain: ! 12, at: !!timestamp 2026-12-24 09:30:00}")
+
+    assert run_project(str(tmp_path), use_printer=False) is True
+    [(_, raw)] = backend.received
+    assert json.loads(raw) == {"zip": "0123", "code": 83, "label": "12", "plain": "12", "at": "2026-12-24T09:30:00"}
 
 
 def _project(tmp_path, port: int, collection_headers: dict, request_fields: dict) -> None:
@@ -185,7 +225,27 @@ def _project(tmp_path, port: int, collection_headers: dict, request_fields: dict
     _write_project(tmp_path, yaml.dump({"api": {"collections": {"shop": collection}}}, Dumper=_Dumper))
 
 
-def _write_project(tmp_path, api_yaml: str) -> None:
+def _write_body_project(tmp_path, port: int, body_yaml: str) -> None:
+    """A project whose one request's body is ``body_yaml``, written into the API file as it is."""
+    _write_project(tmp_path, f"""\
+api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{port}
+      apis:
+        order:
+          name: Create order
+          endpoint: /orders
+          request:
+            method: POST
+            body: {body_yaml}
+          expected_result:
+            expected_status: 201
+""")
+
+
+def _write_project(tmp_path, api_yaml: str, calls: tuple[str, ...] = ("shop.order",)) -> None:
     (tmp_path / "test_cases").mkdir()
     (tmp_path / "modules").mkdir()
     (tmp_path / "config.yaml").write_text(_CONFIG)
@@ -194,5 +254,5 @@ def _write_project(tmp_path, api_yaml: str) -> None:
         'Element_Name,Element_ID\nqty,2\npath,C:\\\\new\nfield,remark\nnote,"a""b"\nreply,"x"", ""role"": ""admin"\n'
         'order,"{""sku"": ""A1""}"\n'
     )
-    (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nOrder,Invoke API,shop.order\n")
+    (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\n" + "".join(f"Order,Invoke API,{call}\n" for call in calls))
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nPlace an order,Order\n")
