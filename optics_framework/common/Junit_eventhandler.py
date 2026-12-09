@@ -153,6 +153,11 @@ class PlannedCase(NamedTuple):
     repeat: dict[str, str] | None = None
 
 
+class _RunPlan(NamedTuple):
+    cases: list[PlannedCase]
+    by_name: dict[str, PlannedCase]
+
+
 def suite_name(config: Config) -> str | None:
     """The project's name, else its folder's name; names the test suite and each test case's class."""
     if config.name:
@@ -232,7 +237,7 @@ class JUnitEventHandler(EventSubscriber):
         self.active_keyword_elements: Dict[str, ET.Element] = {}  # Per keyword_id for update during execution
         self.keyword_log_buffers: Dict[str, LogCaptureBuffer] = {}
         self.json_events: List[Dict] = []
-        self.run_plans: Dict[str, List[PlannedCase]] = {}
+        self.run_plans: Dict[str, _RunPlan] = {}
         self.started_names: Dict[str, set[str]] = {}
         self.start_errors: Dict[str, tuple[str, str]] = {}
 
@@ -245,16 +250,23 @@ class JUnitEventHandler(EventSubscriber):
 
         With ``start_error`` the run could not start: each test case is reported as an error with that message and code.
         """
-        self.run_plans[session_id] = list(plan)
+        by_name: dict[str, PlannedCase] = {}
+        for case in plan:
+            by_name.setdefault(case.name, case)
+        self.run_plans[session_id] = _RunPlan(list(plan), by_name)
         # In plan order, so the report lists its suites the same way on every run.
         self._session_suite(session_id)
         if start_error:
             self.start_errors[session_id] = (start_error, start_code)
 
     async def on_event(self, event: Event) -> None:
-        internal_logger.debug(
-            f"JUnitEventHandler received event: {event.model_dump()}")
-        self.json_events.append(event.model_dump())
+        debug = internal_logger.isEnabledFor(logging.DEBUG)
+        if self.json_output_path is not None or debug:
+            data = event.model_dump()
+            if debug:
+                internal_logger.debug("JUnitEventHandler received event: %s", data)
+            if self.json_output_path is not None:
+                self.json_events.append(data)
         session_id = event.extra.get("session_id") if event.extra else None
         if not session_id and event.entity_type == EntityType.TEST_CASE:
             internal_logger.warning(
@@ -473,7 +485,7 @@ class JUnitEventHandler(EventSubscriber):
                 if testcase.get("id", "") in self.testcase_cases:
                     self._end_with_error(testcase, suite, session_id)
         for session_id, plan in self.run_plans.items():
-            self._add_never_started(session_id, plan)
+            self._add_never_started(session_id, plan.cases)
         self.run_plans.clear()
         self.start_errors.clear()
 
@@ -497,7 +509,9 @@ class JUnitEventHandler(EventSubscriber):
                 self._add_not_run(self._session_suite(session_id), session_id, case)
 
     def _planned(self, session_id: str, name: str) -> PlannedCase:
-        return next((case for case in self.run_plans.get(session_id, []) if case.name == name), PlannedCase(name, "", []))
+        plan = self.run_plans.get(session_id)
+        case = plan.by_name.get(name) if plan is not None else None
+        return case if case is not None else PlannedCase(name, "", [])
 
     def _add_not_run(self, suite: ET.Element, session_id: str, case: PlannedCase, reason: str = "") -> None:
         start_error = self.start_errors.get(session_id)

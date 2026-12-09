@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -35,10 +36,10 @@ class TestCharactersXmlCannotHold:
     """A step's text can carry terminal colour codes or control bytes; the report must still be written."""
 
     @staticmethod
-    async def _report_with(tmp_path, text):
+    async def _report_with(tmp_path, text, *, json_log=False):
         registry = JUnitHandlerRegistry()
         sid = "illegal"
-        registry.setup_junit_for_session(sid, _config(tmp_path))
+        registry.setup_junit_for_session(sid, _config(tmp_path, json_log=json_log))
         handler = registry.get_handler(sid)
         await handler.on_event(_tc_event(sid, "tc-1", f"TC {text}", EventStatus.RUNNING))
         await handler.on_event(Event(
@@ -84,3 +85,15 @@ class TestCharactersXmlCannotHold:
         written = [kw.get("message"), kw.find("heal").get("summary"),
                    *(e.text for e in kw.iter("arg")), *(e.text for e in kw.iter("log"))]
         assert not any("SECRET" in value for value in written), written
+
+    async def test_the_enabled_json_log_keeps_event_order_and_masks_the_failure(self, tmp_path):
+        secret = "abc123SECRET"
+        ElementData().add_element("pin", f"@:{secret}")
+        await self._report_with(tmp_path, secret, json_log=True)
+
+        events = json.loads((tmp_path / "logs.json").read_text())
+        assert [event["status"] for event in events] == ["RUNNING", "RUNNING", "FAIL", "FAIL"]
+        keyword = events[2]
+        assert (keyword["name"], keyword["message"], keyword["args"], keyword["logs"]) == (
+            "Press Element", "tap failed: ****", ["****"], ["log ****"],
+        )
