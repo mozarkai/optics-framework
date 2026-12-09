@@ -307,6 +307,8 @@ class RequestDefinition(BaseModel):
 
 class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
+    # Strict, so `"800"` and `true` are refused instead of read as numbers.
+    max_ms: Optional[int] = Field(default=None, gt=0, strict=True)
     json_schema: Optional[Dict[str, Any]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None

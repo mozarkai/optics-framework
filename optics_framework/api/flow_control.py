@@ -1219,7 +1219,8 @@ class FlowControl:
         """Invokes an API call based on a definition from the session's API data.
 
         :param api_identifier: API to call, in ``collection.api_name`` form.
-        :return: ``status_code``, ``headers``, ``body`` and ``elapsed_ms`` of the response.
+        :return: ``status_code``, ``headers``, ``body`` and ``elapsed_ms`` of the response; ``elapsed_ms`` runs
+            until the response headers arrive and counts every redirect hop, as ``expected_result.max_ms`` does.
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
@@ -1234,10 +1235,10 @@ class FlowControl:
         internal_logger.debug(
             f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
-        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+        response, elapsed_ms = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
-            self._process_response(response, api_def)
+            self._process_response(response, api_def, elapsed_ms)
         except Exception:
             self._forget_extracts(api_def)
             raise
@@ -1246,7 +1247,7 @@ class FlowControl:
             "status_code": response.status_code,
             "headers": dict(response.headers),
             "body": self._response_body(response),
-            "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
+            "elapsed_ms": elapsed_ms,
         }
 
     def _forget_extracts(self, api_def) -> None:
@@ -1323,8 +1324,8 @@ class FlowControl:
 
     def _execute_request(
         self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None,
-    ) -> requests.Response:
-        """Executes the HTTP request and returns the response."""
+    ) -> tuple[requests.Response, float]:
+        """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``)."""
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
@@ -1343,12 +1344,12 @@ class FlowControl:
             response = _send_api_request(
                 config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
             )
-            time_taken = response.elapsed.total_seconds() * 1000
+            time_taken = _answer_ms(response)
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
             if api_log_dir and api_log_file_path is not None:
                 self._write_api_log(
-                    api_log_file_path, method, url, headers, body, response
+                    api_log_file_path, method, url, headers, body, response, time_taken
                 )
                 self._write_api_har(
                     api_har_file_path,
@@ -1361,7 +1362,7 @@ class FlowControl:
                     response,
                 )
 
-            return response
+            return response, time_taken
         except requests.RequestException as e:
             internal_logger.error(f"API request to {url} failed: {e}")
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
@@ -1457,7 +1458,7 @@ class FlowControl:
                 elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
         use_secrets(elements.secrets)
 
-    def _write_api_log(self, log_file_path, method, url, headers, body, response):
+    def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
@@ -1466,6 +1467,7 @@ class FlowControl:
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
+            "elapsed_ms": elapsed_ms,
             "response_body": self._response_body(response),
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
@@ -1533,7 +1535,7 @@ class FlowControl:
             },
             "cache": {},
             "timings": {
-                "wait": response.elapsed.total_seconds() * 1000,
+                "wait": time_taken,
                 "send": -1,
                 "receive": -1,
             },
@@ -1541,8 +1543,8 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def) -> None:
-        """Extracts data from the response and saves it to session elements."""
+    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
+        """Checks the response against its definition, then saves what it extracts to session elements."""
         if not api_def.expected_result:
             internal_logger.debug("No expected_result defined in API definition.")
             return
@@ -1552,6 +1554,12 @@ class FlowControl:
             raise OpticsError(
                 Code.E0410,
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
+            )
+        max_ms = api_def.expected_result.max_ms
+        if max_ms is not None and elapsed_ms > max_ms:
+            raise OpticsError(
+                Code.E0410,
+                message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
         if self.session is None:
@@ -1732,6 +1740,12 @@ def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     if _is_raw_text_request(body, headers):
         return {"data": body.encode("utf-8")}
     return {"json": body}
+
+
+def _answer_ms(response: requests.Response) -> float:
+    """Milliseconds until the answer's headers arrived, over every redirect hop, as ``_send_api_request`` follows each itself."""
+    waited = sum((hop.elapsed for hop in response.history), response.elapsed)
+    return round(waited.total_seconds() * 1000, 3)
 
 
 def _send_api_request(
