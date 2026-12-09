@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -272,6 +273,31 @@ elements_sources:
         exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
         assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
 
+    def test_a_url_of_unclosed_references_generates_in_one_read(self, tmp_path):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        url = "https://hub.example.com/?token=raw-token" + "${a:-" * 8000
+        _write(
+            tmp_path,
+            "config.yaml",
+            f"""\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "{url}"
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        started = time.perf_counter()
+        generate_test_file(str(tmp_path), framework="pytest")
+        assert time.perf_counter() - started < 2
+        code = _generated_output(tmp_path, "pytest")
+        assert "https://hub.example.com/?token=****" in code
+        assert "raw-token" not in code
+
     def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
@@ -432,6 +458,15 @@ elements_sources:
         ("https://h/?q=1#f=${A:-x&password=raw-pass}", "https://h/?q=1#f=${A:-x&password=****}"),
         ("${U:-https://h/#cb=${P:-z?api_key=raw-key}}", "${U:-https://h/#cb=${P:-z?api_key=****}}"),
         ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
+        # A parameter after the } that closes a default is read on its own; a ${ that opens no default closes nothing.
+        ("${U:-https://h/?token=raw-token}?password=raw-pass", "${U:-https://h/?token=****}?password=****"),
+        ("https://h/?x=${oops&token=raw}token", "https://h/?x=${oops&token=****"),
+        # A user's default may hold ?, # and /, and stands for the user when its variable is unset.
+        ("https://${U:-a?token=raw-token}:raw-pass@h/", "https://${U:-a?token=****}:****@h/"),
+        ("https://${U:-a/b}:raw-pass@h/", "https://${U:-a/b}:****@h/"),
+        ("https://${AUTH:-user:raw-pass}@h/", "https://${AUTH:-user:****}@h/"),
+        ("https://${CREDS:-user:raw-pass@h?page=1}", "https://${CREDS:-user:****@h?page=1}"),
+        ("https://${GH:-raw-token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):

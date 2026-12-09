@@ -246,7 +246,7 @@ def mask_secrets(text: str, extra: Collection[str] = ()) -> str:
     for secret in ordered:
         text = text.replace(secret, "****")
     text = _URL_PASSWORD.sub(r"\1****@", text)
-    text = mask_secret_url_params(text, _PARAM_VALUE, lambda _value: "****")
+    text = mask_secret_url_params(text, functools.partial(_log_value_end, text), lambda _value: "****")
     # A marked value logged before its keyword registers it, or in a process that never does.
     return _INLINE_SECRET.sub(f"{SENSITIVE_PREFIX}****", text)
 
@@ -376,18 +376,31 @@ def mask_secret_values(value: Any) -> Any:
     return value
 
 
-def mask_secret_url_params(text: str, value_pattern: re.Pattern[str], mask: Callable[[re.Match[str]], str]) -> str:
+def _log_value_end(text: str, start: int) -> int:
+    value = _PARAM_VALUE.match(text, start)
+    return value.end() if value else start
+
+
+def mask_secret_url_params(text: str, value_end: Callable[[int], int], mask: Callable[[str], str]) -> str:
     """``text`` with the value of each secret-named ``name=value`` parameter after ``?``, ``&``, ``;`` or ``#`` (a
-    fragment, where an OAuth implicit flow returns its token) replaced by ``mask(value)``, ``value`` being where
-    ``value_pattern`` matches at the value's start. The search goes on inside the value of a parameter that names no
-    secret, so ``#tab=1?token=x`` and ``?next=${A:-?token=x}`` still find ``token``."""
+    fragment, where an OAuth implicit flow returns its token) replaced by ``mask(value)``. The search goes on inside the
+    value of a parameter that names no secret, so ``#tab=1?token=x`` and ``?next=${A:-?token=x}`` still find ``token``,
+    and goes on after each secret's value.
+
+    ``value_end(start)`` says where the value that starts at ``start`` in ``text`` ends (``start`` for none); it is
+    called with ascending starts. The caller decides, since its readers differ. A log line must only hold none of a
+    secret, so ``mask_secrets`` runs a value to the next ``&``, ``#``, whitespace, quote or ``<>``:
+    ``?token=alpha;omega`` and ``?token=alpha;page=1`` mask all after ``=``. Generated code must still run, so
+    ``optics generate`` also ends a value at ``;``, keeping ``;page=1``, and at the ``}`` that closes the
+    ``${NAME:-...}`` default it sits in.
+    """
     parts: list[str] = []
     done = pos = 0
     while key := _PARAM_KEY.search(text, pos):
         pos = key.end()
-        if is_secret_name(unquote(key.group(1))) and (value := value_pattern.match(text, pos)):
-            parts += (text[done:pos], mask(value))
-            done = pos = value.end()
+        if is_secret_name(unquote(key.group(1))) and (end := value_end(pos)) > pos:
+            parts += (text[done:pos], mask(text[pos:end]))
+            done = pos = end
     return "".join(parts) + text[done:]
 
 

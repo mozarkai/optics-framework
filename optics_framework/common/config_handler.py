@@ -50,12 +50,14 @@ class EnvReference(NamedTuple):
 
 
 class EnvReferences:
-    """The environment references in one text. A ``${NAME:-`` is one only when a ``}`` comes after it; each search
-    for that ``}`` starts where the last one ended, so a text with thousands of ``${NAME:-`` and no ``}`` is still read
-    once, where a regex reads the rest of the text again at each one."""
+    """The environment references in one text. A ``${NAME:-`` is one only when a ``}`` comes after it, before any
+    character that ``stops`` (a regex character class body) names; each search for that ``}`` starts where the last
+    one ended, so a text with thousands of ``${NAME:-`` and no ``}`` is still read once, where a regex reads the rest
+    of the text again at each one."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, stops: str = "") -> None:
         self.text = text
+        self._close = re.compile(f"[}}{stops}]")
         self._searched = (0, -1)
 
     def __iter__(self) -> Iterator[EnvReference]:
@@ -84,10 +86,10 @@ class EnvReferences:
     def _close_from(self, pos: int) -> int | None:
         since, found = self._searched
         if not since <= pos <= found:
-            found = self.text.find("}", pos)
-            found = len(self.text) if found < 0 else found
+            close = self._close.search(self.text, pos)
+            found = close.start() if close else len(self.text)
             self._searched = (pos, found)
-        return found if found < len(self.text) else None
+        return found if self.text.startswith("}", found) else None
 
 
 def expand_env(value: str) -> str:
