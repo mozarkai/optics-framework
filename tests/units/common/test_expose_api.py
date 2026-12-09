@@ -84,6 +84,7 @@ def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPTICS_LLM_MODEL", raising=False)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     terminated_drivers = []
     original_terminate = Appium.terminate
 
@@ -126,6 +127,7 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
         opened.wait(10)
     server = AppiumServer({"new_session": new_session, "current_package": "com.android.launcher",
                            "activate_app": WebDriverException("the app did not open")})
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
     before = set(expose_api.session_manager.sessions)
@@ -152,6 +154,7 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
 ], ids=["an omitted app takes its default", "no params at all", "an app the caller named None"])
 def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, activated):
     server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
 
@@ -353,6 +356,7 @@ def test_a_shutdown_during_an_app_launch_quits_the_driver_that_opens_late(monkey
         release.wait(10)
         return server.remote(*args, **kwargs)
 
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", slow_remote)
     terminating = threading.Event()
     terminate_all = expose_api.session_manager.terminate_all

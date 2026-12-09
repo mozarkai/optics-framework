@@ -49,5 +49,6 @@ def servers(monkeypatch):
 
     def remote(server_url, options=None, **rest):
         return servers[options.to_capabilities()["appium:udid"]].remote(server_url, options=options, **rest)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", remote)
     return servers
