@@ -275,6 +275,7 @@ halt_duration: 0.1  # 100ms pause between actions
 
 ### ocr_while_waiting
 - What it does: While a web find-element lookup waits for a text, reads the screen with a local OCR engine and acts on a hit once the text is still in place on a new screenshot. Text only OCR can see (a canvas, an image) is then found in about a second instead of after `element_timeout_ms`. With it on, OCR-visible text wins over a page element that appears after about the first second. On by default; set to `false` to turn off. Cloud OCR engines are never read early.
+- The freshness check uses the hit box's contrast to catch changes to faint text. If the check fails, the lookup continues through its usual fallback.
 ```bash
 ocr_while_waiting: true  # on by default; set to false to turn off
 ```
