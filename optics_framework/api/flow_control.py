@@ -570,14 +570,11 @@ class FlowControl:
             execution_logger.info(f"Evaluating condition: '{cond_str}'")
             if not cond_str:
                 continue
-            if self._is_module_condition(cond_str):
-                result = self._handle_module_condition(cond_str, target)
-                if result is not None:
-                    return result
-            else:
-                result = self._handle_expression_condition(cond_str, target)
-                if result is not None:
-                    return result
+            handle = (self._handle_module_condition if self._is_module_condition(cond_str)
+                      else self._handle_expression_condition)
+            result = handle(cond_str, target)
+            if result is not None:
+                return result
         if else_target is not None:
             internal_logger.debug(f"[_EVALUATE_CONDITIONS] No condition met. Executing ELSE block module '{else_target}'.")
             return self.execute_module(else_target)
