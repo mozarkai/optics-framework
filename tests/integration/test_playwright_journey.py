@@ -503,6 +503,9 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
     # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
     assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+    if runner == "test_runner":  # The pytest runner's report has no <log> lines.
+        stale = "Trying TextElementStrategy on '#stale-sign-in-id' ... FAIL (error: not found)"
+        assert stale in [log.text for log in found.findall("log")]
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
