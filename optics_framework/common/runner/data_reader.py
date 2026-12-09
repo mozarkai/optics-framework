@@ -726,17 +726,11 @@ class YAMLDataReader(DataReader):
         try:
             new_api_data = ApiData(**api_data_content)
             internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+                f"YAMLDataReader: API collections read from {file_path}: {sorted(new_api_data.collections)}"
             )
             if existing_api_data:
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
                 self._merge_global_defaults(existing_api_data, new_api_data)
                 self._merge_collections(existing_api_data, new_api_data)
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
                 return existing_api_data
             return new_api_data
         except Exception as e:
