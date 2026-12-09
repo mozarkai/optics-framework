@@ -17,6 +17,7 @@ IOS_ANSWERS = {
     "log_level": "INFO",
 }
 
+ON = {"enabled": True}
 
 DEVICES_CONFIG = """\
 elements_sources:
@@ -74,16 +75,19 @@ class TestValidateProject:
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
 
-    @pytest.mark.parametrize(("field", "written", "meant", "row"), [
-        ("driver_sources", "playwrite", "playwright", "config: driver"),
-        ("elements_sources", "playwright_find_elemnt", "playwright_find_element", "config: playwright element source"),
-    ], ids=["driver", "element source"])
-    def test_an_engine_that_does_not_exist_fails_the_check(self, tmp_path, capsys, field, written, meant, row):
-        stack = {"driver_sources": [{"playwright": {"enabled": True}}], "elements_sources": [{"playwright_find_element": {"enabled": True}}]}
-        folder = _write_config(tmp_path, raw=yaml.safe_dump({**stack, field: [{written: {"enabled": True}}]}))
+    @pytest.mark.parametrize(("config", "row", "problem"), [
+        ({"driver_sources": [{"playwrite": ON}], "elements_sources": [{"playwright_find_element": ON}]}, "config: driver",
+         "E0501: driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
+        ({"driver_sources": [{"playwright": ON}], "elements_sources": [{"playwright_find_elemnt": ON}]}, "config: playwright element source",
+         "E0501: elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
+        ({"devices": {"web": {"driver_sources": [{"playwrite": ON}], "elements_sources": [{"playwright_find_element": ON}]}}}, "config: file",
+         "E0501: devices.web.driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
+    ], ids=["driver", "element source", "devices block"])
+    def test_an_engine_that_does_not_exist_fails_the_check(self, tmp_path, capsys, config, row, problem):
+        folder = _write_config(tmp_path, raw=yaml.safe_dump(config))
         exit_code = doctor.run_doctor(folder, check=True)
         rows = {shown.name: shown for shown in doctor.validate_project(folder)}
         assert (exit_code, rows[row].status, "config: project" in rows) == (1, "fail", False)
-        assert f"{field}: no " in rows[row].detail
-        assert f"'{written}'. Did you mean '{meant}'?" in rows[row].detail
-        assert f"❌ {row}" in capsys.readouterr().out
+        assert rows[row].detail.startswith(problem)
+        shown = next(line for line in capsys.readouterr().out.splitlines() if f"❌ {row}" in line)
+        assert "E0501: " in shown

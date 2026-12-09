@@ -39,7 +39,7 @@ from optics_framework.common.config_handler import (
     resolve_config_file,
     unknown_engine,
 )
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
 from optics_framework.helper.console import can_encode, safe_console
@@ -422,7 +422,7 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+        return {}, [Check(_CONFIG_FILE, "fail", f"{exc.code}: {exc.message}", "Correct this value in config.yaml.")]
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
@@ -453,7 +453,7 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
     sources = set(_enabled_entries(stack.get("elements_sources")))
     unknown = [f"driver_sources: {problem}" for name in sorted(drivers) if (problem := unknown_engine("driver_sources", name))]
     if unknown:
-        return [Check(_CONFIG_DRIVER, "fail", "; ".join(unknown), _CORRECT_NAME)]
+        return [Check(_CONFIG_DRIVER, "fail", f"{Code.E0501}: {'; '.join(unknown)}", _CORRECT_NAME)]
     if not drivers:
         rows.append(Check(
             _CONFIG_DRIVER, "fail", "no driver enabled",
@@ -509,7 +509,7 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
     unknown = [f"elements_sources: {problem}" for name in sorted(enabled_sources)
                if (problem := unknown_engine("elements_sources", name))]
     if unknown:
-        return Check(f"config: {driver} element source", "fail", "; ".join(unknown), _CORRECT_NAME)
+        return Check(f"config: {driver} element source", "fail", f"{Code.E0501}: {'; '.join(unknown)}", _CORRECT_NAME)
     matching = sorted(s for s in enabled_sources
                       if s.startswith(f"{driver}_") or s in _ANY_DRIVER_SOURCES)
     if matching:
