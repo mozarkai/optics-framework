@@ -1407,9 +1407,6 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         )
 
 
-_MODULE_ARG_KEYWORDS = {"execute_module": "module_name", "run_loop": "target"}
-
-
 def _condition_targets(
     written: List[str],
     modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
@@ -1484,7 +1481,8 @@ def _invoked_modules(
     written, _ = utils.split_store_as(params)
     if func_name == "condition":
         return _condition_targets(written, modules)
-    param_name = _MODULE_ARG_KEYWORDS.get(func_name)
+    # The keyword declares the param that names a module (@runs_module), so a new one needs no edit here.
+    param_name = getattr(builtins[func_name], "_runs_module", None)
     if param_name is None:
         return ()
     return _bound_module_targets(written, builtins[func_name], param_name, elements)
