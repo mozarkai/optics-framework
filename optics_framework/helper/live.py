@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, locator_service, test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -1556,6 +1556,35 @@ class LiveController:
         # itself still lands in the session log.
         self._teardown_live_logging()
 
+    # -- Locator checks -----------------------------------------------------------
+
+    def check_locators(
+        self,
+        *,
+        at: Optional[Tuple[float, float] | str] = None,
+        locator: Optional[str] = None,
+        element: Optional[str] = None,
+        looks: Optional[List[str | Dict[str, Any]] | str] = None,
+        timeout_s: float = 30.0,
+        secret: bool = False,
+    ) -> Dict[str, Any]:
+        """Measure candidate locators for one element on the active live session."""
+        if self._action_keyword is None or self.session.driver is None:
+            raise OpticsError(
+                Code.E0501,
+                message="Locator checks need an enabled driver in config.yaml's driver_sources.",
+            )
+        self.ensure_elements_loaded()
+        body = locator_service.build_request(
+            at=at,
+            locator=locator,
+            element=element,
+            looks=looks,
+            timeout_s=timeout_s,
+            secret=secret,
+        )
+        return self.session.on_device(locator_service.check, self.session, body)
+
 
 # Loggers from third-party libraries that talk to the device stack and routinely
 # emit WARNINGs we don't want anywhere near the TUI (and which would otherwise
@@ -1730,3 +1759,117 @@ def live_main(folder_path: Optional[str] = None) -> None:
         pass
     for line in updates.notice_lines():
         print(line, file=sys.stderr)
+
+
+_POINT_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$")
+_LOCATORS_USAGE = (
+    "Usage: /locators <${element} | locator | x,y> "
+    "[--looks reread,scroll] [--secret] [--timeout 30]"
+)
+
+
+def _tokenize_locator_args(arg: str) -> List[Tuple[str, bool]]:
+    """Split ``arg`` on unquoted whitespace while keeping quoted spans intact.
+
+    Returns ``(token, outer_quoted)`` pairs; outer quotes are stripped only when
+    the entire token is wrapped in matching quotes, while embedded attribute
+    quotes (e.g. ``xpath=//button[@aria-label="Pay  now"]``) are preserved verbatim.
+    """
+    tokens: List[Tuple[str, bool]] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    for ch in arg:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+        elif ch.isspace():
+            if buf:
+                tokens.append(_finalize_locator_token("".join(buf)))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if quote is not None:
+        raise OpticsError(Code.E0403, message="Invalid /locators arguments: No closing quotation")
+    if buf:
+        tokens.append(_finalize_locator_token("".join(buf)))
+    return tokens
+
+
+def _finalize_locator_token(raw: str) -> Tuple[str, bool]:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+        inner = raw[1:-1]
+        if raw[0] not in inner:
+            return inner, True
+    return raw, False
+
+
+def _parse_timeout_flag(raw: str) -> float:
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise OpticsError(Code.E0403, message=f"--timeout must be a number, got {raw!r}.") from exc
+
+
+def _read_flag_value(tokens: List[Tuple[str, bool]], idx: int, flag: str, hint: str) -> Tuple[str, int]:
+    tok, _ = tokens[idx]
+    if "=" in tok:
+        value, _ = _finalize_locator_token(tok.split("=", 1)[1])
+        return value, idx + 1
+    if idx + 1 >= len(tokens):
+        raise OpticsError(Code.E0403, message=f"{flag} requires {hint}. {_LOCATORS_USAGE}")
+    return tokens[idx + 1][0], idx + 2
+
+
+def _apply_locator_flag(
+    tokens: List[Tuple[str, bool]], idx: int, result: Dict[str, Any]
+) -> Optional[int]:
+    tok, quoted = tokens[idx]
+    if quoted or not tok.startswith("--"):
+        return None
+    if tok == "--secret":
+        result["secret"] = True
+        return idx + 1
+    if tok == "--looks" or tok.startswith("--looks="):
+        result["looks"], next_idx = _read_flag_value(tokens, idx, "--looks", "a value")
+        return next_idx
+    if tok == "--timeout" or tok.startswith("--timeout="):
+        raw, next_idx = _read_flag_value(tokens, idx, "--timeout", "a number")
+        result["timeout_s"] = _parse_timeout_flag(raw)
+        return next_idx
+    raise OpticsError(Code.E0403, message=f"Unknown option {tok!r}. {_LOCATORS_USAGE}")
+
+
+def parse_locator_command(arg: str) -> Dict[str, Any]:
+    """Parse ``/locators`` arguments into keyword arguments for :meth:`LiveController.check_locators`."""
+    tokens = _tokenize_locator_args(arg)
+    if not tokens:
+        raise OpticsError(Code.E0403, message=_LOCATORS_USAGE)
+
+    result: Dict[str, Any] = {"secret": False}
+    target_parts: List[str] = []
+
+    i = 0
+    while i < len(tokens):
+        next_idx = _apply_locator_flag(tokens, i, result)
+        if next_idx is not None:
+            i = next_idx
+        else:
+            target_parts.append(tokens[i][0])
+            i += 1
+
+    target = " ".join(target_parts).strip()
+    if not target:
+        raise OpticsError(Code.E0403, message=_LOCATORS_USAGE)
+
+    var_name = utils.whole_var_name(target)
+    if var_name:
+        result["element"] = var_name
+    elif _POINT_RE.match(target):
+        result["at"] = target
+    else:
+        result["locator"] = target
+    return result
