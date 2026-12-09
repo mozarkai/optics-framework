@@ -17,7 +17,6 @@ from optics_framework.common.permissions import Permissions
 from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
-_UNBRACED_ENV_REFERENCE = re.compile(r"\$(?:\$|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -40,24 +39,9 @@ DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
 
-def _env_references(value: str) -> Iterator[tuple[re.Match[str], str | None, str | None]]:
-    # An unterminated default cannot match past the last closing brace. Scan
-    # that suffix without trying the braced alternative at every opener.
-    boundary = value.rfind("}") + 1
-    for match in _ENV_REFERENCE.finditer(value, 0, boundary):
-        yield match, match[1] or match[3], match[2]
-    for match in _UNBRACED_ENV_REFERENCE.finditer(value, boundary):
-        yield match, match[1], None
-
-
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    parts: list[str] = []
-    pos = 0
-    for match, name, default in _env_references(value):
-        parts.extend((value[pos:match.start()], _env_value(match[0], name, default)))
-        pos = match.end()
-    return "".join(parts) + value[pos:]
+    return "".join(_expanded_env_parts(value))
 
 
 def env_names(value: str) -> list[str]:
@@ -782,3 +766,25 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+_UNBRACED_ENV_REFERENCE = re.compile(r"\$(?:\$|([A-Za-z_]\w*))")
+
+
+def _env_references(value: str) -> Iterator[tuple[re.Match[str], str | None, str | None]]:
+    # An unterminated default cannot match past the last closing brace. Scan
+    # that suffix without trying the braced alternative at every opener.
+    boundary = value.rfind("}") + 1
+    for match in _ENV_REFERENCE.finditer(value, 0, boundary):
+        yield match, match[1] or match[3], match[2]
+    for match in _UNBRACED_ENV_REFERENCE.finditer(value, boundary):
+        yield match, match[1], None
+
+
+def _expanded_env_parts(value: str) -> Iterator[str]:
+    pos = 0
+    for match, name, default in _env_references(value):
+        yield value[pos:match.start()]
+        yield _env_value(match[0], name, default)
+        pos = match.end()
+    yield value[pos:]

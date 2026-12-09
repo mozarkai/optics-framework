@@ -462,3 +462,28 @@ def test_mask_url_secrets_spec_table(raw_url, expected):
 def test_mask_url_secrets_handles_many_unterminated_defaults():
     url = "https://hub.example.com/?token=" + "${VAR:-" * 8_000 + ";page=1"
     assert _mask_url_secrets(url) == "https://hub.example.com/?token=****;page=1"
+
+
+def test_mask_url_secrets_keeps_braces_in_unwrapped_parameter_names():
+    url = "https://hub.example.com/?token}=fake-secret;password}=fake-password&page=1"
+    assert _mask_url_secrets(url) == "https://hub.example.com/?token}=****;password}=****&page=1"
+
+
+def test_mask_url_secrets_does_not_treat_a_wrapper_closer_as_part_of_a_parameter_name():
+    url = "${URL:-https://hub.example.com/?token}/path=value"
+    assert _mask_url_secrets(url) == url
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_mask_url_secrets_carries_wrapper_state_across_lines(newline):
+    prefix = "${URL:-https://hub.example.com/" + newline
+    suffix = "}/path?token}=fake-outside&page=1"
+    url = prefix + "?token=fake-inside" + suffix
+    expected = prefix + "?token=****}/path?token}=****&page=1"
+    assert _mask_url_secrets(url) == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_mask_url_secrets_updates_wrapper_state_on_lines_without_query_matches(newline):
+    prefix = "${URL:-https://hub.example.com/" + newline + "}/path" + newline
+    assert _mask_url_secrets(prefix + "?token}=fake-secret") == prefix + "?token}=****"
