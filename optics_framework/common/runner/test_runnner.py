@@ -814,6 +814,8 @@ class TestRunner(Runner):
 
     async def _capture_end_of_run_artifacts(self) -> None:
         """Save what each device shows at the end of the run, and report the on-screen errors of all of them once."""
+        error_defs = getattr(self.session, "error_definitions", None)
+        rules = error_defs.get_all() if error_defs else {}
         detected: list[dict] = []
         stamp = None
         for identifier, screen in self._screens():
@@ -822,28 +824,50 @@ class TestRunner(Runner):
                 continue
             try:
                 with self.session.idle.busy(identifier):
-                    page_source, timestamp = self._save_end_of_run(identifier, self._strategy_manager(screen))
-                stamp = stamp or timestamp
-                detected += self._detect_errors(page_source, identifier)
+                    searchable, timestamp = self._read_final_screen(identifier, self._strategy_manager(screen), bool(rules))
             except Exception as e:
                 internal_logger.warning("End-of-run artifact capture failed: %s", e)
+                if rules:
+                    await self._report_screen_check_error(identifier, e)
+                continue
+            stamp = stamp or timestamp
+            if searchable:
+                device = {"device": identifier} if identifier else {}
+                matched = detect_errors_in_text(searchable, rules, context_label="end_of_run")
+                detected.extend({**error, **device} for error in matched)
         await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 
-    def _save_end_of_run(self, identifier: Optional[str], strategy_manager: StrategyManager) -> tuple[Optional[str], Optional[str]]:
-        """Save the final screenshot and page source of one device; the page source and its time are for error detection."""
+    def _read_final_screen(self, identifier: str | None, strategy: StrategyManager, check: bool) -> tuple[str, str | None]:
+        """Read one device's final screen for the configured checks and optional captures."""
         output_dir = self.session.config.capture_dir
         name = "_".join(filter(None, ("end_of_run", identifier)))
         time_stamp = utils.capture_time_stamp()
+        page_source, timestamp = self._save_final_page_source(identifier, strategy, name, time_stamp)
+        has_page = bool(page_source and page_source.strip())
+        use_ocr = strategy.screenshot_strategies and (strategy.has_ocr or not strategy.pagesource_strategies)
+        if check and not has_page and use_ocr:
+            frame = strategy.capture_screenshot()
+            if frame is None:
+                raise OpticsError(Code.E0303, message="Could not capture the final screenshot")
+            if output_dir is not None:
+                utils.save_screenshot(frame, name, output_dir, time_stamp)
+            return strategy.read_screenshot_text(frame), time_stamp
         if output_dir is not None:
-            self._save_screenshot(strategy_manager, name, output_dir, time_stamp)
-        if not strategy_manager.pagesource_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+        return extract_visible_text(page_source) if check and page_source else "", timestamp
+
+    def _save_final_page_source(
+        self, identifier: str | None, strategy: StrategyManager, name: str, time_stamp: str,
+    ) -> tuple[str | None, str | None]:
+        if not strategy.pagesource_strategies:
             return None, None
         try:
-            page_source, timestamp = strategy_manager.capture_pagesource()
+            page_source, timestamp = strategy.capture_pagesource()
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
             return None, None
-        if output_dir is None:
+        output_dir = self.session.config.capture_dir
+        if output_dir is None or not page_source:
             return page_source, timestamp
         try:
             if identifier is not None:
@@ -857,15 +881,23 @@ class TestRunner(Runner):
             internal_logger.warning("End-of-run page source not saved: %s", e)
         return page_source, timestamp
 
-    def _detect_errors(self, page_source: Optional[str], identifier: Optional[str]) -> list[dict]:
-        """The user-defined errors that a final page source shows, each with the device that shows it."""
-        error_defs = getattr(self.session, "error_definitions", None)
-        if not (error_defs and error_defs.get_all() and page_source):
-            return []
-        matched = detect_errors_in_text(extract_visible_text(page_source), error_defs.get_all(), context_label="end_of_run")
-        if not matched:
-            internal_logger.debug("No user-defined errors detected in end-of-run page source.")
-        return [{**error, "device": identifier} for error in matched] if identifier else matched
+    async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:
+        name = "on-screen-error-check-incomplete" + (f" on {identifier}" if identifier else "")
+        result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state[name] = result
+        self.result_printer.print_tree_log(result)
+        extra = {"session_id": self.session_id, "kind": CaseKind.TEST.value}
+        if identifier:
+            extra["device"] = identifier
+        event = Event(entity_type=EntityType.TEST_CASE, entity_id=result.id, name=name, status=EventStatus.RUNNING, extra=extra)
+        await queue_event(event, self.event_manager)
+        explanation = explain(error)
+        await queue_event(event.model_copy(update={
+            "status": EventStatus.ERROR,
+            "message": f"Final screen check could not complete. {explanation.summary}",
+            "code": explanation.code or Code.X0401,
+            "extra": {**extra, **({"hint": explanation.hint} if explanation.hint else {})},
+        }), self.event_manager)
 
     async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
         try:
@@ -879,9 +911,12 @@ class TestRunner(Runner):
                     m.get("severity", ""), m.get("description", ""),
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+                internal_logger.debug("Detected errors written to %s", out_path)
+            except OSError as e:
+                internal_logger.warning("Detected errors JSON not saved: %s", e)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
