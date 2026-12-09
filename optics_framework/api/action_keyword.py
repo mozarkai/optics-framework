@@ -309,6 +309,7 @@ class ActionKeyword:
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
+        self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
         self._own_popup_run = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
@@ -1713,7 +1714,23 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        if self._cancel_event is None:
+            time.sleep(seconds)
+            return
+        if self._cancel_event.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+        if seconds <= 0:
+            time.sleep(seconds)
+            return
+        # Short waits keep Ctrl-C (SIGINT) responsive on Windows Python 3.12/3.13, where a long Event.wait() blocks it.
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._cancel_event.wait(min(remaining, 0.2)):
+                raise OpticsError(Code.E0401, message="Session was stopped.")
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

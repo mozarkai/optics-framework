@@ -1865,6 +1865,29 @@ async def event_generator(session: Session):
             ).model_dump())}
             break
 
+_STOP_DRAIN_TIMEOUT_S = 2.0
+
+
+async def _acquire_locks_for_stop(
+    part: Session, deadline: float, acquired: list[asyncio.Lock]
+) -> None:
+    """Wait briefly for active keyword and locator calls to drain before teardown, in consistent lock order."""
+    for lock in (part.request_lock, part.keyword_lock):
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            break
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=remaining)
+        except asyncio.TimeoutError:
+            internal_logger.warning(
+                "Session %s still had an operation in flight after %.1fs; terminating it anyway",
+                part.session_id,
+                _STOP_DRAIN_TIMEOUT_S,
+            )
+            break
+        acquired.append(lock)
+
+
 @app.delete(
     "/v1/sessions/{session_id}/stop",
     response_model=TerminationResponse,
@@ -1874,23 +1897,25 @@ async def event_generator(session: Session):
 )
 async def delete_session(session_id: str):
     """
-    Close the session's app, then terminate the session and clean up its resources,
-    even when the app does not close.
+    Cancel any in-flight keyword, then terminate the session and its driver once.
     """
     session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    kill_request = ExecuteRequest(
-        mode=MODE_KEYWORD,
-        keyword=KEYWORD_CLOSE_AND_TERMINATE_APP,
-        params=[]
-    )
-    for ended in [device.session_id for device in session.devices.values()] or [session_id]:
-        try:
-            await execute_keyword(ended, kill_request)
-        except Exception as e:
-            internal_logger.warning(f"Could not close the app of session {ended}; terminating it anyway: {e}")
-    await asyncio.to_thread(session_manager.terminate_session, session_id)
+    parts = list(session.devices.values()) or [session]
+    for part in [session, *session.devices.values()]:
+        cancel = getattr(part, "cancel_event", None)
+        if cancel is not None:
+            cancel.set()
+    acquired_locks: list[asyncio.Lock] = []
+    deadline = asyncio.get_running_loop().time() + _STOP_DRAIN_TIMEOUT_S
+    try:
+        for part in parts:
+            await _acquire_locks_for_stop(part, deadline, acquired_locks)
+        await asyncio.to_thread(session_manager.terminate_session, session_id)
+    finally:
+        for lock in reversed(acquired_locks):
+            lock.release()
     started = session.group.session_id
     with _owners_lock:
         if session_manager.get_session(started) is None:
