@@ -256,6 +256,8 @@ class Optics:
                 return json.loads(config_string)
             else:
                 return parse_yaml(config_string, "the config string")
+        except OpticsError:
+            raise
         except (json.JSONDecodeError, yaml.YAMLError) as e:
             raise OpticsError(
                 Code.E0503,

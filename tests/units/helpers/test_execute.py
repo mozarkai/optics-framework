@@ -147,6 +147,54 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
+class TestAKeyWrittenTwiceInAProjectYamlFile:
+
+    @pytest.mark.parametrize("file_name, text, said", [
+        ("suite.yaml", "Modules:\n  Add One:\n    - Evaluate ${total} 1\n  Add One:\n    - Evaluate ${total} 2\n",
+         "'Add One' is written on line 2 and again on line 4"),
+        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n",
+         "'TC One' is written on line 2 and again on line 4"),
+        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n",
+         "'driver_sources' is written on line 1 and again on line 9"),
+        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n",
+         "'start' is written on line 2, column 8 and again on line 2, column 20"),
+        ("suite.yaml", "Elements: {start: '1', start: '2'}\n",
+         "'start' is written on line 1, column 12 and again on line 1, column 24"),
+        ("suite.yaml", "Elements:\n  &key start: '1'\n  *key : '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Elements:\n  on: '1'\n  true: '2'\n", "'on' on line 2 and 'true' on line 3 are the same key"),
+    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_the_key_and_where_it_is_written(self, tmp_path, monkeypatch, capsys, entry, file_name, text, said):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / file_name).write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / file_name}: {said}; only the last would be read" in shown
+
+    @pytest.mark.parametrize("elements", [
+        "  <<: {start: '1', other: '5'}\n  start: '2'\n",
+        "  <<: &base\n    <<: {start: '1'}\n    start: '2'\n  copied: *base\n",
+        "  =: 'equals'\n  start: '2'\n",
+    ], ids=["override of a merged key", "merge source reused by an alias", "plain = key"])
+    def test_a_mapping_that_writes_each_key_once_still_runs(self, tmp_path, elements):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(
+            "Modules:\n"
+            "  Add One:\n    - Evaluate ${total} \"${start} + 1\"\n    - Condition \"${total} != 3\" Broken\n"
+            "  Broken:\n    - Evaluate ${never} \"1 / 0\"\n"
+            "Elements:\n" + elements
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
