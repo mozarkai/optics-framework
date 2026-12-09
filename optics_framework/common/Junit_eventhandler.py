@@ -1,4 +1,5 @@
 from optics_framework.common.events import EntityType, EventSubscriber, Event, EventStatus, get_event_manager
+from collections.abc import Iterator
 import copy
 import json
 import re
@@ -16,7 +17,10 @@ from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
 from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
 from optics_framework.common.models import CaseKind, TestCaseNode
+from optics_framework.common.safe_fs import write_text_chunks
 
+
+JUNIT_SUBSCRIBER_ID = "junit"
 
 
 class JUnitHandlerRegistry:
@@ -41,7 +45,7 @@ class JUnitHandlerRegistry:
 
             # Subscribe to session-specific EventManager
             event_manager = get_event_manager(session_id)
-            event_manager.subscribe("junit", handler)
+            event_manager.subscribe(JUNIT_SUBSCRIBER_ID, handler)
 
             self._handlers[session_id] = handler
             internal_logger.debug(f"Setup JUnit handler for session {session_id}: {junit_path}")
@@ -75,6 +79,7 @@ class JUnitHandlerRegistry:
         """Cleanup JUnit handler for a specific session."""
         with self._lock:
             if session_id in self._handlers:
+                get_event_manager(session_id).unsubscribe(JUNIT_SUBSCRIBER_ID)
                 self._handlers[session_id].close()
                 del self._handlers[session_id]
                 internal_logger.debug(f"Cleaned up JUnit handler for session {session_id}")
@@ -437,11 +442,21 @@ class JUnitEventHandler(EventSubscriber):
         if self.json_output_path is None:
             return
         try:
-            self.json_output_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.json_output_path, "w", encoding="utf-8") as f:
-                f.write(json.dumps([_masked_event(event) for event in self.json_events], indent=2))
+            write_text_chunks(self.json_output_path.resolve(), self._json_chunks())
         except Exception as e:
             internal_logger.error(f"Failed to flush JSON events: {str(e)}")
+
+    def _json_chunks(self) -> Iterator[str]:
+        if not self.json_events:
+            yield "[]"
+            return
+        encoder = json.JSONEncoder(indent=2)
+        yield "[\n"
+        for index, event in enumerate(self.json_events):
+            if index:
+                yield ",\n"
+            yield "  " + encoder.encode(_masked_event(event)).replace("\n", "\n  ")
+        yield "\n]"
 
     def flush(self):
         try:

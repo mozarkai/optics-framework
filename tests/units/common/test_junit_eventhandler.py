@@ -91,9 +91,33 @@ class TestCharactersXmlCannotHold:
         ElementData().add_element("pin", f"@:{secret}")
         await self._report_with(tmp_path, secret, json_log=True)
 
-        events = json.loads((tmp_path / "logs.json").read_text())
+        written = (tmp_path / "logs.json").read_text()
+        events = json.loads(written)
+        assert written == json.dumps(events, indent=2)
         assert [event["status"] for event in events] == ["RUNNING", "RUNNING", "FAIL", "FAIL"]
         keyword = events[2]
         assert (keyword["name"], keyword["message"], keyword["args"], keyword["logs"]) == (
             "Press Element", "tap failed: ****", ["****"], ["log ****"],
         )
+
+
+async def test_a_failed_json_export_keeps_the_previous_complete_log(tmp_path):
+    registry = JUnitHandlerRegistry()
+    path = tmp_path / "logs.json"
+    registry.setup_junit_for_session("first", _config(tmp_path, json_log=True))
+    first = registry.get_handler("first")
+    await first.on_event(_tc_event("first", "one", "First", EventStatus.RUNNING))
+    registry.cleanup_session("first")
+    previous = path.read_text()
+    assert [event["name"] for event in json.loads(previous)] == ["First"]
+
+    registry.setup_junit_for_session("second", _config(tmp_path, json_log=True))
+    second = registry.get_handler("second")
+    await second.on_event(_tc_event("second", "two", "Second", EventStatus.RUNNING))
+    await second.on_event(Event(
+        entity_type="execution", entity_id="second", name="Event with unserializable arguments",
+        status=EventStatus.FAIL, args=[object()],
+    ))
+    registry.cleanup_session("second")
+    assert path.read_text() == previous
+    assert list(tmp_path.glob(".logs.json.*.tmp")) == []

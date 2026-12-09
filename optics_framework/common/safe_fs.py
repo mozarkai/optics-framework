@@ -1,4 +1,5 @@
 """Project file writes that never follow a symlink out of the intended tree."""
+from collections.abc import Iterable
 import os
 import secrets
 import shutil
@@ -36,6 +37,11 @@ def make_dirs(path: str | os.PathLike, root: str | os.PathLike) -> Path:
 
 def write_text(path: str | os.PathLike, text: str, root: str | os.PathLike | None = None) -> Path:
     """Atomically replace ``path`` with ``text``; a symlink at ``path`` is replaced, never written through."""
+    return write_text_chunks(path, (text,), root)
+
+
+def write_text_chunks(path: str | os.PathLike, chunks: Iterable[str], root: str | os.PathLike | None = None) -> Path:
+    """Atomically replace ``path`` with an iterable of text chunks."""
     target = Path(path)
     if root is not None:
         target = refuse_symlinks(target.parent, root) / target.name
@@ -46,7 +52,7 @@ def write_text(path: str | os.PathLike, text: str, root: str | os.PathLike | Non
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _NEW_FILE_MODE if existing is None else 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+            fh.writelines(chunks)
         if existing is not None:
             os.chmod(tmp, existing)
         os.replace(tmp, target)
