@@ -1598,10 +1598,32 @@ def split_locators(elements: str) -> list[str]:
     parts, start = [], 0
     while True:
         end = _locator_end(elements, start)
-        parts.append(elements[start:end])
+        parts.append(_unpadded(elements[start:end]))
         if end == len(elements):
             return parts
         start = end + 1
+
+
+_PAD = " \t\n\r\f"  # CSS Syntax Level 3 whitespace; U+1680 and friends are identifier characters.
+
+
+def _unpadded(locator: str) -> str:
+    """``locator`` without the spaces that padded it around a ``|``.
+
+    Only CSS whitespace counts as padding, so a CSS identifier ending in U+1680 keeps it. And only
+    CSS gives a backslash the power to escape the space after it, so ``css=#foo\\ `` keeps the
+    trailing space that names the id ``foo ``, while in a plain text locator that space is padding.
+    """
+    text = locator.lstrip(_PAD)
+    if determine_element_type(text) != "CSS":
+        return text.rstrip(_PAD)
+    end = len(text)
+    while end and text[end - 1] in _PAD:
+        before = text[:end - 1]
+        if (len(before) - len(before.rstrip("\\"))) % 2:
+            break
+        end -= 1
+    return text[:end]
 
 
 def _locator_end(text: str, start: int) -> int:
