@@ -2674,24 +2674,30 @@ class Appium(DriverInterface):
         # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
         try:
             self.driver.get_window_size()
+        except OpticsError:
+            self.driver = None
+            raise
         except InvalidSessionIdException as e:
             self.driver = None
+            # a remote caller gets no word of the server's reply, as when its session starts
+            cause = None if self._is_remote_caller() else e
             raise OpticsError(
                 Code.E0102,
                 message=f"Appium session {session_id} is gone from {redact_url(self.appium_server_url)}; "
                         "no new session was started in its place.",
-                cause=e,
-            ) from e
+                cause=cause,
+            ) from cause
         except (NoSuchWindowException, UnknownMethodException):
             pass  # the server answered for this session: it has it, with no window open or without this command
         except Exception as e:  # nothing else proves the session still runs or is gone: keep it for the next request
             self.driver = None
+            cause = None if self._is_remote_caller() else e
             raise OpticsError(
                 Code.E0101,
                 message=f"Could not ask {redact_url(self.appium_server_url)} whether Appium session {session_id} "
                         "still runs; send the request again.",
-                cause=e,
-            ) from e
+                cause=cause,
+            ) from cause
         internal_logger.info("Reattached to Appium session %s.", session_id)
         return session_id
 

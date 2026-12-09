@@ -840,27 +840,34 @@ class SeleniumDriver(DriverInterface):
             self._set_options_capabilities(options, all_caps)
             # Through the same checks as a new session: the server that takes a session up connects again.
             self.driver = _AttachedRemote(session_id, self._command_executor(browser_name), options)
+        # A remote caller gets no word of the server's reply, as when its session starts.
+        remote = self._is_remote_caller()
         try:
             # Attaching sends nothing to the server, so ask it whether the session still runs.
             _ = self.driver.current_url
+        except OpticsError:
+            self.driver = None
+            raise
         except InvalidSessionIdException as e:
             self.driver = None
+            cause = None if remote else e
             raise OpticsError(
                 Code.E0102,
                 message=f"Selenium session {session_id} is gone from {redact_url(self.selenium_server_url)}; "
                         "no new session was started in its place.",
-                cause=e,
-            ) from e
+                cause=cause,
+            ) from cause
         except (NoSuchWindowException, UnknownMethodException):
             pass  # the server answered for this session: it has it, with no window open or without this command
         except Exception as e:  # nothing else proves the session still runs or is gone: keep it for the next request
             self.driver = None
+            cause = None if remote else e
             raise OpticsError(
                 Code.E0101,
                 message=f"Could not ask {redact_url(self.selenium_server_url)} whether Selenium session {session_id} "
                         "still runs; send the request again.",
-                cause=e,
-            ) from e
+                cause=cause,
+            ) from cause
         internal_logger.info("Reattached to Selenium session %s.", session_id)
         return session_id
 
