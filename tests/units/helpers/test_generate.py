@@ -454,6 +454,18 @@ elements_sources:
             "https://h/?token=alpha;page=1",
             "https://h/?token=****;page=1",
         ),
+        (
+            "https://h/?token=alpha;omega",
+            "https://h/?token=****",
+        ),
+        (
+            "https://h/?token=?opaque",
+            "https://h/?token=****",
+        ),
+        (
+            "https://h/?token=alpha?omega",
+            "https://h/?token=****",
+        ),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
