@@ -8,6 +8,7 @@ them all: a device takes the next one when it is free, longest first by the time
 import asyncio
 import multiprocessing
 import signal
+from concurrent.futures import ProcessPoolExecutor
 import sys
 import time
 from collections import Counter, defaultdict, deque
@@ -24,7 +25,7 @@ from xml.etree import ElementTree  # nosec B405 - reads only the report this com
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
-from optics_framework.common.logging_config import console_logs_to_stderr
+from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger
 from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -683,6 +684,30 @@ def pool_main(
         sys.exit(1)
 
 
+def _dry_run_entry(args: RunnerArgs) -> bool:
+    """A worker: one device's dry run, which writes its report under its own execution_output/<device>."""
+    if args.output is not None and prints_lines(args.output):
+        console_logs_to_stderr()  # the worker re-imports logging, so the parent's redirection does not reach it
+    return dry_run_project(args)
+
+
+def dry_run_pool_options(
+    folder_path: str,
+    on: list[str],
+    include: Optional[list[str]] = None,
+    exclude: Optional[list[str]] = None,
+    output: Optional[OutputMode] = None,
+    runner: str = "test_runner",
+) -> tuple[OutputMode, RunnerArgs, list[str]]:
+    """The display, the run's args and the unique device entries ``on`` names."""
+    mode = output_mode_for(output, True)
+    if prints_lines(mode):
+        console_logs_to_stderr()
+    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+    # The devices that one entry leases share its settings, so the entry is checked once.
+    return mode, args, list(dict.fromkeys(_Project(args, on).entries.values()))
+
+
 def dry_run_pool_main(
     folder_path: str,
     on: list[str],
@@ -690,15 +715,27 @@ def dry_run_pool_main(
     exclude: Optional[list[str]] = None,
     output: Optional[OutputMode] = None,
     runner: str = "test_runner",
+    jobs: int = 1,
 ) -> None:
-    """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened."""
-    mode = output_mode_for(output, True)
-    if prints_lines(mode):
-        console_logs_to_stderr()
-    args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
-    # The devices that one entry leases share its settings, so the entry is checked once.
-    entries = dict.fromkeys(_Project(args, on).entries.values())
-    failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    """Entry point for ``optics dry_run --on``: the suite checked for each entry that ``on`` names; nothing is leased or opened.
+
+    Each entry's check is independent, so ``jobs`` of them can run at once, each in its own process.
+    """
+    mode, args, entries = dry_run_pool_options(folder_path, on, include, exclude, output, runner)
+    per_entry = [args.model_copy(update={"device": entry}) for entry in entries]
+    if jobs > 1 and len(per_entry) > 1 and mode is not OutputMode.TREE:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=min(len(per_entry), jobs), mp_context=context) as pool:
+            outcomes = list(pool.map(_dry_run_entry, per_entry))
+        failed = [entry for entry, passed in zip(entries, outcomes) if not passed]
+    else:
+        if jobs > 1:
+            internal_logger.warning(
+                "--jobs %d ignored: %s", jobs,
+                "the tree display runs one device at a time; use --output plain"
+                if mode is OutputMode.TREE else "only one device entry is selected",
+            )
+        failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
     dry_run_note(mode)
     if failed:
         sys.exit(1)

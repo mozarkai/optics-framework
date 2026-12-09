@@ -1,21 +1,26 @@
 import csv
 import inspect
+import json
+import multiprocessing
 import os
 import shutil
 import signal
+import tempfile
 import threading
+from concurrent.futures import ProcessPoolExecutor
 import socket
 import subprocess  # nosec B404
 import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, NamedTuple, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
+import xml.etree.ElementTree as ET  # nosec B405 - only reports this run wrote are read
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api.keywords import device_keyword_names
+from optics_framework.api.keywords import device_keyword_names, keyword_shapes
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
@@ -36,6 +41,7 @@ from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatRecorder, RepeatTrace, TraceTarget
+from optics_framework.common.runner.step_params import names_a_step_may_define
 from optics_framework.common.models import (
     CaseKind,
     DeviceStep,
@@ -900,6 +906,10 @@ class RunnerArgs(BaseModel):
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
     repeat: int = Field(default=1, ge=1, strict=True)
+    # How many test cases a dry run checks at once; only when no step can define a ${name}.
+    jobs: int = Field(default=1, ge=1, strict=True)
+    # Where this run writes its reports, instead of the project's execution_output.
+    output_dir: str | None = None
 
     @field_validator("folder_path")
     @classmethod
@@ -962,6 +972,14 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
+        if args.output_dir is not None:
+            self.config.execution_output_path = args.output_dir
+            if self.config.file_log:
+                # A worker's own logs, which the parent merges, so parallel workers never share one file.
+                self.config.log_path = None
+            if self.config.json_log and self.config.json_path:
+                # A worker's own log, which the parent merges, so parallel workers never share one file.
+                self.config.json_path = os.path.join(args.output_dir, "logs.json")
         self.leased_device = args.device if args.leased_from is not None else None
         if self.leased_device is not None:
             self.config.lease_device(self.leased_device, args.leased_from, args.leased_capabilities)
@@ -1239,6 +1257,278 @@ def _has_failed_results(results: Any) -> bool:
     )
 
 
+def _shares_a_selection(cases: list[str]) -> bool:
+    """True when an include of one case could select another: a wildcard, or two names that read the same."""
+    if any("*" in name or "?" in name for name in cases):
+        return True
+    normalized = [" ".join(name.split()).casefold() for name in cases]
+    return len(set(normalized)) != len(normalized)
+
+
+def _store_may_change(runner: BaseRunner) -> bool:
+    """True when any step of any module may define a ``${name}``, so one test case could read another's value."""
+    shapes = keyword_shapes()
+    for steps in runner.modules_data.modules.values():
+        for keyword, params in steps:
+            method = shapes.get("_".join(keyword.split()).lower())
+            try:
+                may_define = names_a_step_may_define(method, params)
+            except AttributeError:
+                # The callback wants a live keyword (Invoke API reads its session for extracts):
+                # without one it cannot answer, so assume the step may store.
+                return True
+            if may_define:
+                return True
+    return False
+
+
+class _Share(NamedTuple):
+    """One worker's share of a dry run."""
+
+    folder_path: str
+    cases: list[str]
+    output_dir: str
+    output: OutputMode
+    runner: str
+
+
+def _dry_run_group(share: _Share) -> tuple[bool, dict]:
+    """A worker: dry-run its share of the cases in a runner of its own, writing its report to its output dir."""
+    if prints_lines(share.output):
+        console_logs_to_stderr()
+    args = RunnerArgs(
+        folder_path=share.folder_path, runner=share.runner, use_printer=False,
+        output=share.output, include=share.cases, output_dir=share.output_dir,
+    )
+    runner = DryRunRunner(args)
+    # asyncio.run, not run_until_stopped: the pool owns the process's signals. The run cleans itself up.
+    passed = not _has_failed_results(asyncio.run(runner.execute()))
+    return passed, dict(runner.elements_data.elements)
+
+
+_WRAPPER_KINDS = frozenset({"setup", "teardown"})
+
+
+def _outcome_rank(case: ET.Element) -> int:
+    """How bad a test case's outcome is: error over failure over skipped over a pass."""
+    return (
+        3 * (case.find("error") is not None)
+        + 2 * (case.find("failure") is not None)
+        + 1 * (case.find("skipped") is not None)
+    )
+
+
+def _worse(a: ET.Element, b: ET.Element) -> ET.Element:
+    """The test case with the worse outcome."""
+    return a if _outcome_rank(a) >= _outcome_rank(b) else b
+
+
+def _add_wrapper(cases: list[ET.Element], wrappers: dict[tuple[str, str], int], case: ET.Element) -> None:
+    """Add a per-test wrapper at its first place, or keep the worse outcome of the one already there."""
+    key = (case.get("name") or "", case.get("kind") or "")
+    kept = wrappers.get(key)
+    if kept is None:
+        wrappers[key] = len(cases)
+        cases.append(case)
+    else:
+        cases[kept] = _worse(cases[kept], case)
+
+
+def _one_of(cases: list[ET.Element], kind: str) -> ET.Element | None:
+    """The worst test case of ``kind``, or None when there is none."""
+    kept = None
+    for case in cases:
+        if case.get("kind") == kind:
+            kept = case if kept is None else _worse(kept, case)
+    return kept
+
+
+def _dedupe_wrappers(cases: list[ET.Element]) -> list[ET.Element]:
+    """The cases in order, each per-test wrapper once at its first place, with the worst outcome."""
+    kept: list[ET.Element] = []
+    wrappers: dict[tuple[str, str], int] = {}
+    for case in cases:
+        if (case.get("kind") or "") in _WRAPPER_KINDS:
+            _add_wrapper(kept, wrappers, case)
+        else:
+            kept.append(case)
+    return kept
+
+
+def _merged_cases(suites: list[ET.Element]) -> list[ET.Element]:
+    """Every worker's test cases in order, each wrapper once, with the suite setup first and its teardown last.
+
+    Every worker runs the suite setup and teardown around its share, and a per-test wrapper is named after
+    its case: the merged report lists them as the sequential run does, keeping the worst outcome of each.
+    """
+    cases = [case for one in suites for case in one.iter("testcase")]
+    suite_setup = _one_of(cases, "suite_setup")
+    suite_teardown = _one_of(cases, "suite_teardown")
+    body = _dedupe_wrappers([case for case in cases if (case.get("kind") or "") not in ("suite_setup", "suite_teardown")])
+    return [
+        *([suite_setup] if suite_setup is not None else []),
+        *body,
+        *([suite_teardown] if suite_teardown is not None else []),
+    ]
+
+
+def _merge_junit_reports(runner: DryRunRunner, output_dirs: list[str]) -> None:
+    """Write one report from the workers' own, in the order of their shares, as the sequential run lists them."""
+    suites = []
+    for output_dir in output_dirs:
+        path = Path(output_dir) / "junit_output.xml"
+        if path.is_file():
+            suites.extend(ET.parse(path).getroot().iter("testsuite"))  # nosec B314
+    if not suites:
+        return
+    merged = ET.Element("testsuites")
+    suite = ET.SubElement(merged, "testsuite", dict(suites[0].attrib))
+    suite.set("id", runner.session_id)
+    suite[:] = _merged_cases(suites)
+    entries = list(suite)
+    suite.set("tests", str(len(entries)))
+    suite.set("failures", str(sum(1 for case in entries if case.find("failure") is not None)))
+    suite.set("errors", str(sum(1 for case in entries if case.find("error") is not None)))
+    suite.set("skipped", str(sum(1 for case in entries if case.find("skipped") is not None)))
+    suite.set("time", f"{sum(float(one.get('time') or 0) for one in suites):.2f}")
+    path = Path(runner.config.execution_output_path) / "junit_output.xml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(merged).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _merged_json_entries(groups: list[list[dict]]) -> list[dict]:
+    """The workers' events in case order, with one suite setup block and one teardown block, at the two ends.
+
+    Every worker runs the suite setup and teardown around its share and logs their whole blocks; the
+    sequential log has one of each. The first worker's setup block and the last one's teardown block
+    are kept, and a block that failed still ends the skipping.
+    """
+    merged: list[dict] = []
+    execution: list[dict] = []
+    for index, entries in enumerate(groups):
+        skip_setup = index > 0 and any((e.get("extra") or {}).get("kind") == "suite_setup" for e in entries)
+        for entry in entries:
+            kind = (entry.get("extra") or {}).get("kind")
+            if entry.get("entity_type") == "execution":
+                execution.append(entry)
+            elif skip_setup:
+                skip_setup = not (kind == "suite_setup" and entry.get("status") in ("PASS", "FAIL", "ERROR"))
+            elif index != len(groups) - 1 and kind == "suite_teardown":
+                break
+            else:
+                merged.append(entry)
+    before, after = _merged_execution(execution)
+    return [*before, *merged, *after]
+
+
+def _merged_execution(execution: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The one start and the worst end, as the sequential log has: each worker opens and ends its own run."""
+    start = next((entry for entry in execution if entry.get("status") == "RUNNING"), None)
+    rank = {"PASS": 0, "NOT_RUN": 1, "FAIL": 2, "ERROR": 3}
+    end = max((entry for entry in execution if entry.get("status") != "RUNNING"),
+              key=lambda entry: rank.get(entry.get("status"), 0), default=None)
+    return ([start] if start else []), ([end] if end else [])
+
+
+def _merge_worker_logs(runner: DryRunRunner, output_dirs: list[str]) -> None:
+    """Append the workers' file logs, in share order, to this run's own, so none is lost with its folder."""
+    if not runner.config.file_log:
+        return
+    own = Path(runner.config.log_path).expanduser() if runner.config.log_path else Path(runner.config.execution_output_path)
+    for name in ("internal_logs.log", "execution_logs.log"):
+        texts = [
+            (Path(output_dir) / name).read_text(encoding="utf-8", errors="replace")
+            for output_dir in output_dirs
+            if (Path(output_dir) / name).is_file()
+        ]
+        if not texts:
+            continue
+        target = own if runner.config.log_path else own / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as log:
+            log.writelines(texts)
+
+
+def _merge_json_logs(runner: DryRunRunner, output_dirs: list[str]) -> None:
+    """Write the workers' JSON event logs, in the order of their shares, to the path the config names."""
+    if not (runner.config.json_log and runner.config.json_path):
+        return
+    groups = []
+    for output_dir in output_dirs:
+        path = Path(output_dir) / "logs.json"
+        groups.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else [])
+    target = Path(runner.config.json_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(_merged_json_entries(groups), indent=2), encoding="utf-8")
+
+
+def _merge_finished(runner: DryRunRunner, jobs: list[_Share]) -> None:
+    """Merge what the finished workers wrote, for a run that stopped: a partial file must not replace the stop."""
+    output_dirs = [share.output_dir for share in jobs]
+    for merge in (_merge_junit_reports, _merge_json_logs, _merge_worker_logs):
+        try:
+            merge(runner, output_dirs)
+        except Exception as exc:  # noqa: BLE001 - the stop that ended the run is the error to report
+            internal_logger.warning("Could not merge a worker's output after the stop: %s", exc)
+
+
+def _parallel_dry_run(args: RunnerArgs) -> bool:
+    """Dry-run the cases in several processes when none can pass a value to another; in order otherwise."""
+    runner = DryRunRunner(args)
+    jobs: list[_Share] = []
+    cleaned = False
+    try:
+        if runner.output is OutputMode.TREE:
+            internal_logger.warning("--jobs runs test cases out of order, which the tree display cannot follow; running them in order. Use --output plain to run them in parallel.")
+            cleaned = True
+            return not _has_failed_results(run_until_stopped(runner.execute()))
+        node, cases = runner.execution_queue, []
+        while node:
+            if node.kind is CaseKind.TEST:
+                cases.append(node.name)
+            node = node.next
+        # A repeat renames its cases, which a worker's own run would not select; cases that share a
+        # store must keep their order, and a device only exists in the parent's run.
+        if args.device is not None or args.repeat > 1 or _shares_a_selection(cases) or _store_may_change(runner) or len(cases) < 2:
+            cleaned = True  # the run cleans itself up, as the sequential path does
+            return not _has_failed_results(run_until_stopped(runner.execute()))
+        initial = dict(runner.elements_data.elements)
+        # Contiguous shares, so the merged report lists the cases in the order they were read.
+        size = -(-len(cases) // args.jobs)
+        groups = [cases[start:start + size] for start in range(0, len(cases), size)]
+        jobs = [
+            _Share(args.folder_path, group, tempfile.mkdtemp(prefix="optics-dry-"), runner.output, args.runner)
+            for group in groups
+        ]
+        context = multiprocessing.get_context("spawn")
+        executors = [ProcessPoolExecutor(max_workers=1, mp_context=context) for _ in jobs]
+        try:
+            with stops(_stop_run):
+                futures = [executor.submit(_dry_run_group, job) for executor, job in zip(executors, jobs)]
+                batches = [future.result() for future in futures]
+        finally:
+            for executor in executors:
+                executor.shutdown(wait=True, cancel_futures=True)
+        if any(store != initial for _, store in batches):
+            # A case did change the store, so the shares were not independent after all: run in order.
+            cleaned = True
+            return not _has_failed_results(run_until_stopped(runner.execute()))
+        passed = all(group_passed for group_passed, _ in batches)
+        runner.cleanup()  # writes this run's own (empty) report, replaced below by the merged one
+        cleaned = True
+        _merge_junit_reports(runner, [share.output_dir for share in jobs])
+        _merge_json_logs(runner, [share.output_dir for share in jobs])
+        _merge_worker_logs(runner, [share.output_dir for share in jobs])
+        return passed
+    finally:
+        if not cleaned:  # an interrupted or refused run still ends the session it opened
+            runner.cleanup()
+            if jobs:  # a stopped run keeps the report of the shares that finished
+                _merge_finished(runner, jobs)
+        for share in jobs:
+            shutil.rmtree(share.output_dir, ignore_errors=True)
+
+
 def _output_for_process(output: OutputMode | None, use_printer: bool) -> OutputMode:
     # Only the entry points that own the process move the consoles, so a run_project caller keeps its own.
     mode = output_mode_for(output, use_printer)
@@ -1383,12 +1673,13 @@ def dryrun_main(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
+    jobs: int = 1,
 ):
     """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
-        output=output, include=include, exclude=exclude,
+        output=output, include=include, exclude=exclude, jobs=jobs,
     )
     passed = dry_run_project(args)
     dry_run_note(output)
@@ -1398,6 +1689,8 @@ def dryrun_main(
 
 def dry_run_project(args: RunnerArgs) -> bool:
     """Dry-run the project as ``args`` select it; True when every check passed."""
+    if args.jobs > 1:
+        return _parallel_dry_run(args)
     return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
 
 
