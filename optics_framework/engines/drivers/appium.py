@@ -2241,12 +2241,18 @@ class Appium(DriverInterface):
 
     def _pinch_area(self, located: Any) -> dict:
         """Where a pinch's fingers may go: the largest square centred on an element's visible part, or on a point
-        inside the element's bounds when its source read them (a web element), else inside the app's area. A square
-        keeps the fingers off what a tall element's ends hold, such as the search bar and the sheet over a full-screen
-        map."""
+        inside the element's bounds clipped to the app's area when its source read them (a web element), else inside
+        the app's area. A square keeps the fingers off what a tall element's ends hold, such as the search bar and the
+        sheet over a full-screen map."""
         if isinstance(located, tuple):
             x, y = int(located[0]), int(located[1])
-            area = getattr(located, "bounds", None) or self.app_area()
+            area = self.app_area()
+            bounds = getattr(located, "bounds", None)
+            if bounds:
+                left, top = max(area["x"], bounds["x"]), max(area["y"], bounds["y"])
+                right = min(area["x"] + area["width"], bounds["x"] + bounds["width"])
+                bottom = min(area["y"] + area["height"], bounds["y"] + bounds["height"])
+                area = {"x": left, "y": top, "width": right - left, "height": bottom - top}
             half = min(x - area["x"], area["x"] + area["width"] - x, y - area["y"], area["y"] + area["height"] - y)
         else:
             part = self._visible_part(located)

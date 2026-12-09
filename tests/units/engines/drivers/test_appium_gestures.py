@@ -104,6 +104,8 @@ def test_a_pinch_moves_two_fingers_across_the_middle_of_the_element(monkeypatch,
     pytest.param((100, 1000), {"left": 0, "top": 900, "width": 200, "height": 200}, id="a point near the screen's edge"),
     pytest.param(ScreenPoint(500, 1000, bounds={"x": 400, "y": 950, "width": 200, "height": 100}),
                  {"left": 450, "top": 950, "width": 100, "height": 100}, id="a web element's point, inside its bounds"),
+    pytest.param(ScreenPoint(500, 1000, bounds={"x": -500, "y": 0, "width": 2000, "height": 2000}),
+                 {"left": 0, "top": 500, "width": 1000, "height": 1000}, id="a web element wider than the screen"),
 ])
 def test_android_zooms_in_with_its_own_pinch_open_over_a_square_on_the_screen(monkeypatch, target, area):
     server = AppiumServer(page=PAGE)
