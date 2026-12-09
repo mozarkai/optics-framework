@@ -18,8 +18,9 @@ from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
-from optics_framework.common.models import ElementData
+from optics_framework.common.models import ElementData, ModuleData
 from tests.units.fake_appium import AppiumServer
+from tests.units.fakes import Node, Phone, PhoneBuilder, ScriptedModel
 
 
 def test_make_dependency_entry_refuses_a_storage_state_path():
@@ -165,6 +166,35 @@ def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, acti
             expose_api.session_manager.terminate_session(started.session_id)
     asyncio.run(launch())
     assert server.commands("activate_app") == [("activate_app", activated)]
+
+
+LOGIN = (50, 90)
+SCROLL_DOWN = {"action": "keyword", "keyword": "scroll", "params": ["down"], "completed": False, "reason": "reveal"}
+PRESS_LOGIN = {"action": "keyword", "keyword": "press_element", "params": ["Login"], "completed": True, "reason": "press it"}
+
+
+@pytest.mark.parametrize(("keyword", "params", "status", "stored"), [
+    ("Get Text", ["Sign in", "store_as=title"], 400, {}),
+    ("Execute Module", ["Sign In", "store_as=ran"], 200, {"ran": ["[null]"]}),
+], ids=["a healed Get Text that read no text", "a module whose step was healed"])
+def test_store_as_keeps_what_a_healed_keyword_returned(keyword, params, status, stored):
+    phone = Phone([Node("Welcome", (50, 10))], below=[Node("Login", LOGIN)])
+    modules = ModuleData(modules={"Sign In": [("Press Element", ["Sign in"])]})
+    session_id = expose_api.session_manager.create_session(
+        Config(ai_self_heal=True, save_captures=False), None, modules, ElementData(), None)
+    session = expose_api.session_manager.get_session(session_id)
+    session.optics = PhoneBuilder(phone, session.config, ScriptedModel(SCROLL_DOWN, PRESS_LOGIN))
+    session.optics.session = session
+    session.driver = session.optics.get_driver()
+    try:
+        # one portal for both requests, so the session's event queue stays on the loop it was made on
+        with TestClient(expose_api.app) as served:
+            resp = served.post(f"/v1/sessions/{session_id}/action",
+                               json={"mode": "keyword", "keyword": keyword, "params": params})
+            variables = served.get(f"/v1/sessions/{session_id}/variables").json()["variables"]
+    finally:
+        expose_api.session_manager.terminate_session(session_id)
+    assert (resp.status_code, variables, phone.taps) == (status, stored, [LOGIN])
 
 
 @pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("../../etc/passwd", 400), ("a/b", 400), ("..", 400)])
