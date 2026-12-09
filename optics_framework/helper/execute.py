@@ -26,6 +26,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
     yaml_section_kinds,
 )
@@ -943,7 +944,6 @@ class BaseRunner:
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()
-        self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
         try:
@@ -958,10 +958,10 @@ class BaseRunner:
         self.elements_data: ElementData = load_elements(element_files)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        try:
+            self.api_data: ApiData = read_api_files(api_files, self.folder_path)
+        except OpticsError as e:
+            abort_with_panel([e.message, "", "Fix those API files, then re-run."], e.code.value)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()

@@ -30,6 +30,7 @@ class _Server(ThreadingHTTPServer):
     seen_paths: list[str]
     release_slow: threading.Event
     release_late: threading.Event
+    tenants: list[list[str]]
 
 
 class _Backend(BaseHTTPRequestHandler):
@@ -37,6 +38,7 @@ class _Backend(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen_paths.append(self.path)
+        self.server.tenants.append(self.headers.get_all("X-Tenant") or [])
         if self.path == "/v1/slow":
             self.server.release_slow.wait(timeout=5)
         if self.path in ("/v1/late", "/v1/hop"):
@@ -68,6 +70,7 @@ def backend():
     server.seen_paths = []
     server.release_slow = threading.Event()
     server.release_late = threading.Event()
+    server.tenants = []
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield server
@@ -77,28 +80,35 @@ def backend():
     server.server_close()
 
 
-def _write_api_project(tmp_path, backend: _Server, api_def: dict) -> None:
-    collection = {
-        "name": "Orders",
-        "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
-        "apis": {"call": api_def},
-    }
+def _orders(backend: _Server, **fields) -> dict:
+    return {"collections": {"orders": {"name": "Orders", "base_url": f"http://127.0.0.1:{backend.server_port}/v1/", **fields}}}
+
+
+def _write_project(tmp_path, api_file: dict) -> None:
     (tmp_path / "test_cases").mkdir(exist_ok=True)
     (tmp_path / "modules").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(_CONFIG)
-    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    (tmp_path / "api.yaml").write_text(json.dumps(api_file))
     (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,orders.call\n")
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Call\n")
 
 
-def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
-    _write_api_project(tmp_path, backend, api_def)
+def _write_api_project(tmp_path, backend: _Server, api_def: dict) -> None:
+    _write_project(tmp_path, {"api": _orders(backend, apis={"call": api_def})})
+
+
+def _run_written_project(tmp_path) -> ET.Element:
     run_project(str(tmp_path), use_printer=False)
     suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
     assert suite is not None
     case = suite.find("testcase")
     assert case is not None
     return case
+
+
+def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
+    _write_api_project(tmp_path, backend, api_def)
+    return _run_written_project(tmp_path)
 
 
 def test_configured_request_timeout_is_honored_end_to_end(tmp_path, backend):
@@ -171,3 +181,14 @@ def test_an_invalid_max_ms_stops_the_run_before_any_request(tmp_path, backend, c
     assert "expected_result.max_ms" in "".join(shown.split())
     assert "s3cr3t" not in shown
     assert backend.seen_paths == []
+
+
+def test_a_request_header_replaces_a_global_header_two_api_sections_spell_differently(tmp_path, backend):
+    call = {"name": "Call", "endpoint": "/orders/101", "request": {"method": "GET", "headers": {"X-Tenant": "us"}}}
+    api_file = {
+        "api": _orders(backend, global_headers={"X-Tenant": "eu"}, apis={"call": call}),
+        "apis": _orders(backend, global_headers={"x-tenant": "eu"}),
+    }
+    _write_project(tmp_path, api_file)
+    case = _run_written_project(tmp_path)
+    assert (case.find("failure"), backend.tenants) == (None, [["us"]])

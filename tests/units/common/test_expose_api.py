@@ -184,8 +184,12 @@ _API_C2 = {"collections": {"c2": {"name": "C2", "base_url": "http://y"}}}
 
 @pytest.mark.parametrize(
     "body",
-    [{"apis": []}, {"apis": ["users"], "other": 1}],
-    ids=["api_section_not_a_mapping", "an_api_key_holding_data_only"],
+    [
+        {"apis": []},
+        {"apis": ["users"], "other": 1},
+        {"collections": {"c1": {"name": "C1", "base_url": "http://x", "global_headers": {"X-Tenant": "eu", "x-tenant": "us"}}}},
+    ],
+    ids=["api_section_not_a_mapping", "an_api_key_holding_data_only", "a_global_header_in_two_cases_at_the_top_level"],
 )
 def test_add_session_api_invalid_data_returns_400(client, session, body):
     resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
