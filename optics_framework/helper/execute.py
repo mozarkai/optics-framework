@@ -992,7 +992,10 @@ class BaseRunner:
             abort_with_panel([e.message], e.code.value)
 
     def _load_modules(self, module_files):
-        self.modules_data: ModuleData = load_modules(module_files)
+        try:
+            self.modules_data: ModuleData = load_modules(module_files)
+        except OpticsError as e:
+            abort_with_panel([e.message, *(["", e.hint] if e.hint else [])], e.code.value)
 
     def _load_elements(self, element_files):
         self.elements_data: ElementData = load_elements(element_files)
