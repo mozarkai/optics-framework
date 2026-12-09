@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -441,7 +442,27 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "${U:-https://h/?token=lit}?password=lit2",
+            "${U:-https://h/?token=****}?password=****",
+        ),
+        (
+            "https://${U:-a?token=lit}:p@h/",
+            "https://${U:-a?token=****}:****@h/",
+        ),
+        (
+            "https://h/?token=alpha;page=1",
+            "https://h/?token=****;page=1",
+        ),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+def test_mask_url_secrets_handles_many_unclosed_env_references_quickly():
+    raw_url = "?token=" + "${a:-" * 8000
+    started = time.perf_counter()
+
+    assert _mask_url_secrets(raw_url) == "?token=****"
+    assert time.perf_counter() - started < 1.0
