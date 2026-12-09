@@ -282,6 +282,7 @@ def test_a_webdriver_server_that_cannot_be_reached_for_a_moment_loses_no_session
     relay.down()
     unreachable = b.run(session, "Evaluate", "${n}", "2 + 2")
     assert (unreachable.status_code, unreachable.json()["detail"]["code"]) == (500, "E0101")
+    assert unreachable.json()["detail"]["message"].endswith("send the request again."), "a remote caller reads no connection error"
     relay.up()
 
     assert b.run(session, "Get Driver Session Id").json()["data"]["result"] == browser, "the session survives the outage"

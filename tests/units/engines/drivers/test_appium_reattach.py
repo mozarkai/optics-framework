@@ -1,8 +1,12 @@
 import pytest
+from appium import webdriver as appium_webdriver
 from selenium.common.exceptions import InvalidSessionIdException
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.eventSDK import EventSDK
+from optics_framework.engines.drivers.appium import Appium
 from tests.units.fake_appium import AppiumServer, appium_driver, started_driver
 from tests.units.fakes import Phone, PhoneDriver
 
@@ -42,6 +46,35 @@ def test_a_reattach_that_cannot_find_the_session_fails_and_starts_none(monkeypat
 
     assert err.value.code == code
     assert (server.sessions, driver.get_session_id()) == (0, None)
+
+
+def test_a_remote_caller_reattaches_only_where_its_session_could_start(monkeypatch):
+    monkeypatch.delenv("OPTICS_DRIVER_ALLOWED_HOSTS", raising=False)
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    driver = Appium({"url": "http://169.254.169.254:4723", "capabilities": ANDROID},
+                    event_sdk=EventSDK(ConfigHandler(Config(remote_caller=True))))
+
+    with pytest.raises(OpticsError) as started:
+        driver.start_session()
+    with pytest.raises(OpticsError) as reattached:
+        driver.reattach({"reattach_handle": "session-1"})
+
+    assert (started.value.code, reattached.value.code) == (Code.E0501, Code.E0501)
+    assert (server.log, driver.get_session_id()) == ([], None)
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["a local caller", "a remote caller"])
+def test_only_a_local_caller_reads_the_servers_reply_to_a_failed_reattach(monkeypatch, remote):
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    server = AppiumServer({"get_window_size": InvalidSessionIdException("no session-1 for tenant 7")})
+    driver = appium_driver(monkeypatch, server, ANDROID, remote_caller=remote)
+
+    with pytest.raises(OpticsError) as err:
+        driver.reattach({"reattach_handle": "session-1"})
+
+    assert err.value.code == Code.E0102
+    assert ("tenant 7" in str(err.value.to_payload())) is not remote
 
 
 def test_a_driver_holding_another_session_refuses_to_reattach_and_keeps_it(monkeypatch):
