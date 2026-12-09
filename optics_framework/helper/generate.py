@@ -1055,7 +1055,7 @@ def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) ->
     return test_cases, config
 
 
-# Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
+# Complete ${ENV} / ${ENV:-default} bodies; a new '${' starts a separate token so malformed refs scan linearly.
 _URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-(?:(?!\$\{)[^}/\s'\"#\r\n])*)?\}"
 _URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-(?:(?!\$\{)[^}\r\n])*)?\}"
 _URL_PASSWORD = re.compile(
