@@ -271,3 +271,20 @@ class TestWhichFilesAreRead:
         assert len(warnings) == 1
         assert "a_config.yaml" in warnings[0]
         assert "b_config.yaml" in warnings[0]
+
+
+def test_the_no_driver_error_names_the_config_file_the_run_read(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "400")
+    _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1\nLaunch App,Launch App,\n", encoding="utf-8")
+    # A project's config is found by its content, not its name.
+    (tmp_path / "config.yaml").rename(tmp_path / "config.yml")
+
+    folder = str(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        execute_module.run_project(folder, use_printer=False)
+
+    shown = capsys.readouterr().err
+    assert stopped.value.code == 1
+    assert f"No driver enabled in {tmp_path / 'config.yml'}." in shown
