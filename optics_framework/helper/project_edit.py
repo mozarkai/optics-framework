@@ -739,7 +739,7 @@ def _yaml_maps(files: Mapping[str, str]) -> Iterator[dict]:
     for name in sorted(filter(_read_by_runner, files)):
         if name.lower().endswith(PROJECT_SUFFIXES[1:]):
             try:
-                data = parse_yaml(files[name], name)
+                data = parse_suite_yaml(files[name], name)
             except (yaml.YAMLError, ValueError):
                 continue
             if isinstance(data, dict):

@@ -77,18 +77,21 @@ class TestYamlSectionKeys:
         for name in ("First", "Second", "Twice"):
             assert report.count(f'<testcase name="{name}"') == 1
 
-    def test_a_value_yaml_cannot_build_as_a_date_is_read_as_written(self, tmp_path, internal_log):
+    # In config.yaml, a step's device with no devices block also has the run read the config again for a misnamed block.
+    @pytest.mark.parametrize("elements_in", ["suite.yaml", "config.yaml"])
+    def test_a_value_yaml_cannot_build_as_a_date_is_read_as_written(self, tmp_path, internal_log, elements_in):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n")
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
         (tmp_path / "suite.yaml").write_text(
-            "Test Cases:\n  Dated: [Check Day]\n"
+            "Test Cases:\n  Dated:\n    - Check Day: PH1\n"
             "Modules:\n"
             "  Check Day:\n    - Condition \"${day} == '2024-02-30'\" Matches Differs\n"
             "  Matches:\n    - Evaluate ${total} \"1 + 1\"\n"
             "  Differs:\n    - Evaluate ${total} \"1 +\"\n"
-            "Elements:\n  day: 2024-02-30\n"
         )
+        with open(tmp_path / elements_in, "a", encoding="utf-8") as stream:
+            stream.write("Elements:\n  day: 2024-02-30\n")
 
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
         assert '<testcase name="Dated"' in (tmp_path / "execution_output" / "junit_output.xml").read_text()

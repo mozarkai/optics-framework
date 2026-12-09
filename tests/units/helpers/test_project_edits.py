@@ -329,6 +329,9 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     assert_refused(edits(empty, mixed), "name their devices")
     test_cases, _, _ = saved(tmp_path, csv_files, csv_reply)
     assert [(str(s), s.device) for s in test_cases["Smoke"]] == [("Type", "PH1"), ("Type", "PH2")]
+    # A config.yaml that also holds a value YAML cannot build as a date still gives the block its devices.
+    dated = {**csv_files, "config.yaml": devices + "Elements:\n  day: 2024-02-30\n"}
+    assert_refused(edits(dated, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH3"}]), "no device PH3")
 
     # A CSV test cases file without a device column refuses a device-tagged step.
     assert_refused(edits(CSV_PROJECT, [{"add": "test_step", "test_case": "Smoke", "module": "Login", "device": "PH1"}]), "device")

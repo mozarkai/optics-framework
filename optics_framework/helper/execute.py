@@ -258,8 +258,8 @@ def _is_config_file(yaml_data: dict) -> bool:
 
 def _malformed_devices_in(path: str) -> str | None:
     try:
-        data = load_project_yaml(path) or {}
-    except (OSError, OpticsError, yaml.YAMLError):
+        data = read_suite_yaml(path) or {}
+    except (OSError, OpticsError, yaml.YAMLError, ValueError):
         return None
     devices = data.get("devices") if isinstance(data, dict) else None
     if (
