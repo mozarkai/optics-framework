@@ -24,6 +24,7 @@ try:
     from optics_framework.helper.version import VERSION
     from optics_framework.common.runner.event_stream import OutputMode
     from optics_framework.helper.autocompletion import update_shell_rc
+    from optics_framework.helper.console import replace_unencodable_output
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
     from optics_framework.helper import updates
     from optics_framework.common.logging_config import mask_secrets
@@ -695,6 +696,7 @@ def main():
     This function sets up the argument parser, registers all commands, parses the
     command-line arguments, and dispatches the appropriate command function.
     """
+    replace_unencodable_output()
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
     # Handle the --version argument directly on the main parser
