@@ -2,6 +2,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
+from copy import copy
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -53,17 +54,19 @@ class ProjectYamlError(OpticsError, yaml.YAMLError):
     """A project YAML file the loader refuses; also a YAMLError, so every reader reports it as a bad file."""
 
 
-def load_project_yaml(path: str) -> Any:
+def load_project_yaml(path: str, *, api_bodies: bool = False) -> Any:
     """Parse a project YAML file, refusing alias graphs that would expand past ``MAX_YAML_NODES`` nodes."""
     with open(path, encoding="utf-8") as stream:
-        return parse_yaml(stream, path)
+        return parse_yaml(stream, path, api_bodies=api_bodies)
 
 
-def parse_yaml(source: Any, name: str) -> Any:
-    """Parse YAML text or a stream with the alias limit of ``load_project_yaml``; ``name`` labels errors."""
-    loader = yaml.SafeLoader(source)
+def parse_yaml(source: Any, name: str, *, api_bodies: bool = False) -> Any:
+    """Parse project YAML under the alias limit, with opt-in JSON scalar rules for API mapping bodies."""
+    loader = _ApiYamlLoader(source) if api_bodies else yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
+        if isinstance(loader, _ApiYamlLoader) and isinstance(node, yaml.MappingNode):
+            node = loader.retype_bodies(node)
         return None if node is None else loader.construct_document(node)
     finally:
         loader.dispose()
@@ -769,3 +772,69 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_YAML_TAG = "tag:yaml.org,2002:"
+
+
+class _ApiYamlLoader(yaml.SafeLoader):
+    """Resolve plain values in mapping request bodies using JSON scalar syntax."""
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self.plain_scalars: set[yaml.Node] = set()
+        self.body_nodes: dict[yaml.Node, yaml.Node] = {}
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        event = self.peek_event()
+        node = super().compose_scalar_node(anchor)
+        if event.tag is None and event.implicit[0]:
+            self.plain_scalars.add(node)
+        return node
+
+    def retype_bodies(self, root: yaml.MappingNode) -> yaml.Node:
+        self.flatten_mapping(root)
+        path = ("collections", None, "apis", None, "request", "body")
+        if any(isinstance(key, yaml.ScalarNode) and key.value == "api" for key, _ in root.value):
+            path = ("api", *path)
+        return self._at_path(root, path)
+
+    def _at_path(self, node: yaml.Node, path: tuple[str | None, ...]) -> yaml.Node:
+        if not isinstance(node, yaml.MappingNode):
+            return node
+        if not path:
+            return self._body_node(node)
+        result = copy(node)
+        self.flatten_mapping(result)
+        field, remaining = path[0], path[1:]
+        result.value = [
+            (key, self._at_path(value, remaining) if (
+                field is None or isinstance(key, yaml.ScalarNode) and key.value == field
+            ) else value)
+            for key, value in result.value
+        ]
+        return result
+
+    def _body_node(self, node: yaml.Node) -> yaml.Node:
+        if node in self.body_nodes:
+            return self.body_nodes[node]
+        # An anchor can also be used outside the body, with normal YAML typing.
+        result = copy(node)
+        self.body_nodes[node] = result
+        if isinstance(node, yaml.MappingNode):
+            result.value = [(key, self._body_node(value)) for key, value in node.value]
+        elif isinstance(node, yaml.SequenceNode):
+            result.value = [self._body_node(value) for value in node.value]
+        elif node in self.plain_scalars:
+            value = node.value
+            if value in ("true", "false"):
+                tag = "bool"
+            elif value in ("null", ""):
+                tag = "null"
+            elif _JSON_NUMBER.fullmatch(value):
+                tag = "float" if any(marker in value for marker in ".eE") else "int"
+            else:
+                tag = "str"
+            result.tag = _YAML_TAG + tag
+        return result

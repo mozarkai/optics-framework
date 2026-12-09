@@ -576,7 +576,7 @@ def _test_case_step(step: Any, where: str) -> str:
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
-    def read_file(self, file_path: str) -> dict:
+    def read_file(self, file_path: str, *, api_bodies: bool = False) -> dict:
         """
         Read a YAML file and return its contents as a dictionary.
 
@@ -586,7 +586,7 @@ class YAMLDataReader(DataReader):
         :rtype: dict
         """
         try:
-            return load_project_yaml(file_path) or {}
+            return load_project_yaml(file_path, api_bodies=api_bodies) or {}
         except yaml.YAMLError as e:
             internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
             return {}
@@ -698,7 +698,7 @@ class YAMLDataReader(DataReader):
         :return: An ApiData object representing the merged API definitions.
         :rtype: ApiData
         """
-        data = self.read_file(file_path)
+        data = self.read_file(file_path, api_bodies=True)
         api_data_content = data.get("api", data)
         try:
             new_api_data = ApiData(**api_data_content)

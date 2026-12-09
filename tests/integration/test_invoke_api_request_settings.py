@@ -21,11 +21,16 @@ elements_sources:
 
 class _Server(ThreadingHTTPServer):
     seen_paths: list[str]
+    seen_bodies: list[object]
     release_slow: threading.Event
 
 
 class _Backend(BaseHTTPRequestHandler):
     server: _Server
+
+    def do_POST(self):
+        self.server.seen_bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.do_GET()
 
     def do_GET(self):
         self.server.seen_paths.append(self.path)
@@ -50,6 +55,7 @@ class _Backend(BaseHTTPRequestHandler):
 def backend():
     server = _Server(("127.0.0.1", 0), _Backend)
     server.seen_paths = []
+    server.seen_bodies = []
     server.release_slow = threading.Event()
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
@@ -59,7 +65,7 @@ def backend():
     server.server_close()
 
 
-def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
+def _run_api_project(tmp_path, backend: _Server, api_def: dict, *, yaml_body: str | None = None) -> ET.Element:
     collection = {
         "name": "Orders",
         "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
@@ -68,7 +74,10 @@ def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
     (tmp_path / "test_cases").mkdir(exist_ok=True)
     (tmp_path / "modules").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(_CONFIG)
-    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    api_yaml = json.dumps({"api": {"collections": {"orders": collection}}})
+    if yaml_body is not None:
+        api_yaml = api_yaml.replace('"BODY_FIXTURE"', yaml_body)
+    (tmp_path / "api.yaml").write_text(api_yaml)
     (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,orders.call\n")
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Call\n")
     run_project(str(tmp_path), use_printer=False)
@@ -77,6 +86,23 @@ def _run_api_project(tmp_path, backend: _Server, api_def: dict) -> ET.Element:
     case = suite.find("testcase")
     assert case is not None
     return case
+
+
+def test_mapping_body_uses_json_scalar_rules_on_the_wire(tmp_path, backend):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Post order",
+        "endpoint": "/orders",
+        "request": {"method": "POST", "body": "BODY_FIXTURE"},
+        "expected_result": {"expected_status": 200},
+    }, yaml_body=(
+        '{zip: &zip 0123, starts: 12:30, answer: NO, qty: 2, price: 10.5, active: true, '
+        'nested: {values: [false, null, -4, 1e2, plain, *zip, "true", !!int 0123]}}'
+    ))
+    assert case.get("status") == "PASS"
+    assert backend.seen_bodies == [{
+        "zip": "0123", "starts": "12:30", "answer": "NO", "qty": 2, "price": 10.5,
+        "active": True, "nested": {"values": [False, None, -4, 100.0, "plain", "0123", "true", 83]},
+    }]
 
 
 def test_relative_and_absolute_urls_reach_expected_wire_path(tmp_path, backend):
