@@ -370,7 +370,7 @@ class LiveController:
             None,
             load_modules(module_files),
             ElementData(),
-            read_api_files(api_files),
+            read_api_files(api_files, self.folder_path),
             self.templates,
             devices=devices,
         )
