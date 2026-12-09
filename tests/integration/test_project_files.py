@@ -163,6 +163,26 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
     return result, failures
 
 
+@pytest.mark.parametrize(("api_file", "problem"), [
+    pytest.param(
+        API_FILE.replace("method: GET", "method: 5", 1),
+        "api.collections.shop.apis.login.request.method: Input should be a valid string (got 5)",
+        id="a_field_of_the_wrong_type",
+    ),
+    pytest.param("api:\n", "the API definitions must be a mapping", id="an_api_key_with_no_definitions"),
+])
+def test_an_api_file_the_project_cannot_read_stops_the_run_before_any_step(project, dry_run, api_file, problem):
+    (project / "api.yaml").write_text(api_file)
+    (project / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Invoke API,shop.login\n")
+    result = dry_run(project)
+    shown = "".join(result.stderr.translate(dict.fromkeys(map(ord, "│╭╮╰╯─"))).split())
+    assert result.returncode != 0
+    assert "Cannotstart:E0501" in shown
+    assert "".join(f"Invalid API data structure in {project / 'api.yaml'}: {problem}".split()) in shown
+    assert "Fixitinapi.yaml,thenre-run." in shown
+    assert not (project / "execution_output" / "junit_output.xml").exists()
+
+
 @pytest.mark.parametrize("steps", [
     pytest.param(("Press Seven,Invoke API,shop.login",), id="known"),
     pytest.param(("Press Seven,Invoke API,${good_id}",), id="variable"),

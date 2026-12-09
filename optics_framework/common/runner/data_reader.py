@@ -2,6 +2,7 @@ import csv
 import json
 import yaml
 import re
+from pydantic import ValidationError
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
@@ -15,6 +16,7 @@ from optics_framework.common.models import (
     DeviceStep,
     ExpectedResultDefinition,
     PopupRule,
+    invalid_fields,
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
@@ -716,9 +718,15 @@ class YAMLDataReader(DataReader):
                 )
                 return existing_api_data
             return new_api_data
-        except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
-            raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
+        except ValidationError as e:
+            fields = invalid_fields(e, data.get("api", data), "api" if "api" in data else "")
+            raise OpticsError(Code.E0501, message=f"Invalid API data structure in {file_path}: {fields}") from e
+        except (TypeError, ValueError) as e:
+            if isinstance(data.get("api", data), dict):
+                raise
+            raise OpticsError(
+                Code.E0501, message=f"Invalid API data structure in {file_path}: the API definitions must be a mapping with a collections key",
+            ) from e
 
     def _merge_global_defaults(
         self, existing_api_data: ApiData, new_api_data: ApiData

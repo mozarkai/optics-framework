@@ -1000,8 +1000,10 @@ class BaseRunner:
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
         for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            try:
+                self.api_data = self.yaml_reader.read_api_data(file_path, existing_api_data=self.api_data)
+            except OpticsError as e:
+                abort_with_panel([e.message, "", f"Fix it in {os.path.relpath(file_path, self.folder_path)}, then re-run."], e.code.value)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
