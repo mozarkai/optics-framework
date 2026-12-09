@@ -368,9 +368,15 @@ def yaml_section_name(key: object) -> Optional[str]:
 def is_api_section(key: object) -> bool:
     """Whether a YAML key holds the API definitions: ``api`` or ``apis``, case and spaces ignored.
 
-    ``find_files`` sorts API files with this and ``read_api_data`` reads with it.
+    ``find_files`` sorts API files with this, and ``api_sections`` reads with it.
     """
     return str(key).strip().casefold() in ("api", "apis")
+
+
+def api_sections(data: dict) -> list[dict]:
+    """The API sections of a document, in order: the mapping under each key ``is_api_section`` names, or the whole
+    document when no such key holds one. A matching key with another value, empty or a list of test data, holds none."""
+    return [value for key, value in data.items() if is_api_section(key) and isinstance(value, dict)] or [data]
 
 
 def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
@@ -706,8 +712,12 @@ class YAMLDataReader(DataReader):
         :return: An ApiData object representing the merged API definitions.
         :rtype: ApiData
         """
-        data = self.read_file(file_path)
-        for api_data_content in [value for key, value in data.items() if is_api_section(key)] or [data]:
+        return self.read_api_document(self.read_file(file_path), file_path, existing_api_data)
+
+    def read_api_document(self, data: dict, file_path: str, existing_api_data: Optional[ApiData] = None) -> ApiData:
+        """Every API section of a parsed document, merged in order into ``existing_api_data``; ``file_path`` names the
+        document in errors."""
+        for api_data_content in api_sections(data):
             existing_api_data = self._read_api_section(file_path, api_data_content, existing_api_data)
         return cast(ApiData, existing_api_data)
 

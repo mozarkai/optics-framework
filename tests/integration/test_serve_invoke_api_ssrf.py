@@ -387,12 +387,14 @@ def test_remote_serve_refuses_runtime_variable_endpoint_to_loopback(client, secr
         client.delete(f"/v1/sessions/{session_id}/stop")
 
 
-def test_stdio_local_session_can_still_call_loopback_api(monkeypatch, secret_backend):
+@pytest.mark.parametrize("key", ["api", "API", "apis"])
+def test_stdio_local_session_can_still_call_loopback_api(monkeypatch, secret_backend, key):
     monkeypatch.setattr(expose_api, "server_reads_allowed", True)
     monkeypatch.delenv("OPTICS_API_ALLOWED_HOSTS", raising=False)
     _stub_driver_launch(monkeypatch)
     with TestClient(expose_api.app) as local_client:
-        session_id = _start_session(local_client, api_data=_api_data(f"http://127.0.0.1:{secret_backend.server_port}"))
+        api_data = {key: _api_data(f"http://127.0.0.1:{secret_backend.server_port}")["api"]}
+        session_id = _start_session(local_client, api_data=api_data)
         try:
             resp = _invoke(local_client, session_id)
             assert resp.status_code == 200, resp.text

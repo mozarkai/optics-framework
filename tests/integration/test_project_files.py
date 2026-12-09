@@ -1,4 +1,5 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
+import textwrap
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -214,6 +215,8 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     pytest.param(API_FILE.replace("api:", "Api:", 1), id="Api"),
     pytest.param(API_FILE.replace("api:", "apis:", 1), id="apis"),
     pytest.param("apis: {}\n" + API_FILE, id="an_empty_apis_before_api"),
+    pytest.param("apis:\n" + API_FILE, id="an_apis_with_no_value_before_api"),
+    pytest.param("apis: [shop]\n" + textwrap.dedent(API_FILE.removeprefix("api:\n")), id="a_list_of_apis_beside_top_level_collections"),
 ])
 def test_an_api_file_is_read_by_any_key_that_marks_it_as_one(project, dry_run, api_file):
     result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.login",), api_file)
