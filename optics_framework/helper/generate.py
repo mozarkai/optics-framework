@@ -1084,18 +1084,20 @@ def _query_value_end(text: str, start: int, last_brace: int, inside_env: bool) -
     pos = start
     while part := _QUERY_VALUE_PART.match(text, pos):
         token = part.group()
-        if token == ";" and _QUERY_PARAM.match(text, pos):
+        if token == ";" and _QUERY_PARAM.match(text, pos):  # nosec B105 - semicolon query delimiter
             break
-        if token == "${" and part.end() <= last_brace:
-            # The last brace bounds the scan. Successful references advance
-            # straight past their default, including any URL delimiters.
-            reference = _URL_ENV_QUERY_BODY.match(text, part.end())
-            if reference:
-                pos = reference.end()
-                continue
+        # The last brace bounds the scan. A complete reference can include URL delimiters.
+        reference = (
+            _URL_ENV_QUERY_BODY.match(text, part.end(), last_brace + 1)
+            if token == "${"  # nosec B105 - environment reference opener
+            else None
+        )
+        if reference:
+            pos = reference.end()
+            continue
         if token in ("{", "${"):
             depth += 1
-        elif token == "}":
+        elif token == "}":  # nosec B105 - environment wrapper closing brace
             if inside_env and depth == 0:
                 break
             depth = max(0, depth - 1)
