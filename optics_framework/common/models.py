@@ -99,6 +99,7 @@ class ModuleNode(Node):
 class TestCaseNode(Node):
     modules_head: Optional[ModuleNode] = None
     kind: CaseKind = CaseKind.TEST
+    starts_browser_scope: bool = True
     repeat_index: int | None = None
     logical_case: str | None = None
     next: Optional['TestCaseNode'] = None

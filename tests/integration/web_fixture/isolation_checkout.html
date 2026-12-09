@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Optics Demo Store | Checkout</title>
+<style>
+  body { margin: 0; background: #eef2f8; color: #132440; font: 17px system-ui; }
+  header { background: #192a48; color: white; padding: 22px max(32px, calc((100% - 680px)/2)); white-space: nowrap; font-weight: 700; }
+  main { box-sizing: border-box; max-width: 680px; margin: 60px auto; background: white; padding: 36px; border-radius: 16px; }
+  h1 { margin: 0 0 16px; }
+  .item { padding: 18px 0; border-block: 1px solid #dbe3ef; display: flex; justify-content: space-between; }
+  button { background: #234cbe; color: white; border: 0; border-radius: 8px; padding: 12px 20px; font: inherit; cursor: pointer; }
+  #receipt { background: #dff7eb; color: #164c35; padding: 16px; border-radius: 8px; }
+  #error { background: #ffebeb; color: #7d2033; padding: 16px; border-radius: 8px; }
+  #empty { color: #465877; }
+</style>
+<header>Optics Demo Store</header>
+<main>
+  <h1>Checkout</h1>
+  <p class="item"><span>Demo notebook × 1</span><strong>$12.00</strong></p>
+  <button id="checkout">Place order</button>
+  <p id="error" hidden>Payment unavailable. No order was placed.</p>
+  <p id="empty">No receipt in this browser.</p>
+  <p id="receipt" hidden></p>
+</main>
+<script>
+  const broken = new URLSearchParams(location.search).has('broken');
+  const empty = document.querySelector('#empty');
+  const receipt = document.querySelector('#receipt');
+  function renderReceipt() {
+    const order = localStorage.getItem('demo-receipt');
+    receipt.textContent = order ? 'Order confirmed · Receipt ' + order : '';
+    receipt.hidden = !order;
+    empty.hidden = Boolean(order);
+  }
+  document.querySelector('#checkout').onclick = () => {
+    if (broken) {
+      document.querySelector('#error').hidden = false;
+      return;
+    }
+    localStorage.setItem('demo-receipt', 'DEMO-1042');
+    renderReceipt();
+  };
+  renderReceipt();
+</script>
+</html>

@@ -110,6 +110,7 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_site: Optional[str] = None
         self.initialized = True
         self._logs = SessionLog()
+        self._isolating_cases = False
 
     def start_session(
         self,
@@ -128,6 +129,8 @@ class SeleniumDriver(DriverInterface):
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
+        if self._isolating_cases and browser_name_val != "chrome":
+            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires Chrome.")
         options = self._get_browser_options(browser_name_val)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
@@ -213,6 +216,29 @@ class SeleniumDriver(DriverInterface):
         self.start_session()
         return None
 
+    def validate_case_isolation(self) -> None:
+        if self._browser_name() != "chrome":
+            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires ChromeDriver with a temporary profile.")
+        options = self.capabilities.get(ChromeOptions.KEY, {})
+        if not isinstance(options, dict):
+            raise OpticsError(Code.E0501, "goog:chromeOptions must be a mapping.")
+        for name in ("args", "excludeSwitches"):
+            flags = options.get(name, [])
+            if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
+                raise OpticsError(Code.E0501, f"goog:chromeOptions.{name} must be a list of strings.")
+            if any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags):
+                raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires a temporary Chrome profile (remove profile flags).")
+        if options.get("debuggerAddress") or options.get("detach") or any(key.startswith("android") for key in options):
+            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires an owned desktop Chrome session.")
+
+    def start_isolated_case(self) -> None:
+        self._isolating_cases = True
+        if self.driver is not None:
+            with suppress(InvalidSessionIdException):
+                self._quit_session()
+            self._clear_session_handles()
+        self.start_session()
+
     def keep_alive(self) -> None:
         if self.driver is not None:
             self.driver.get_window_size()
@@ -226,9 +252,7 @@ class SeleniumDriver(DriverInterface):
         """End the current Selenium session."""
         if self.driver is not None:
             try:
-                if not self._clear_clipboard():
-                    internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
-                self.driver.quit()
+                self._quit_session()
                 internal_logger.debug("Selenium session ended")
                 if event_name:
                     internal_logger.debug(
@@ -237,10 +261,18 @@ class SeleniumDriver(DriverInterface):
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
-                self.driver = None
-                self._clipboard_origins = set()
-                self._clipboard_used = False
-                self._clipboard_site = None
+                self._clear_session_handles()
+
+    def _quit_session(self) -> None:
+        if not self._clear_clipboard():
+            internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
+        self.driver.quit()
+
+    def _clear_session_handles(self) -> None:
+        self.driver = None
+        self._clipboard_origins.clear()
+        self._clipboard_used = False
+        self._clipboard_site = None
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
