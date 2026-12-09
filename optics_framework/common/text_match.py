@@ -1,6 +1,6 @@
 """Exact matching of a text locator against OCR detections, the same for every OCR engine."""
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Container, Iterable, Sequence
 from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
@@ -12,6 +12,33 @@ _UNSPACED = (
 )
 
 Point = tuple[int, int]
+
+
+# Bidi_Paired_Bracket pairs (Unicode BidiBrackets.txt), read as open, close, open, close, for rule N0.
+_BRACKET_PAIRS = (
+    "()[]{}\u0f3a\u0f3b\u0f3c\u0f3d\u169b\u169c\u2045\u2046\u207d\u207e\u208d\u208e\u2308\u2309\u230a\u230b"
+    "\u2329\u232a\u2768\u2769\u276a\u276b\u276c\u276d\u276e\u276f\u2770\u2771\u2772\u2773\u2774\u2775"
+    "\u27c5\u27c6\u27e6\u27e7\u27e8\u27e9\u27ea\u27eb\u27ec\u27ed\u27ee\u27ef\u2983\u2984\u2985\u2986"
+    "\u2987\u2988\u2989\u298a\u298b\u298c\u298d\u2990\u298f\u298e\u2991\u2992\u2993\u2994\u2995\u2996"
+    "\u2997\u2998\u29d8\u29d9\u29da\u29db\u29fc\u29fd\u2e22\u2e23\u2e24\u2e25\u2e26\u2e27\u2e28\u2e29"
+    "\u2e55\u2e56\u2e57\u2e58\u2e59\u2e5a\u2e5b\u2e5c\u2e62\u2e63\u3008\u3009\u300a\u300b\u300c\u300d"
+    "\u300e\u300f\u3010\u3011\u3014\u3015\u3016\u3017\u3018\u3019\u301a\u301b\ufe59\ufe5a\ufe5b\ufe5c"
+    "\ufe5d\ufe5e\uff08\uff09\uff3b\uff3d\uff5b\uff5d\uff5f\uff60\uff62\uff63"
+)
+_OPEN_BRACKETS = {_BRACKET_PAIRS[i]: _BRACKET_PAIRS[i + 1] for i in range(0, len(_BRACKET_PAIRS), 2)}
+_CLOSE_BRACKETS = frozenset(_OPEN_BRACKETS.values())
+# BD16 pairs brackets under canonical equivalence; these are the only two that need it.
+_CANONICAL_BRACKETS = {"\u2329": "\u3008", "\u232a": "\u3009"}
+# Neutral and isolate formatting types (BD13): what rules N0-N2 resolve.
+_NEUTRALS = frozenset({"B", "S", "WS", "ON", "FSI", "LRI", "RLI", "PDI"})
+_ISOLATES = ("LRI", "RLI", "FSI", "PDI")
+_SPACES = ("WS", *_ISOLATES)
+_MAX_BRACKET_PAIRS = 63
+# Rule X9: the explicit embedding codes, and the characters they hide, take no part in the rules.
+_REMOVED = frozenset({"RLE", "LRE", "RLO", "LRO", "PDF", "BN"})
+# Levels from rules I1 and I2, by the paragraph's own direction.
+_LTR_LEVELS = {"L": 0, "R": 1, "EN": 2, "AN": 2}
+_RTL_LEVELS = {"R": 1, "L": 2, "EN": 2, "AN": 2}
 
 
 class TextMatch(NamedTuple):
@@ -50,40 +77,187 @@ def _word_goes_on(text: str, i: int) -> bool:
     return _joins_word(text[i]) or (text[i] in "'’" and i + 1 < len(text) and _joins_word(text[i + 1]))
 
 
-def _bidi_class(char: str) -> str:
-    """L or R for a letter, N for a number, empty for a neutral character."""
-    kind = unicodedata.bidirectional(char)
-    if kind in ("R", "AL"):
-        return "R"
-    if kind in ("EN", "AN"):
-        return "N"
-    return "L" if kind == "L" else ""
-
-
 def _direction(text: str) -> int:
     """1 for left to right, -1 for right to left, 0 when the text has no letter that sets a direction."""
     strong = (unicodedata.bidirectional(char) for char in text)
     return next(({"L": 1, "R": -1, "AL": -1}[kind] for kind in strong if kind in ("L", "R", "AL")), 0)
 
 
-def _levels(text: str) -> list[int]:
-    """Embedding levels by the Unicode bidirectional rules W7, N1 and I1-I2, for text with no explicit embeddings."""
-    base = "R" if _direction(text) < 0 else "L"
-    kinds = [_bidi_class(char) for char in text]
-    last = base
+def _strong_side(kind: str) -> str:
+    """The side a resolved type counts as while brackets and neutrals resolve; a number counts as right to left."""
+    if kind in ("R", "EN", "AN"):
+        return "R"
+    return "L" if kind == "L" else ""
+
+
+def _runs_of(kinds: list[str], wanted: Container[str]) -> list[tuple[int, int]]:
+    """The longest runs of ``wanted`` types, as half-open ranges."""
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < len(kinds):
+        if kinds[i] not in wanted:
+            i += 1
+            continue
+        end = i
+        while end < len(kinds) and kinds[end] in wanted:
+            end += 1
+        runs.append((i, end))
+        i = end
+    return runs
+
+
+def _rule_w1(kinds: list[str], side: str) -> None:
+    """A combining mark takes the type of the character it sits on."""
+    previous = side
+    for i, kind in enumerate(kinds):
+        if kind == "NSM":
+            kinds[i] = "ON" if previous in _ISOLATES else previous
+        previous = kinds[i]
+
+
+def _rule_w2_w3(kinds: list[str], side: str) -> None:
+    """A European number after an Arabic letter is an Arabic number, and an Arabic letter is right to left."""
+    strong = side
+    for i, kind in enumerate(kinds):
+        if kind in ("L", "R", "AL"):
+            strong = kind
+            if kind == "AL":
+                kinds[i] = "R"
+        elif kind == "EN" and strong == "AL":
+            kinds[i] = "AN"
+
+
+def _rule_w4(kinds: list[str]) -> None:
+    """One separator between two numbers of the same kind belongs to the number, as the ``/`` in ``12/05``."""
+    for i in range(1, len(kinds) - 1):
+        before, after = kinds[i - 1], kinds[i + 1]
+        if before == after and before in ("EN", "AN") and (kinds[i] == "CS" or (kinds[i] == "ES" and before == "EN")):
+            kinds[i] = before
+
+
+def _rule_w5_w6(kinds: list[str]) -> None:
+    """Currency signs beside a European number join it; the separators left over turn neutral."""
+    for start, end in _runs_of(kinds, ("ET",)):
+        if (start and kinds[start - 1] == "EN") or (end < len(kinds) and kinds[end] == "EN"):
+            kinds[start:end] = ["EN"] * (end - start)
+    for i, kind in enumerate(kinds):
+        if kind in ("ET", "ES", "CS"):
+            kinds[i] = "ON"
+
+
+def _rule_w7(kinds: list[str], side: str) -> None:
+    """A European number after left-to-right text reads as left-to-right text."""
+    strong = side
     for i, kind in enumerate(kinds):
         if kind in ("L", "R"):
-            last = kind
-        elif kind == "N" and last == "L":
+            strong = kind
+        elif kind == "EN" and strong == "L":
             kinds[i] = "L"
-    strong = ["R" if kind == "N" else kind for kind in kinds]
-    for i, kind in enumerate(kinds):
-        if not kind:
-            before = next((k for k in reversed(strong[:i]) if k), base)
-            after = next((k for k in strong[i + 1:] if k), base)
-            kinds[i] = before if before == after else base
-    level = {"L": {"L": 0, "R": 1, "N": 2}, "R": {"L": 2, "R": 1, "N": 2}}[base]
-    return [level[kind] for kind in kinds]
+
+
+def _bracket_pairs(text: str) -> list[tuple[int, int]]:
+    """The bracket pairs of rule BD16, in the order they open."""
+    stack: list[tuple[str, int]] = []
+    pairs: list[tuple[int, int]] = []
+    for i, char in enumerate(text):
+        char = _CANONICAL_BRACKETS.get(char, char)
+        if char in _OPEN_BRACKETS:
+            if len(stack) == _MAX_BRACKET_PAIRS:
+                break
+            stack.append((_OPEN_BRACKETS[char], i))
+        elif char in _CLOSE_BRACKETS:
+            _close_bracket(stack, pairs, char, i)
+    return sorted(pairs)
+
+
+def _close_bracket(stack: list[tuple[str, int]], pairs: list[tuple[int, int]], char: str, at: int) -> None:
+    """Match a closing bracket with the newest opener waiting for it, dropping the openers it skipped."""
+    for depth in range(len(stack) - 1, -1, -1):
+        if stack[depth][0] == char:
+            pairs.append((stack[depth][1], at))
+            del stack[depth:]
+            return
+
+
+def _bracket_side(kinds: list[str], opens: int, closes: int, side: str) -> str | None:
+    """The direction rule N0 gives a bracket pair, or None to leave the pair to the neutral rules."""
+    other = "L" if side == "R" else "R"
+    inside = {_strong_side(kind) for kind in kinds[opens + 1:closes]}
+    if side in inside:
+        return side
+    if other not in inside:
+        return None
+    before = next((s for s in (_strong_side(kind) for kind in reversed(kinds[:opens])) if s), side)
+    return other if before == other else side
+
+
+def _resolve_brackets(text: str, kinds: list[str], original: list[str], side: str) -> None:
+    """Rule N0: a bracket pair takes the direction of the strong text inside it, so it is drawn around that text."""
+    for opens, closes in _bracket_pairs(text):
+        if kinds[opens] != "ON" or kinds[closes] != "ON":
+            continue
+        resolved = _bracket_side(kinds, opens, closes, side)
+        if resolved is None:
+            continue
+        kinds[opens] = kinds[closes] = resolved
+        for bracket in (opens, closes):
+            following = bracket + 1
+            while following < len(kinds) and original[following] == "NSM":
+                kinds[following] = resolved
+                following += 1
+
+
+def _resolve_neutrals(kinds: list[str], side: str) -> None:
+    """Rules N1 and N2: a run of neutrals takes the direction found on both sides of it, else the paragraph's."""
+    for start, end in _runs_of(kinds, _NEUTRALS):
+        before = _strong_side(kinds[start - 1]) if start else side
+        after = _strong_side(kinds[end]) if end < len(kinds) else side
+        kinds[start:end] = [before if before == after else side] * (end - start)
+
+
+def _reset_separators(levels: list[int], original: list[str], base: int) -> None:
+    """Rule L1: a separator, and the spaces before it or at the end of the line, return to the paragraph's level."""
+    trailing = True
+    for i in range(len(levels) - 1, -1, -1):
+        if original[i] in ("S", "B"):
+            levels[i], trailing = base, True
+        elif original[i] in _SPACES:
+            if trailing:
+                levels[i] = base
+        else:
+            trailing = False
+
+
+def _levels(text: str) -> list[int]:
+    """Embedding levels by the Unicode bidirectional algorithm (UAX #9), for text with no explicit embeddings.
+
+    W1-W7 resolve marks and numbers, N0-N2 brackets and neutrals, I1-I2 give each character its level, and
+    L1 returns separators to the paragraph's direction.
+    """
+    base = 1 if _direction(text) < 0 else 0
+    side = "R" if base else "L"
+    # An unassigned code point has no type of its own; neutral leaves the text around it in charge.
+    full = [unicodedata.bidirectional(char) or "ON" for char in text]
+    kept = [i for i, kind in enumerate(full) if kind not in _REMOVED]        # X9
+    original = [full[i] for i in kept]
+    kinds = list(original)
+    _rule_w1(kinds, side)
+    _rule_w2_w3(kinds, side)
+    _rule_w4(kinds)
+    _rule_w5_w6(kinds)
+    _rule_w7(kinds, side)
+    _resolve_brackets("".join(text[i] for i in kept), kinds, original, side)
+    _resolve_neutrals(kinds, side)
+    level = _RTL_LEVELS if base else _LTR_LEVELS
+    resolved = [level.get(kind, base) for kind in kinds]
+    _reset_separators(resolved, original, base)
+    levels = [base] * len(text)
+    for at, i in enumerate(kept):
+        levels[i] = resolved[at]
+    for i, kind in enumerate(full):                                          # a removed character
+        if kind in _REMOVED:                                                 # is drawn with the one before it
+            levels[i] = levels[i - 1] if i else base
+    return levels
 
 
 def _reverse_runs(order: list[int], levels: list[int], level: int) -> None:
