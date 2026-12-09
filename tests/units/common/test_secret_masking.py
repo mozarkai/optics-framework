@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.common.events import Event, EventStatus, redact_event
 from optics_framework.common.config_handler import env_names, mask_env_defaults
+from optics_framework.common.events import Event, EventStatus, redact_event
 from optics_framework.common.logging_config import mask_secrets, register_secret
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
@@ -66,7 +66,7 @@ def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url
 
 
 def test_env_reference_scans_many_unclosed_references_quickly():
-    value = "\${a:-" * 8000
+    value = "${a:-" * 8000
     started = time.perf_counter()
 
     assert env_names(value) == []
@@ -77,8 +77,8 @@ def test_env_reference_scans_many_unclosed_references_quickly():
 @pytest.mark.parametrize(
     "raw_url",
     [
-        "\${U:-https://h/?token=lit}?password=lit2",
-        "https://\${U:-a?token=lit}:p@h/",
+        "${U:-https://h/?token=lit}?password=lit2",
+        "https://${U:-a?token=lit}:p@h/",
     ],
 )
 def test_mask_secrets_redacts_values_after_env_default_braces(raw_url):
