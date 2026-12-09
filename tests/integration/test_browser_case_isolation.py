@@ -211,4 +211,6 @@ def test_unavailable_browser_only_fails_the_case_that_uses_it(tmp_path, server_u
         "Check fresh browser": "PASS",
         "Test Teardown (Check fresh browser)": "PASS",
     }
-    assert "on device Backup" in cases["Test Setup (Use backup)"].find("error").get("message", "")
+    error = cases["Test Setup (Use backup)"].find("error")
+    assert error.get("device") == "Backup"
+    assert "on device Backup" in error.get("message", "")

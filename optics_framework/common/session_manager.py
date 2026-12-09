@@ -235,7 +235,10 @@ class Session:
                 part.on_device(part._case_browser().start_isolated_case)
             except Exception as error:
                 device = f" on device {part.device}" if part.device else ""
-                raise OpticsError(Code.E0102, f"Could not create an isolated browser{device}", cause=error) from error
+                raise OpticsError(
+                    Code.E0102, f"Could not create an isolated browser{device}",
+                    cause=error, meta={"device": part.device} if part.device else None,
+                ) from error
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         output_dir = self.config.execution_output_path

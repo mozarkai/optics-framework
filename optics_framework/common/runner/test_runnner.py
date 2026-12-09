@@ -95,7 +95,7 @@ class Runner:
         except OpticsError as error:
             self._browser_start_error = explain(error).summary
             self._note_failure(self._browser_start_error, error.code, EventStatus.ERROR)
-            self._last_failure_device = None
+            self._last_failure_device = (error.meta or {}).get("device")
             return False
         return True
 
