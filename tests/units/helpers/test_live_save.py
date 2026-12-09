@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
@@ -41,6 +42,37 @@ def test_duplicate_test_case_name_raises_conflict(c):
     with pytest.raises(SaveConflictError) as exc:
         c.save("Shared TC", "mod_b")
     assert ("test case", "Shared TC") in exc.value.conflicts
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "content"),
+    [
+        (
+            "test_data/elements.csv",
+            b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n",
+        ),
+        (
+            "test_data/elements.csv",
+            b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n",
+        ),
+    ],
+    ids=["invalid header", "invalid body after a valid header"],
+)
+def test_invalid_utf8_csv_does_not_write_partial_suite(
+    c, tmp_path, relative_path, content
+):
+    broken = tmp_path / relative_path
+    broken.parent.mkdir()
+    broken.write_bytes(content)
+    c.recorded = [("launch_app", [])]
+
+    with pytest.raises(OpticsError) as failure:
+        c.save("TC", "mod")
+
+    assert failure.value.code == Code.E0503
+    assert not (tmp_path / "modules" / "modules.csv").exists()
+    assert not (tmp_path / "test_cases" / "test_cases.csv").exists()
+    assert c.recorded == [("launch_app", [])]
 
 
 def _seed_elements_csv(tmp_path, content: str) -> str:
