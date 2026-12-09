@@ -1056,13 +1056,13 @@ def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) ->
 
 
 # Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
-_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-[^}/\s'\"?#\r\n]*)?\}"
-_URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
+_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-(?:(?!\$\{)[^}/\s'\"#\r\n])*)?\}"
+_URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-(?:(?!\$\{)[^}\r\n])*)?\}"
 _URL_PASSWORD = re.compile(
     rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
 )
 _QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
+    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;?\s'\"<>#$])+)"
 )
 
 
