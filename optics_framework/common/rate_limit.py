@@ -119,26 +119,31 @@ def take_request(key: str) -> int | None:
         return _consume(_requests, key, limit, _now())
 
 
-def _bucket(store: dict[str, _Bucket], key: str, limit: Limit, now: float) -> _Bucket:
+def _bucket(store: dict[str, _Bucket], key: str, limit: Limit, now: float) -> _Bucket | None:
+    """The caller's bucket, or ``None`` when the store is full and this key is new.
+
+    Exhausted buckets stay until their window ends. A flood of new keys cannot reset them.
+    """
     bucket = store.get(key)
-    if bucket is None:
-        if len(store) >= _MAX_BUCKETS:
-            _drop_idle(store, now, limit.window_s)
-        bucket = _Bucket(tokens=float(limit.capacity), updated=now)
-        store[key] = bucket
+    if bucket is not None:
+        elapsed = max(0.0, now - bucket.updated)
+        bucket.tokens = min(float(limit.capacity), bucket.tokens + elapsed * limit.refill_per_s)
+        bucket.updated = now
         return bucket
-    elapsed = max(0.0, now - bucket.updated)
-    bucket.tokens = min(float(limit.capacity), bucket.tokens + elapsed * limit.refill_per_s)
-    bucket.updated = now
-    return bucket
+    if len(store) >= _MAX_BUCKETS:
+        _drop_idle(store, now, limit.window_s)
+    if len(store) >= _MAX_BUCKETS:
+        return None
+    created = _Bucket(tokens=float(limit.capacity), updated=now)
+    store[key] = created
+    return created
 
 
 def _drop_idle(store: dict[str, _Bucket], now: float, window_s: float) -> None:
+    """Remove buckets whose window has fully elapsed. Live and exhausted quotas stay."""
     stale = [key for key, bucket in store.items() if now - bucket.updated >= window_s]
     for key in stale:
         store.pop(key, None)
-    while len(store) >= _MAX_BUCKETS and store:
-        store.pop(next(iter(store)))
 
 
 def _retry_after(bucket: _Bucket, limit: Limit) -> int:
@@ -148,11 +153,29 @@ def _retry_after(bucket: _Bucket, limit: Limit) -> int:
     return max(1, int(math.ceil(missing / limit.refill_per_s)))
 
 
+def _overflow_retry(store: dict[str, _Bucket], limit: Limit, now: float) -> int:
+    """How long until some held bucket can be dropped or refill a token."""
+    waits: list[float] = []
+    for bucket in store.values():
+        waits.append(max(0.0, limit.window_s - (now - bucket.updated)))
+        if bucket.tokens < 1.0:
+            waits.append(float(_retry_after(bucket, limit)))
+    if not waits:
+        return 1
+    return max(1, int(math.ceil(min(waits))))
+
+
 def _retry_if_empty(store: dict[str, _Bucket], key: str, limit: Limit, now: float) -> int | None:
-    bucket = store.get(key)
-    if bucket is None:
+    if key not in store:
+        if len(store) >= _MAX_BUCKETS:
+            _drop_idle(store, now, limit.window_s)
+        if key not in store and len(store) >= _MAX_BUCKETS:
+            # Under a flood, new addresses wait with everyone else; existing locks stay.
+            return _overflow_retry(store, limit, now)
         return None
-    _bucket(store, key, limit, now)
+    bucket = _bucket(store, key, limit, now)
+    if bucket is None:
+        return _overflow_retry(store, limit, now)
     if bucket.tokens >= 1.0:
         return None
     return _retry_after(bucket, limit)
@@ -160,6 +183,8 @@ def _retry_if_empty(store: dict[str, _Bucket], key: str, limit: Limit, now: floa
 
 def _consume(store: dict[str, _Bucket], key: str, limit: Limit, now: float) -> int | None:
     bucket = _bucket(store, key, limit, now)
+    if bucket is None:
+        return _overflow_retry(store, limit, now)
     if bucket.tokens < 1.0:
         return _retry_after(bucket, limit)
     bucket.tokens -= 1.0

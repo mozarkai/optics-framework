@@ -37,23 +37,26 @@ def test_unset_limits_leave_every_request_alone(client, callers):
         assert client.get("/v1/keywords", headers=ALICE).status_code == 200
 
 
-@pytest.mark.parametrize("value", ["abc", "0/min", "10/fortnight", "-1/min", "120", "/min", "1.5/min", "10 / week"])
-def test_a_bad_limit_stops_startup_with_e0501(monkeypatch, value):
-    monkeypatch.setenv(rate_limit.ENV_RATE_LIMIT, value)
-    with pytest.raises(OpticsError) as err:
-        rate_limit.validate()
-    assert err.value.code == Code.E0501
-    assert rate_limit.ENV_RATE_LIMIT in str(err.value)
-    assert value in str(err.value)
-
-
-@pytest.mark.parametrize("value", ["abc", "0/min", "10/fortnight"])
-def test_a_bad_auth_fail_limit_stops_startup_with_e0501(monkeypatch, value):
-    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, value)
+@pytest.mark.parametrize(("name", "value"), [
+    (rate_limit.ENV_RATE_LIMIT, "abc"),
+    (rate_limit.ENV_RATE_LIMIT, "0/min"),
+    (rate_limit.ENV_RATE_LIMIT, "10/fortnight"),
+    (rate_limit.ENV_RATE_LIMIT, "-1/min"),
+    (rate_limit.ENV_RATE_LIMIT, "120"),
+    (rate_limit.ENV_RATE_LIMIT, "/min"),
+    (rate_limit.ENV_RATE_LIMIT, "1.5/min"),
+    (rate_limit.ENV_RATE_LIMIT, "10 / week"),
+    (rate_limit.ENV_AUTH_FAIL_LIMIT, "abc"),
+    (rate_limit.ENV_AUTH_FAIL_LIMIT, "0/min"),
+    (rate_limit.ENV_AUTH_FAIL_LIMIT, "10/fortnight"),
+])
+def test_a_bad_limit_stops_startup_with_e0501(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
     with pytest.raises(OpticsError) as err, TestClient(expose_api.app):
         pass
     assert err.value.code == Code.E0501
-    assert rate_limit.ENV_AUTH_FAIL_LIMIT in str(err.value)
+    assert name in str(err.value)
+    assert value in str(err.value)
 
 
 def test_a_caller_over_the_limit_gets_429_while_another_caller_is_unaffected(monkeypatch, client, callers):
@@ -146,3 +149,21 @@ def test_a_good_token_does_not_reset_auth_failures(monkeypatch):
     assert client.get("/v1/keywords", headers=good).status_code == 200
     assert client.get("/v1/keywords", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/v1/keywords", headers=good).status_code == 429
+
+
+def test_a_full_store_keeps_an_exhausted_auth_lock(monkeypatch):
+    now = {"t": 2_000.0}
+    monkeypatch.setattr(rate_limit, "_now", lambda: now["t"])
+    monkeypatch.setattr(rate_limit, "_MAX_BUCKETS", 2)
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret-token-value")
+    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, "1/hour")
+    locked = TestClient(expose_api.app, client=("10.6.0.1", 5000))
+    good = {"Authorization": "Bearer s3cret-token-value"}
+
+    assert locked.get("/v1/keywords").status_code == 401
+    assert locked.get("/v1/keywords", headers=good).status_code == 429
+    for index in range(2):
+        other = TestClient(expose_api.app, client=(f"10.6.0.{index + 2}", 5000))
+        assert other.get("/v1/keywords").status_code in {401, 429}
+
+    assert locked.get("/v1/keywords", headers=good).status_code == 429
