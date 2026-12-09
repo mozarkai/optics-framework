@@ -804,10 +804,7 @@ class FlowControl:
         if ext == '.csv':
             return self._load_csv_file(file_path)
         elif ext == '.json':
-            try:
-                return self._load_json_file(file_path)
-            except json.JSONDecodeError as e:
-                raise OpticsError(Code.E0501, message=f"'{file_path}' is not valid JSON: {plain(e)}", cause=e)
+            return self._load_json_file(file_path)
         else:
             internal_logger.error(f"[READ_DATA] Unsupported file extension: {ext}")
             raise OpticsError(Code.E0501, message=f"Unsupported file extension: {ext}")
