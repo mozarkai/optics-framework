@@ -8,6 +8,7 @@
   main { max-width: 26rem; margin: 3rem auto; padding: 1.4rem; }
   article { background: white; border: 1px solid #d3dfd3; border-radius: 1rem; padding: 1.3rem; }
   button { width: 100%; color: white; background: #19543d; border: 0; border-radius: .5rem; padding: .9rem; font: inherit; }
+  #banner:not([hidden]) { display: block; }
   #banner { color: #14553a; background: #d9efdf; margin-top: 1rem; padding: 1rem; border-radius: .5rem; }
 </style>
 <main>
@@ -16,26 +17,30 @@
     <h2>Canvas tote</h2>
     <p>1 item · $24.00</p>
     <button id="place-order">Place order</button>
-    <div id="banner" role="status" hidden>Order placed successfully</div>
+    <output id="banner" hidden>Order placed successfully</output>
   </article>
 </main>
 <script>
   const query = new URLSearchParams(location.search);
   const mode = query.get("mode") || "accepted";
   const path = "/api/orders?run=" + encodeURIComponent(query.get("run") || "prototype");
-  function order(kind) {
-    return fetch(path, {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify({sku: "canvas-tote", quantity: 1, kind})
-    });
+  async function order(kind) {
+    try {
+      await fetch(path, {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify({sku: "canvas-tote", quantity: 1, kind})
+      });
+    } catch (error) {
+      console.error(error);
+    }
   }
   if (mode === "stale") {
-    order("stale").catch(console.error);
+    order("stale");
   }
   document.querySelector("#place-order").addEventListener("click", () => {
     document.querySelector("#banner").hidden = false;
-    order(mode === "stale" ? "accepted" : mode).catch(console.error);
+    order(mode === "stale" ? "accepted" : mode);
   });
 </script>
 </html>

@@ -246,15 +246,13 @@ class AppiumNetwork:
         self, driver: WebDriver, request_id: str, pending: _Pending, response: dict[str, Any],
         *, redirected: bool = False,
     ) -> None:
-        async def describe() -> RawResponse:
-            async def read_body() -> bytes | None:
-                return await asyncio.to_thread(_read_body, driver, request_id)
+        async def read_body() -> bytes | None:
+            return await asyncio.to_thread(_read_body, driver, request_id)
 
-            headers = {name.lower(): str(value) for name, value in response["headers"].items()}
-            body_size = 0 if pending.empty_body else pending.decoded_bytes or None
-            return RawResponse(
-                response["url"], pending.method, int(response["status"]), headers, read_body,
-                redirected, body_size,
-            )
-
-        await self._capture.request_finished(pending.start, describe)
+        headers = {name.lower(): str(value) for name, value in response["headers"].items()}
+        body_size = 0 if pending.empty_body else pending.decoded_bytes or None
+        raw = RawResponse(
+            response["url"], pending.method, int(response["status"]), headers, read_body,
+            redirected, body_size,
+        )
+        await self._capture.request_finished(pending.start, raw)
