@@ -18,7 +18,7 @@ from optics_framework.common.error import Code, OpticsError
 def vision(monkeypatch):
     entered, release = threading.Event(), threading.Event()
     workers, pool_threads, sdk_threads = [], [], []
-    state = SimpleNamespace(block=False, failure=None, calls=0)
+    state = SimpleNamespace(block=False, failure=None, calls=0, sequence=[])
 
     @contextmanager
     def pool():
@@ -35,6 +35,7 @@ def vision(monkeypatch):
 
     def perform(requests, error):
         state.calls += 1
+        state.sequence.append("start")
         workers.append(threading.current_thread())
         sdk_threads.append(threading.get_ident())
         entered.set()
@@ -42,6 +43,7 @@ def vision(monkeypatch):
             release.wait()
         if state.failure:
             raise state.failure
+        state.sequence.append("end")
         return True, None
 
     modules = {
@@ -71,14 +73,13 @@ def vision(monkeypatch):
 FRAME = np.zeros((100, 200, 3), dtype=np.uint8)
 
 
-def blocked_lookup(vision, timeout_s=0.05):
-    vision.block = True
-    engine = vision.engine(timeout_s=timeout_s)
+def call_in_thread(engine, frame):
+    """Run one ``detect_text`` off the test thread, so a regression that waits forever fails instead of hangs."""
     done, outcome = threading.Event(), []
 
     def call():
         try:
-            outcome.append(engine.detect_text(FRAME))
+            outcome.append(engine.detect_text(frame))
         except Exception as error:
             outcome.append(error)
         finally:
@@ -86,6 +87,13 @@ def blocked_lookup(vision, timeout_s=0.05):
 
     caller = threading.Thread(target=call, daemon=True)
     caller.start()
+    return done, outcome, caller
+
+
+def blocked_lookup(vision, timeout_s=0.05):
+    vision.block = True
+    engine = vision.engine(timeout_s=timeout_s)
+    done, outcome, caller = call_in_thread(engine, FRAME)
     assert vision.entered.wait(2), "native Vision was not called"
     return engine, done, outcome, caller
 
@@ -110,14 +118,16 @@ def test_apple_vision_refuses_another_read_while_native_is_stuck(vision):
     engine, done, _, caller = blocked_lookup(vision)
     try:
         assert done.wait(1), "the first OCR caller did not time out"
-        next_frame = FRAME + 1
-        with pytest.raises(OpticsError, match="still running") as busy:
-            engine.detect_text(next_frame)
-        assert busy.value.code == Code.E0401
+        refused_done, refused, refused_caller = call_in_thread(engine, FRAME + 1)
+        assert refused_done.wait(1), "a read beside a stuck native call hung"
+        assert isinstance(refused[0], OpticsError)
+        assert refused[0].code == Code.E0401
+        assert "still running" in str(refused[0])
         assert vision.calls == 1
     finally:
         vision.release.set()
         caller.join(2)
+        refused_caller.join(2)
         for worker in vision.workers:
             worker.join(2)
     vision.block = False
@@ -125,27 +135,23 @@ def test_apple_vision_refuses_another_read_while_native_is_stuck(vision):
     assert vision.calls == 2
 
 
-def test_apple_vision_rejects_overlapping_read_before_first_times_out(vision):
+def test_apple_vision_waits_for_a_healthy_overlapping_read(vision):
     engine, done, outcome, caller = blocked_lookup(vision, timeout_s=5.0)
-    next_frame = FRAME + 1
+    second_done, second, second_caller = call_in_thread(engine, FRAME + 1)
     try:
-        started = time.monotonic()
-        with pytest.raises(OpticsError, match="still running") as busy:
-            engine.detect_text(next_frame)
-        assert busy.value.code == Code.E0401
-        assert time.monotonic() - started < 1.0
         assert not done.is_set()
-        assert vision.calls == 1
     finally:
         vision.release.set()
         caller.join(2)
-        for worker in vision.workers:
-            worker.join(2)
-    assert outcome
+        second_caller.join(2)
+    assert done.wait(1)
+    assert second_done.wait(1)
     assert outcome[0][0] == "Continue"
-    # Cached hit for FRAME still returns without invoking Vision again.
+    assert second[0][0] == "Continue", f"the second read was not served: {second[0]}"
+    # The second native read began only after the first one ended: it waited its turn instead of failing.
+    assert vision.sequence == ["start", "end", "start", "end"]
     assert engine.detect_text(FRAME)[0] == "Continue"
-    assert vision.calls == 1
+    assert vision.calls == 2
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, None, "soon", "0.1", float("nan"), float("inf"), 1e100, 10**500])
