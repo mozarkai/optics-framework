@@ -81,6 +81,26 @@ class Runner:
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
+    _browser_start_error: str | None = None
+
+    def _prepare_case_browser(self, node: TestCaseNode, dry_run: bool) -> bool:
+        if dry_run or not self.config.browser_case_isolation or not node.starts_browser_scope:
+            return True
+        self._browser_start_error = None
+        try:
+            with test_context.browser_start_guard.get()():
+                self.session.start_isolated_case()
+        except OpticsError as error:
+            self._browser_start_error = explain(error).summary
+            self._note_failure(self._browser_start_error, error.code, EventStatus.ERROR)
+            self._last_failure_device = None
+            return False
+        return True
+
+    def _browser_skip(self, kind: CaseKind) -> str | None:
+        if kind is CaseKind.TEARDOWN and self._browser_start_error:
+            return self._browser_start_error
+        return None
 
     def _use_device(self, identifier: Optional[str]) -> None:
         """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
@@ -1017,33 +1037,24 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        module_current = current.modules_head
-        while module_current:
-            if not await self._process_module(
-                module_current, test_case_result, extra, dry_run
-            ):
-                current.state = State.COMPLETED_FAILED
-                await self._send_event(
-                    EntityType.TEST_CASE,
-                    current,
-                    self._last_failure_status,
-                    reason=self._last_failure_reason,
-                    code=self._last_failure_code,
-                    start_time=start_time,
-                    end_time=time.time(),
-                    elapsed=time.time() - start_time,
-                )
-                self._update_status(
-                    test_case_result,
-                    "FAIL",
-                    time.time() - start_time,
-                    test_case_result.name,
-                )
-                # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
-                if not dry_run:
-                    self._capture_failure_artifacts(current.name)
-                return test_case_result
-            module_current = module_current.next
+        browser_ready = self._prepare_case_browser(current, dry_run)
+        if not (browser_ready and await self._run_case_modules(current, test_case_result, extra, dry_run)):
+            current.state = State.COMPLETED_FAILED
+            await self._send_event(
+                EntityType.TEST_CASE,
+                current,
+                self._last_failure_status,
+                reason=self._last_failure_reason,
+                code=self._last_failure_code,
+                start_time=start_time,
+                end_time=time.time(),
+                elapsed=time.time() - start_time,
+            )
+            self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
+            # A waiting device that is slow to answer holds the capture, and must not hold the result.
+            if browser_ready and not dry_run:
+                self._capture_failure_artifacts(current.name)
+            return test_case_result
 
         current.state = State.COMPLETED_PASSED
         await self._send_event(
@@ -1058,6 +1069,16 @@ class TestRunner(Runner):
             test_case_result, "PASS", time.time() - start_time, test_case_result.name
         )
         return test_case_result
+
+    async def _run_case_modules(
+        self, case: TestCaseNode, result: TestCaseResult, extra: Dict[str, str], dry_run: bool,
+    ) -> bool:
+        module = case.modules_head
+        while module:
+            if not await self._process_module(module, result, extra, dry_run):
+                return False
+            module = module.next
+        return True
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
@@ -1191,7 +1212,7 @@ class TestRunner(Runner):
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
                     captured = True
-                skip = guard.reason(current.kind)
+                skip = guard.reason(current.kind) or self._browser_skip(current.kind)
                 if skip is not None:
                     await self._skip_test_case(current, skip)
                 else:
@@ -1503,14 +1524,14 @@ class PytestRunner(Runner):
         result = TestCaseResult(
             id=testcase_id, name=test_case, elapsed="0.00s", status="NOT_RUN"
         )
-        if test_context.repeat_recorder.get() is not None:
+        if self.config.browser_case_isolation or test_context.repeat_recorder.get() is not None:
             self.result_printer.test_state[test_case] = result
         node = next((case for case in self._iter_test_cases() if case.name == test_case), None)
         kind = node.kind if node else CaseKind.TEST
         repeat = node.repeat_attributes() if node else {}
         if repeat and kind is CaseKind.TEST:
             test_context.current_test_case.set(repeat["logical_case"])
-        skip = None if dry_run else self._guard.reason(kind)
+        skip = None if dry_run else (self._guard.reason(kind) or self._browser_skip(kind))
         if skip is not None:
             self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip, repeat=repeat)
             pytest.skip(skip)
@@ -1518,7 +1539,8 @@ class PytestRunner(Runner):
         self._clear_failure()
         passed = stopped = False
         try:
-            passed = self._run_modules(node, test_case, testcase_id, dry_run)
+            if node is None or self._prepare_case_browser(node, dry_run):
+                passed = self._run_modules(node, test_case, testcase_id, dry_run)
         except _STOPS as stop:
             stopped = True
             self._stop = stop
@@ -1534,12 +1556,11 @@ class PytestRunner(Runner):
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat):
         if not dry_run:
             self._guard.record(kind, passed, self._last_failure_reason)
-        status = EventStatus.PASS if passed else EventStatus.FAIL
+        status = EventStatus.PASS if passed else self._last_failure_status
         self._queue_test_case_event(
             testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code, repeat=repeat,
         )
-        # A project with no devices block keeps the files that this runner gave it: none.
-        if self._devices and not (passed or dry_run):
+        if (self._devices or self.config.browser_case_isolation) and not (passed or dry_run or self._browser_start_error):
             self._capture_failure_artifacts(test_case)
         if self.popup_run.stop:
             self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")

@@ -88,6 +88,9 @@ class _Project(BaseRunner):
             selected = select_devices(list(self.config.devices), self.on)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+        if self.config.browser_case_isolation and any(self.config.devices[name].lease for name in selected):
+            abort_with_panel(["browser_case_isolation requires owned browser sessions; select devices without a lease."],
+                             Code.E0501.value)
         # An entry that leases several devices is that many devices of the pool, each named after it.
         self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
         self.devices = list(self.entries)

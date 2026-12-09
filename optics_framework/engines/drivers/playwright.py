@@ -223,6 +223,7 @@ class Playwright(DriverInterface):
         self._pw = None
         self._browser = None
         self._context = None
+        self._local_user_agent: str | None = None
         self.page: Optional[Page] = None
         self._touch = False
         self._profile_copy: pathlib.Path | None = None
@@ -317,6 +318,38 @@ class Playwright(DriverInterface):
     def connect(self) -> None:
         self.launch_app()
 
+    def validate_case_isolation(self) -> None:
+        persistent = next((key for key in ("app", "profile", "user_data_dir") if self._setting(key, None)), None)
+        if setting := ("url" if self.config.get("url") else persistent):
+            raise OpticsError(
+                Code.E0501, f"browser_case_isolation needs a locally launched, nonpersistent Playwright browser (remove {setting}).",
+            )
+
+    def start_isolated_case(self) -> None:
+        budget = self._launch_budget_s() + self._action_timeout_s() + self.TRACE_EXPORT_TIMEOUT_S
+        self.run(self._start_isolated_case(), timeout_s=budget)
+
+    async def _start_isolated_case(self) -> None:
+        self._dialog_answer = (False, None)
+        self._dialog_message = None
+        try:
+            if self._browser is None or not self._browser.is_connected():
+                await self._end_session()
+                await self._start_browser()
+                return
+            if self._context is not None:
+                await self._clear_session_clipboard()
+                await self._stop_failure_trace(keep=True)
+                self.page = None
+                await asyncio.wait_for(self._context.close(), self._action_timeout_s() / 2)
+            self._reset_context_state()
+            self._logs = SessionLog()
+            await self._open_new_context()
+            await self._configure_context()
+        except BaseException:
+            await self._cleanup_resources()
+            raise
+
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
@@ -378,6 +411,9 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Launching browser")
             self._browser = await self._launch_browser(browser_type)
             await self._open_new_context(unmask_headless=self._headless_chromium())
+        await self._configure_context()
+
+    async def _configure_context(self) -> None:
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         await self._allow_page_copies()
         self._follow_pages()
@@ -625,10 +661,11 @@ class Playwright(DriverInterface):
         options = self._context_options()
         if self._setting("storage_state", None):
             options["storage_state"] = self._storage_state()
-        if unmask_headless and "user_agent" not in options:
-            agent = await self._unmasked_user_agent()
-            if agent:
-                options["user_agent"] = agent
+        if "user_agent" not in options:
+            if unmask_headless:
+                self._local_user_agent = await self._unmasked_user_agent()
+            if self._local_user_agent:
+                options["user_agent"] = self._local_user_agent
         self._context = await self._browser.new_context(**options)
         self.page = await self._context.new_page()
 
@@ -1742,11 +1779,8 @@ class Playwright(DriverInterface):
     async def _release_resources(self):
         browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
         self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
-        self._downloads = []
-        self._network.clear()
-        self._started.clear()
-        self._clipboard_origins = set()
-        self._clipboard_used = False
+        self._local_user_agent = None
+        self._reset_context_state()
         try:
             await self._close_browser(browser)
         finally:
@@ -1764,21 +1798,30 @@ class Playwright(DriverInterface):
                     await pw.stop()
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
-            if self._repeat_requests is not None:
-                self._repeat_requests.clear()
+
+    def _reset_context_state(self) -> None:
+        self._downloads.clear()
+        self._network.clear()
+        self._started.clear()
+        self._clipboard_origins.clear()
+        self._clipboard_used = False
+        if self._repeat_requests is not None:
+            self._repeat_requests.clear()
+
+    async def _clear_session_clipboard(self) -> bool:
+        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
+        try:
+            return await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
+        except TimeoutError:
+            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+            return False
 
     async def _end_session(self) -> bool:
         """Empty the clipboard a keyword used, then close the browser; say whether the clipboard is empty."""
-        # Half the call's budget at most, so closing the browser always has time left.
-        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
-        cleared = False
         try:
-            cleared = await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
-        except TimeoutError:
-            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+            return await self._clear_session_clipboard()
         finally:
             await self._cleanup_resources()
-        return cleared
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")

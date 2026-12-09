@@ -214,6 +214,28 @@ class Session:
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
 
+    def _case_browser(self) -> DriverInterface:
+        instances = self.driver.instances if self.driver else ()
+        if len(instances) != 1:
+            raise OpticsError(Code.E0501, "browser_case_isolation requires exactly one browser driver per device.")
+        return instances[0]
+
+    def validate_case_isolation(self) -> None:
+        for part in self.devices.values() if self.devices else (self,):
+            try:
+                part._case_browser().validate_case_isolation()
+            except OpticsError as error:
+                prefix = f"Device {part.device}: " if part.device else ""
+                raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
+
+    def start_isolated_case(self) -> None:
+        for part in self.devices.values() if self.devices else (self,):
+            try:
+                part.on_device(part._case_browser().start_isolated_case)
+            except Exception as error:
+                device = f" on device {part.device}" if part.device else ""
+                raise OpticsError(Code.E0102, f"Could not create an isolated browser{device}", cause=error) from error
+
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         output_dir = self.config.execution_output_path
         if self.config.remote_caller or not output_dir or self.driver is None:

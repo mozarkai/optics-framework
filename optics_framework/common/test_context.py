@@ -1,5 +1,5 @@
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -15,6 +15,9 @@ step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=Non
 devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
+browser_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = ContextVar(
+    "browser_start_guard", default=nullcontext,
+)
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
 
 
