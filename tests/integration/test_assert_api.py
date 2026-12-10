@@ -42,6 +42,8 @@ Slow Answer,Assert API,shop.slow,$.status,$ == 'shipped',timeout=1
 Hidden Token,Read Data,${token},token.csv,,
 Hidden Token,Assert API,shop.secret,$,$ == 'ready',timeout=1
 Plain Body,Assert API,shop.note,$.ready,$ == 'yes',timeout=5
+Slow Body,Assert API,shop.drip,$.status,$ == 'shipped',timeout=1
+Fades Away,Assert API,shop.fade,$.status,$ == 'shipped',timeout=2
 """
 
 _CASES = """\
@@ -60,6 +62,8 @@ Use the next API,Use The Next API
 Slow answer,Slow Answer
 Hidden token,Hidden Token
 Plain body,Plain Body
+Slow body,Slow Body
+Fades away,Fades Away
 """
 
 
@@ -163,6 +167,20 @@ api:
             repeatable: true
           expected_result:
             expected_status: 200
+        drip:
+          name: Drip
+          endpoint: /drip
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
+        fade:
+          name: Fade
+          endpoint: /fade
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
 """
 
 
@@ -177,6 +195,10 @@ class _Shop(BaseHTTPRequestHandler):
             self._count()
         elif self.path == "/slow":
             self._slow()
+        elif self.path == "/drip":
+            self._drip()
+        elif self.path == "/fade":
+            self._fade()
         elif self.path.startswith("/lookup/"):
             self._reset()
         elif self.path.startswith("/orders/"):
@@ -196,6 +218,28 @@ class _Shop(BaseHTTPRequestHandler):
             self._reply(200, {"status": "shipped"})
         except OSError:
             return
+
+    def _drip(self) -> None:
+        raw = b'{"status":"shipped"}'
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            for index in range(len(raw)):
+                self.wfile.write(raw[index:index + 1])
+                self.wfile.flush()
+                time.sleep(0.2)
+            self.server.drip_finished = True
+        except OSError:
+            self.server.drip_closed = True
+
+    def _fade(self) -> None:
+        self.server.fades += 1
+        if self.server.fades == 1:
+            self._reply(200, {"status": "pending"})
+        else:
+            self._reply(404, {"status": "missing"})
 
     def _reset(self) -> None:
         try:
@@ -287,6 +331,7 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
     server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
     server.note_body = b""
+    server.drip_closed, server.drip_finished, server.fades = False, False, 0
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         _project(tmp_path, server.server_port)
@@ -351,13 +396,25 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
 
         assert cases["Plain body"].get("status") == "PASS"
         assert server.note_body == b"ready-note"
+
+        drip = _step(cases["Slow body"], "Assert API")
+        assert cases["Slow body"].get("status") == "FAIL"
+        assert 0.5 < float(drip.get("elapsed")) < 2.5
+        assert server.drip_closed is True
+        assert server.drip_finished is False
+
+        faded = _step(cases["Fades away"], "Assert API")
+        assert faded.get("code") == "E0410"
+        assert "'pending'" in (faded.get("message") or "")
+        assert "status 404" in (faded.get("message") or "")
     finally:
         internal_logger.removeHandler(logs)
         server.shutdown()
 
 
 @pytest.mark.black_box
-def test_assert_api_refuses_a_private_address_for_a_remote_caller(tmp_path):
+def test_assert_api_refuses_a_private_address_for_a_remote_caller(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPTICS_API_ALLOWED_HOSTS", raising=False)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
     server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
     notes = _ErrorLog()

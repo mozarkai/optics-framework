@@ -7,6 +7,8 @@ import operator
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
+import socket
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
@@ -17,7 +19,8 @@ from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import (
-    MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets,
+    MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secret_values, mask_secrets,
+    register_secret, use_secrets,
 )
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
@@ -1242,10 +1245,14 @@ class FlowControl:
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
-        seconds = self._poll_seconds(timeout)
-        self._require_repeatable(api_def)
-        self._check_path(path)
-        self._check_condition(condition)
+        try:
+            seconds = self._poll_seconds(timeout)
+            self._require_repeatable(api_def)
+            self._check_path(path)
+            self._check_condition(condition)
+        except Exception:
+            self._forget_extracts(api_def)
+            raise
         response, attempts = self._poll_api(collection, api_def, path, condition, seconds)
         return self._response_record(response, attempts)
 
@@ -1317,18 +1324,34 @@ class FlowControl:
                     raise
                 last_error = error
             else:
-                matched, last_value, last_detail = self._matches(response, api_def, path, condition)
-                if matched:
-                    try:
-                        self._process_response(response, api_def)
-                    except Exception:
-                        self._forget_extracts(api_def)
-                        raise
+                if self._commit_match(response, api_def, path, condition):
                     return response, attempts
+                last_value, last_detail = self._note_observation(last_value, last_detail, response, api_def, path, condition)
                 last_error = None
             if self._wait_for_next_attempt(deadline):
                 break
         self._raise_unmet(api_def, path, condition, attempts, started, last_value, last_detail, last_error)
+
+    def _commit_match(self, response: requests.Response, api_def, path: str, condition: str) -> bool:
+        """Store a matching response. A response that is not ready yet returns false and leaves the extracts alone."""
+        matched, _seen, _detail = self._matches(response, api_def, path, condition)
+        if not matched:
+            return False
+        try:
+            self._process_response(response, api_def)
+        except Exception:
+            self._forget_extracts(api_def)
+            raise
+        return True
+
+    def _note_observation(
+        self, last_value: Any, last_detail: str, response: requests.Response, api_def, path: str, condition: str,
+    ) -> tuple[Any, str]:
+        """Keep the last real value. A later response with no value updates the gap and leaves that value in place."""
+        _matched, seen, detail = self._matches(response, api_def, path, condition)
+        if seen is not _NOT_READY:
+            return seen, ""
+        return last_value, detail or last_detail
 
     def _attempt_request(self, url, headers, body, api_def, seconds: float, deadline: float) -> requests.Response:
         """One try through the same request path as Invoke API. The time left is that call's timeout."""
@@ -1361,11 +1384,7 @@ class FlowControl:
 
     def _check_condition(self, condition: str) -> None:
         """Refuse a condition that cannot be parsed, before a request. Comparing an empty value is left for the wait."""
-        try:
-            expression.check_condition(condition, None)
-        except OpticsError as error:
-            if _invalid_expression(error):
-                raise
+        expression.validate_condition(condition)
 
     def _condition_holds(self, condition: str, value: Any) -> bool:
         """True when the value matches. A value that cannot be compared yet does not, and the wait continues."""
@@ -1439,7 +1458,9 @@ class FlowControl:
         if value is _NOT_READY:
             return detail or "no response"
         text = mask_secrets(repr(value))
-        return text if len(text) <= 200 else text[:197] + "..."
+        if len(text) > 200:
+            text = text[:197] + "..."
+        return f"{text}; latest: {detail}" if detail else text
 
     def _response_record(self, response: requests.Response, attempts: int | None = None) -> dict[str, Any]:
         """What Invoke API and Assert API return. ``attempts`` is set only for a wait."""
@@ -1664,7 +1685,7 @@ class FlowControl:
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
-        record = {
+        record = mask_secret_values({
             "timestamp": datetime.now().isoformat(),
             "method": method,
             "url": url,
@@ -1672,7 +1693,7 @@ class FlowControl:
             "body": body,
             "status_code": response.status_code,
             "response_body": self._response_body(response),
-        }
+        })
         with open(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
 
@@ -1744,7 +1765,7 @@ class FlowControl:
             },
         }
 
-        _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
+        _append_har_entry(har_file_path, json.dumps(mask_secret_values(har_entry)).encode("utf-8"))
 
     def _process_response(self, response: requests.Response, api_def) -> None:
         """Extracts data from the response and saves it to session elements."""
@@ -1764,9 +1785,8 @@ class FlowControl:
         # A status check has nothing to read from the body. Text and empty responses stay valid.
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
+        # JSON null is a real body. It still has to satisfy an extract or an assertion.
         response_data = self._parse_response_json(response)
-        if response_data is None:
-            return
 
         self._log_extraction_attempt(api_def.expected_result.extract)
 
@@ -1933,6 +1953,59 @@ def _next_redirect_request(
     return next_method, next_headers, next_body, cross_origin
 
 
+def _response_socket(response: requests.Response) -> socket.socket | None:
+    """The socket the body is read from, once the headers have arrived."""
+    raw = getattr(response, "raw", None)
+    connection = getattr(raw, "_connection", None)
+    sock = getattr(connection, "sock", None)
+    if isinstance(sock, socket.socket) and not getattr(sock, "_closed", False):
+        return sock
+    reader = getattr(getattr(raw, "_fp", None), "fp", None)
+    sock = getattr(getattr(reader, "raw", None), "_sock", None)
+    return sock if isinstance(sock, socket.socket) else None
+
+
+def _close_socket(sock: socket.socket | None) -> None:
+    """Close the TCP connection. The base method avoids an SSL shutdown on the request's own thread."""
+    if sock is None:
+        return
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        socket.socket.close(sock)
+    except OSError:
+        pass
+
+
+def _read_body_by(response: requests.Response, deadline: float) -> None:
+    """Read the body. The deadline closes the socket, so bytes that keep arriving cannot outlive the wait."""
+    stop = threading.Event()
+    aborted = threading.Event()
+
+    def close_late() -> None:
+        if stop.wait(max(0.0, deadline - time.monotonic())):
+            return
+        aborted.set()
+        _close_socket(_response_socket(response))
+
+    watcher = threading.Thread(target=close_late, daemon=True)
+    watcher.start()
+    try:
+        response.content
+    except requests.RequestException as error:
+        if aborted.is_set() or time.monotonic() >= deadline:
+            raise requests.Timeout("The request did not finish before the timeout.") from error
+        raise
+    finally:
+        stop.set()
+        watcher.join(timeout=1)
+    if aborted.is_set() or time.monotonic() >= deadline:
+        response.close()
+        raise requests.Timeout("The request did not finish before the timeout.")
+
+
 def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
     if _is_raw_text_request(body, headers):
@@ -1954,20 +2027,24 @@ def _send_api_request(
         if hop > 0 and hop_timeout <= 0:
             raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
         with open_api_session(config, addresses, cookies) as session:
+            started = time.perf_counter()
             response = session.request(
                 current_method,
                 current_url,
                 headers=current_headers,
                 timeout=hop_timeout,
                 allow_redirects=False,
+                stream=True,
                 **_sent_body(current_body, current_headers),
             )
             cookies = session.cookies
-        location = _redirect_location(response)
-        if location is None:
-            if history:
-                response.history = history
-            return response
+            location = _redirect_location(response)
+            if location is None:
+                _read_body_by(response, deadline)
+                response.elapsed = timedelta(seconds=time.perf_counter() - started)
+                if history:
+                    response.history = history
+                return response
         response.close()
         history.append(response)
         if hop == _MAX_API_REDIRECTS:
