@@ -1686,10 +1686,22 @@ def _empty_workspace_data(include_source: bool) -> Dict[str, Any]:
     return data
 
 
-async def _capture_source_safe(session: Session, verifier: Verifier) -> str:
+_WORKSPACE_LOCK_GUARD = threading.Lock()
+
+
+def _workspace_lock(session: Session) -> threading.Lock:
+    with _WORKSPACE_LOCK_GUARD:
+        lock = getattr(session, "_workspace_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            setattr(session, "_workspace_lock", lock)
+        return lock
+
+
+def _read_source_safe(verifier: Verifier) -> str:
     """Capture pagesource, returning a masked string or empty string on failure."""
     try:
-        source = await asyncio.to_thread(session.on_device, verifier.capture_pagesource)
+        source = verifier.capture_pagesource()
         page_source = source.get("page_source") if isinstance(source, dict) else source
         if not isinstance(page_source, str) or not page_source:
             return ""
@@ -1713,13 +1725,17 @@ async def _gather_workspace_data(
             use_secrets(session.elements.secrets)
         verifier = session.optics.build(Verifier)
 
-        # Capture one frame and derive both the returned image and the element bounds
-        # from it, so bounds are scaled to the exact screenshot pixel space the client
-        # renders (see Verifier._collect_interactive_elements).
-        screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
-        )
+        # Serialize per-session screenshot, element, and page-source reads: Playwright's
+        # screenshot temporarily injects a stylesheet and PlaywrightPageSource mutates self.tree,
+        # so overlapping workspace subscribers would otherwise observe transient DOM diffs.
+        def _capture_snapshot() -> Tuple[Any, Any, Optional[str]]:
+            with _workspace_lock(session):
+                shot = verifier._safe_capture_screenshot_np()
+                elems = verifier._collect_interactive_elements(filter_config, shot)
+                src = _read_source_safe(verifier) if include_source else None
+                return shot, elems, src
+
+        screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""
@@ -1732,7 +1748,7 @@ async def _gather_workspace_data(
         }
 
         if include_source:
-            workspace_data[KEY_SOURCE] = await _capture_source_safe(session, verifier)
+            workspace_data[KEY_SOURCE] = page_source or ""
 
         return workspace_data
     except Exception as e:
