@@ -343,7 +343,7 @@ def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignmen
     get_event_manager(runner.session_id).subscribe("device_pool", _Forward(link, stops))
     cases = PulledCases(runner.execution_queue, link, hands_back=assignment.split)
     runner.cases = cases
-    test_context.devices_meeting.set(_meeting(meeting, cases))
+    runner.manager.get_session(runner.session_id).meeting = _meeting(meeting, cases)
     try:
         run_until_stopped(runner.execute())
     except KeyboardInterrupt:

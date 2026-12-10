@@ -23,7 +23,7 @@ from optics_framework.common import fallback, keyword_outcome, poll_wait, test_c
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
-    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
+    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
@@ -310,7 +310,7 @@ class ActionKeyword:
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
-        self._own_popup_run = PopupRun()
+        self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
         self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
@@ -332,7 +332,7 @@ class ActionKeyword:
         self._ai_healer: Optional[AISelfHealHandler] = None
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
-        self._last_heal_info: Optional[Dict[str, Any]] = None
+        self._heals = HealRecord()
         self._heal_popup_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
@@ -405,7 +405,7 @@ class ActionKeyword:
     def _log_heal_outcome(self, result: Any, func_name: str, element: Any, args: tuple, value: str | None) -> None:
         """Log the heal result and, on success, record it for reporting.
 
-        Exposes ``_last_heal_info`` with a human-readable ``summary`` and a structured
+        Puts a heal with a human-readable ``summary`` and a structured
         ``suggested_steps`` list that reporting layers (HTTP/MCP) can persist as
         replacement steps. ``suggested_steps`` is the clean replayable recovery, written as CSV steps.
         """
@@ -433,22 +433,17 @@ class ActionKeyword:
             )
         else:
             summary = f"AI self-heal recovered '{func_name}' (goal already satisfied)"
-        self._last_heal_info = {
+        self._heals.put({
             "summary": summary,
             "suggested_steps": [
                 {"keyword": name, "params": list(params)} for name, params in steps
             ],
-        }
+        })
 
     @staticmethod
     def _render_heal_step(keyword: str, params: List[str]) -> str:
         """Human-readable 'keyword param1 param2' line for the summary string."""
         return keyword if not params else f"{keyword} {' '.join(str(p) for p in params)}"
-
-    def _pop_last_heal_info(self) -> Optional[Dict[str, Any]]:
-        """Return and clear the heal info of the most recent call."""
-        info, self._last_heal_info = self._last_heal_info, None
-        return info
 
     # -- Self-heal keyword executor and catalog --------------------------------
 
@@ -747,10 +742,10 @@ class ActionKeyword:
 
     def _start_popup_run(self) -> None:
         """A served or live request is one run, so its popup limits and events start empty."""
-        self._own_popup_run = PopupRun()
+        self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
-        return test_context.popup_run.get() or self._own_popup_run
+        return self._popups
 
     def _popup_io(self) -> PopupIO:
         return PopupIO(

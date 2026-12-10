@@ -12,7 +12,9 @@ from optics_framework.common.runner.printers import TreeResultPrinter, TerminalW
 from optics_framework.common.runner.event_stream import (
     EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter, OutputMode, prints_lines, resolve_output_mode,
 )
-from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra, pop_heal
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.popup_guard import PopupRun
+from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra
 from optics_framework.common.logging_config import LoggerContext, internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
@@ -194,7 +196,7 @@ class KeywordExecutor(Executor):
                 deserialized_params = _deserialize_params(method, self.params)
                 async with session.keyword_lock:
                     result = await asyncio.to_thread(session.on_device, method, *deserialized_params)
-                    heal_info = pop_heal(runner.keyword_map)
+                    heal_info = runner.heals.pop()
             except Exception as e:
                 await event_manager.publish_event(Event(
                     entity_type=EntityType.KEYWORD,
@@ -247,28 +249,29 @@ class RunnerFactory:
         event_manager: EventManager,
         dry_run: bool = False,
     ) -> Runner:
+        popup_run, heals = PopupRun(), HealRecord()
         if dry_run:
             # no device opens; FlowControl needs none, and a keyword's dry-run check reads this session's project data
             keyword_map = keyword_shapes() | build_keywords(session, device=False).keyword_map
         else:
-            keyword_map = build_keywords(session, device=session.driver is not None).keyword_map
+            keyword_map = build_keywords(session, session.driver is not None, popup_run, heals).keyword_map
 
         devices = {
-            identifier: (device, keyword_map if dry_run else build_keywords(device, device=device.driver is not None).keyword_map)
+            identifier: (device, keyword_map if dry_run else build_keywords(device, device.driver is not None, popup_run, heals).keyword_map)
             for identifier, device in session.devices.items()
         }
         if runner_type == "test_runner":
             result_printer = TreeResultPrinter.get_instance(
                 TerminalWidthProvider()) if use_printer else NullResultPrinter()
             runner = TestRunner(
-                session, keyword_map, result_printer, event_manager=event_manager, devices=devices,
+                session, keyword_map, result_printer, event_manager=event_manager, devices=devices, popup_run=popup_run, heals=heals,
             )
         elif runner_type == "pytest":
             runner = PytestRunner(
-                session, keyword_map, event_manager=event_manager, devices=devices,
+                session, keyword_map, event_manager=event_manager, devices=devices, popup_run=popup_run, heals=heals,
             )
         elif runner_type == "keyword_runner":
-            runner = KeywordRunner(keyword_map)
+            runner = KeywordRunner(keyword_map, heals)
         else:
             raise OpticsError(Code.E0601, message=f"Unknown runner type: {runner_type}")
         return runner
