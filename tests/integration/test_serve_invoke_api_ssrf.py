@@ -88,7 +88,7 @@ def client(monkeypatch):
         yield c
 
 
-def _api_data(base_url: str, endpoint: str = "/secret", method: str = "GET", headers: dict[str, str] | None = None) -> dict:
+def _api_data(base_url: str, endpoint: str = "/secret", method: str = "GET", headers: dict[str, object] | None = None) -> dict:
     return {
         "api": {
             "collections": {
@@ -147,8 +147,15 @@ def test_remote_serve_refuses_invoke_api_to_loopback_from_start_and_add_api(clie
         client.delete(f"/v1/sessions/{session_id}/stop")
 
 
-def test_a_callers_api_headers_stay_out_of_the_server_log(client):
-    token = "Bearer caller-api-token-5f2e9c"
+@pytest.mark.parametrize(
+    ("authorization", "status", "logged"),
+    [
+        ("Bearer caller-api-token-5f2e9c", 204, "['internal']"),
+        (["Bearer caller-api-token-5f2e9c"], 400, "headers.Authorization: string_type"),
+    ],
+    ids=["a_header_read", "a_header_refused"],
+)
+def test_a_callers_api_headers_stay_out_of_the_server_log(client, authorization, status, logged):
     records: list[str] = []
 
     class _Keep(logging.Handler):
@@ -158,14 +165,14 @@ def test_a_callers_api_headers_stay_out_of_the_server_log(client):
     keep = _Keep(level=logging.DEBUG)
     internal = logging.getLogger("optics.internal")
     internal.addHandler(keep)
-    session_id = _start_session(client, api_data=_api_data("https://example.com", headers={"Authorization": token}))
+    session_id = _start_session(client)
     try:
         add = client.post(
             f"/v1/sessions/{session_id}/api",
-            json=_api_data("https://example.com", headers={"Authorization": token}),
+            json=_api_data("https://example.com", headers={"Authorization": authorization}),
         )
-        assert add.status_code == 204
-        assert any("Internal" in line or "internal" in line for line in records)
+        assert add.status_code == status
+        assert any(logged in line for line in records)
         assert not [line for line in records if "caller-api-token" in line]
     finally:
         internal.removeHandler(keep)

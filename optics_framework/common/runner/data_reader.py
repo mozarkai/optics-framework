@@ -4,6 +4,7 @@ import yaml
 import re
 import inspect
 from abc import ABC, abstractmethod
+from pydantic import ValidationError
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
@@ -379,6 +380,17 @@ def api_sections(data: dict) -> list[dict]:
     return [value for key, value in data.items() if is_api_section(key) and isinstance(value, dict)] or [data]
 
 
+def _problems_without_values(error: Exception) -> str:
+    """Where an API definition is wrong and how, without the values it holds: pydantic's own text repeats each
+    rejected value, which can be a header's credential."""
+    if not isinstance(error, ValidationError):
+        return type(error).__name__
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc'])}: {problem['type']}"
+        for problem in error.errors(include_url=False, include_input=False)
+    )
+
+
 def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
     if not isinstance(data, dict):
@@ -734,7 +746,7 @@ class YAMLDataReader(DataReader):
                 return existing_api_data
             return new_api_data
         except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
+            internal_logger.error(f"Error parsing API data from {file_path}: {_problems_without_values(e)}")
             raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
 
     def _merge_global_defaults(
