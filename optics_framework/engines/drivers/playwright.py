@@ -740,19 +740,19 @@ class Playwright(DriverInterface):
                 await self._open_new_context()
             return
         except PlaywrightError as e:
-            refused = "ECONNREFUSED" in str(e)
-            message = remote.mask(str(e))
-            if is_remote:
-                internal_logger.debug("[Playwright] Remote connect failed: %s", message)
-                if self._reached_remote and refused:
-                    raise OpticsError(Code.E0106, DEAD_SESSION_MESSAGE) from None
-                raise OpticsError(
-                    Code.E0102, "Playwright could not connect to the remote browser; check the server logs for details."
-                ) from None
+            failure = self._connect_failure("ECONNREFUSED" in str(e), remote.mask(str(e)), is_remote)
+        raise failure
+
+    def _connect_failure(self, refused: bool, message: str, is_remote: bool) -> OpticsError:
+        """The error for a failed connect; a remote caller is not told what the browser said."""
         # As with WebDriver, a refusal ends a session only once there was one; before that the setup is wrong.
-        if self._reached_remote and refused:
-            raise OpticsError(Code.E0106, f"{DEAD_SESSION_MESSAGE} {message}")
-        raise OpticsError(Code.E0102, message)
+        lost = self._reached_remote and refused
+        if is_remote:
+            internal_logger.debug("[Playwright] Remote connect failed: %s", message)
+            message = "" if lost else "Playwright could not connect to the remote browser; check the server logs for details."
+        if lost:
+            return OpticsError(Code.E0106, f"{DEAD_SESSION_MESSAGE} {message}".rstrip())
+        return OpticsError(Code.E0102, message)
 
     async def _launch_other_app_async(self, app_name: str, event_name=None):
         """
