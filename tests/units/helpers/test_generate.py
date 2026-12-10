@@ -445,3 +445,23 @@ elements_sources:
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+@pytest.mark.parametrize(("name", "content", "func_name", "message"), [
+    ("bad.csv", 'a,b\n1,"unclosed\n', "_detect_csv_type", "Error reading CSV"),
+    ("bad.yaml", "modules:\n  - [unclosed\n", "_detect_yaml_type", "Error reading YAML"),
+])
+def test_a_malformed_project_file_is_skipped_without_a_traceback(tmp_path, caplog, name, content, func_name, message):
+    import logging
+
+    import optics_framework.helper.generate as generate
+
+    target = tmp_path / name
+    target.write_text(content, encoding="utf-8")
+    caplog.set_level(logging.WARNING, logger=generate.__name__)
+
+    assert getattr(generate, func_name)(str(target)) is None
+
+    record = next(r for r in caplog.records if message in r.message)
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
