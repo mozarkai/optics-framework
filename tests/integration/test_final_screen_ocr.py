@@ -1,0 +1,131 @@
+"""Exercise the camera and OCR protocols through a normal project run."""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from threading import Thread
+from xml.etree import ElementTree
+
+import cv2
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.black_box
+
+DRIVERS = [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}]
+RULES = "error_code,match_string,description,severity\nERR_SESSION,Session expired,Sign in again,critical\n"
+
+
+@pytest.fixture
+def screen_server():
+    requests = Counter()
+    _, image = cv2.imencode(".jpg", np.full((64, 96, 3), 240, dtype=np.uint8))
+    word = {"text": "Session", "bbox": [[0, 0], [30, 0], [30, 12], [0, 12]]}
+    expired = {"text": "expired", "bbox": [[35, 0], [62, 0], [62, 12], [35, 12]]}
+
+    class Handler(BaseHTTPRequestHandler):
+        def send_payload(self, payload, content_type):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self):
+            requests[self.path] += 1
+            if self.path.endswith(".jpg"):
+                self.send_payload(b"unreadable image" if self.path == "/bad.jpg" else image.tobytes(), "image/jpeg")
+            else:
+                self.send_payload(b"<!doctype html><h1>Home is ready</h1>", "text/html")
+
+        def do_POST(self):
+            requests[self.path] += 1
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/failed/detect-text":
+                self.send_error(503)
+                return
+            results = [] if self.path == "/blank/detect-text" else [word, expired]
+            self.send_payload(json.dumps({"results": results}).encode(), "application/json")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _camera(origin, frame, ocr):
+    return {
+        "driver_sources": DRIVERS,
+        "elements_sources": [{"camera_screenshot": {"enabled": True, "capabilities": {"url": origin + frame}}}],
+        "text_detection": [{"remote_ocr": {"enabled": True, "url": origin + ocr}}] if ocr else [],
+    }
+
+
+def _execute(cli, folder, config, cases, *, rules=True):
+    (folder / "config.yaml").write_text(json.dumps({"halt_duration": 0, **config}), encoding="utf-8")
+    (folder / "test_cases.csv").write_text(cases, encoding="utf-8")
+    if rules:
+        (folder / "error_definitions.csv").write_text(RULES, encoding="utf-8")
+    result = cli("execute", str(folder), "--output", "jsonl")
+    output = folder / "execution_output"
+    return result, ElementTree.parse(output / "junit_output.xml"), output
+
+
+@pytest.mark.parametrize(
+    ("frame", "ocr", "save", "rules", "exit_code", "tag", "code", "frames", "reads"),
+    [
+        ("/screen.jpg", "/read", True, True, 1, "failure", "ERR_SESSION", 1, 1),
+        ("/screen.jpg", "/read", False, True, 1, "failure", "ERR_SESSION", 1, 1),
+        ("/screen.jpg", "/blank", True, True, 0, None, None, 1, 1),
+        ("/bad.jpg", "/read", True, True, 1, "error", "E0303", 1, 0),
+        ("/screen.jpg", "/failed", True, True, 1, "error", "X0401", 1, 1),
+        ("/screen.jpg", "", True, True, 1, "error", "E0501", 1, 0),
+        ("/screen.jpg", "/read", True, False, 0, None, None, 1, 0),
+        ("/screen.jpg", "/read", False, False, 0, None, None, 0, 0),
+    ],
+    ids=["error", "transient", "blank", "bad-frame", "ocr-failed", "no-ocr", "no-rules", "no-rules-or-captures"],
+)
+def test_final_screen_ocr_verdict_and_acquisitions(tmp_path, cli, chromium, screen_server, frame, ocr, save, rules,
+                                                   exit_code, tag, code, frames, reads):
+    origin, requests = screen_server
+    (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1\nOpen,Launch App,{origin}/\n", encoding="utf-8")
+    config = {**_camera(origin, frame, ocr), "save_captures": save}
+
+    result, report, output = _execute(cli, tmp_path, config, "test_case,test_step\nCheckout,Open\n", rules=rules)
+
+    assert result.returncode == exit_code, result.stdout
+    assert report.find(".//testcase[@name='Checkout']").get("status") == "PASS"
+    diagnostics = [(row.tag, row.get("code")) for row in report.findall(".//testcase/*") if row.tag in ("error", "failure")]
+    assert diagnostics == ([(tag, code)] if tag else [])
+    assert (requests[frame], requests[ocr + "/detect-text"]) == (frames, reads)
+    assert len(list(output.glob("*-end_of_run.jpg"))) == int(save and frame != "/bad.jpg")
+
+
+def test_mixed_final_screens_attribute_the_error_to_the_camera_device(tmp_path, cli, chromium, screen_server):
+    origin, requests = screen_server
+    (tmp_path / "modules.csv").write_text(
+        f"module_name,module_step,param_1\nOpen,Launch App,{origin}/\nClose,Close And Terminate App,\n", encoding="utf-8",
+    )
+    config = {
+        "devices": {
+            "Camera": _camera(origin, "/screen.jpg", "/read"),
+            "Browser": {"driver_sources": DRIVERS, "elements_sources": [{"playwright_page_source": {"enabled": True}}]},
+        },
+    }
+    cases = ("test_case,test_step,device\nCheckout,Open,Camera\nHome,Open,Browser\n"
+             "Suite Teardown,Close,Camera\nSuite Teardown,Close,Browser\n")
+
+    result, report, output = _execute(cli, tmp_path, config, cases)
+
+    assert result.returncode == 1, result.stdout
+    assert [(row.get("name"), row.get("status")) for row in report.iter("testcase")] == [
+        ("Checkout", "PASS"), ("Home", "PASS"), ("Suite Teardown", "PASS"), ("on-screen-error-detection", "FAIL"),
+    ]
+    [failure] = report.findall(".//failure")
+    assert (failure.get("device"), failure.get("code"), failure.get("message")) == (
+        "Camera", "ERR_SESSION", "Camera | ERR_SESSION | critical | Session expired | Sign in again",
+    )
+    assert (requests["/screen.jpg"], requests["/read/detect-text"]) == (1, 1)
+    assert [path.name.split("-")[-1] for path in output.glob("*-end_of_run_*.jpg")] == ["end_of_run_Camera.jpg"]

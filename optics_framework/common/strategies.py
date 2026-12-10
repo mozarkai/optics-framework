@@ -1280,6 +1280,23 @@ class StrategyManager:
         internal_logger.debug("No screenshot captured.")
         raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error)
 
+    @property
+    def has_ocr(self) -> bool:
+        return self.locator_factory.text_detection is not None
+
+    def read_screenshot_text(self, frame: np.ndarray) -> str:
+        """Read an acquired frame with the configured OCR, without capturing again."""
+        detector = self.locator_factory.text_detection
+        if detector is None:
+            raise OpticsError(Code.E0501, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        try:
+            result = detector.detect_text(frame)
+            if result is not None and result[1] is not None:
+                return " ".join(text.strip() for _, text, _ in result[1] if text.strip())
+        except Exception as exc:
+            raise OpticsError(Code.X0401, message="OCR could not read the screenshot", cause=exc) from exc
+        raise OpticsError(Code.X0401, message="OCR returned no result for the screenshot")
+
     def capture_screenshot_bytes(self) -> bytes:
         """Return the current screen as encoded PNG bytes.
 
