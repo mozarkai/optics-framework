@@ -1,9 +1,12 @@
 """What a remote caller (``Config.remote_caller``: ``optics serve``, HTTP MCP) may make the server touch."""
+import asyncio
 from collections.abc import Iterator
+from contextlib import suppress
 import fnmatch
 import ipaddress
 import os
 import socket
+import struct
 import sys
 import threading
 from typing import Any
@@ -23,6 +26,7 @@ _LOCAL_RESOURCE_SCHEMES = frozenset({
 
 ENV_API_ALLOWED_HOSTS = "OPTICS_API_ALLOWED_HOSTS"
 ENV_DRIVER_ALLOWED_HOSTS = "OPTICS_DRIVER_ALLOWED_HOSTS"
+ENV_BROWSER_ALLOWED_HOSTS = "OPTICS_BROWSER_ALLOWED_HOSTS"
 _ALLOWED_API_SCHEMES = frozenset({"http", "https"})
 _WS_ONLY_SCHEMES = frozenset({"ws", "wss"})
 _ALLOWED_WS_SCHEMES = _ALLOWED_API_SCHEMES | _WS_ONLY_SCHEMES
@@ -242,16 +246,7 @@ def _resolve_target_ips(host: str, port: int, label: str = "API target") -> tupl
     return addresses
 
 
-def _refuse_private_url(url: str, *, schemes: frozenset[str], env_var: str, label: str) -> tuple[str, ...]:
-    host, port = _parse_target(url, schemes, label)
-    if any(_entry_matches(host, port, pattern, allowed_port) for pattern, allowed_port in _allowed_hosts(env_var)):
-        return ()
-    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".localhost"):
-        raise OpticsError(
-            Code.E0501,
-            f"A remote session cannot use {label} host '{host}'; set {env_var} to allow specific hosts",
-        )
-    addresses = _resolve_target_ips(host, port, label)
+def _refuse_blocked_addresses(addresses: tuple[str, ...], host: str, env_var: str, label: str) -> None:
     for addr in addresses:
         try:
             ip = ipaddress.ip_address(addr)
@@ -263,7 +258,58 @@ def _refuse_private_url(url: str, *, schemes: frozenset[str], env_var: str, labe
                 f"A remote session cannot use private or internal {label} host '{host}'; "
                 f"set {env_var} to allow specific hosts",
             )
+
+
+def _refuse_private_host(host: str, port: int, *, env_var: str, label: str) -> tuple[str, ...]:
+    host = host.strip("[]").rstrip(".").lower()
+    if not host or "%" in host or _has_control_chars(host) or not 1 <= port <= 65535:
+        raise OpticsError(Code.E0501, f"A remote session {label} has an invalid target host")
+    _refuse_noncanonical_ipv4(host, label)
+    if any(_entry_matches(host, port, pattern, allowed_port) for pattern, allowed_port in _allowed_hosts(env_var)):
+        return ()
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".localhost"):
+        raise OpticsError(
+            Code.E0501,
+            f"A remote session cannot use {label} host '{host}'; set {env_var} to allow specific hosts",
+        )
+    addresses = _resolve_target_ips(host, port, label)
+    _refuse_blocked_addresses(addresses, host, env_var, label)
     return addresses
+
+
+def _refuse_private_url(url: str, *, schemes: frozenset[str], env_var: str, label: str) -> tuple[str, ...]:
+    host, port = _parse_target(url, schemes, label)
+    return _refuse_private_host(host, port, env_var=env_var, label=label)
+
+
+def refuse_private_navigation(config: Any, target: Any) -> tuple[str, ...]:
+    """Refuse remote browser navigation to loopback, link-local, private, reserved or metadata hosts."""
+    if not _is_remote(config) or not isinstance(target, str):
+        return ()
+    stripped = target.strip()
+    if not stripped or stripped.lower() == "about:blank":
+        return ()
+    if stripped.startswith("//"):
+        check_url = f"http:{stripped}"
+    elif urlsplit(stripped).scheme.lower() in _ALLOWED_API_SCHEMES:
+        check_url = stripped
+    else:
+        return ()
+    return _refuse_private_url(
+        check_url,
+        schemes=_ALLOWED_API_SCHEMES,
+        env_var=ENV_BROWSER_ALLOWED_HOSTS,
+        label="browser navigation",
+    )
+
+
+def refuse_private_capabilities(capabilities: dict[str, Any], *, enabled: bool = True) -> None:
+    """Refuse remote session capabilities carrying private browser start URLs (e.g. Selenium ``browserURL``)."""
+    if not enabled:
+        return
+    browser_url = capabilities.get("browserURL")
+    if isinstance(browser_url, str) and browser_url.strip():
+        refuse_private_navigation(_REMOTE_CONFIG, browser_url)
 
 
 def refuse_private_target(config: Any, url: str) -> tuple[str, ...]:
@@ -425,6 +471,145 @@ def resolve_remote_cdp_url(
     ws_url = ws_url.strip()
     _refuse_private_url(ws_url, schemes=_WS_ONLY_SCHEMES, env_var=ENV_DRIVER_ALLOWED_HOSTS, label="playwright endpoint")
     return ws_url
+
+
+_SOCKS5_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_DENIED = b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_UNREACHABLE = b"\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_UNSUPPORTED = b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00"
+
+
+async def _read_socks5_target(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> tuple[str, int] | None:
+    """Complete a no-auth SOCKS5 CONNECT handshake and return ``(host, port)`` or ``None``."""
+    ver, nmethods = await reader.readexactly(2)
+    if ver != 5:
+        return None
+    methods = await reader.readexactly(nmethods)
+    if 0 not in methods:
+        writer.write(b"\x05\xff")
+        await writer.drain()
+        return None
+    writer.write(b"\x05\x00")
+    await writer.drain()
+    ver, cmd, _, atyp = await reader.readexactly(4)
+    if ver != 5 or cmd != 1:
+        writer.write(_SOCKS5_UNSUPPORTED)
+        await writer.drain()
+        return None
+    if atyp == 1:
+        host = socket.inet_ntoa(await reader.readexactly(4))
+    elif atyp == 3:
+        length = (await reader.readexactly(1))[0]
+        host = (await reader.readexactly(length)).decode("ascii", errors="strict")
+    elif atyp == 4:
+        host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+    else:
+        writer.write(_SOCKS5_UNSUPPORTED)
+        await writer.drain()
+        return None
+    port = struct.unpack("!H", await reader.readexactly(2))[0]
+    return host, port
+
+
+async def _pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while chunk := await reader.read(65536):
+            writer.write(chunk)
+            await writer.drain()
+    except (OSError, asyncio.CancelledError):
+        # Peer closed, reset, or session teardown cancelled the tunnel; close the peer writer in finally.
+        return
+    finally:
+        with suppress(OSError):
+            writer.close()
+
+
+async def _open_verified_connection(
+    host: str, port: int, addresses: tuple[str, ...]
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Dial a pre-verified IP when pinning is active, or ``host`` when explicitly allowlisted."""
+    targets = addresses or (host,)
+    per_target_s = min(3.0, 10.0 / len(targets))
+    last_err: Exception | None = None
+    for target in targets:
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(target, port), timeout=per_target_s)
+        except OSError as exc:
+            last_err = exc
+    raise OSError(f"Could not connect to {host}:{port}") from last_err
+
+
+class BrowserNetworkGuard:
+    """Loopback SOCKS5 proxy that enforces ``ENV_BROWSER_ALLOWED_HOSTS`` and IP pinning on every browser TCP connection."""
+
+    def __init__(self) -> None:
+        self._server: asyncio.AbstractServer | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self.port: int = 0
+        self.server_url: str = ""
+        self.last_blocked: str | None = None
+
+    async def start(self) -> str:
+        self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        self.server_url = f"socks5://127.0.0.1:{self.port}"
+        return self.server_url
+
+    async def stop(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+        # Cancel active tunnels before server.wait_closed(), which waits for accepted sockets on Python 3.12+.
+        tasks = tuple(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if server is not None:
+            with suppress(Exception):
+                await server.wait_closed()
+
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.create_task(self._handle(reader, writer))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        up_writer: asyncio.StreamWriter | None = None
+        try:
+            target = await _read_socks5_target(reader, writer)
+            if target is None:
+                return
+            host, port = target
+            try:
+                addresses = await asyncio.to_thread(
+                    _refuse_private_host, host, port, env_var=ENV_BROWSER_ALLOWED_HOSTS, label="browser navigation"
+                )
+            except OpticsError as exc:
+                self.last_blocked = exc.message
+                writer.write(_SOCKS5_DENIED)
+                await writer.drain()
+                return
+            try:
+                up_reader, up_writer = await _open_verified_connection(host, port, addresses)
+            except OSError:
+                writer.write(_SOCKS5_UNREACHABLE)
+                await writer.drain()
+                return
+            writer.write(_SOCKS5_OK)
+            await writer.drain()
+            await asyncio.gather(_pipe_stream(reader, up_writer), _pipe_stream(up_reader, writer))
+        except (OSError, asyncio.IncompleteReadError, UnicodeDecodeError, asyncio.CancelledError):
+            # Malformed handshake, aborted browser connection, or teardown cancellation; sockets close in finally.
+            return
+        finally:
+            for stream in (up_writer, writer):
+                if stream is not None:
+                    with suppress(OSError):
+                        stream.close()
 
 
 ENV_TN3270_ALLOWED_HOSTS = "OPTICS_TN3270_ALLOWED_HOSTS"

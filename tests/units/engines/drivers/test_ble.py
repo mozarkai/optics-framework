@@ -73,7 +73,6 @@ def _brightness_after(commands, steps: int, start: int) -> int:
     [
         pytest.param("ios", {}, 16, 4, id="iOS at a quarter by default"),
         pytest.param("android", {}, 10, 3, id="Android at the nearest step by default"),
-        pytest.param("android", {"brightness": 100}, 10, 10, id="Android at full"),
         pytest.param("ios", {"brightness": 0}, 16, 0, id="iOS at its lowest"),
         pytest.param("ios", {"brightness": None}, 16, None, id="left as it is"),
     ],

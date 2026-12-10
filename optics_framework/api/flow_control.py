@@ -1,8 +1,10 @@
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
 import operator
+import os
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
@@ -31,6 +33,8 @@ import time
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
 ENV_SOURCE_PREFIX = "ENV:"
+ENV_MAX_LOOP_ITERATIONS = "OPTICS_MAX_LOOP_ITERATIONS"
+DEFAULT_MAX_LOOP_ITERATIONS = 1000
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
 _SENSITIVE_API_HEADERS = frozenset({
@@ -181,6 +185,16 @@ class StepFailed(OpticsError):
         return cls((module, step), error)
 
 
+def _max_loop_iterations() -> int:
+    """Maximum iterations a Run Loop call (including nested loops) may execute; 0 disables the cap."""
+    raw = os.environ.get(ENV_MAX_LOOP_ITERATIONS, "").strip()
+    if not raw:
+        return DEFAULT_MAX_LOOP_ITERATIONS
+    if not raw.isdigit():
+        raise OpticsError(Code.E0501, f"{ENV_MAX_LOOP_ITERATIONS} must be a whole number of 0 or more, not {raw!r}")
+    return int(raw)
+
+
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
@@ -194,6 +208,41 @@ class FlowControl:
         self.keyword_map = keyword_map
         self.device_keywords = device_keywords
         self.config_handler: ConfigHandler = self.session.config_handler
+        self._loop_depth = 0
+        self._loop_iterations = 0
+
+    def _check_cancelled(self) -> None:
+        cancel = getattr(self.session, "cancel_event", None)
+        if cancel is not None and cancel.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+
+    @contextmanager
+    def _loop_scope(self):
+        limit = _max_loop_iterations()
+        self._loop_depth += 1
+        try:
+            yield limit
+        finally:
+            self._loop_depth -= 1
+            if self._loop_depth == 0:
+                self._loop_iterations = 0
+
+    def _check_loop_budget(self, requested: int, limit: int) -> None:
+        total = self._loop_iterations + requested
+        if limit and total > limit:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop iteration count ({total}) exceeds the maximum of {limit} ({ENV_MAX_LOOP_ITERATIONS}).",
+            )
+
+    def _next_loop_iteration(self, limit: int) -> None:
+        self._check_cancelled()
+        self._loop_iterations += 1
+        if limit and self._loop_iterations > limit:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop exceeded the maximum of {limit} total iterations ({ENV_MAX_LOOP_ITERATIONS}).",
+            )
 
     @property
     def modules(self) -> Any:
@@ -287,6 +336,7 @@ class FlowControl:
         results = []
         execution_logger.info(f"Executing module: {module_name}")
         for index, (keyword, params) in enumerate(module_def, 1):
+            self._check_cancelled()
             try:
                 with test_context.observe_nested_step(module_name, index, keyword):
                     results.append(self._execute_single_keyword(module_name, keyword, params))
@@ -335,10 +385,13 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count_str}'.")
 
         results = []
-        for i in range(iterations):
-            internal_logger.debug(f"[_LOOP_BY_COUNT] Iteration {i + 1} of {iterations} for target '{target}'")
-            result = self.execute_module(target)
-            results.append(result)
+        with self._loop_scope() as limit:
+            self._check_loop_budget(iterations, limit)
+            for i in range(iterations):
+                self._next_loop_iteration(limit)
+                internal_logger.debug(f"[_LOOP_BY_COUNT] Iteration {i + 1} of {iterations} for target '{target}'")
+                result = self.execute_module(target)
+                results.append(result)
         internal_logger.debug(f"[_LOOP_BY_COUNT] Completed {iterations} iterations for target '{target}'")
         return results
 
@@ -360,16 +413,19 @@ class FlowControl:
         runner_elements = self._get_or_create_session_elements()
 
         results = []
-        for i in range(min_length):
-            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
-            for var_name, iterable_values in zip(var_names, parsed_iterables):
-                value = iterable_values[i]
-                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
-                runner_elements.remove_element(var_name)
-                runner_elements.add_element(var_name, value)
-            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
-            result = self.execute_module(target)
-            results.append(result)
+        with self._loop_scope() as limit:
+            self._check_loop_budget(min_length, limit)
+            for i in range(min_length):
+                self._next_loop_iteration(limit)
+                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
+                for var_name, iterable_values in zip(var_names, parsed_iterables):
+                    value = iterable_values[i]
+                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
+                    runner_elements.remove_element(var_name)
+                    runner_elements.add_element(var_name, value)
+                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
+                result = self.execute_module(target)
+                results.append(result)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {min_length} iterations for target '{target}'")
         return results
 
