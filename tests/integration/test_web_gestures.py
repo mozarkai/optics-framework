@@ -144,12 +144,23 @@ def test_a_suite_swipes_the_page_and_a_pane_by_point_percentage_and_element(tmp_
         "Assert Presence,Pane 60 80,5",
         "Swipe From Element,Swipe the top,down,80",
         "Assert Presence,Top 0 80,5",
+        "Swipe From Element,Swipe the small,down,80",
+        "Assert Presence,Small 0 80,5",
         "Assert Presence,Page 0 0,1",
         "Swipe By Percentage,50,50,down,10",
         "Assert Presence,Screens 0% 10%,5",
         "Swipe By Percentage,50,50,right,10",
         "Assert Presence,Screens 10% 10%,5",
     ], page=(FIXTURE / "swipe.html").as_uri())
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_suite_swipes_a_body_that_scrolls_on_its_own(tmp_path, config):
+    """With the root's own overflow set, the body is a scroll pane of its own and a swipe from its content scrolls it."""
+    project = _project(tmp_path, config, [
+        "Swipe From Element,Swipe the body,down,80",
+        "Assert Presence,Body 0 80,5",
+    ], page=(FIXTURE / "swipe_body.html").as_uri())
     assert run_project(project, use_printer=False) is True
 
 

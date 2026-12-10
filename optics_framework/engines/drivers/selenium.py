@@ -44,21 +44,27 @@ from optics_framework.common.error import Code, OpticsError, plain
 _DROP_PAUSE_S = 0.3
 # A swipe turns the wheel the way Playwright's does: down and right scroll the content down and right.
 _WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
-# The middle of the part of an element that shows: its box cut by the viewport and by each ancestor that clips its
-# overflow. A W3C element origin is the middle of the box cut by the viewport only, which can lie outside the pane the
+# The middle of the part of an element that shows: its box cut by the viewport and by the drawn box of each ancestor
+# that clips its overflow. A W3C element origin is the middle of the box cut by the viewport only, which can lie outside the pane the
 # element scrolls in, so the wheel would scroll what is there instead. None when nothing of the element shows.
 _SHOWN_MIDDLE_JS = """
 const box = arguments[0].getBoundingClientRect();
 let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
-// The body's overflow is the viewport's, cut below.
-for (let node = arguments[0].parentElement; node && node !== document.body; node = node.parentElement) {
+const view = document.documentElement;
+// The body's overflow is the viewport's, cut below, unless the root sets its own: then the body clips like any box.
+const rootStyle = getComputedStyle(view);
+const bodyClips = rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible';
+for (let node = arguments[0].parentElement; node && node !== view; node = node.parentElement) {
+  if (node === document.body && !bodyClips) continue;
   const style = getComputedStyle(node);
   const outer = node.getBoundingClientRect();
-  const x = outer.left + node.clientLeft, y = outer.top + node.clientTop;
-  if (style.overflowX !== 'visible') { left = Math.max(left, x); right = Math.min(right, x + node.clientWidth); }
-  if (style.overflowY !== 'visible') { top = Math.max(top, y); bottom = Math.min(bottom, y + node.clientHeight); }
+  // The rect is drawn, transforms included; client sizes are not, so they are scaled to it.
+  const sx = node.offsetWidth ? outer.width / node.offsetWidth : 1;
+  const sy = node.offsetHeight ? outer.height / node.offsetHeight : 1;
+  const x = outer.left + node.clientLeft * sx, y = outer.top + node.clientTop * sy;
+  if (style.overflowX !== 'visible') { left = Math.max(left, x); right = Math.min(right, x + node.clientWidth * sx); }
+  if (style.overflowY !== 'visible') { top = Math.max(top, y); bottom = Math.min(bottom, y + node.clientHeight * sy); }
 }
-const view = document.documentElement;
 [left, top] = [Math.max(left, 0), Math.max(top, 0)];
 [right, bottom] = [Math.min(right, view.clientWidth), Math.min(bottom, view.clientHeight)];
 return right > left && bottom > top ? [(left + right) / 2, (top + bottom) / 2] : null;
