@@ -49,6 +49,9 @@ SESSION_GONE = {
     "BrowserStack (JSON Wire 13, no session named)": (404, _json_wire(13, "")),
     "JSON Wire 6 NoSuchDriver": (404, _json_wire(6, "s1", "Session [s1] was terminated due to TIMEOUT")),
     "no message, no session named": (404, {"value": {}, "sessionId": "", "status": 13}),
+    # Selenium 4.10 cannot read either body; the installed Selenium reads the first and not the second.
+    "JSON Wire 6, no message": (404, {"value": {}, "sessionId": "s1", "status": 6}),
+    "JSON Wire 6, no value": (404, {"status": 6}),
 }
 SESSION_KEPT = {
     "JSON Wire 13 for this session": (500, _json_wire(13, "s1", "An unknown server-side error occurred")),
