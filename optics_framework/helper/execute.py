@@ -899,7 +899,10 @@ class BaseRunner:
         self.api_data: ApiData = ApiData()
         for file_path in api_files:
             reader = self.yaml_reader
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            try:
+                self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+            except OpticsError as e:
+                abort_with_panel([e.message], e.code.value)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()

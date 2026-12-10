@@ -146,6 +146,29 @@ def test_remote_serve_refuses_invoke_api_to_loopback_from_start_and_add_api(clie
         client.delete(f"/v1/sessions/{session_id}/stop")
 
 
+@pytest.mark.parametrize("schema, code, reason, hint", [
+    pytest.param({"properties": {"role": {"type": "integr"}}}, Code.E0501,
+                 "collections.internal.apis.fetch.expected_result.json_schema: not a valid JSON Schema at $.properties.role.type",
+                 "this request's api_data", id="an invalid schema"),
+])
+def test_remote_serve_refuses_a_json_schema_it_cannot_use(client, monkeypatch, secret_backend, schema, code, reason, hint):
+    monkeypatch.setenv("OPTICS_API_ALLOWED_HOSTS", f"127.0.0.1:{secret_backend.server_port}")
+    api_data = _api_data(f"http://127.0.0.1:{secret_backend.server_port}")
+    api_data["api"]["collections"]["internal"]["apis"]["fetch"]["expected_result"] = {"json_schema": schema}
+
+    started = client.post("/v1/sessions/start", json={"driver_sources": ["appium"], "elements_sources": [], "api_data": api_data})
+    session_id = _start_session(client)
+    try:
+        added = client.post(f"/v1/sessions/{session_id}/api", json=api_data)
+        for refused in (started, added):
+            detail = refused.json()["detail"]
+            assert (refused.status_code, detail["code"], reason in detail["message"], hint in detail["hint"]) == (400, str(code), True, True)
+        # Neither call stored the API, so the session has none to send.
+        assert (_invoke(client, session_id).status_code, secret_backend.requests_seen) == (404, [])
+    finally:
+        client.delete(f"/v1/sessions/{session_id}/stop")
+
+
 def test_remote_serve_refuses_redirect_from_allowed_host_to_private_target(client, monkeypatch, secret_backend):
     redirect_targets = [
         f"http://127.0.0.1:{secret_backend.server_port}/secret",

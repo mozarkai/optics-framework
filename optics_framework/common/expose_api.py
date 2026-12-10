@@ -18,10 +18,10 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_api_data, parse_popup_rules
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.execution import KeywordParams, run_keyword_method
 from optics_framework.common.popup_guard import PopupRun
@@ -93,10 +93,10 @@ _KEYWORD_RESPONSES: Dict[int | str, Dict[str, Any]] = {
     404: {"description": SESSION_NOT_FOUND},
     500: {"description": MSG_KEYWORD_FAILED},
 }
-MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
+API_DATA_HINT = "Correct the field the message names in this request's api_data, then send it again."
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
@@ -599,13 +599,14 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     callers must pass the parsed API definition to avoid path traversal from
     user-controlled input.
     """
-    if not isinstance(api_data, dict):
-        raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
+    return parse_api_data(api_data.get(KEY_API, api_data), "api_data", hint=API_DATA_HINT)
+
+
+def _session_api_data(api_data: Dict[str, Any]) -> ApiData:
     try:
-        return ApiData(**content)
-    except ValidationError as e:
-        raise ValueError(str(e)) from e
+        return _parse_api_data_to_model(api_data)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
 def _get_keyword_parameters(meth: Callable[..., Any]) -> List[KeywordParameter]:
@@ -741,10 +742,7 @@ def _warn_on_start(config: SessionConfig) -> None:
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:
     if config.api_data is None:
         return None
-    try:
-        return _parse_api_data_to_model(config.api_data)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
+    return _session_api_data(config.api_data)
 
 
 def _http_error(error: OpticsError) -> HTTPException:
@@ -1431,13 +1429,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     Replaces session API data (same semantics as Add API keyword).
     """
     session = _require_session(session_id)
-    try:
-        api_data = _parse_api_data_to_model(body)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{MSG_INVALID_API_DATA} {e}",
-        ) from e
+    api_data = _session_api_data(body)
     for sharing in _sharing(session):
         sharing.apis = api_data
 
