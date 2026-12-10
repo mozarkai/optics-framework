@@ -14,6 +14,7 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
+from optics_framework.common.events import LOOKUP_TIMES, TIMING_TIMES
 from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
 from optics_framework.common.models import CaseKind, TestCaseNode
 
@@ -206,12 +207,13 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
-def _add_lookups(element: ET.Element, event: Event) -> None:
-    """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
-    if not event.extra or "lookup_times" not in event.extra:
+def _add_timing(element: ET.Element, event: Event) -> None:
+    """List the seconds a keyword spent in each locate strategy and phase, so a slow step shows where it waited."""
+    if not event.extra:
         return
-    for strategy, seconds in json.loads(event.extra["lookup_times"]).items():
-        ET.SubElement(element, "lookup", strategy=strategy, time=f"{seconds:.3f}")
+    for key, tag, attribute in ((LOOKUP_TIMES, "lookup", "strategy"), (TIMING_TIMES, "timing", "phase")):
+        for name, seconds in json.loads(event.extra.get(key) or "{}").items():
+            ET.SubElement(element, tag, {attribute: name}, time=f"{seconds:.3f}")
 
 
 class JUnitEventHandler(EventSubscriber):
@@ -358,7 +360,7 @@ class JUnitEventHandler(EventSubscriber):
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
-        _add_lookups(kw_element, event)
+        _add_timing(kw_element, event)
 
         if event.args:
             args_element = ET.SubElement(kw_element, "arguments")

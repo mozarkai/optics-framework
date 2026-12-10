@@ -6,7 +6,11 @@ from enum import Enum, StrEnum
 from typing import Optional, Dict, List, Any
 from abc import ABC, abstractmethod
 from pydantic import BaseModel, Field
+
 from optics_framework.common.logging_config import mask_secret_values
+
+LOOKUP_TIMES = "lookup_times"
+TIMING_TIMES = "timing_times"
 
 internal_logger = logging.getLogger("optics.internal")
 
@@ -66,8 +70,8 @@ class Event(BaseModel):
 
 def redact_event(event: Event) -> Event:
     """``event`` with the current context's secrets masked; the event task and subscribers run without them."""
-    # lookup_times holds only strategy names and numbers. Masking inside its JSON would break it.
-    extra = {key: value if key == "lookup_times" else mask_secret_values(value) for key, value in event.extra.items()}
+    # The timing payloads hold only strategy/phase names and numbers. Masking inside their JSON would break it.
+    extra = {key: value if key in (LOOKUP_TIMES, TIMING_TIMES) else mask_secret_values(value) for key, value in event.extra.items()}
     return event.model_copy(update={
         "extra": extra,
         **{field: mask_secret_values(getattr(event, field)) for field in ("message", "args", "logs")},
