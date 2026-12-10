@@ -66,8 +66,9 @@ class Event(BaseModel):
 
 def redact_event(event: Event) -> Event:
     """``event`` with the current context's secrets masked; the event task and subscribers run without them."""
-    # lookup_times holds only strategy names and numbers. Masking inside its JSON would break it.
-    extra = {key: value if key == "lookup_times" else mask_secret_values(value) for key, value in event.extra.items()}
+    # lookup_times holds only strategy names and numbers, and fallback is masked before json.dumps
+    # (locator_health.step_extra). Masking inside either JSON would break it: a PIN can be digits of a time.
+    extra = {key: value if key in ("lookup_times", "fallback") else mask_secret_values(value) for key, value in event.extra.items()}
     return event.model_copy(update={
         "extra": extra,
         **{field: mask_secret_values(getattr(event, field)) for field in ("message", "args", "logs")},

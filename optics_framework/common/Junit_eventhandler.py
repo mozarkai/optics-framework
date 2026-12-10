@@ -12,6 +12,7 @@ import threading
 from optics_framework.common.logging_config import (
     internal_logger, execution_logger, mask_secrets, mask_secret_values, on_shutdown,
 )
+from optics_framework.common import locator_health
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
 from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
@@ -206,6 +207,21 @@ def _add_heal(element: ET.Element, event: Event) -> None:
             ET.SubElement(step_element, "arg").text = str(param)
 
 
+def _add_fallback(element: ET.Element, event: Event) -> None:
+    """Mark a keyword that passed on a later value of an element, with the values that missed and the seconds each took."""
+    rescues = locator_health.rescues(event.extra)
+    if not rescues:
+        return
+    element.set("fallback", "true")
+    for rescue in rescues:
+        named = {"element": rescue["element"]} if rescue["element"] else {}
+        passed = ET.SubElement(
+            element, "fallback", **named, locator=rescue["locator"], position=str(rescue["position"]), of=str(rescue["of"]))
+        for miss in rescue["missed"]:
+            ET.SubElement(
+                passed, "missed", locator=miss["locator"], position=str(miss["position"]), code=miss["code"], time=f"{miss['seconds']:.3f}")
+
+
 def _add_lookups(element: ET.Element, event: Event) -> None:
     """List the seconds a keyword spent in each locate strategy, so a slow step shows where it waited."""
     if not event.extra or "lookup_times" not in event.extra:
@@ -358,6 +374,7 @@ class JUnitEventHandler(EventSubscriber):
             self.active_keyword_elements[event.entity_id] = kw_element
         _set_step_result(kw_element, event)
         _add_heal(kw_element, event)
+        _add_fallback(kw_element, event)
         _add_lookups(kw_element, event)
 
         if event.args:
@@ -559,11 +576,11 @@ def _add_not_run_steps(testcase: ET.Element, case_plan: CasePlan) -> None:
 
 
 def _mask_tree(root: ET.Element) -> None:
-    """Mask secrets in the report's text, messages and heal summaries, but not in its names, ids and times."""
+    """Mask secrets in the report's text, messages, heal summaries and fallback locators, but not in its names, ids and times."""
     for element in root.iter():
         if element.text:
             element.text = mask_secrets(element.text)
-        for key in ("message", "summary"):
+        for key in ("message", "summary", "locator"):
             if key in element.attrib:
                 element.set(key, mask_secrets(element.attrib[key]))
 

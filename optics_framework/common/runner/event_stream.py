@@ -5,6 +5,7 @@ from datetime import datetime
 from enum import Enum
 from typing import TextIO
 
+from optics_framework.common import locator_health
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber
 
 EVENT_STREAM_SUBSCRIBER_ID = "event_stream_printer"
@@ -110,6 +111,8 @@ class EventStreamPrinter(EventSubscriber):
             line += f" ({event.elapsed:.1f}s)"
         if healed and event.extra.get("heal_summary"):
             return line + ": " + event.extra["heal_summary"]
+        if rescues := locator_health.rescues(event.extra):
+            return line + ": " + "; ".join(locator_health.describe(rescue) for rescue in rescues)
         if event.status in _PROBLEMS:
             line += self._reason(event)
         return line
