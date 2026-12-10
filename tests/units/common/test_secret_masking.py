@@ -56,6 +56,8 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
         ("https://u:pa#ss@hub.example.com/wd/hub", "https://u:****@hub.example.com/wd/hub"),
         ("https://hub.example.com/wd/hub?api_key=rawkey&page=1", "https://hub.example.com/wd/hub?api_key=****&page=1"),
         ("https://hub.example.com/wd/hub?token=alpha;omega", "https://hub.example.com/wd/hub?token=****"),
+        ("https://hub.example.com/wd/hub?page=2&monkey=1", "https://hub.example.com/wd/hub?page=2&monkey=1"),
+        ("http://host:8080/v1", "http://host:8080/v1"),
     ],
 )
 def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url, expected):
