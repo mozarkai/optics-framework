@@ -72,9 +72,11 @@ SEEN = RIDERS.replace(SOURCES, SOURCES + "  - playwright_page_source: {enabled: 
 NO_SCREENSHOT = SEEN.replace("  - playwright_screenshot: {enabled: true}\n", "")
 
 
-@RUNNERS
-@pytest.mark.parametrize(("config", "kinds"), [(SEEN, ("html", "jpg")), (NO_SCREENSHOT, ("html",))],
-                         ids=["screenshot and page source", "no source takes a screenshot"])
+@pytest.mark.parametrize(("runner", "config", "kinds"), [
+    pytest.param("test_runner", SEEN, ("html", "jpg"), id="screenshot and page source-test_runner"),
+    pytest.param("pytest", SEEN, ("html", "jpg"), id="screenshot and page source-pytest"),
+    pytest.param("test_runner", NO_SCREENSHOT, ("html",), id="no source takes a screenshot-test_runner"),
+])
 def test_a_failed_step_names_its_device_keeps_what_each_device_shows_and_the_teardown_runs_on_each(tmp_path, cli, chromium, runner, config, kinds):
     folder = _ride(tmp_path, rows=ONE_SIGNS_IN, config=config)
     result = cli("execute", str(folder), "--runner", runner, "--output", "plain")

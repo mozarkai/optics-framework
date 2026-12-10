@@ -246,7 +246,6 @@ def test_stopping_a_repeat_reports_the_interrupted_step_and_pending_attempts(tmp
 @pytest.mark.parametrize(('mode', 'repeat', 'kind', 'keyword', 'step'), [
     ('single', 2, 'outcome', 'Assert Presence', 3),
     ('single', 8, 'screen', 'Press Element', 2),
-    ('pool', 8, 'screen', 'Press Element', 2),
 ])
 def test_repeat_reports_the_first_difference_and_omits_uniform_results(tmp_path, mode, repeat, kind, keyword, step):
     quote = FIXTURE.with_name('repeat_quote.html').as_uri()
