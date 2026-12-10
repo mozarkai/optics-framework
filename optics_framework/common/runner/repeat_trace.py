@@ -222,10 +222,12 @@ class RepeatRecorder:
             self._modules.clear()
             self._position = 0
         elif self._case is not None and self._case['execution_id'] == event.entity_id:
-            self._write('case', status=event.status.value, code=event.code, elapsed=event.elapsed)
-            if kind == 'test':
-                self._previous = label
-            self._case = self._step = None
+            try:
+                self._write('case', status=event.status.value, code=event.code, elapsed=event.elapsed)
+            finally:
+                if kind == 'test':
+                    self._previous = label
+                self._case = self._step = None
 
     def _keyword_event(self, event: Event) -> None:
         if event.status is EventStatus.RUNNING:
@@ -236,10 +238,16 @@ class RepeatRecorder:
             self._finish(step, event.status.value, event.code, event.elapsed)
 
     def finish_interrupted(self) -> None:
-        if self._step is not None:
-            self._finish(self._step, 'ERROR', Code.E0706.value, None, read_after=False)
-        if self._case is not None:
+        if self._case is None:
+            self._step = None
+            return
+        try:
+            if self._step is not None:
+                step, self._step = self._step, None
+                self._finish(step, 'ERROR', Code.E0706.value, None, read_after=False)
             self._write('case', status='ERROR', code=Code.E0706.value, elapsed=None)
+        finally:
+            self._case = self._step = None
 
     def child(self, module: str, index: int, keyword: str):
         return nullcontext() if self._step is None else self._child_step(self._step, module, index, keyword)
