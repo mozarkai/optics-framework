@@ -55,11 +55,13 @@ const view = document.documentElement;
 const rootStyle = getComputedStyle(view);
 const bodyClips = rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible';
 // An ancestor clips the element only when it holds the element's containing block: a fixed box skips every ancestor
-// up to one with a transform, filter or containment, an absolute one every ancestor up to a positioned one.
+// up to one with a transform, filter, perspective, containment or a will-change of one, an absolute one every ancestor
+// up to a positioned one.
 let placed = getComputedStyle(arguments[0]).position;
 for (let node = arguments[0].parentElement; node && node !== view; node = node.parentElement) {
   const style = getComputedStyle(node);
-  const contains = style.transform !== 'none' || style.filter !== 'none' || /paint|layout|strict|content/.test(style.contain);
+  const contains = style.transform !== 'none' || style.filter !== 'none' || style.perspective !== 'none'
+    || /transform|filter|perspective/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
   if (placed === 'fixed' ? !contains : placed === 'absolute' && style.position === 'static' && !contains) continue;
   placed = style.position;
   if (node === document.body && !bodyClips) continue;
