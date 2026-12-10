@@ -27,6 +27,7 @@ class _Token(NamedTuple):
     bottom: float
     detection: int
     order: int
+    confidence: float
 
 
 def _normalized(text: str) -> str:
@@ -121,7 +122,7 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
         yield start, end
 
 
-def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
+def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int, confidence: float) -> list[_Token]:
     """Split one detection into tokens in reading order, sharing its box out by where each character is drawn."""
     text = _normalized(text)
     if not text or not bbox:
@@ -133,7 +134,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order, confidence))
     return tokens
 
 
@@ -227,7 +228,7 @@ def _blocks(rows: list[list[_Token]]) -> list[list[_Token]]:
     return blocks
 
 
-def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch]]:
+def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch, float]]:
     """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
     joined = "".join(t.text for t in tokens)
     starts, offset = {}, 0
@@ -250,21 +251,26 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             line = [w for w in words if _same_row(w, words[0])]
             x = (min(w.left for w in line) + max(w.right for w in line)) / 2
             y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
-            yield whole, words[0], TextMatch((round(x), round(y)), box)
+            yield whole, words[0], TextMatch((round(x), round(y)), box), min(w.confidence for w in words)
         at = joined.find(wanted, at + 1)
 
 
-def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
+def find_text(detections: Iterable[tuple], text: str, strict: bool = False, *, prefer_confidence: bool = False) -> list[TextMatch]:
     """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order.
 
     Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
     only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
+    With ``prefer_confidence``, each group is ranked by its least-confident contributing detection,
+    then reading order; detections without a score rank as zero.
     """
     wanted = "".join(_normalized(text).split()).casefold()
     if not wanted:
         return []
-    tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
+    tokens = [
+        token for number, (bbox, detected, *score) in enumerate(detections)
+        for token in _tokens(bbox, detected, number, (score[0] or 0.0) if prefer_confidence and score else 0.0)
+    ]
     rows = _rows(tokens)
     row_of = {id(token): number for number, row in enumerate(rows) for token in row}
     found = [found for block in _blocks(rows) for found in _matches_in(block, wanted, strict)]
-    return [match for _, _, match in sorted(found, key=lambda f: (not f[0], row_of[id(f[1])], f[1].left))]
+    return [match for _, _, match, _ in sorted(found, key=lambda f: (not f[0], -f[3], row_of[id(f[1])], f[1].left))]
