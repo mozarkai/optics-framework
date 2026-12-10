@@ -12,7 +12,9 @@
     #small { left: 0; top: 0; transform: scale(.25); transform-origin: 0 0; }
     /* will-change makes the pane hold its fixed content's containing block, so the pane clips and scrolls it. */
     #changing { left: 0; top: 120px; height: 100px; will-change: transform; }
-    #changing div { position: fixed; left: 0; top: 0; }
+    #changing div, #skipped div { position: fixed; left: 0; top: 0; }
+    /* content-visibility: auto contains the pane's paint, so it holds its fixed content's containing block too. */
+    #skipped { left: 0; top: 230px; height: 100px; content-visibility: auto; }
     #offsets { position: fixed; left: 0; bottom: 0; margin: 0; }
   </style>
 </head>
@@ -24,8 +26,9 @@
   <!-- Drawn at a quarter of its size, so its client box is four times the box it shows. -->
   <div class="pane" id="small"><div>Swipe the small</div></div>
   <div class="pane" id="changing"><div>Swipe the changing</div></div>
+  <div class="pane" id="skipped"><div>Swipe the skipped</div></div>
   <p id="offsets">
-    <span id="page"></span> <span id="screens"></span> <span id="inner"></span> <span id="top-offsets"></span> <span id="small-offsets"></span> <span id="changing-offsets"></span>
+    <span id="page"></span> <span id="screens"></span> <span id="inner"></span> <span id="top-offsets"></span> <span id="small-offsets"></span> <span id="changing-offsets"></span> <span id="skipped-offsets"></span>
   </p>
   <script>
     // Each offset as a text a step can wait for: the page in pixels and in percent of a screen, and the panes.
@@ -33,6 +36,7 @@
     const upper = document.getElementById("top");
     const small = document.getElementById("small");
     const changing = document.getElementById("changing");
+    const skipped = document.getElementById("skipped");
     const show = () => {
       document.getElementById("page").textContent = `Page ${scrollX} ${scrollY}`;
       document.getElementById("screens").textContent =
@@ -41,6 +45,7 @@
       document.getElementById("top-offsets").textContent = `Top ${upper.scrollLeft} ${upper.scrollTop}`;
       document.getElementById("small-offsets").textContent = `Small ${small.scrollLeft} ${small.scrollTop}`;
       document.getElementById("changing-offsets").textContent = `Changing ${changing.scrollLeft} ${changing.scrollTop}`;
+      document.getElementById("skipped-offsets").textContent = `Skipped ${skipped.scrollLeft} ${skipped.scrollTop}`;
     };
     document.addEventListener("scroll", show, true);
     show();
