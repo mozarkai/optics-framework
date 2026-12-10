@@ -32,7 +32,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import api_schema, fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -541,7 +541,24 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     callers must pass the parsed API definition to avoid path traversal from
     user-controlled input.
     """
-    return parse_api_data(api_data.get(KEY_API, api_data), "api_data", hint=API_DATA_HINT)
+    apis = parse_api_data(api_data.get(KEY_API, api_data), "api_data", hint=API_DATA_HINT)
+    if not server_reads_allowed:
+        _refuse_regex_schemas(apis)
+    return apis
+
+
+def _refuse_regex_schemas(apis: ApiData) -> None:
+    """A regex cannot be stopped once it runs, so a remote caller's json_schema may not hold one."""
+    for collection_id, collection in apis.collections.items():
+        for api_id, api in collection.apis.items():
+            schema = api.expected_result.json_schema if api.expected_result else None
+            if schema is not None and api_schema.uses_regex(schema):
+                raise OpticsError(
+                    Code.E0406,
+                    message=f"api_data: collections.{collection_id}.apis.{api_id}.expected_result.json_schema holds"
+                    f" {' or '.join(api_schema.REGEX_KEYWORDS)}, and a regex cannot be stopped once it runs",
+                    hint="Leave pattern and patternProperties out of json_schema in a remote session; a project run with optics execute keeps them.",
+                )
 
 
 def _session_api_data(api_data: Dict[str, Any]) -> ApiData:

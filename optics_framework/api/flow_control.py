@@ -24,7 +24,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import expression, fallback, utils
+from optics_framework.common import api_schema, expression, fallback, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
     step_candidates,
@@ -1581,9 +1581,14 @@ class FlowControl:
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
-        if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+        schema = api_def.expected_result.json_schema
+        if schema is None and not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
-        response_data = self._parse_response_json(response)
+        response_data = self._parse_response_json(response, api_def.name)
+        # Before the schema check, whose reason can quote a value an extract would store under a secret name.
+        self._remember_secret_extracts(response_data, api_def.expected_result.extract or {})
+        if schema is not None:
+            api_schema.check_body(api_def.name, schema, response_data)
         if response_data is None:
             return
 
@@ -1597,15 +1602,12 @@ class FlowControl:
                 response_data, api_def.expected_result.jsonpath_assertions
             )
 
-    def _parse_response_json(self, response: requests.Response):
+    def _parse_response_json(self, response: requests.Response, api_name: str):
         """Parses the JSON response or raises OpticsError if it is invalid."""
         try:
             return response.json()
         except json.JSONDecodeError as e:
-            internal_logger.warning(
-                f"API response is not valid JSON; cannot extract values. Error: {e}"
-            )
-            raise OpticsError(Code.E0403, message=f"API response is not valid JSON: {plain(e)}", cause=e)
+            raise OpticsError(Code.E0410, message=f"API '{api_name}' response is not valid JSON: {plain(e)}", cause=e)
 
     def _log_extraction_attempt(self, extract_paths):
         """Logs the extraction attempt based on available paths."""
@@ -1616,12 +1618,14 @@ class FlowControl:
                 f"Attempting to extract values using paths: {extract_paths}"
             )
 
-    def _extract_values_from_response(self, response_data, extract_paths):
-        """Extracts values from response data using specified paths."""
-        # Before any extract logs what it read, as an earlier one may hold a later one's value.
+    def _remember_secret_extracts(self, response_data, extract_paths) -> None:
+        """Mask what each extract reads into a secret name; an earlier extract's log may hold a later one's value."""
         for name, path in extract_paths.items():
             if is_secret_name(name):
                 self._remember_secrets(self._named_texts(self._read_quietly(response_data, path)), MIN_SECRET_LENGTH)
+
+    def _extract_values_from_response(self, response_data, extract_paths):
+        """Extracts values from response data using specified paths."""
         for element_name, path in extract_paths.items():
             self._extract_and_store_single_value(response_data, element_name, path)
 
