@@ -64,3 +64,27 @@ def test_an_index_picks_the_nth_match_across_padded_and_unpadded_hints(source):
     )
     src = source(strict=True, page=mixed_page)
     assert src.locate("Email address", index=1).rect == {"x": 10, "y": 120, "width": 490, "height": 80}
+
+
+WRAPPED_PAGE = (
+    '<hierarchy rotation="0">'
+    "<android.widget.FrameLayout><android.widget.LinearLayout><android.widget.FrameLayout>"
+    '<android.widget.TextView text="" bounds="[0,0][200,50]"/>'
+    '<android.widget.TextView text="" bounds="[0,60][200,110]"/>'
+    '<android.widget.TextView text="Open https://example.com" bounds="[0,120][200,170]"/>'
+    "</android.widget.FrameLayout></android.widget.LinearLayout></android.widget.FrameLayout>"
+    "</hierarchy>"
+)
+UNWRAPPED_PATH = "/hierarchy/android.widget.FrameLayout/android.widget.FrameLayout/android.widget.TextView"
+
+
+@pytest.mark.parametrize(("predicate", "top"), [
+    ("[2]", 60),
+    ('[contains(@text, "https://example.com")]', 120),
+], ids=["position", "slashes in a literal"])
+def test_an_xpath_recorded_before_a_wrapper_was_added_finds_its_element_unless_strict(source, predicate, top):
+    xpath = UNWRAPPED_PATH + predicate
+    src = source(page=WRAPPED_PAGE)
+    assert src.locate(xpath).rect == {"x": 0, "y": top, "width": 200, "height": 50}
+    assert src.check_elements([xpath]) == [True]
+    assert source(strict=True, page=WRAPPED_PAGE).check_elements([xpath]) == [False]
