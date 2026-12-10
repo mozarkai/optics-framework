@@ -1,4 +1,4 @@
-"""An API's ``expected_result.json_schema``, checked when the API file loads.
+"""An API's ``expected_result.json_schema``: the schema is checked when the API file loads, the response when it arrives.
 
 ``$schema`` picks the draft, 2020-12 without it, and only the root may name one. ``format`` stays an annotation, as the
 drafts define it. Every ``$ref`` must resolve inside the schema or to a draft's own meta-schema when the file loads:
@@ -8,12 +8,15 @@ does not trust. jsonschema is imported on first use, so a run without a schema d
 import time
 from typing import Any, Iterator
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import masked_excerpt
 
 # A reason quotes the value it refused, which can be a whole response.
 _SHOWN_CHARS = 300
 # An anyOf of anyOfs makes the work grow exponentially with the schema, so a check stops at a deadline.
 CHECK_SECONDS = 10.0
+# Python regexes cannot be stopped once they start, so a caller the server does not trust may not send one.
+REGEX_KEYWORDS = ("pattern", "patternProperties")
 _DRAFT_3 = "json-schema.org/draft-03/schema"
 _REF_KEYWORDS = ("$ref", "$dynamicRef", "$recursiveRef")
 
@@ -232,3 +235,34 @@ def checked_schema(schema: dict[str, Any]) -> dict[str, Any]:
     except OverflowError as e:
         raise ValueError(f"cannot be checked: {_shown(e)}") from None
     return schema
+
+
+def uses_regex(schema: dict[str, Any]) -> bool:
+    """Whether ``schema`` holds a regex keyword anywhere, even where it names a property: a ``$ref`` can reach any object."""
+    return any(keyword in node for node in _objects(schema) for keyword in REGEX_KEYWORDS)
+
+
+def check_body(api_name: str, schema: dict[str, Any], body: Any) -> None:
+    """Raise ``E0410`` naming where ``body`` breaks ``schema`` and why, or ``E0406`` when checking costs too much."""
+    from jsonschema import exceptions
+    from jsonschema_specifications import REGISTRY
+
+    checker = _bounded(_draft(schema))(schema, registry=REGISTRY)
+    try:
+        error = exceptions.best_match(checker.iter_errors(body))
+    except _TooCostly:
+        raise OpticsError(
+            Code.E0406,
+            message=f"API '{api_name}' response check against json_schema stopped after {CHECK_SECONDS:g} s",
+            hint="Simplify json_schema: fewer nested anyOf or oneOf, each read fewer times.",
+        ) from None
+    except RecursionError:
+        raise OpticsError(
+            Code.E0410,
+            message=f"API '{api_name}' response could not be checked against json_schema: a $ref loop that reads no data, or a response nested too deep",
+        ) from None
+    if error is not None:
+        raise OpticsError(
+            Code.E0410,
+            message=f"API '{api_name}' response does not match json_schema at {_shown(error.json_path)}: {_shown(error.message)}",
+        )

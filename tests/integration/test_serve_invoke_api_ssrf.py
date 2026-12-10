@@ -146,12 +146,20 @@ def test_remote_serve_refuses_invoke_api_to_loopback_from_start_and_add_api(clie
         client.delete(f"/v1/sessions/{session_id}/stop")
 
 
+_REDOS = {"pattern": "^(a+)+$"}
+_NO_REGEX = "Leave pattern and patternProperties out"
+
+
 @pytest.mark.parametrize("schema, code, reason, hint", [
     pytest.param({"properties": {"role": {"type": "integr"}}}, Code.E0501,
                  "collections.internal.apis.fetch.expected_result.json_schema: not a valid JSON Schema at $.properties.role.type",
                  "this request's api_data", id="an invalid schema"),
+    # A regex runs to its end however long it takes, so a remote caller's schema may not hold one.
+    pytest.param({"properties": {"role": _REDOS}}, Code.E0406, "json_schema holds pattern or patternProperties", _NO_REGEX, id="a pattern"),
+    pytest.param({"$defs": {"data": {"enum": [_REDOS]}}, "$ref": "#/$defs/data/enum/0"}, Code.E0406,
+                 "json_schema holds pattern or patternProperties", _NO_REGEX, id="a pattern a $ref reaches outside any keyword"),
 ])
-def test_remote_serve_refuses_a_json_schema_it_cannot_use(client, monkeypatch, secret_backend, schema, code, reason, hint):
+def test_remote_serve_refuses_a_json_schema_it_cannot_check_within_bounds(client, monkeypatch, secret_backend, schema, code, reason, hint):
     monkeypatch.setenv("OPTICS_API_ALLOWED_HOSTS", f"127.0.0.1:{secret_backend.server_port}")
     api_data = _api_data(f"http://127.0.0.1:{secret_backend.server_port}")
     api_data["api"]["collections"]["internal"]["apis"]["fetch"]["expected_result"] = {"json_schema": schema}
