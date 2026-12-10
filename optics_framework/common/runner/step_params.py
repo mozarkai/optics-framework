@@ -298,6 +298,20 @@ def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]
     return [*defined_variables(method, params), *unknown]
 
 
+def names_only_the_run_knows(
+    method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> list[str]:
+    """Each unescaped ``${name}`` in a non-raw param that ``elements`` lacks while another step may define it.
+
+    A dry run skips the steps a ``Condition`` runs, so it holds no value for such a name where a run may.
+    """
+    others = project_names - Counter(names_a_step_may_define(method, params))
+    written, _ = utils.split_store_as(params)
+    raw = utils.raw_param_indices(method)
+    names = _referenced_names(*(param for i, param in enumerate(written) if i not in raw))
+    return [name for name in names if name in others and not elements.get_element(name)]
+
+
 def _bound_param(signature: inspect.Signature, param: str, positional: List[Any], keywords: Dict[str, Any]) -> Any:
     try:
         return signature.bind(*positional, **keywords).arguments.get(param)
