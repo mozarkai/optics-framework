@@ -29,7 +29,7 @@ from optics_framework.common.execution import (
 from optics_framework.common.logging_config import (
     holding_logs_for_secret, internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
 )
-from optics_framework.common.http_guard import add_http_guards, current_caller
+from optics_framework.common.http_guard import add_http_guards, api_token, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
@@ -799,6 +799,15 @@ def _rebuild_session(session_id: str, recipe: Dict[str, Any]) -> SessionParts:
     return parts
 
 
+def _stored_owner() -> Dict[str, Any]:
+    """Who a session in the store belongs to: the caller, and whether a token let it in.
+
+    Servers that share a store can differ in their tokens: a caller let in without one never takes up
+    a session that a caller with a token started, even when neither has a name."""
+    caller = current_caller()
+    return {"caller": caller, "authenticated": caller is not None or bool(api_token())}
+
+
 def _stored_for_caller(session_id: str) -> bool:
     """Whether the session, here or in the shared store, belongs to the caller: a caller never takes up another's."""
     if not _REST_REQUEST.get():
@@ -808,7 +817,7 @@ def _stored_for_caller(session_id: str) -> bool:
         return _session_owners.get(local.group.session_id) == current_caller()
     shared = session_manager.shared
     recipe = shared.store.recipe(session_id) if shared is not None else None
-    return recipe is None or recipe.get("caller") == current_caller()
+    return recipe is None or all(recipe.get(key) == value for key, value in _stored_owner().items())
 
 
 @asynccontextmanager
@@ -965,7 +974,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             templates=parts.templates,
             devices=list(devices),
             left_after_s=client_idle_s,
-            recipe={"request": config.model_dump(mode="json"), "caller": caller},
+            recipe={"request": config.model_dump(mode="json"), **_stored_owner()},
         ))
         try:
             session_id = await asyncio.shield(creating)

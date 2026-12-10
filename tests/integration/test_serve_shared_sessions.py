@@ -334,6 +334,22 @@ def test_a_moved_session_stays_its_callers(servers, server_url, site):
     assert b.http.delete(f"/v1/sessions/{session}/stop").status_code == 200
 
 
+@pytest.mark.parametrize(("tokens", "token"), [
+    pytest.param({"OPTICS_API_TOKEN": "token-of-a"}, "token-of-a", id="shared-token"),
+    pytest.param({"OPTICS_API_TOKENS": "ada:token-of-ada"}, "token-of-ada", id="named-callers"),
+])
+def test_a_server_without_tokens_does_not_take_up_a_session_a_token_started(servers, server_url, site, tokens, token):
+    a, b = servers(**tokens), servers()
+    a.http.headers["Authorization"] = f"Bearer {token}"
+    session = a.start(server_url, f"{site}/fields.html")
+    assert a.run(session, "Evaluate", "${n}", "1 + 1").status_code == 200
+
+    assert b.run(session, "Evaluate", "${n}", "0").status_code == 404, "a caller without a token never takes it up"
+    assert b.http.delete(f"/v1/sessions/{session}/stop").status_code == 404
+    assert a.http.get(f"/v1/sessions/{session}/variables").json()["variables"]["n"] == ["2"]
+    assert a.http.delete(f"/v1/sessions/{session}/stop").status_code == 200
+
+
 def test_a_server_that_would_refuse_the_start_does_not_take_the_session_up(servers, server_url, site):
     a, b = servers(), servers(OPTICS_DRIVER_ALLOWED_HOSTS="")
     session = a.start(server_url, f"{site}/fields.html")
