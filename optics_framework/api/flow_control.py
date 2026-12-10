@@ -17,7 +17,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -1490,6 +1490,10 @@ class FlowControl:
                 "text": request.body.decode("utf-8"),
             }
 
+        response_secrets = {
+            secret for secret in self._received_secrets(response)
+            if len(secret) >= self.LEARNED_SECRET_MIN_LENGTH
+        }
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
@@ -1515,7 +1519,7 @@ class FlowControl:
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "text": mask_secrets(response.text, extra=response_secrets),
                 },
                 "redirectURL": response.headers.get("Location", ""),
                 "headersSize": -1,

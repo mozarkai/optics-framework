@@ -40,11 +40,14 @@ class _Backend(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/v1/redirect":
             status, location = self.server.redirect
+            payload = b'{"status":"REDIRECTING","access_token":"test-redirect-body-123"}'
             self.send_response(status)
             self.send_header("Location", location)
             self.send_header("Set-Cookie", "sid=test-redirect-cookie")
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
+            self.wfile.write(payload)
             return
         self.do_GET()
 
@@ -61,7 +64,10 @@ class _Backend(BaseHTTPRequestHandler):
             self.end_headers()
             return
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        body = {"status": "PENDING"}
+        if self.path == "/v1/orders/101?job=42":
+            body["access_token"] = "test-final-body-456"
+        payload = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -229,6 +235,8 @@ def test_api_har_records_each_redirect_exchange(tmp_path, backend, status, final
     assert authorization not in raw_har
     assert api_key not in raw_har
     assert "test-redirect-cookie" not in raw_har
+    assert first["response"]["content"]["text"] == '{"status":"REDIRECTING","access_token":"****"}'
+    assert final["response"]["content"]["text"] == '{"status": "PENDING", "access_token": "****"}'
 
 
 @pytest.mark.parametrize("max_ms", [0, "800", True], ids=["zero", "text", "boolean"])
