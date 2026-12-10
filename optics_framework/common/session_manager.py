@@ -285,7 +285,7 @@ class Session:
         if enabled_driver_configs and not open_devices:
             _check_driver_names(enabled_driver_configs)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
-        self.event_queue = asyncio.Queue()
+        self.event_queue = EventFanOut()
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()
 
@@ -402,3 +402,28 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+class EventFanOut:
+    """The events of ``optics serve``'s ``/events`` stream: each subscriber gets every event on its own queue.
+
+    Events that come while no one subscribes wait for the next subscriber, as they did on one shared queue."""
+
+    def __init__(self) -> None:
+        self._waiting: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
+        self._subscribers: list[asyncio.Queue[Dict[str, Any]]] = []
+
+    async def put(self, event: Dict[str, Any]) -> None:
+        for queue in self._subscribers or [self._waiting]:
+            await queue.put(event)  # unbounded, so it never waits
+
+    def subscribe(self) -> asyncio.Queue[Dict[str, Any]]:
+        """A new subscriber's queue, until it ``leave``s; the first subscriber takes the events that wait."""
+        queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue() if self._subscribers else self._waiting
+        self._subscribers.append(queue)
+        return queue
+
+    def leave(self, queue: asyncio.Queue[Dict[str, Any]]) -> None:
+        self._subscribers.remove(queue)
+        if not self._subscribers:
+            self._waiting = queue  # what the last subscriber left unread waits for the next
