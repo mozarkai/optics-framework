@@ -55,6 +55,14 @@ def bash():
     (["execute", "--repeat", ""], []),
     (["execute", "--on", ""], []),
     (["execute", "--on", "pixel", "--repeat", "3", "demo"], ["demo-project"]),
+    (["execute", "--on", "pixel", "demo"], []),
+    (["execute", "--include", "Case A", "demo"], []),
+    (["execute", "--on", "=", "pixel", "demo-project", ""],
+     ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude",
+      "--on", "--split", "--repeat", "-h", "--help"]),
+    (["execute", "--on=pixel", "demo-project", ""],
+     ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude",
+      "--on", "--split", "--repeat", "-h", "--help"]),
 ])
 def test_bash_completes_project_paths_and_option_values(home, bash, words, expected):
     (home / "demo-project").mkdir()

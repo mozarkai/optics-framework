@@ -173,8 +173,10 @@ _optics_paths() {
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
 }
 
+# Also leaves _optics_selection=1 when the scan ends inside an --include/--exclude/--on list.
 _optics_has_project() {
   local i word selection=0 positional=0
+  _optics_selection=0
   for ((i=2; i<COMP_CWORD; i++)); do
     word=${COMP_WORDS[i]}
     [[ $positional == 1 ]] && return 0
@@ -185,11 +187,22 @@ _optics_has_project() {
         [[ ${COMP_WORDS[i]} == = ]] && ((i++))
         selection=0
         ;;
-      --include|--exclude|--on|--include=*|--exclude=*|--on=*) selection=1 ;;
+      --include|--exclude|--on)
+        # An attached value (Bash splits `--on=pixel` into `--on`, `=`, `pixel`) is the option's
+        # only value, so the next word is the project again.
+        if [[ ${COMP_WORDS[i+1]} == = ]]; then
+          ((i+=2))
+          selection=0
+        else
+          selection=1
+        fi
+        ;;
+      --include=*|--exclude=*|--on=*) selection=0 ;;
       -*) selection=0 ;;
       *) [[ $selection == 0 ]] && return 0 ;;
     esac
   done
+  _optics_selection=$selection
   return 1
 }
 
@@ -261,7 +274,7 @@ _optics_completions() {
         :  # a count: nothing to offer
       elif [[ $cur == -* ]] || _optics_has_project; then
         _optics_words "$run_options -h --help"
-      elif [[ $prev != "--include" && $prev != "--exclude" && $prev != "--on" ]]; then
+      elif [[ $_optics_selection == 0 ]]; then
         _optics_paths -d
       fi
       ;;
