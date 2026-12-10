@@ -3,10 +3,11 @@ import asyncio
 import os
 import json
 import inspect
+import threading
 from abc import ABC, abstractmethod
 from typing import AsyncIterable, Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
-from optics_framework.common.session_manager import SessionManager, Session
+from optics_framework.common.session_manager import SessionManager, Session, SessionConflictError
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
 from optics_framework.common.runner.event_stream import (
@@ -192,9 +193,14 @@ class KeywordExecutor(Executor):
             try:
                 # Deserialize parameters based on method signature
                 deserialized_params = _deserialize_params(method, self.params)
-                async with session.keyword_lock:
-                    result = await asyncio.to_thread(session.on_device, method, *deserialized_params)
-                    heal_info = pop_heal(runner.keyword_map)
+
+                async def _run_keyword(_abort: threading.Event) -> tuple[Any, Any]:
+                    res = await session.run_on_driver_thread(session.on_device, method, *deserialized_params)
+                    return res, pop_heal(runner.keyword_map)
+
+                result, heal_info = await session.run_locked(session.keyword_lock, _run_keyword)
+            except SessionConflictError:
+                raise
             except Exception as e:
                 await event_manager.publish_event(Event(
                     entity_type=EntityType.KEYWORD,
@@ -368,6 +374,8 @@ class ExecutionEngine:
         """Run the executor and return result; publish error and raise on failure."""
         try:
             return await executor.execute(session, runner)
+        except SessionConflictError:
+            raise
         except Exception as e:
             await event_manager.publish_event(
                 _execution_event(params.session_id, EventStatus.ERROR, EXECUTION_FAILED, e)
@@ -377,22 +385,24 @@ class ExecutionEngine:
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
 
     async def _drain_events_and_shutdown(self, event_manager: EventManager) -> None:
-        """Wait for event queue to drain (with timeout), then shutdown."""
-        internal_logger.debug("Event queue size before drain: %d", event_manager.event_queue.qsize())
-        loop = asyncio.get_event_loop()
-        deadline = loop.time() + self._event_drain_timeout_s
-        while event_manager.event_queue.qsize() > 0:
-            if loop.time() >= deadline:
-                internal_logger.warning(
-                    "Event drain timed out after %.2fs; proceeding with shutdown. "
-                    "Remaining events: %d",
-                    self._event_drain_timeout_s,
-                    event_manager.event_queue.qsize(),
-                )
-                break
-            internal_logger.debug("Waiting for %d events to process", event_manager.event_queue.qsize())
-            await asyncio.sleep(0.1)
-        event_manager.shutdown()
+        """Wait for event queue to drain (with timeout), then shutdown even if cancelled."""
+        try:
+            internal_logger.debug("Event queue size before drain: %d", event_manager.event_queue.qsize())
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._event_drain_timeout_s
+            while event_manager._running and event_manager.event_queue.qsize() > 0:
+                if loop.time() >= deadline:
+                    internal_logger.warning(
+                        "Event drain timed out after %.2fs; proceeding with shutdown. "
+                        "Remaining events: %d",
+                        self._event_drain_timeout_s,
+                        event_manager.event_queue.qsize(),
+                    )
+                    break
+                internal_logger.debug("Waiting for %d events to process", event_manager.event_queue.qsize())
+                await asyncio.sleep(0.1)
+        finally:
+            event_manager.shutdown()
 
     async def execute(self, params: ExecutionParams) -> Any:
         event_manager = get_event_manager(params.session_id)
@@ -423,6 +433,8 @@ class ExecutionEngine:
                 )
                 executor = await self._create_executor(params, session, event_manager)
                 return await self._run_executor(executor, session, runner, event_manager, params)
+            except SessionConflictError:
+                raise
             except Exception as e:
                 await event_manager.publish_event(
                     _execution_event(params.session_id, EventStatus.FAIL, EXECUTION_FAILED, e)

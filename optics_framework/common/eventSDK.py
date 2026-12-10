@@ -29,6 +29,8 @@ class EventSDK:
             key: value for key, value in data.items() if key != _EVENT_URL and not is_secret_name(key)
         }
         self.all_events = []
+        self._events_lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self.real_time = False
 
     def _load_event_attributes_json(self):
@@ -109,7 +111,8 @@ class EventSDK:
         try:
             final_event_data = self.form_event_name(event_name) | self.form_event_attributes(event_attributes)
             event_data = {**final_event_data, **self.get_event_attributes()}
-            self.all_events.append(event_data)
+            with self._events_lock:
+                self.all_events.append(event_data)
             self.event_sdk_initializer(real_time, time_interval)
         except Exception as e:
             internal_logger.error("Unable to form final event data", exc_info=e)
@@ -122,18 +125,24 @@ class EventSDK:
 
     def send_real_time_events(self, interval):
         try:
-            while self.all_events:
-                threading.Timer(interval, self.send_batch_events, args=(self.all_events[:],)).start()
+            with self._events_lock:
+                pending = self.all_events[:]
                 self.all_events.clear()
+            if pending:
+                threading.Timer(interval, self.send_batch_events, args=(pending,)).start()
         except Exception as e:
             internal_logger.error("Unable to send real-time events", exc_info=e)
 
     def send_events_after_execution(self):
         try:
-            while self.all_events:
-                batch = self.all_events[:5]
+            while True:
+                with self._events_lock:
+                    if not self.all_events:
+                        return
+                    batch = self.all_events[:5]
                 self.send_batch_events(batch)
-                self.all_events = self.all_events[5:]
+                with self._events_lock:
+                    del self.all_events[:len(batch)]
         except Exception as e:
             internal_logger.error("Unable to send events after execution", exc_info=e)
 
@@ -246,7 +255,8 @@ class EventSDK:
             # Print event to console
             self.print_event(combined_dict)
             execution_logger.debug(f"Captured event: {combined_dict}")
-            self.all_events.append(combined_dict)
+            with self._events_lock:
+                self.all_events.append(combined_dict)
 
         except Exception as e:
             execution_logger.error("Unable to capture events", exc_info=e)
@@ -269,43 +279,48 @@ class EventSDK:
             if not self.event_attributes_json_path:
                 raise ValueError("Event attributes JSON file path is not set.")
             combined_dict = self.merge_dictionaries(user_event_attrb, self.get_event_attributes())
-
             # Print event to console
             self.print_event(combined_dict)
             execution_logger.debug(f"Captured event: {combined_dict}")
-            self.all_events.append(combined_dict)
+            with self._events_lock:
+                self.all_events.append(combined_dict)
 
         except Exception as e:
             execution_logger.error("Unable to capture events", exc_info=e)
 
+    def _clear_sent_events(self, sent_count: int) -> None:
+        with self._events_lock:
+            del self.all_events[:sent_count]
+
     def send_all_events(self):
-        if not self.all_events:
-            execution_logger.info("No events to send.")
-            return
-        execution_logger.debug(f"Sending {len(self.all_events)} captured events...")
-        # Create a copy for retry attempts
-        events_to_send = self.all_events.copy()
-        max_retries = 3
-        retry_delay = 2  # seconds
-        for attempt in range(max_retries):
-            if attempt > 0:
-                execution_logger.info(f"Retry attempt {attempt}/{max_retries}")
-                time.sleep(retry_delay * attempt)
+        with self._send_lock:
+            with self._events_lock:
+                if not self.all_events:
+                    execution_logger.info("No events to send.")
+                    return
+                events_to_send = self.all_events.copy()
+            sent_count = len(events_to_send)
+            execution_logger.debug(f"Sending {sent_count} captured events...")
+            max_retries = 3
+            retry_delay = 2  # seconds
+            for attempt in range(max_retries):
+                if attempt > 0:
+                    execution_logger.info(f"Retry attempt {attempt}/{max_retries}")
+                    time.sleep(retry_delay * attempt)
 
-            success = self.send_batch_events(events_to_send)
+                success = self.send_batch_events(events_to_send)
 
-            if success:
-                # clear events after successful transmission
-                self.all_events.clear()
-                execution_logger.info("Events successfully sent and cleared from buffer")
-                return True
-            else:
-                execution_logger.warning(f"Failed to send events (attempt {attempt + 1}/{max_retries})")
+                if success:
+                    # Remove only the snapshot sent in this batch so events captured mid-send survive.
+                    self._clear_sent_events(sent_count)
+                    execution_logger.info("Events successfully sent and cleared from buffer")
+                    return True
+                else:
+                    execution_logger.warning(f"Failed to send events (attempt {attempt + 1}/{max_retries})")
 
-        # All retry attempts failed
-        self.all_events.clear()
-        execution_logger.info(f"Failed to send {len(events_to_send)} events after {max_retries} attempts.")
-        return False
+            self._clear_sent_events(sent_count)
+            execution_logger.info(f"Failed to send {sent_count} events after {max_retries} attempts.")
+            return False
 
     def get_test_case_name(self):
         return test_context.current_test_case.get()

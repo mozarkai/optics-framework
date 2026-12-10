@@ -1,4 +1,5 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
+import asyncio
 import inspect
 import math
 from collections import deque
@@ -164,10 +165,17 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     raise ladder.exhausted()
 
 
-async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], Awaitable[R]], subject: str) -> R:
-    """``run`` for a coroutine ``call``."""
+async def run_async[R](
+    candidates: Sequence[Sequence[Any]],
+    call: Callable[[Combo], Awaitable[R]],
+    subject: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> R:
+    """``run`` for a coroutine ``call``, stopping before the next try when ``cancelled()`` becomes true."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
+        if cancelled is not None and cancelled():
+            raise asyncio.CancelledError
         with _step_context(ladder):
             try:
                 return await call(combo)

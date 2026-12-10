@@ -74,7 +74,7 @@ from optics_framework.common.screen_snapshot import (
     render_rows,
 )
 from optics_framework.common.models import ElementData, invalid_fields
-from optics_framework.common.session_manager import Session
+from optics_framework.common.session_manager import Session, SessionConflictError
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
@@ -659,8 +659,12 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
         async with slot.lock:
             try:
                 return await work(sid, slot)
-            except (Fail, HTTPException, OpticsError) as exc:
+            except HTTPException as exc:
+                fail = Fail("busy", str(exc.detail)) if exc.status_code == 409 else as_fail(exc)
+            except (Fail, OpticsError) as exc:
                 fail = as_fail(exc)
+            except SessionConflictError as exc:
+                fail = Fail("busy", str(exc))
             finally:
                 slot.last_used = time.monotonic()
                 _record(sid, slot)
@@ -687,8 +691,10 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
 
 async def _driver_read(session: Session, read: Callable[..., Any], *args: Any) -> Any:
     """Read from the driver under the keyword lock, so no keyword runs in the middle of it."""
-    async with session.keyword_lock:
-        return await asyncio.to_thread(session.on_device, read, *args)
+    return await session.run_locked(
+        session.keyword_lock,
+        lambda _abort: session.run_on_driver_thread(session.on_device, read, *args),
+    )
 
 
 def _result(response: expose_api.ExecutionResponse) -> Any:

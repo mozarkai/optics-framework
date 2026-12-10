@@ -74,10 +74,23 @@ class IdleDevices:
         """The caller sent a call that uses no device, such as a read of the store: it has not left."""
         self._asked = time.monotonic()
 
-    def forget(self, identifier: str) -> None:
-        """Stop to keep ``identifier`` open, after the command it is being sent now."""
-        with self._locks.get(identifier) or nullcontext():
+    def forget(self, identifier: str, *, wait: bool = True) -> None:
+        """Stop to keep ``identifier`` open; when ``wait`` is false, detach without blocking on active device work."""
+        lock = self._locks.get(identifier)
+        if lock is None:
             self._drivers.pop(identifier, None)
+            return
+        if wait:
+            with lock:
+                self._drivers.pop(identifier, None)
+            return
+        if lock.acquire(blocking=False):
+            try:
+                self._drivers.pop(identifier, None)
+            finally:
+                lock.release()
+            return
+        self._drivers.pop(identifier, None)
 
     def stop(self) -> None:
         self._stopped.set()
@@ -88,8 +101,10 @@ class IdleDevices:
     def _watch(self, identifier: str) -> None:
         answers, left = True, False
         while answers and not self._stopped.wait(self._idle_s / 4):
+            if self._stopped.is_set() or identifier not in self._drivers:
+                return
             with self._locks[identifier]:
-                if identifier not in self._drivers:
+                if self._stopped.is_set() or identifier not in self._drivers:
                     return
                 was_left, left = left, self._left()
                 if left and not was_left:
