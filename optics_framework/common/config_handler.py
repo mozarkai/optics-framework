@@ -7,9 +7,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import (
-    AliasChoices, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator,
-)
+from pydantic import AliasChoices, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
@@ -65,8 +63,6 @@ def parse_yaml(source: Any, name: str, *, api_bodies: bool = False) -> Any:
     loader = _ApiYamlLoader(source) if api_bodies else yaml.SafeLoader(source)
     try:
         node = _checked_node(loader, name)
-        if isinstance(loader, _ApiYamlLoader) and isinstance(node, yaml.MappingNode):
-            node = loader.retype_bodies(node)
         return None if node is None else loader.construct_document(node)
     finally:
         loader.dispose()
@@ -793,7 +789,12 @@ class _ApiYamlLoader(yaml.SafeLoader):
             self.plain_scalars.add(node)
         return node
 
-    def retype_bodies(self, root: yaml.MappingNode) -> yaml.Node:
+    def construct_document(self, node: yaml.Node) -> Any:
+        if isinstance(node, yaml.MappingNode):
+            node = self._retype_bodies(node)
+        return super().construct_document(node)
+
+    def _retype_bodies(self, root: yaml.MappingNode) -> yaml.Node:
         self.flatten_mapping(root)
         path = ("collections", None, "apis", None, "request", "body")
         if any(isinstance(key, yaml.ScalarNode) and key.value == "api" for key, _ in root.value):
@@ -806,6 +807,7 @@ class _ApiYamlLoader(yaml.SafeLoader):
         if not path:
             return self._body_node(node)
         result = copy(node)
+        result.value = list(node.value)
         self.flatten_mapping(result)
         field, remaining = path[0], path[1:]
         result.value = [
