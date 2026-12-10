@@ -46,6 +46,8 @@ def chromium():
 @pytest.fixture
 def cli(monkeypatch, capfd):
     """Run the optics CLI in this process, as a shell would: arguments in, exit code and output back."""
+    monkeypatch.setenv("COLUMNS", "300")
+
     def run(*args: str) -> subprocess.CompletedProcess:
         monkeypatch.setattr(sys, "argv", ["optics", *args])
         monkeypatch.setenv("OPTICS_NO_UPDATE_CHECK", "1")
@@ -74,6 +76,17 @@ def _no_secrets_from_other_tests(monkeypatch):
     for name in ("_config_secrets", "_unscoped_secrets", "_process_order"):
         monkeypatch.setattr(logging_config, name, getattr(logging_config, name))
     logging_config._active_secrets.set(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_sse_shutdown_flag():
+    # sse-starlette 3.4.11 sets AppStatus.should_exit process-wide when any uvicorn.Server exits,
+    # cancelling later SSE streams in the same xdist worker.
+    from sse_starlette.sse import AppStatus
+
+    AppStatus.should_exit = False
+    yield
+    AppStatus.should_exit = False
 
 
 def set_home(monkeypatch, path) -> None:
