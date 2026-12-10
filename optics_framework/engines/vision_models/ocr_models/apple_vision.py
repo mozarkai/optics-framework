@@ -1,3 +1,6 @@
+import math
+import threading
+
 import cv2
 import numpy as np
 import objc
@@ -20,8 +23,17 @@ def _box(observation, width: int, height: int) -> list[tuple[int, int]]:
     return [(left, top), (right, top), (right, bottom), (left, bottom)]
 
 
+_BUSY_MESSAGE = "apple_vision: the previous OCR request is still running."
+
+
 class AppleVisionHelper(TextInterface):
     """OCR with the macOS Vision framework."""
+
+    def _busy_read_error(self) -> OpticsError:
+        return OpticsError(Code.E0401, message=_BUSY_MESSAGE)
+
+    def _read_wait_s(self) -> float:
+        return self._timeout_s
 
     def __init__(self, config=None):
         """``capabilities.recognition_level`` is ``accurate`` (default) or ``fast``; ``capabilities.languages`` defaults to ``["en-US"]``."""
@@ -33,8 +45,46 @@ class AppleVisionHelper(TextInterface):
             )
         self._level = RECOGNITION_LEVELS[level]
         self._languages = list(caps.get("languages") or ["en-US"])
+        timeout = caps.get("timeout_s", 10.0)
+        try:
+            seconds = float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else 0.0
+        except OverflowError:
+            seconds = 0.0
+        if not math.isfinite(seconds) or not 0 < seconds <= threading.TIMEOUT_MAX:
+            raise OpticsError(Code.E0501, message=f"apple_vision: capabilities.timeout_s must be a finite positive number no greater than {threading.TIMEOUT_MAX:g}, got {timeout!r}.")
+        self._timeout_s = seconds
+        self._inflight = threading.Lock()
 
     def detect_text(self, input_data: np.ndarray):
+        # The read slot is held here, so this fails only while a worker whose read already timed out runs.
+        if not self._inflight.acquire(blocking=False):
+            raise self._busy_read_error()
+        done, results, errors = threading.Event(), [], []
+
+        def read(frame):
+            try:
+                results.append(self._recognize(frame))
+            except Exception as error:
+                # A traceback must not keep native objects alive on the caller's thread.
+                errors.append(error.with_traceback(None))
+            finally:
+                self._inflight.release()
+                done.set()
+
+        try:
+            # The caller may reuse its frame after timing out; the native worker owns its copy.
+            worker = threading.Thread(target=read, args=(input_data.copy(),), daemon=True, name="apple_vision OCR")
+            worker.start()
+        except Exception:
+            self._inflight.release()
+            raise
+        if not done.wait(self._timeout_s):
+            raise OpticsError(Code.E0401, message=f"apple_vision: OCR request timed out after {self._timeout_s:g}s; the native call may still be running.")
+        if errors:
+            raise errors[0]
+        return results[0]
+
+    def _recognize(self, input_data: np.ndarray):
         ok, encoded = cv2.imencode(".bmp", input_data)
         if not ok:
             raise ValueError("apple_vision: the frame could not be encoded.")

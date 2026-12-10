@@ -2,6 +2,7 @@ import hashlib
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from contextlib import contextmanager
 from functools import wraps
 from typing import Any, Optional, Tuple, List
 
@@ -28,19 +29,38 @@ def _engine_lock(engine: Any) -> Any:
         return engine.__dict__.setdefault("_read_lock", threading.RLock())
 
 
+@contextmanager
+def _read_slot(engine: Any):
+    """Hold ``engine``'s read lock, waiting no longer than the engine allows for the read in flight."""
+    lock = _engine_lock(engine)
+    busy = engine._busy_read_error()
+    if busy is None:
+        with lock:
+            yield
+        return
+    wait = engine._read_wait_s()
+    acquired = lock.acquire() if wait is None else lock.acquire(timeout=wait)
+    if not acquired:
+        raise busy
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _once_per_frame(detect_text):
     @wraps(detect_text)
     def read(self, input_data, *args, **kwargs):
         key = None if args or kwargs else _frame_key(input_data)
         if key is None:
-            with _engine_lock(self):
+            with _read_slot(self):
                 return detect_text(self, input_data, *args, **kwargs)
         with _reads_lock:
             reads = self.__dict__.setdefault("_frame_reads", OrderedDict())
             if key in reads:
                 reads.move_to_end(key)
                 return reads[key]
-        with _engine_lock(self):
+        with _read_slot(self):
             with _reads_lock:  # another thread may have read this frame while this one waited for the engine
                 if key in reads:
                     reads.move_to_end(key)
@@ -71,6 +91,14 @@ class TextInterface(ABC):
 
     # False for an engine that sends each frame to a remote service, so Optics never reads with it speculatively.
     runs_locally = True
+
+    def _busy_read_error(self) -> Optional[Exception]:
+        """Exception to raise when the engine is not free within ``_read_wait_s``, or None to always wait."""
+        return None
+
+    def _read_wait_s(self) -> Optional[float]:
+        """Seconds to wait for a read in flight before raising ``_busy_read_error``; None waits until it ends."""
+        return None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

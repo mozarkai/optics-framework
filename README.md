@@ -218,6 +218,15 @@ text_detection:
 
 `optics configure <folder>` writes this file from a few questions. See the [configuration reference](https://optics-framework.org/docs/reference/config?ref=readme) for every key, the AI engines and self-heal.
 
+Apple Vision OCR accepts `capabilities.timeout_s` (default `10` seconds) on its
+`apple_vision` entry under `text_detection`. It must be a finite positive number
+within the platform's threading timeout limit. A timeout raises `E0401`, allowing
+the locate ladder to try another strategy. The native call cannot be cancelled:
+each engine instance allows one daemon worker, and another read waits up to the
+same timeout for it; it is refused at once only while a worker that already
+timed out remains active. The engine can read again once that worker finishes.
+Recreating the engine can create another worker; it does not stop an old one.
+
 ## One test, several devices
 
 A test case can use more than one device: the phone of a rider and the phone of a driver, a phone and a TV, or two browsers. Give `config.yaml` a `devices` block. Each key is a name that you choose. Each entry has its own driver and, if you need them, its own values.
