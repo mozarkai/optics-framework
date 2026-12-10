@@ -10,6 +10,9 @@
     #pane { bottom: 0; }
     #top { top: 0; height: 100px; }
     #small { left: 0; top: 0; transform: scale(.25); transform-origin: 0 0; }
+    /* will-change makes the pane hold its fixed content's containing block, so the pane clips and scrolls it. */
+    #changing { left: 0; top: 120px; height: 100px; will-change: transform; }
+    #changing div { position: fixed; left: 0; top: 0; }
     #offsets { position: fixed; left: 0; bottom: 0; margin: 0; }
   </style>
 </head>
@@ -20,14 +23,16 @@
   <div class="pane" id="top"><div>Swipe the top</div></div>
   <!-- Drawn at a quarter of its size, so its client box is four times the box it shows. -->
   <div class="pane" id="small"><div>Swipe the small</div></div>
+  <div class="pane" id="changing"><div>Swipe the changing</div></div>
   <p id="offsets">
-    <span id="page"></span> <span id="screens"></span> <span id="inner"></span> <span id="top-offsets"></span> <span id="small-offsets"></span>
+    <span id="page"></span> <span id="screens"></span> <span id="inner"></span> <span id="top-offsets"></span> <span id="small-offsets"></span> <span id="changing-offsets"></span>
   </p>
   <script>
     // Each offset as a text a step can wait for: the page in pixels and in percent of a screen, and the panes.
     const pane = document.getElementById("pane");
     const upper = document.getElementById("top");
     const small = document.getElementById("small");
+    const changing = document.getElementById("changing");
     const show = () => {
       document.getElementById("page").textContent = `Page ${scrollX} ${scrollY}`;
       document.getElementById("screens").textContent =
@@ -35,6 +40,7 @@
       document.getElementById("inner").textContent = `Pane ${pane.scrollLeft} ${pane.scrollTop}`;
       document.getElementById("top-offsets").textContent = `Top ${upper.scrollLeft} ${upper.scrollTop}`;
       document.getElementById("small-offsets").textContent = `Small ${small.scrollLeft} ${small.scrollTop}`;
+      document.getElementById("changing-offsets").textContent = `Changing ${changing.scrollLeft} ${changing.scrollTop}`;
     };
     document.addEventListener("scroll", show, true);
     show();
