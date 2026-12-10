@@ -207,6 +207,51 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             for match in driver.find_elements(*query)
         )
 
+    def get_element_bboxes(self, elements: list) -> list[tuple[tuple[int, int], tuple[int, int]] | None]:
+        """Screen-space corners of each locator's first match, for the box a capture of an assertion carries.
+
+        A locator this source cannot read, and a page it cannot read yet, are None: the boxes are evidence
+        for a verdict already made, so failing to measure them must not fail the keyword that passed.
+        """
+        queries = [self._dom_query(element) for element in elements]
+        if not self._reads_native_screen() or all(query is None for query in queries):
+            return [None] * len(queries)
+        try:
+            with self.driver.web_context([query for query in queries if query is not None]) as driver:
+                return [None if query is None else self._first_match_bbox(driver, query) for query in queries]
+        except OpticsError as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: no web content to measure yet: {e}")
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: the page could not be measured yet: {e.msg}")
+        return [None] * len(queries)
+
+    def _first_match_bbox(self, driver: Any, query: tuple[str, str]) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """The box of the first node ``query`` matches, the one ``locate`` without an index acts on."""
+        matches = driver.find_elements(*query)
+        return self.get_bbox_for_element(matches[0]) if matches else None
+
+    def get_bbox_for_element(self, element: Any) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """Screen-space corners of an element already found inside this source's own web context.
+
+        ``_settled_rect`` measures the element through the page, so only a handle from this source's page
+        reads: another source's native handle gives nothing and comes back None, as does an element the
+        page has placed outside the web view that shows it (``E0201``). An element the page gives no
+        layout box, such as a ``display:none`` one, measures to nothing and is None as well.
+        """
+        if not self._reads_native_screen():
+            return None
+        try:
+            rect = self._settled_rect(element)
+        except (OpticsError, WebDriverException) as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: the element could not be measured: {e}")
+            return None
+        if rect["width"] <= 0 or rect["height"] <= 0:
+            return None
+        return (rect["x"], rect["y"]), (rect["x"] + rect["width"], rect["y"] + rect["height"])
+
     @staticmethod
     def _dom_query(element: str) -> tuple[str, str] | None:
         element_type = utils.determine_element_type(element)
