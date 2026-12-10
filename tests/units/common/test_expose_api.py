@@ -477,6 +477,7 @@ def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypat
 
 def test_a_named_param_the_keyword_does_not_have_is_refused_before_it_runs(monkeypatch):
     server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
 
@@ -538,6 +539,7 @@ def test_named_args_after_a_required_param_are_accepted():
 
 def test_named_args_reach_the_real_condition_keyword(monkeypatch):
     server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
 
