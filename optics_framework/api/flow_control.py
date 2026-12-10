@@ -1559,6 +1559,18 @@ class FlowControl:
             raise OpticsError(Code.E0503, message="API global_defaults.max_ms must be a positive integer.")
         return max_ms
 
+    @staticmethod
+    def _check_api_elapsed_limit(
+        api_def: ApiDefinition, elapsed_ms: float, default_max_ms: int | None,
+    ) -> None:
+        expected = api_def.expected_result
+        max_ms = expected.max_ms if expected is not None and expected.max_ms is not None else default_max_ms
+        if max_ms is not None and elapsed_ms > max_ms:
+            raise OpticsError(
+                Code.E0410,
+                message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
+            )
+
     def _process_response(
         self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float,
         default_max_ms: int | None = None,
@@ -1575,12 +1587,7 @@ class FlowControl:
                 Code.E0410,
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
             )
-        max_ms = expected.max_ms if expected is not None and expected.max_ms is not None else default_max_ms
-        if max_ms is not None and elapsed_ms > max_ms:
-            raise OpticsError(
-                Code.E0410,
-                message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
-            )
+        self._check_api_elapsed_limit(api_def, elapsed_ms, default_max_ms)
 
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
