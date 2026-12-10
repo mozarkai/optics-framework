@@ -130,7 +130,6 @@ class Playwright(DriverInterface):
     SETTLE_QUIET_S = 0.5
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
-    _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
         if (document.readyState === 'loading' || !document.body) return null;
@@ -1435,6 +1434,33 @@ class Playwright(DriverInterface):
     # GETTERS / TERMINATION
     # =====================================================
 
+    # The Navigation API's index of the current entry moves even on a back that keeps the URL and loads
+    # nothing. A page that writes an entry as the back lands (pushState in its popstate handler) puts the
+    # index back where it was, so the traverse itself is also recorded; the listener waits for a traverse, so
+    # an entry the page writes before the back does not remove it. A page without a current entry (an
+    # opaque origin) gets a one-time popstate listener instead: history.length counts forward entries too,
+    # so it cannot tell a back from one that did nothing.
+    _HISTORY_SCRIPT = """() => {
+        const entry = window.navigation?.currentEntry;
+        if (entry) {
+            window.__opticsTraversed = false;
+            const onChange = (event) => {
+                if (event.navigationType !== "traverse") return;
+                window.__opticsTraversed = true;
+                navigation.removeEventListener("currententrychange", onChange);
+            };
+            navigation.addEventListener("currententrychange", onChange);
+            return {index: entry.index};
+        }
+        window.__opticsWentBack = false;
+        addEventListener("popstate", () => { window.__opticsWentBack = true; }, {once: true});
+        return {index: null, href: location.href};
+    }"""
+    _TRAVERSED_SCRIPT = "index => window.__opticsTraversed || navigation.currentEntry.index < index"
+    _CONTEXT_DESTROYED = "Execution context was destroyed"
+    _WENT_BACK_SCRIPT = "href => window.__opticsWentBack || location.href !== href"
+    WENT_BACK_WAIT_S = 0.5
+
     @network_action
     def go_back(self, event_name=None):
         self.run(
@@ -1447,14 +1473,34 @@ class Playwright(DriverInterface):
     async def _go_back_async(self):
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        if await self.page.opener() is not None and not await self.page.evaluate(self._CAN_GO_BACK_SCRIPT):
-            # Back in a tab another page opened closes it, as a mobile browser does.
-            await self.page.close()
-            return
-        await self.page.go_back(
+        page, url = self.page, self.page.url
+        opened = await page.opener() is not None
+        before = await page.evaluate(self._HISTORY_SCRIPT) if opened else None
+        response = await page.go_back(
             timeout=self._navigation_timeout_ms(),
             wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
         )
+        if opened and response is None and page.url == url and not await self._moved_back(page, before):
+            # Back in a tab another page opened closes it, as a mobile browser does.
+            await page.close()
+
+    async def _moved_back(self, page: Page, before: dict) -> bool:
+        """Whether a back that loaded nothing and kept the URL still reached an earlier entry of the page."""
+        try:
+            if before["index"] is not None:
+                return await page.evaluate(self._TRAVERSED_SCRIPT, before["index"])
+            deadline = time.monotonic() + self.WENT_BACK_WAIT_S
+            while not await page.evaluate(self._WENT_BACK_SCRIPT, before["href"]):
+                if time.monotonic() >= deadline:
+                    return False
+                await asyncio.sleep(self.SETTLE_POLL_S)
+            return True
+        # Playwright destroys the probe's execution context only when a new document replaces the page, so the
+        # page moved. A closed page or browser fails with another message and still raises.
+        except PlaywrightError as e:
+            if self._CONTEXT_DESTROYED not in str(e):
+                raise
+            return True
 
     def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
         if not self.page:
