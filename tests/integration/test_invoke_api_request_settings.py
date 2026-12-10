@@ -178,7 +178,12 @@ def test_an_invalid_max_ms_stops_the_run_before_any_request(tmp_path, backend, c
     assert backend.seen_paths == []
 
 
-def test_global_default_max_ms_checks_api_without_own_expected_result(tmp_path, backend):
+@pytest.mark.parametrize("default", [
+    {"max_ms": _LIMIT_MS},
+    {"expected_result": {"max_ms": _LIMIT_MS}},
+    {"max_ms": _LIMIT_MS, "expected_result": {"max_ms": None}},
+])
+def test_global_default_max_ms_checks_api_without_own_expected_result(tmp_path, backend, default):
     _write_api_project(tmp_path, backend, {
         "name": "Late call",
         "endpoint": "/late",
@@ -186,7 +191,7 @@ def test_global_default_max_ms_checks_api_without_own_expected_result(tmp_path, 
     })
     api_path = tmp_path / "api.yaml"
     data = json.loads(api_path.read_text())
-    data["api"]["global_defaults"] = {"expected_result": {"max_ms": _LIMIT_MS}}
+    data["api"]["global_defaults"] = default
     api_path.write_text(json.dumps(data))
 
     run_project(str(tmp_path), use_printer=False)
