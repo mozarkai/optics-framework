@@ -377,13 +377,20 @@ class ErrorDefinitions(BaseModel):
 
     ``match_string`` is matched against on-screen text as a case-insensitive
     substring (not a regex). See ``error_detection.detect_errors_in_text``.
+    A code can have several match strings, one per definition.
     """
-    errors: Dict[str, Dict[str, str]] = Field(default_factory=dict)
+    errors: Dict[str, List[Dict[str, str]]] = Field(default_factory=dict)
 
     def add_error(self, code: str, match_string: str, description: str = "", severity: str = ""):
-        self.errors[code] = {"match_string": match_string, "description": description, "severity": severity}
+        """Define ``code`` by this match string alone, replacing its earlier definitions."""
+        self.errors[code] = [{"match_string": match_string, "description": description, "severity": severity}]
 
-    def get_all(self) -> Dict[str, Dict[str, str]]:
+    def add_match(self, code: str, match_string: str, description: str = "", severity: str = ""):
+        """Add a definition for ``code`` beside its earlier ones."""
+        self.errors.setdefault(code, []).append(
+            {"match_string": match_string, "description": description, "severity": severity})
+
+    def get_all(self) -> Dict[str, List[Dict[str, str]]]:
         return self.errors
 
 

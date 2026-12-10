@@ -6,6 +6,7 @@ import pytest
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.helper.execute import DryRunRunner, ExecuteRunner, RunnerArgs
@@ -270,3 +271,35 @@ def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_p
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     step = report.find(".//kw[@name='Run Loop']")
     assert step.get("code") == Code.E0403.value
+
+
+_ERRORS = "error_code,match_string,description,severity\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n"
+                                                     "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="two rows of one file"),
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n",
+                  "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="one row in each of two files"),
+])
+@pytest.mark.parametrize("shown, found", [
+    pytest.param("Payment failed, try again", ["high | payment failed | Payment failed"], id="first definition"),
+    pytest.param("Card declined", ["medium | card declined | Card was declined"], id="later definition"),
+    pytest.param("Payment failed: card declined",
+                 ["high | payment failed | Payment failed", "medium | card declined | Card was declined"], id="both definitions"),
+])
+def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
+        run, device, monkeypatch, tmp_path, files, shown, found):
+    monkeypatch.setitem(SCREEN, "#toast", shown)
+    monkeypatch.setattr(OpticsBuilder, "get_element_source", lambda self: InstanceFallback([device]))
+    monkeypatch.setattr(OpticsBuilder, "get_driver", lambda self: InstanceFallback([device]))
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    run({"Ok": [("Press Element", "${title_label}")]}, {"TC": ["Ok"]})
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
+    assert sorted(failures) == sorted(f"PAY_FAIL | {match}" for match in found)

@@ -552,8 +552,9 @@ class Optics:
         """Load user-defined error strings onto the active session and each of its devices.
 
         Accepts a raw dict ``{code: {match_string, description, severity}}`` or
-        an :class:`ErrorDefinitions` model.  Repeated calls merge into the
-        existing set (later additions overwrite same-code earlier entries).
+        an :class:`ErrorDefinitions` model, which can hold several match strings
+        per code.  Repeated calls merge into the existing set (later additions
+        overwrite same-code earlier entries).
 
         ``match_string`` is matched against on-screen text as a case-insensitive
         substring (not a regex).
@@ -574,19 +575,19 @@ class Optics:
                 session.error_definitions = definitions
 
         if isinstance(source, ErrorDefinitions):
-            raw = source.get_all()
+            for code, rows in source.get_all().items():
+                definitions.errors[code] = [dict(meta) for meta in rows]
         elif isinstance(source, dict):
-            raw = source
+            for code, meta in source.items():
+                definitions.add_error(
+                    code,
+                    match_string=meta.get("match_string", ""),
+                    description=meta.get("description", ""),
+                    severity=meta.get("severity", ""),
+                )
         else:
             raise TypeError(
                 "add_error_definitions: source must be a dict or ErrorDefinitions instance"
-            )
-        for code, meta in raw.items():
-            definitions.add_error(
-                code,
-                match_string=meta.get("match_string", ""),
-                description=meta.get("description", ""),
-                severity=meta.get("severity", ""),
             )
 
     @keyword("Add Popup Rules")
