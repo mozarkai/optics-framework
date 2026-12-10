@@ -21,7 +21,7 @@ elements_sources:
 
 @pytest.fixture
 def dry_run(cli):
-    return lambda folder: cli("dry_run", str(folder), "--no-use-printer")
+    return lambda folder, *options: cli("dry_run", str(folder), "--no-use-printer", *options)
 
 
 @pytest.fixture
@@ -153,12 +153,12 @@ ELEMENTS = (
 )
 
 
-def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str = API_FILE):
+def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str = API_FILE, options: tuple[str, ...] = ()):
     if api_file:
         (project / "api.yaml").write_text(api_file)
     (project / "elements.csv").write_text(ELEMENTS)
     (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
-    result = dry_run(project)
+    result = dry_run(project, *options)
     failures = list(ET.parse(project / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
     return result, failures
 
@@ -209,28 +209,40 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     assert failures == []
 
 
-@pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
-    pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
-    pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
-    pytest.param(("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
+@pytest.mark.parametrize(("steps", "api_file", "code", "message", "options"), [
+    pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", (), id="unknown_api"),
     pytest.param(
-        ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        ("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", ("--runner", "pytest"),
+        id="unknown_api_with_the_pytest_runner",
+    ),
+    pytest.param(
+        ("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", (),
+        id="variable_naming_unknown_api",
+    ),
+    pytest.param(
+        ("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", (),
+        id="variable_holding_inline_typo",
+    ),
+    pytest.param(
+        ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", (),
         id="stored_into_the_variable_it_reads",
     ),
     pytest.param(
         ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${typo_id}"),
-        API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", (),
         id="a_variable_no_step_defines_beside_a_nested_api_call",
     ),
-    pytest.param(("Press Seven,Invoke API,shopp.login",), API_FILE, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", id="unknown_collection"),
     pytest.param(
-        ("Press Seven,Invoke API,shop.login",), "", "E0601", "API collection 'shop' not found. The project defines no API collections.",
+        ("Press Seven,Invoke API,shopp.login",), API_FILE, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", (), id="unknown_collection",
+    ),
+    pytest.param(
+        ("Press Seven,Invoke API,shop.login",), "", "E0601", "API collection 'shop' not found. The project defines no API collections.", (),
         id="no_api_file",
     ),
-    pytest.param(("Press Seven,Invoke API,shop",), API_FILE, "E0403", "Invalid API identifier format: 'shop'", id="no_dot"),
+    pytest.param(("Press Seven,Invoke API,shop",), API_FILE, "E0403", "Invalid API identifier format: 'shop'", (), id="no_dot"),
 ])
-def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_file, code, message):
-    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file)
+def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_file, code, message, options):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file, options)
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
