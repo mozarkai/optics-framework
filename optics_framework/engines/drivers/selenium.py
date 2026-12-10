@@ -55,13 +55,20 @@ const view = document.documentElement;
 const rootStyle = getComputedStyle(view);
 const bodyClips = rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible';
 // An ancestor clips the element only when it holds the element's containing block: a fixed box skips every ancestor
-// up to one with a transform, filter, perspective, containment or a will-change of one, an absolute one every ancestor
-// up to a positioned one.
+// up to one that holds fixed boxes, an absolute one every ancestor up to a positioned one or one that holds fixed boxes.
+// Every property CSS names as making a box hold its fixed descendants: transforms, including the individual ones,
+// perspective, filters, layout or paint containment (which content-visibility and size containers imply), and a
+// will-change of any of them.
+const none = (value) => !value || value === 'none';
+const holdsFixed = (style) => !none(style.transform) || !none(style.translate) || !none(style.rotate)
+  || !none(style.scale) || !none(style.perspective) || !none(style.filter) || !none(style.backdropFilter)
+  || /\\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)\\b/.test(style.willChange)
+  || /\\b(layout|paint|strict|content)\\b/.test(style.contain)
+  || /^(auto|hidden)$/.test(style.contentVisibility) || /size/.test(style.containerType);
 let placed = getComputedStyle(arguments[0]).position;
 for (let node = arguments[0].parentElement; node && node !== view; node = node.parentElement) {
   const style = getComputedStyle(node);
-  const contains = style.transform !== 'none' || style.filter !== 'none' || style.perspective !== 'none'
-    || /transform|filter|perspective/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
+  const contains = holdsFixed(style);
   if (placed === 'fixed' ? !contains : placed === 'absolute' && style.position === 'static' && !contains) continue;
   placed = style.position;
   if (node === document.body && !bodyClips) continue;

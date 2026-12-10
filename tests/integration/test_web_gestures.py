@@ -148,6 +148,8 @@ def test_a_suite_swipes_the_page_and_a_pane_by_point_percentage_and_element(tmp_
         "Assert Presence,Small 0 80,5",
         "Swipe From Element,Swipe the changing,down,80",
         "Assert Presence,Changing 0 80,5",
+        "Swipe From Element,Swipe the skipped,down,80",
+        "Assert Presence,Skipped 0 80,5",
         "Assert Presence,Page 0 0,1",
         "Swipe By Percentage,50,50,down,10",
         "Assert Presence,Screens 0% 10%,5",
