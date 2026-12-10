@@ -477,26 +477,30 @@ class TemplateMatchingHelper(ImageInterface):
         if input_data is None:
             raise ValueError("Input data is None.")
         prepared = self._get_prepared_template(image)
-        template = prepared.bgr
+        try:
+            template = prepared.bgr
 
-        fast = self._match_template_fast(
-            input_data, template, confidence_level, index, prepared=prepared
-        )
-        if fast is _INDEX_MISS:
-            # SIFT has no ``index`` notion; consulting it would return its
-            # single best match -- a false positive at the wrong location.
-            internal_logger.debug(
-                "Template matches exist but index %s selects none; reporting not found.",
-                index,
+            fast = self._match_template_fast(
+                input_data, template, confidence_level, index, prepared=prepared
             )
-            return None
-        if fast is not None:
-            return fast
+            if fast is _INDEX_MISS:
+                # SIFT has no ``index`` notion; consulting it would return its
+                # single best match -- a false positive at the wrong location.
+                internal_logger.debug(
+                    "Template matches exist but index %s selects none; reporting not found.",
+                    index,
+                )
+                return None
+            if fast is not None:
+                return fast
 
-        center_x, center_y, top_left, bottom_right = self._sift_match(
-            input_data, template, confidence_level, min_inliers, prepared=prepared
-        )
-        return True, (center_x, center_y), (top_left, bottom_right)
+            center_x, center_y, top_left, bottom_right = self._sift_match(
+                input_data, template, confidence_level, min_inliers, prepared=prepared
+            )
+            return True, (center_x, center_y), (top_left, bottom_right)
+        finally:
+            # Matching populates gray, equalized and SIFT arrays lazily, even on failure.
+            self._evict_template_cache()
 
     def assert_elements(self, input_data, elements, rule="any"):
         """Locate each template in the frame per ``rule`` ("any"/"all").
