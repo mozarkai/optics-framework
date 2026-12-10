@@ -353,15 +353,15 @@ class FlowControl:
         iterables = args[1::2]
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
         var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
-        min_length = min(len(lst) for lst in parsed_iterables)
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
+        iterations = self._iteration_count(var_names, parsed_iterables)
+        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] iterations={iterations}, var_names={var_names}")
         if self.session is None:
             raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = self._get_or_create_session_elements()
 
         results = []
-        for i in range(min_length):
-            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
+        for i in range(iterations):
+            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {iterations}")
             for var_name, iterable_values in zip(var_names, parsed_iterables):
                 value = iterable_values[i]
                 internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
@@ -370,8 +370,25 @@ class FlowControl:
             internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
             result = self.execute_module(target)
             results.append(result)
-        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {min_length} iterations for target '{target}'")
+        internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {iterations} iterations for target '{target}'")
         return results
+
+    @staticmethod
+    def _iteration_count(var_names: List[str], parsed_iterables: List[List[Any]]) -> int:
+        """The number of runs: every variable gives one value per run, so each must hold the same number.
+
+        A loop that stopped at the shortest list would leave the other values out without a word, and
+        the step would pass with those runs never made.
+        """
+        lengths = [len(values) for values in parsed_iterables]
+        if len(set(lengths)) > 1:
+            counts = ", ".join(f"'{name}' has {length}" for name, length in zip(var_names, lengths))
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop takes one value per run from each variable, but they hold different counts: {counts}.",
+                hint="Give every loop variable the same number of values.",
+            )
+        return lengths[0]
 
     def _parse_variable_iterable_pairs(
         self, variables: Tuple[str, ...], iterables: Tuple[str, ...]
