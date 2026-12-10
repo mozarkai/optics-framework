@@ -1927,6 +1927,8 @@ def test_launch_accepts_a_direct_download_url(tmp_path, download_site, engine, l
         f"{launch},{download_site}",
         "Wait For Download,report,10",
         "Assert Presence,Optics Store,2",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Optics Store""]"',
     ], config=_browser_config(engine))
 
     assert run_project(project, use_printer=False) is True
