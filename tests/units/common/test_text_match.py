@@ -1,7 +1,7 @@
 """find_text: where a text locator appears among OCR detections, the same for every engine."""
 import pytest
 
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextIndex, TextMatch, find_text
 
 
 def detection(text, left, top, right, bottom):
@@ -66,6 +66,12 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((20, 10), (0, 0), (40, 20))], id="the last number in right-to-left text"),
     pytest.param([detection("abc שלום 12", 0, 0, 220, 20)], "12", True,
                  [match((100, 10), (80, 0), (120, 20))], id="a number after right-to-left text in a left-to-right line"),
+    pytest.param([detection("He said “hello” there", 0, 0, 300, 20)], "hello", True,
+                 [match((164, 10), (129, 0), (200, 20))], id="a word inside curly quotes"),
+    pytest.param([detection("Payment pending", 0, 0, 300, 20)], "mentpen", False,
+                 [match((150, 10), (0, 0), (300, 20))], id="a part spanning two words"),
+    pytest.param([detection("Payment pending", 0, 0, 300, 20)], "pending", True,
+                 [match((230, 10), (160, 0), (300, 20))], id="the second word of a detection"),
 ])
 def test_find_text(detections, text, strict, found):
     assert find_text(detections, text, strict) == found
@@ -78,3 +84,15 @@ def test_find_text(detections, text, strict, found):
 ])
 def test_find_text_does_not_join_separate_controls(text):
     assert find_text(GALAXY_S22, text, strict=True) == []
+
+
+def test_an_index_answers_every_locator_of_a_screen_as_find_text_does():
+    detections = [detection("Payment", 0, 0, 140, 20), detection("no no", 0, 100, 100, 120)]
+
+    index = TextIndex(detections)
+
+    assert [index.find(text, strict) for text, strict in (("Payment", True), ("no", True), ("Nomatch", False))] == [
+        [match((70, 10), (0, 0), (140, 20))],
+        [match((20, 110), (0, 100), (40, 120)), match((80, 110), (60, 100), (100, 120))],
+        [],
+    ]

@@ -1,6 +1,7 @@
 """Exact matching of a text locator against OCR detections, the same for every OCR engine."""
 import unicodedata
-from collections.abc import Iterable, Sequence
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator, Sequence
 from itertools import accumulate
 from operator import itemgetter
 from typing import NamedTuple
@@ -227,31 +228,69 @@ def _blocks(rows: list[list[_Token]]) -> list[list[_Token]]:
     return blocks
 
 
-def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tuple[bool, _Token, TextMatch]]:
-    """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
+class _Block(NamedTuple):
+    """One run of wrapped text, read as a single string, with where each token starts and ends in it."""
+
+    tokens: list[_Token]
+    joined: str
+    starts: dict[int, int]
+    ends: dict[int, int]
+    offsets: list[int]
+
+    def matches(self, wanted: str, strict: bool) -> Iterator[tuple[bool, _Token, TextMatch]]:
+        """Each place ``wanted`` appears, with whether it is whole words; a part of a word counts only when not ``strict``."""
+        seen = set()
+        at = self.joined.find(wanted)
+        while at != -1:
+            end = at + len(wanted)
+            whole = at in self.starts and end in self.ends
+            # Tokens tile the joined string, so the ones touching [at, end) are one contiguous range.
+            first = bisect_right(self.offsets, at) - 1
+            last = bisect_right(self.offsets, end - 1) - 1
+            words = self.tokens[first:last + 1]
+            if (whole or not strict) and (id(words[0]), id(words[-1])) not in seen:
+                seen.add((id(words[0]), id(words[-1])))
+                yield whole, words[0], _match(words)
+            at = self.joined.find(wanted, at + 1)
+
+
+def _match(words: list[_Token]) -> TextMatch:
+    left, top = min(w.left for w in words), min(w.top for w in words)
+    right, bottom = max(w.right for w in words), max(w.bottom for w in words)
+    box = ((round(left), round(top)), (round(right), round(bottom)))
+    # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
+    line = [w for w in words if _same_row(w, words[0])]
+    x = (min(w.left for w in line) + max(w.right for w in line)) / 2
+    y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
+    return TextMatch((round(x), round(y)), box)
+
+
+def _block(tokens: list[_Token]) -> _Block:
     joined = "".join(t.text for t in tokens)
     starts, offset = {}, 0
     for i, token in enumerate(tokens):
         starts[offset] = i
         offset += len(token.text)
     ends = {o + len(tokens[i].text): i for o, i in starts.items()}
-    seen = set()
-    at = joined.find(wanted)
-    while at != -1:
-        end = at + len(wanted)
-        whole = at in starts and end in ends
-        words = [tokens[i] for o, i in starts.items() if o < end and o + len(tokens[i].text) > at]
-        if (whole or not strict) and (id(words[0]), id(words[-1])) not in seen:
-            seen.add((id(words[0]), id(words[-1])))
-            left, top = min(w.left for w in words), min(w.top for w in words)
-            right, bottom = max(w.right for w in words), max(w.bottom for w in words)
-            box = ((round(left), round(top)), (round(right), round(bottom)))
-            # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
-            line = [w for w in words if _same_row(w, words[0])]
-            x = (min(w.left for w in line) + max(w.right for w in line)) / 2
-            y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
-            yield whole, words[0], TextMatch((round(x), round(y)), box)
-        at = joined.find(wanted, at + 1)
+    return _Block(tokens, joined, starts, ends, list(starts))
+
+
+class TextIndex:
+    """A screen's detections tokenized once, so each locator scanned against them is one search per block."""
+
+    def __init__(self, detections: Iterable[tuple]):
+        tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
+        rows = _rows(tokens)
+        self._row_of = {id(token): number for number, row in enumerate(rows) for token in row}
+        self._blocks = [_block(block) for block in _blocks(rows)]
+
+    def find(self, text: str, strict: bool = False) -> list[TextMatch]:
+        """Every place ``text`` appears, on one line or wrapped onto the next: whole words first, each group in reading order."""
+        wanted = "".join(_normalized(text).split()).casefold()
+        if not wanted:
+            return []
+        found = [found for block in self._blocks for found in block.matches(wanted, strict)]
+        return [match for _, _, match in sorted(found, key=lambda f: (not f[0], self._row_of[id(f[1])], f[1].left))]
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
@@ -260,11 +299,4 @@ def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> l
     Case and the spaces between words are ignored, since OCR often gets both wrong. When ``strict``,
     only whole words count, so ``Pay`` does not find ``Payment``; otherwise a part of a word counts too.
     """
-    wanted = "".join(_normalized(text).split()).casefold()
-    if not wanted:
-        return []
-    tokens = [token for number, (bbox, detected, *_) in enumerate(detections) for token in _tokens(bbox, detected, number)]
-    rows = _rows(tokens)
-    row_of = {id(token): number for number, row in enumerate(rows) for token in row}
-    found = [found for block in _blocks(rows) for found in _matches_in(block, wanted, strict)]
-    return [match for _, _, match in sorted(found, key=lambda f: (not f[0], row_of[id(f[1])], f[1].left))]
+    return TextIndex(detections).find(text, strict)

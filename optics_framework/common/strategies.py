@@ -16,7 +16,7 @@ from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common.text_match import TextMatch, find_text
+from optics_framework.common.text_match import TextIndex, TextMatch
 
 # Constants
 TEXT_DETECTION_NOT_AVAILABLE_MSG = "No text detection (OCR) engine is configured."
@@ -378,20 +378,21 @@ class TextDetectionStrategy(LocatorStrategy):
         _, results = self.text_detection.detect_text(screenshot)
         results = results or []
         strict = self._strict()
+        index = TextIndex(results)
         rows = []
         for box, text, confidence in results:
             # Google Vision reports no confidence.
             if not text.strip() or (confidence is not None and confidence < OCR_ROW_MIN_CONFIDENCE):
                 continue
             xs, ys = [p[0] for p in box], [p[1] for p in box]
-            index = _match_index(find_text(results, text, strict), (min(xs), min(ys), max(xs), max(ys)))
-            if index is None:
+            index_of = _match_index(index.find(text, strict), (min(xs), min(ys), max(xs), max(ys)))
+            if index_of is None:
                 continue
             x1, y1 = utils.screenshot_point_to_window(self.element_source, screenshot, (min(xs), min(ys)))
             x2, y2 = utils.screenshot_point_to_window(self.element_source, screenshot, (max(xs), max(ys)))
             rows.append({
                 "text": text.strip(), "bounds": {"x1": int(x1), "y1": int(y1), "x2": int(x2), "y2": int(y2)}, "act": ["tap"],
-                "extra": {"class": OCR_TEXT_CLASS}, "ocr": True, "ocr_index": index,
+                "extra": {"class": OCR_TEXT_CLASS}, "ocr": True, "ocr_index": index_of,
             })
         return rows
 

@@ -7,7 +7,7 @@ from optics_framework.common.error import OpticsError
 from optics_framework.common.image_decode import decode_image, read_image
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TemplateData
-from optics_framework.common.text_match import find_text
+from optics_framework.common.text_match import TextIndex
 
 def load_template(element: str, template_data: Optional[TemplateData] = None) -> np.ndarray:
     """
@@ -71,10 +71,11 @@ def match_and_annotate(
 ) -> np.ndarray:
     """Mark each target found in ``ocr_results`` in ``found_status`` and draw its first match on a copy of ``frame``."""
     annotated_frame = frame.copy()
+    index = TextIndex(ocr_results)
     for target in target_texts:
         if found_status[target]:
             continue
-        matches = find_text(ocr_results, target, strict)
+        matches = index.find(target, strict)
         if matches:
             found_status[target] = True
             center, (top_left, bottom_right) = matches[0]
