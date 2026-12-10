@@ -980,7 +980,10 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
     conflict_sources = {}  # Track which file each key came from
 
     for file_path in files:
-        data = _read_project_file(file_path, data_type)
+        try:
+            data = _read_project_file(file_path, data_type)
+        except OpticsError as error:
+            raise ValueError(f"Cannot generate: {error.message}") from error
         # Check for conflicts and merge the data
         for key, value in data.items():
             if key in merged_data:

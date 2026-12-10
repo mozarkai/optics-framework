@@ -10,7 +10,7 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Callable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -986,16 +986,13 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
-        try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
-        except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+        self.test_cases_data: Dict[str, Any] = _loaded_or_stop(load_test_cases, test_case_files)
 
     def _load_modules(self, module_files):
-        self.modules_data: ModuleData = load_modules(module_files)
+        self.modules_data: ModuleData = _loaded_or_stop(load_modules, module_files)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        self.elements_data: ElementData = _loaded_or_stop(load_elements, element_files)
 
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
@@ -1412,3 +1409,11 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def _loaded_or_stop(load: Callable[[List[str]], Any], files: List[str]) -> Any:
+    """What ``load`` reads from the files; a file it refuses stops the run with that file's error, before any session starts."""
+    try:
+        return load(files)
+    except OpticsError as e:
+        abort_with_panel([e.message, "", "Fix it, then re-run."], e.code.value)

@@ -61,21 +61,46 @@ class TestYamlSectionKeys:
         assert 'name="CSV Test"' in report
         assert 'name="YAML Test"' in report
 
-    def test_a_section_under_two_keys_is_read_whole_and_a_repeated_name_keeps_the_later_one(self, tmp_path):
+    def test_a_section_under_two_keys_is_read_whole(self, tmp_path):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n")
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
         sections = {
-            "Test Cases": {"First": ["Passes"], "Twice": ["Fails"]},
-            "test_cases": {"Second": ["Passes"], "Twice": ["Passes"]},
-            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"'], "Fails": ['Evaluate ${total} "1 +"']},
+            "Test Cases": {"First": ["Passes"]},
+            "test_cases": {"Second": ["Passes"]},
+            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"']},
         }
         (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
 
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
         report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
-        for name in ("First", "Second", "Twice"):
+        for name in ("First", "Second"):
             assert report.count(f'<testcase name="{name}"') == 1
+
+
+class TestANameWrittenTwiceInOneYamlFile:
+
+    @pytest.mark.parametrize("text, kind, name", [
+        ("Test Cases:\n  - Login:\n      - Passes\n  - Login:\n      - Fails\n", "test case", "Login"),
+        ("Test Cases:\n  Login:\n    - Passes\ntest_cases:\n  Login:\n    - Fails\n", "test case", "Login"),
+        ("Modules:\n  - Passes:\n      - Evaluate ${total} 1\n  - Passes:\n      - Evaluate ${total} 2\n", "module", "Passes"),
+        ("Elements:\n  - start: '1'\n  - start: '2'\n", "element", "start"),
+    ], ids=["test case listed twice", "test case under two section keys", "module listed twice", "element listed twice"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_it_and_the_file(self, tmp_path, monkeypatch, capsys, entry, text, kind, name):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Passes\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1,param_2\nPasses,Evaluate,total,1\nFails,Evaluate,total,1 +\n")
+        (tmp_path / "suite.yaml").write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / 'suite.yaml'}: {kind} '{name}' is written twice" in shown
+        assert "Fix it, then re-run." in shown
 
 
 class TestPartialConfigIsNamed:
