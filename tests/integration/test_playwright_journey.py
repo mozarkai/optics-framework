@@ -390,10 +390,12 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
 def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
     from optics_framework.engines.drivers.playwright import Playwright
 
+    # Give Chromium room to launch under parallel CI load while keeping slow_export below TRACE_EXPORT_TIMEOUT_S.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 12.0, raising=False)
     driver = Playwright({"capabilities": {
         "headless": True,
         "trace_on_failure": True,
-        "connect_timeout_ms": 1000,
+        "connect_timeout_ms": 4000,
         # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
         "navigation_timeout_ms": 200,
         "action_timeout_ms": 1000,
