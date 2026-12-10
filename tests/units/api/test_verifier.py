@@ -10,9 +10,10 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.popup_guard import PopupRun
-from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, PhoneDriver, PhoneSource, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
 
 SUBMIT = (10, 20)
@@ -393,3 +394,51 @@ class TestALocatorTheSourceRefuses:
         for locator in ("region=1,2,3", "Login"):
             keywords.flow_control.session.elements.add_element("login", locator)
         assert done(keywords.flow_control.execute_module("check"), phone)
+
+
+class _NoScreenshotSource(PhoneSource):
+    """Element source that supports locators without screenshot capture (like Playwright DOM sources)."""
+
+    def capture(self):
+        raise NotImplementedError("does not support capture()")
+
+
+class _FailingScreenshotSource(PhoneSource):
+    """Element source that advertises capture() but fails at runtime."""
+
+    def capture(self):
+        raise RuntimeError("screen offline")
+
+
+class TestAssertionScreenshotWhenNoSourceConfigured:
+
+    def test_passing_assertion_without_screenshot_source_logs_no_error(self, tmp_path, internal_log):
+        from optics_framework.api.verifier import Verifier
+
+        phone = Phone([Node("Save", SUBMIT)])
+        config = Config(execution_output_path=str(tmp_path), save_captures=True)
+        builder = PhoneBuilder(phone, config)
+        builder._source = InstanceFallback([_NoScreenshotSource(phone, PhoneDriver(phone))])
+        verifier_instance = Verifier(builder)
+
+        assert not verifier_instance.strategy_manager.screenshot_strategies
+        assert verifier_instance.assert_presence("Save", "0") is True
+        assert not [msg for level, msg in internal_log if level == "ERROR"]
+        assert list(tmp_path.iterdir()) == []
+
+    def test_passing_assertion_with_failing_screenshot_source_still_logs_error(self, tmp_path, internal_log):
+        from optics_framework.api.verifier import Verifier
+
+        phone = Phone([Node("Save", SUBMIT)])
+        config = Config(execution_output_path=str(tmp_path), save_captures=True)
+        builder = PhoneBuilder(phone, config)
+        builder._source = InstanceFallback([_FailingScreenshotSource(phone, PhoneDriver(phone))])
+        verifier_instance = Verifier(builder)
+
+        assert verifier_instance.strategy_manager.screenshot_strategies
+        assert verifier_instance.assert_presence("Save", "0") is True
+        assert any(
+            "Failed to capture screenshot for an assertion" in msg
+            for level, msg in internal_log
+            if level == "ERROR"
+        )
