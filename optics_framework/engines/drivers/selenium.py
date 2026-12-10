@@ -26,7 +26,12 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
-from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
+from optics_framework.common.caller_policy import (
+    refuse_local_resource,
+    refuse_private_driver_url,
+    refuse_private_navigation,
+    remote_webdriver_connection,
+)
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
@@ -168,6 +173,31 @@ class SeleniumDriver(DriverInterface):
         self.initialized = True
         self._logs = SessionLog()
 
+    def _session_config(self) -> Any:
+        return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+
+    def _is_remote_caller(self) -> bool:
+        return getattr(self._session_config(), "remote_caller", False) is True
+
+    def _verify_remote_page(self) -> None:
+        """Refuse any remote Selenium page that redirected to a disallowed local or private URL."""
+        if not self._is_remote_caller() or self.driver is None:
+            return
+        try:
+            current_url = self.driver.current_url
+        except WebDriverException:
+            return
+        if not isinstance(current_url, str) or not current_url:
+            return
+        config = self._session_config()
+        try:
+            refuse_local_resource(config, current_url)
+            refuse_private_navigation(config, current_url)
+        except OpticsError:
+            with suppress(WebDriverException):
+                self.driver.get("about:blank")
+            raise
+
     def start_session(
         self,
         browser_url: str | None = None,
@@ -189,10 +219,10 @@ class SeleniumDriver(DriverInterface):
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
-        config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+        config = self._session_config()
         addresses = refuse_private_driver_url(config, self.NAME, self.selenium_server_url)
         command_executor: Any = self.selenium_server_url
-        if getattr(config, "remote_caller", False) is True:
+        if self._is_remote_caller():
             command_executor = _remote_command_executor(browser_name_val, self.selenium_server_url, addresses)
 
         try:
@@ -210,7 +240,7 @@ class SeleniumDriver(DriverInterface):
             raise
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
-            if getattr(config, "remote_caller", False) is True:
+            if self._is_remote_caller():
                 raise OpticsError(
                     Code.E0102, message="Selenium could not start a session; check the server logs for details."
                 ) from None
@@ -275,6 +305,7 @@ class SeleniumDriver(DriverInterface):
     def require_webdriver(self) -> webdriver.Remote:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
+        self._verify_remote_page()
         return self.driver
 
     def connect(self) -> Optional[tuple[str, str]]:
@@ -337,36 +368,48 @@ class SeleniumDriver(DriverInterface):
         event_name: str | None = None,
     ) -> None:
         """Launch the web application by navigating to the browser URL."""
+        # With no URL named, go back to the session's own page, as a new session opens it.
+        url = app_identifier or self.browser_url
+        config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+        refuse_local_resource(config, url)
+        refuse_private_navigation(config, url)
         if self.driver is None:
             self.start_session(
                 browser_url=app_identifier,
                 browser_name=app_activity,
                 event_name=event_name,
             )
-        # With no URL named, go back to the session's own page, as a new session opens it.
-        url = app_identifier or self.browser_url
         try:
             self.driver.get(url)
+            self._verify_remote_page()
             if event_name:
                 internal_logger.debug(
                     f"Launching app at {url} with event: {event_name}")
                 self.event_sdk.capture_event(event_name)
             internal_logger.debug(
                 f"Launched web app at {url} with event: {event_name}")
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Failed to launch app at {url}: {e}")
             raise
 
     def launch_other_app(self, app_name: str, event_name):
+        config = self._session_config()
+        refuse_local_resource(config, app_name)
+        refuse_private_navigation(config, app_name)
         try:
             if self.driver is None:
                 raise RuntimeError(self.SETUP_NOT_INITIALIZED)
             self.driver.get(app_name)
+            self._verify_remote_page()
             if event_name:
                 internal_logger.debug(
                     f"Launching other app at {app_name} with event: {event_name}")
                 self.event_sdk.capture_event(event_name)
             internal_logger.debug(f"Launched other app at {app_name} with event: {event_name}")
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Failed to launch other app at {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to launch other app: {e}")
@@ -790,14 +833,13 @@ class SeleniumDriver(DriverInterface):
         :return: The result of the script execution.
         :rtype: Any
         """
-        if self.driver is None:
-            raise RuntimeError(self.SETUP_NOT_INITIALIZED)
+        driver = self.require_webdriver()
 
         if event_name:
             self.event_sdk.capture_event(event_name)
 
         try:
-            result = self.driver.execute_script(script, *args)
+            result = driver.execute_script(script, *args)
             internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
             internal_logger.debug(f"Script execution result: {result}")
             return result
