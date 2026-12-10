@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Literal, Optional, Dict, Set, List, Tuple
+from pydantic import ValidationError
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -417,6 +418,17 @@ def yaml_section_kinds(data: object) -> set[SectionKind]:
 _NOT_API_DEFINITIONS = "API definitions must be a mapping, with collections: and optionally global_defaults:"
 
 
+def _problems_without_values(error: Exception) -> str:
+    """Where an API definition is wrong and how, without the values: pydantic's text repeats each rejected value,
+    which can be a header's credential."""
+    if not isinstance(error, ValidationError):
+        return type(error).__name__
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc'])}: {problem['type']}"
+        for problem in error.errors(include_url=False, include_input=False)
+    )
+
+
 def api_data_from(data: object) -> ApiData:
     """The API definitions a document holds under its api keys, or at its top level when no api key holds them.
 
@@ -814,21 +826,13 @@ class YAMLDataReader(DataReader):
         data = self.read_file(file_path)
         try:
             new_api_data = api_data_from(data)
-            internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
-            )
+            internal_logger.debug(f"YAMLDataReader: API collections read from {file_path}: {sorted(new_api_data.collections)}")
             if existing_api_data:
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
                 _merge_api_data(existing_api_data, new_api_data)
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
                 return existing_api_data
             return new_api_data
         except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
+            internal_logger.error(f"Error parsing API data from {file_path}: {_problems_without_values(e)}")
             raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
 
 

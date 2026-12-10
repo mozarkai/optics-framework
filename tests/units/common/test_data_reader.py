@@ -1,3 +1,6 @@
+import contextlib
+import logging
+
 import pytest
 
 from optics_framework.common.runner.data_reader import (
@@ -112,3 +115,18 @@ class TestYAMLDataReader:
     def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):
         path = _write(tmp_path, "api.yaml", f"{key}:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n")
         assert set(self.reader.read_api_data(path).collections) == {"c1"}
+
+    @pytest.mark.parametrize(("authorization", "logged"), [
+        pytest.param("Bearer project-api-token-7d41", "API collections read from", id="a_header_read"),
+        pytest.param("[Bearer project-api-token-7d41]", "headers.Authorization: string_type", id="a_header_refused"),
+    ])
+    def test_read_api_data_keeps_header_values_out_of_the_log(self, tmp_path, caplog, internal_log, authorization, logged):
+        path = _write(tmp_path, "api.yaml", (
+            "api:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n      apis:\n        login:\n"
+            "          name: Login\n          endpoint: /login\n          request:\n            method: GET\n"
+            f"            headers:\n              Authorization: {authorization}\n"
+        ))
+        with caplog.at_level(logging.DEBUG, logger="optics.internal"), contextlib.suppress(ValueError):
+            self.reader.read_api_data(path)
+        assert any(logged in text for _, text in internal_log)
+        assert not [text for _, text in internal_log if "project-api-token" in text]
