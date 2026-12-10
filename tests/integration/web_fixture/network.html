@@ -12,6 +12,9 @@
   <button onclick="load('/api/slow', 'slow')">Load slow</button>
   <button onclick="load('/api/legacy', 'legacy')">Load legacy</button>
   <label>Search <input oninput="releaseOrder()"></label>
+  <span draggable="true" ondragstart="event.dataTransfer.setData('text', 'order')">Order card</span>
+  <span ondragover="event.preventDefault()" ondrop="event.preventDefault(); load('/api/orders', 'dropped')">Basket</span>
+  <span onmousedown="this.held = performance.now()" onmouseup="if (performance.now() - this.held >= 800) load('/api/orders', 'held')">Hold to reorder</span>
   <p id="outcome"></p>
   <script>
     function load(url, label) {

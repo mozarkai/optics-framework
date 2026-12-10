@@ -1646,6 +1646,22 @@ def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, shop):
     assert run_project(project, use_printer=False) is True
 
 
+@pytest.mark.parametrize("gesture", [
+    "Drag Element,Order card,Basket",
+    "Long Press Element,Hold to reorder,1",
+], ids=["drag", "long_press"])
+def test_a_wait_after_a_gesture_takes_only_a_request_started_after_it(tmp_path, shop, gesture):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        "Assert Presence,Loaded on arrival",
+        gesture,
+        # The arrival fetch (n=1) started before the gesture, so only the request after it (n=2) counts.
+        "Wait For Response,/api/orders,path=$.n,condition=$ == 2,timeout=5",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
 def _step(keyword, *params):
     row = io.StringIO()
     csv.writer(row).writerow([keyword, *params])
