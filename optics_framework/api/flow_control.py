@@ -8,6 +8,7 @@ from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from threading import TIMEOUT_MAX
 import json
 import csv
 import pandas as pd
@@ -982,7 +983,7 @@ class FlowControl:
         """
         meet = self._require_pool_meeting("Wait For Devices")
         if meet is not None:
-            meet(point, None, float(timeout))
+            meet(point, None, _meeting_timeout(timeout))
 
     @raw_params(1)
     def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
@@ -1001,7 +1002,7 @@ class FlowControl:
         meet = self._require_pool_meeting("Check Across Devices")
         own_rule = self._resolve_placeholders(rule)
         # The devices meet at the rule as written: with each device's ${name} filled in, they would never meet.
-        values = meet(f"check: {rule}", value, float(timeout)) if meet is not None else {"this device": value}
+        values = meet(f"check: {rule}", value, _meeting_timeout(timeout)) if meet is not None else {"this device": value}
         kept, said = judge(own_rule, values)
         if not kept:
             raise OpticsError(Code.E0401, message=f"'{own_rule}' does not hold: {said}.")
@@ -1719,3 +1720,15 @@ def _send_api_request(
             cookies = requests.cookies.RequestsCookieJar()
         current_url = next_url
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _meeting_timeout(timeout: str) -> float:
+    """Parse a timeout that the worker's condition variable can wait for."""
+    message = "Device meeting timeout must be a non-negative number of seconds within the supported wait limit."
+    try:
+        seconds = float(timeout)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise OpticsError(Code.E0403, message=message) from error
+    if not 0 <= seconds < TIMEOUT_MAX:
+        raise OpticsError(Code.E0403, message=message)
+    return seconds
