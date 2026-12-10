@@ -216,3 +216,25 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             xpath = utils.web_xpath(utils.without_prefix(element, "xpath="))
             return None if xpath is None else (AppiumBy.XPATH, xpath)
         return None
+
+    def count(self, element: str) -> int | None:
+        """How many nodes ``element`` matches in the page in front; None when the page cannot be read.
+
+        A page that reads fine counts 0 on its own, since ``find_elements`` answers an empty list.
+        An unreadable page must not raise instead: ``web_context`` reports a page it cannot attach
+        to as ``E0201``, which the locator check reads as a true 0 and then skips the lookup for a
+        locator that is merely unread.
+        """
+        if not self.can_locate(element):
+            return None
+        query = self._dom_query(element)
+        try:
+            with self.driver.web_context([query]) as driver:
+                return len(driver.find_elements(*query))
+        except OpticsError as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: no web content to count yet: {e}")
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"AppiumWeb: the page could not be counted yet: {e.msg}")
+        return None
