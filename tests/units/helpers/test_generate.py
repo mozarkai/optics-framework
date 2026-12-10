@@ -166,6 +166,14 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
+    @pytest.mark.parametrize("escape", ["..", "../..", "absolute"])
+    def test_an_output_name_outside_generated_tests_is_refused(self, csv_project, escape):
+        target = str(csv_project.parent / "escaped.py" if escape == "absolute" else Path(escape) / "escaped.py")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match=r"--output .* inside .*Tests"):
+            generate_test_file(folder, framework="pytest", output_filename=target)
+        assert not list(csv_project.parent.rglob("escaped.py"))
+
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
     def test_redacts_literal_secrets_and_preserves_env_refs(self, tmp_path, caplog, framework):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
