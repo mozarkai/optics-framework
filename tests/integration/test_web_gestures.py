@@ -132,22 +132,63 @@ def test_a_suite_long_presses_and_drags_by_locator_and_by_image(tmp_path, config
     pytest.param({"device": "Desktop Chrome"}, True, id="a desktop profile"),
     pytest.param({"device": "Pixel 7"}, False, id="a phone profile, whose touch screen only taps"),
 ])
-def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, offered):
+def test_playwright_offers_long_press_and_drag_only_with_a_mouse_and_a_pinch_only_with_touch(capabilities, offered):
     _require_chromium()
     from optics_framework.engines.drivers.playwright import Playwright
 
     driver = Playwright({"capabilities": {"headless": True, **capabilities}})
 
     def offers():
-        return [driver.supports(name) for name in ("long_press", "drag", "press_element")]
+        return [driver.supports(name) for name in ("long_press", "drag", "pinch", "press_element")]
 
-    # An MCP session lists the keywords it offers before it launches the browser.
-    assert offers() == [offered, offered, True]
+    # An MCP session lists the keywords it offers before it launches the browser; a pinch takes a touch screen.
+    assert offers() == [offered, offered, not offered, True]
     try:
         driver.launch_app(GESTURES_URL)
-        assert offers() == [offered, offered, True]
+        assert offers() == [offered, offered, not offered, True]
     finally:
         driver.terminate()
+
+
+PHONE_CONFIG = """\
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        headless: true
+        device: Pixel 7
+        element_timeout_ms: 3000
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+  - playwright_page_source:
+      enabled: true
+"""
+
+
+def test_a_phone_page_zooms_a_map_in_and_out_with_two_fingers(tmp_path):
+    """The map is 320 x 240, so the fingers pinch in a 240 square: zoom in at 50 spreads them from a tenth of the reach to
+    half of it (5x), and zoom out at 100 brings them from all of it to a tenth (1/10x)."""
+    _require_chromium()
+    files = {
+        "config.yaml": PHONE_CONFIG,
+        "test_cases/test_cases.csv": "test_case,test_step\nZoom,Zoom\n",
+        "modules/modules.csv": "\n".join([
+            "module_name,module_step,param_1,param_2,param_3",
+            f"Zoom,Launch App,{(FIXTURE / 'pinch.html').as_uri()}",
+            "Zoom,Pinch Element,Map,in,50",
+            "Zoom,Assert Presence,Zoom 5.0x,5",
+            "Zoom,Pinch Element,Map,out,100",
+            "Zoom,Assert Presence,Zoom 0.5x,5",
+            "Zoom,Close And Terminate App",
+        ]) + "\n",
+        "test_data/elements.csv": "Element_Name,Element_ID\n",
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    assert run_project(str(tmp_path), use_printer=False) is True
 
 
 class ChromeOnAPhone:

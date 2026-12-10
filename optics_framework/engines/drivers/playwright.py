@@ -66,6 +66,14 @@ _NEARBY_FIELD_JS = """(el, selector) => {
 }"""
 # The mouse moves of a drag between its ends: some browsers fire an HTML5 dragover only on a second move.
 _DRAG_STEPS = 10
+# A pinch moves as Appium's does: both fingers rest once down, then move over the same time, so a page that reads two
+# touches moving at once as a pan sees a pinch. The fingers come no closer than a tenth of the reach, since two touches
+# on one point read as one.
+_PINCH_REST_MS = 100
+_PINCH_MOVE_MS = 500
+_PINCH_STEPS = 10
+_PINCH_NEAR = 0.1
+_MIN_PINCH_TRAVEL_PX = 10
 
 
 def _unused_path(target: pathlib.Path) -> pathlib.Path:
@@ -1253,9 +1261,81 @@ class Playwright(DriverInterface):
                 return x, y
         raise OpticsError(Code.E0401, message="The element is outside the page's view, so the drag cannot reach it.")
 
+    def pinch(self, target: Any, zoom: str, percent: float, event_name=None):
+        if not self._can_pinch():
+            raise OpticsError(
+                Code.E0105,
+                message="Playwright pinches only on a touch screen in Chromium, which takes two fingers at once. "
+                "Use a phone profile such as `device: Pixel 7` with `browser: chromium`, or a phone through Appium.",
+            )
+        self.run(
+            self._pinch_async(target, zoom, percent),
+            timeout_s=self._call_budget_s(self.element_timeout_s() + (_PINCH_REST_MS + _PINCH_MOVE_MS) / 1000),
+        )
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    def _can_pinch(self) -> bool:
+        """Only Chromium sends one touch of two fingers (CDP's ``Input.dispatchTouchEvent``), and only a touch
+        profile's page reads it as touches."""
+        return self._has_touch() and self._setting("browser", "chromium") == "chromium"
+
+    async def _pinch_async(self, target: Any, zoom: str, percent: float):
+        square = await self._pinch_square(target)
+        # The same reach as Appium's: from the square's middle to one pixel short of its side.
+        reach = (square["width"] - 1) / 2
+        far, near = reach * percent / 100, reach * _PINCH_NEAR
+        if far - near < _MIN_PINCH_TRAVEL_PX:
+            raise OpticsError(Code.E0401, message=f"The target is {square['width']:.0f} x {square['height']:.0f} px, too small to pinch.")
+        x, y = square["x"] + square["width"] / 2, square["y"] + square["height"] / 2
+        start, end = (near, far) if zoom == "in" else (far, near)
+        page = self.page
+        cdp = await page.context.new_cdp_session(page)
+
+        async def touch(kind: str, apart: float | None) -> None:
+            points = [] if apart is None else [{"x": x - apart, "y": y, "id": 0}, {"x": x + apart, "y": y, "id": 1}]
+            await cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+        try:
+            await touch("touchStart", start)
+            try:
+                await page.wait_for_timeout(_PINCH_REST_MS)
+                for step in range(1, _PINCH_STEPS + 1):
+                    await touch("touchMove", start + (end - start) * step / _PINCH_STEPS)
+                    await page.wait_for_timeout(_PINCH_MOVE_MS / _PINCH_STEPS)
+            finally:
+                # Lift both fingers also when a move fails, so the page is left with no touch down.
+                if not page.is_closed():
+                    await touch("touchEnd", None)
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                await cdp.detach()
+
+    async def _pinch_square(self, located: Any) -> dict:
+        """The square a pinch's fingers stay in, as Appium's ``_pinch_area``: the largest one centred on the part of
+        an element in the view, or centred on a point inside the view."""
+        view = await self._viewport()
+        if isinstance(located, tuple):
+            x, y = located
+            half = min(x, view["width"] - x, y, view["height"] - y)
+        else:
+            box = await self._as_locator(located).bounding_box(timeout=self.element_timeout_s() * 1000)
+            if box is None:
+                raise OpticsError(Code.E0401, message="The element has no box on the page, so the pinch cannot reach it.")
+            left, top = max(box["x"], 0), max(box["y"], 0)
+            right, bottom = min(box["x"] + box["width"], view["width"]), min(box["y"] + box["height"], view["height"])
+            if right <= left or bottom <= top:
+                raise OpticsError(Code.E0401, message="The element is outside the page's view, so the pinch cannot reach it.")
+            x, y = (left + right) / 2, (top + bottom) / 2
+            half = min(right - left, bottom - top) / 2
+        return {"x": x - half, "y": y - half, "width": 2 * half, "height": 2 * half}
+
     def supports(self, capability: str) -> bool:
-        """A touch profile refuses a long press and a drag; browsers without clipboard permissions refuse clipboard."""
+        """A touch profile refuses a long press and a drag, and only a touch profile in Chromium pinches; browsers
+        without clipboard permissions refuse clipboard."""
         if capability in ("long_press", "drag") and self._has_touch():
+            return False
+        if capability == "pinch" and not self._can_pinch():
             return False
         if capability in self._CLIPBOARD_METHODS and self._setting("browser", "chromium") not in self._CLIPBOARD_PERMISSIONS:
             return False

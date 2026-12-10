@@ -918,8 +918,8 @@ class ActionKeyword:
         """
         Put two fingers on an element and spread them apart or bring them together, as a person zooms a map, a photo
         or a document. The fingers stay in the largest square centred on the part of the element on the screen, so on
-        a tall full-screen map they keep off the bars at its top and bottom. Phones and tablets only (Appium on Android
-        and iOS). AI self-heal does not redo a pinch: a failed pinch fails the step.
+        a tall full-screen map they keep off the bars at its top and bottom. Phones and tablets through Appium on Android
+        and iOS, and web pages through Playwright with a touch profile in Chromium. AI self-heal does not redo a pinch: a failed pinch fails the step.
 
         :param element: The element to pinch (text, xpath or image).
         :param zoom: ``in`` spreads the fingers apart, which zooms in; ``out`` brings them together. Default: in.

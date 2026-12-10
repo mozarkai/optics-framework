@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pinch</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #map { margin: 40px auto; width: 320px; height: 240px; background: #cde; touch-action: none; }
+  </style>
+</head>
+<body>
+  <h1>Pinch</h1>
+  <div id="map" role="img" aria-label="Map">Map</div>
+  <p id="zoom">Zoom 1.0x</p>
+  <script>
+    // A map that zooms by how far apart two fingers end compared to how they started, as a map app does.
+    const map = document.getElementById("map");
+    const gap = (touches) => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    let first = null, last = null, zoom = 1;
+    map.addEventListener("touchstart", (event) => { if (event.touches.length === 2) first = last = gap(event.touches); });
+    map.addEventListener("touchmove", (event) => { if (first && event.touches.length === 2) last = gap(event.touches); });
+    map.addEventListener("touchend", () => {
+      if (!first) return;
+      zoom *= last / first;
+      first = null;
+      document.getElementById("zoom").textContent = "Zoom " + zoom.toFixed(1) + "x";
+    });
+  </script>
+</body>
+</html>

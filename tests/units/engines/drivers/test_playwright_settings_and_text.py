@@ -159,3 +159,52 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
+
+
+class TouchPage:
+    """A phone page 400 x 800 whose CDP session records each touch, and where the fingers' first move is interrupted."""
+
+    viewport_size = {"width": 400, "height": 800}
+
+    def __init__(self):
+        self.touches, self.detached = [], False
+        self.context = self
+
+    async def new_cdp_session(self, page):
+        return self
+
+    async def send(self, method, params):
+        self.touches.append((params["type"], [(p["x"], p["y"]) for p in params["touchPoints"]]))
+        if params["type"] == "touchMove":
+            raise pw_driver.PlaywrightError("The pinch was interrupted")
+
+    async def detach(self):
+        self.detached = True
+
+    async def wait_for_timeout(self, timeout):
+        pass
+
+    def is_closed(self):
+        return False
+
+
+def test_an_interrupted_pinch_still_lifts_both_fingers():
+    driver = Playwright({"capabilities": {"device": "Pixel 7"}})
+    driver._context, driver._touch, driver.page = object(), True, TouchPage()
+    with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
+        driver.pinch((200, 400), "in", 50)
+    # The point has 200 px of room to each side, so the square is 400 wide and the reach 199.5: a tenth of it apart.
+    kinds, fingers = zip(*driver.page.touches)
+    assert kinds == ("touchStart", "touchMove", "touchEnd")
+    # The first move is a tenth of the way from a tenth to half the reach, and the end lifts every finger.
+    assert [[x for x, _ in step] for step in fingers] == [
+        pytest.approx([200 - 19.95, 200 + 19.95]), pytest.approx([200 - 27.93, 200 + 27.93]), []]
+    assert driver.page.detached
+
+
+def test_a_pinch_on_a_page_without_touch_is_refused_before_it_touches():
+    driver = Playwright({"capabilities": {}})
+    driver._context, driver._touch, driver.page = object(), False, TouchPage()
+    with pytest.raises(pw_driver.OpticsError) as refused:
+        driver.pinch((200, 400), "in", 50)
+    assert (refused.value.code.name, driver.page.touches) == ("E0105", [])
