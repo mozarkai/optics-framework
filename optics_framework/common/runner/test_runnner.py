@@ -369,6 +369,7 @@ class TestRunner(Runner):
         self._devices = devices or {}
         self.session_id = session.session_id
         self.test_cases = self.session.test_cases
+        self._cases_by_name: dict[str, TestCaseNode] = {}
         self.modules = self.session.modules
         self.elements = self.session.elements if self.session.elements is not None else ElementData()
         self.apis = self.session.apis if self.session.apis is not None else ApiData()
@@ -436,6 +437,8 @@ class TestRunner(Runner):
         test_state = {}
         current_test = self.test_cases
         while current_test:
+            # Named execution has always resolved the first matching node.
+            self._cases_by_name.setdefault(current_test.name, current_test)
             test_result = TestCaseResult(
                 id=str(uuid.uuid4()),
                 name=current_test.name,
@@ -976,9 +979,7 @@ class TestRunner(Runner):
         testcase_id = str(uuid.uuid4())
         extra = self._extra(test_case)
         test_case_result = self._init_test_case(test_case)
-        current = self.test_cases
-        while current and current.name != test_case:
-            current = current.next
+        current = self._cases_by_name.get(test_case)
         if not current:
             self._update_status(
                 test_case_result,

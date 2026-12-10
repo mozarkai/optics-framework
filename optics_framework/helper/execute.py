@@ -1178,6 +1178,7 @@ class BaseRunner:
                 runner_type=self.runner,
                 output=self.output,
                 cases=self.cases,
+                ends_session=True,
             )
             internal_logger.debug(
                 f"Executing with runner_type: {self.runner}, output: {self.output.value}"

@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from typing import AsyncIterable, Optional, List, Any, Callable
 from pydantic import BaseModel, Field, ConfigDict
+from optics_framework.common.Junit_eventhandler import cleanup_junit
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.printers import TreeResultPrinter, TerminalWidthProvider, NullResultPrinter
@@ -35,6 +36,7 @@ class ExecutionParams(BaseModel):
     output: OutputMode = OutputMode.AUTO
     # A batch that takes its test cases as they are handed out, as a device of a pool run does.
     cases: Optional[AsyncIterable[TestCaseNode]] = None
+    ends_session: bool = False
 
 
 class Executor(ABC):
@@ -376,7 +378,9 @@ class ExecutionEngine:
                 raise
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
 
-    async def _drain_events_and_shutdown(self, event_manager: EventManager) -> None:
+    async def _drain_events_and_shutdown(
+        self, event_manager: EventManager, *, ending_session: str | None = None,
+    ) -> None:
         """Wait for event queue to drain (with timeout), then shutdown."""
         internal_logger.debug("Event queue size before drain: %d", event_manager.event_queue.qsize())
         loop = asyncio.get_event_loop()
@@ -392,6 +396,12 @@ class ExecutionEngine:
                 break
             internal_logger.debug("Waiting for %d events to process", event_manager.event_queue.qsize())
             await asyncio.sleep(0.1)
+        if ending_session is not None:
+            try:
+                # Publish before driver teardown and release the handler so cleanup does not write it again.
+                cleanup_junit(ending_session)
+            except Exception:
+                internal_logger.exception("Error while closing the JUnit report for %s", ending_session)
         event_manager.shutdown()
 
     async def execute(self, params: ExecutionParams) -> Any:
@@ -434,4 +444,6 @@ class ExecutionEngine:
             finally:
                 if hasattr(runner, "result_printer") and runner.result_printer:
                     internal_logger.debug("Stopping result printer live display")
-                await self._drain_events_and_shutdown(event_manager)
+                await self._drain_events_and_shutdown(
+                    event_manager, ending_session=params.session_id if params.ends_session else None,
+                )
