@@ -82,7 +82,9 @@ class TestValidateProject:
          "E0501: elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
         ({"devices": {"web": {"driver_sources": [{"playwrite": ON}], "elements_sources": [{"playwright_find_element": ON}]}}}, "config: file",
          "E0501: devices.web.driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
-    ], ids=["driver", "element source", "devices block"])
+        ({"driver_sources": [], "elements_sources": [{"playwright_find_elemnt": ON}]}, "config: element source",
+         "E0501: elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
+    ], ids=["driver", "element source", "devices block", "element source with no driver"])
     def test_an_engine_that_does_not_exist_fails_the_check(self, tmp_path, capsys, config, row, problem):
         folder = _write_config(tmp_path, raw=yaml.safe_dump(config))
         exit_code = doctor.run_doctor(folder, check=True)

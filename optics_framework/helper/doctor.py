@@ -458,6 +458,9 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
         rows.append(Check(
             _CONFIG_DRIVER, "fail", "no driver enabled",
             "Set enabled: true under exactly one driver_sources entry."))
+        # With no driver there is no per-driver source row, so a misspelled source is named here.
+        if unknown := _unknown_sources(sources):
+            rows.append(Check("config: element source", "fail", unknown, _CORRECT_NAME))
     elif len(drivers) > 1:
         rows.append(Check(
             _CONFIG_DRIVER, "warn", f"{len(drivers)} drivers enabled "
@@ -505,11 +508,16 @@ def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
     return [], False
 
 
-def _source_row(driver: str, enabled_sources: set[str]) -> Check:
+def _unknown_sources(enabled_sources: set[str]) -> str:
+    """E0501 and every enabled element source that no module is named after, or "" when each has one."""
     unknown = [f"elements_sources: {problem}" for name in sorted(enabled_sources)
                if (problem := unknown_engine("elements_sources", name))]
-    if unknown:
-        return Check(f"config: {driver} element source", "fail", f"{Code.E0501}: {'; '.join(unknown)}", _CORRECT_NAME)
+    return f"{Code.E0501}: {'; '.join(unknown)}" if unknown else ""
+
+
+def _source_row(driver: str, enabled_sources: set[str]) -> Check:
+    if unknown := _unknown_sources(enabled_sources):
+        return Check(f"config: {driver} element source", "fail", unknown, _CORRECT_NAME)
     matching = sorted(s for s in enabled_sources
                       if s.startswith(f"{driver}_") or s in _ANY_DRIVER_SOURCES)
     if matching:
