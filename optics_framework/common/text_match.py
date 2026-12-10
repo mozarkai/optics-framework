@@ -29,8 +29,19 @@ class _Token(NamedTuple):
     order: int
 
 
-def _normalized(text: str) -> str:
+# NFKC keeps typographic quotes and dashes, so a locator typed as ``Don't`` or ``Mon - Fri`` would never
+# find ``Don’t`` or ``Mon – Fri`` on the screen, and OCR engines read these characters as drawn.
+_PLAIN_PUNCTUATION = str.maketrans("‘’‚‛“”„‟‐‑‒–—―−", "''''\"\"\"\"-------")
+# Words split before the fold, so an opening quote never joins two words as an apostrophe would: ``sagte‚Hallo‘``.
+_APOSTROPHES = "'’"
+
+
+def _unfolded(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip()
+
+
+def _normalized(text: str) -> str:
+    return _unfolded(text).translate(_PLAIN_PUNCTUATION)
 
 
 def _in_word(char: str) -> bool:
@@ -47,7 +58,7 @@ def _joins_word(char: str) -> bool:
 
 def _word_goes_on(text: str, i: int) -> bool:
     """A letter, or an apostrophe between letters as in ``can't``."""
-    return _joins_word(text[i]) or (text[i] in "'’" and i + 1 < len(text) and _joins_word(text[i + 1]))
+    return _joins_word(text[i]) or (text[i] in _APOSTROPHES and i + 1 < len(text) and _joins_word(text[i + 1]))
 
 
 def _bidi_class(char: str) -> str:
@@ -123,7 +134,7 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
 
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
     """Split one detection into tokens in reading order, sharing its box out by where each character is drawn."""
-    text = _normalized(text)
+    text = _unfolded(text)
     if not text or not bbox:
         return []
     xs, ys = [p[0] for p in bbox], [p[1] for p in bbox]
@@ -133,7 +144,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     tokens = []
     for order, (start, end) in enumerate(_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].translate(_PLAIN_PUNCTUATION).casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens
 
 
