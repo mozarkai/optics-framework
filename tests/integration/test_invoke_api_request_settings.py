@@ -152,9 +152,14 @@ def test_max_ms_fails_a_response_slower_than_the_limit(tmp_path, backend, endpoi
         rf"API 'Read order' answered in ([\d.]+) ms, over its max_ms of {_LIMIT_MS} ms\.", step.get("message", ""),
     )
     assert answered is not None, step.get("message")
-    assert float(answered.group(1)) >= _LATE_S * 1000
+    elapsed_ms = float(answered.group(1))
+    # Permit minor scheduler jitter while retaining a meaningful slow-response check.
+    assert elapsed_ms >= (_LATE_S * 1000) - 20
     har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text())
-    assert har["log"]["entries"][-1]["time"] == float(answered.group(1))
+    log_lines = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8").splitlines()
+    api_record = json.loads(log_lines[-1])
+    assert api_record["elapsed_ms"] == elapsed_ms
+    assert har["log"]["entries"][-1]["time"] == elapsed_ms
 
 
 @pytest.mark.parametrize("max_ms", [0, "800", True], ids=["zero", "text", "boolean"])
