@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Swipe body</title>
+  <style>
+    /* The root's own overflow keeps the body's from the viewport, so the body scrolls on its own. */
+    html { overflow: auto; height: 100%; }
+    body { margin: 0; width: 200px; height: 100px; overflow: auto; }
+    body > div { width: 2000px; height: 2000px; }
+    #offsets { position: fixed; left: 0; bottom: 0; margin: 0; }
+  </style>
+</head>
+<body>
+  <div>Swipe the body</div>
+  <p id="offsets"></p>
+  <script>
+    const show = () => {
+      document.getElementById("offsets").textContent = `Body ${document.body.scrollLeft} ${document.body.scrollTop}`;
+    };
+    document.body.addEventListener("scroll", show);
+    show();
+  </script>
+</body>
+</html>
