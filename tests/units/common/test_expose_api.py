@@ -421,3 +421,61 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+def test_rest_actions_bound_unread_execution_events_without_sse(monkeypatch):
+    """Exercise real HTTP start/action routes, with only the external driver faked."""
+    monkeypatch.setenv("OPTICS_REST_EVENT_CAPACITY", "4")
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {
+        "platformName": "Android", "appPackage": "com.example.app",
+    }}
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"appium": appium}], "elements_sources": [],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        session = expose_api.session_manager.get_session(session_id)
+        assert session is not None
+        action_url = f"/v1/sessions/{session_id}/action"
+        try:
+            execution_ids = []
+            for _ in range(8):
+                response = client.post(action_url, json={
+                    "mode": expose_api.MODE_KEYWORD, "keyword": "launch_app", "params": {},
+                })
+                assert response.status_code == 200, response.text
+                payload = response.json()
+                assert payload["status"] == expose_api.STATUS_SUCCESS
+                execution_ids.append(payload["execution_id"])
+            # No /events connection was opened. Main retains all 18 events.
+            assert session.event_queue.qsize() == 4
+
+            async def retained():
+                return [await session.event_queue.get() for _ in range(4)]
+
+            events = asyncio.run(retained())
+            assert [event["execution_id"] for event in events] == [
+                execution_ids[-2], execution_ids[-2], execution_ids[-1], execution_ids[-1],
+            ]
+            assert [event["status"] for event in events] == [
+                expose_api.STATUS_RUNNING, expose_api.STATUS_SUCCESS,
+                expose_api.STATUS_RUNNING, expose_api.STATUS_SUCCESS,
+            ]
+
+            response = client.post(action_url, json={
+                "mode": expose_api.MODE_KEYWORD, "keyword": "unknown_keyword_for_regression", "params": {},
+            })
+            assert response.status_code >= 400
+            assert session.event_queue.qsize() == 2
+
+            async def failure_events():
+                return [await session.event_queue.get() for _ in range(2)]
+
+            failed = asyncio.run(failure_events())
+            assert [event["status"] for event in failed] == [expose_api.STATUS_RUNNING, expose_api.STATUS_FAIL]
+            assert failed[0]["execution_id"] == failed[1]["execution_id"]
+        finally:
+            assert client.delete(f"/v1/sessions/{session_id}/stop").status_code == 200

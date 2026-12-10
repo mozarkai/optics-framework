@@ -434,6 +434,7 @@ class Config(BaseModel):
     json_log: bool = False
     save_captures: bool = True
     remote_caller: bool = False
+    rest_event_capacity: int = Field(default=1024, ge=1, le=100_000)
     json_path: Optional[str] = None
     log_level: str = "INFO"
     log_path: Optional[str] = None

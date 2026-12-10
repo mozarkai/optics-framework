@@ -109,6 +109,7 @@ def _end(session: "Session") -> None:
     except Exception as e:
         internal_logger.warning("Failed to flush session events: %s", e)
     session.inline_templates.clear()
+    session.event_queue.close()
     _release(session.session_id, session._session_dir)
 
 
@@ -285,7 +286,7 @@ class Session:
         if enabled_driver_configs and not open_devices:
             _check_driver_names(enabled_driver_configs)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
-        self.event_queue = asyncio.Queue()
+        self.event_queue = RestEventBuffer(self.config.rest_event_capacity)
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()
 
@@ -402,3 +403,41 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+class RestEventBuffer:
+    """Bounded FIFO for REST/SSE; publication never waits for a reader."""
+
+    def __init__(self, capacity: int):
+        if capacity < 1:
+            raise ValueError("REST event capacity must be positive.")
+        self._queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=capacity)
+        self._dropped = 0
+        self.closed = False
+
+    def put_nowait(self, event: dict) -> None:
+        """Publish on the REST event loop without suspending the producer."""
+        if self.closed:
+            return
+        if self._queue.full():
+            self._queue.get_nowait()
+            self._queue.task_done()
+            self._dropped += 1
+        self._queue.put_nowait(event)
+
+    async def get(self) -> dict:
+        event = await self._queue.get()
+        self._queue.task_done()
+        return event
+
+    def qsize(self) -> int:
+        return self._queue.qsize()
+
+    def take_dropped(self) -> int:
+        dropped, self._dropped = self._dropped, 0
+        return dropped
+
+    def close(self) -> None:
+        # Session termination can run in a worker thread. Do not mutate the
+        # asyncio queue or its waiters from that thread.
+        self.closed = True
