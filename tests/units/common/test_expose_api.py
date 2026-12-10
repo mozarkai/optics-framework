@@ -410,3 +410,58 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypatch, session):
+    active = 0
+    max_active = 0
+    calls = 0
+    count_lock = threading.Lock()
+    first_entered = threading.Event()
+    second_started = threading.Event()
+    release_first = threading.Event()
+
+    class _SlowVerifier:
+        def _safe_capture_screenshot_np(self):
+            nonlocal active, max_active
+            with count_lock:
+                active += 1
+                max_active = max(max_active, active)
+            first_entered.set()
+            release_first.wait(timeout=2)
+            return None
+
+        def _collect_interactive_elements(self, _filter_config, _screenshot_np):
+            nonlocal active
+            with count_lock:
+                active -= 1
+            return [{"name": "btn"}]
+
+    real_on_device = session.on_device
+
+    def track_on_device(fn, *args, **kwargs):
+        nonlocal calls
+        with count_lock:
+            calls += 1
+            if calls == 2:
+                second_started.set()
+        return real_on_device(fn, *args, **kwargs)
+
+    monkeypatch.setattr(session, "on_device", track_on_device)
+    monkeypatch.setattr(
+        session.optics,
+        "build",
+        lambda cls: _SlowVerifier() if cls is Verifier else None,
+    )
+
+    async def gather_both():
+        first = asyncio.create_task(expose_api._gather_workspace_data(session))
+        await asyncio.to_thread(first_entered.wait, 2)
+        second = asyncio.create_task(expose_api._gather_workspace_data(session))
+        await asyncio.to_thread(second_started.wait, 2)
+        release_first.set()
+        return await asyncio.gather(first, second)
+
+    results = asyncio.run(gather_both())
+    assert max_active == 1
+    assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
