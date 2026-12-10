@@ -1114,9 +1114,9 @@ class TestRunner(Runner):
         return self._project_names
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
+        """Bind every combination of values a run may try, so a step that cannot run fails in dry_run too."""
+        for combo in fallback.combinations(step_candidates(method, params, self.elements)):
+            bind_params(name, method, *step_arguments(method, combo, self.elements))
 
     async def _dry_run_step(
         self,
