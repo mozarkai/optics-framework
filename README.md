@@ -327,7 +327,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 optics quickstart   Make a first project, step by step
 optics init         Make a project (--template for a sample)
 optics configure    Write or edit config.yaml
-optics doctor       Check engines, tools and project config (--check for CI)
+optics doctor       Check engines, tools and project config (--check for CI, --json for scripts)
 optics setup        Install engines (--list, --install)
 optics list         Print the keywords and their columns, or one keyword's parameters
 optics dry_run      Check a project without a device

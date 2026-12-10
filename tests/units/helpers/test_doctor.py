@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -72,3 +73,38 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+
+class TestJsonReport:
+    def _diagnosis(self, *rows, blocking=()):
+        return doctor.Diagnosis([("Core", list(rows))], list(blocking), any(row.status == "fail" for row in rows))
+
+    def test_the_report_holds_every_row_of_every_section(self):
+        rows = (doctor.Check("python", "ok", "3.12.1"), doctor.Check("config: driver", "fail", "no driver enabled", "Enable one."))
+        report = json.loads(doctor.report_json(self._diagnosis(*rows, blocking=["Install appium."])))
+
+        assert report == {
+            "ready": False,
+            "failed": True,
+            "blocking": ["Install appium."],
+            "sections": [{"title": "Core", "checks": [
+                {"name": "python", "status": "ok", "detail": "3.12.1", "hint": ""},
+                {"name": "config: driver", "status": "fail", "detail": "no driver enabled", "hint": "Enable one."},
+            ]}],
+        }
+
+    def test_run_doctor_prints_only_the_json_document(self, monkeypatch, capsys):
+        monkeypatch.setattr(doctor, "diagnose", lambda folder=None: self._diagnosis(doctor.Check("python", "ok", "3.12.1")))
+
+        status = doctor.run_doctor(as_json=True)
+
+        out = capsys.readouterr().out
+        assert json.loads(out)["ready"] is True
+        assert status == 0
+
+    @pytest.mark.parametrize(("check", "status"), [(False, 0), (True, 1)])
+    def test_check_still_sets_the_exit_status_with_json(self, monkeypatch, capsys, check, status):
+        monkeypatch.setattr(doctor, "diagnose", lambda folder=None: self._diagnosis(doctor.Check("config: driver", "fail", "no driver")))
+
+        assert doctor.run_doctor(check=check, as_json=True) == status
+        assert json.loads(capsys.readouterr().out)["failed"] is True

@@ -307,12 +307,16 @@ class DoctorCommand(Command):
             "--check", action="store_true",
             help="Non-interactive: exit non-zero if any check fails",
         )
+        parser.add_argument(
+            "--json", action="store_true",
+            help="Print the result as one JSON document on stdout, in place of the report",
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
         from optics_framework.helper.doctor import run_doctor
 
-        raise SystemExit(run_doctor(folder=args.folder, check=args.check))
+        raise SystemExit(run_doctor(folder=args.folder, check=args.check, as_json=args.json))
 
 
 class UpgradeCommand(Command):
