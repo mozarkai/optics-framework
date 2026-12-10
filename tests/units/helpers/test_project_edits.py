@@ -302,7 +302,7 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     csv_files = {**MODULE_FILES["csv"], "cases.csv": "test_case,test_step,device\nSmoke,Type,PH1\n", "config.yaml": devices}
     csv_reply = edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
     assert csv_reply.status_code == 200, csv_reply.text
-    assert (csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n"), csv_reply.json()["devices"]) == (True, ["PH1", "PH2"])
+    assert (csv_reply.json()["files"]["cases.csv"].endswith("Smoke,Type,PH2\n"), csv_reply.json()["devices"], csv_reply.json()["sources"]["devices"].keys()) == (True, ["PH1", "PH2"], {"PH1", "PH2"})
     # A step the runner would refuse is never written: no device beside steps that name theirs, or a device the block lacks.
     for device, why in (("", "name their devices"), ("PH3", "no device PH3")):
         assert_refused(edits(csv_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": device}]), why)
@@ -330,6 +330,35 @@ def test_multi_device_test_steps_on_csv_and_yaml(tmp_path):
     yaml_reply = edits(yaml_files, [{"add": "test_step", "test_case": "Smoke", "module": "Type", "device": "PH2"}])
     assert yaml_reply.status_code == 200, yaml_reply.text
     assert only_added(yaml_files["cases.yaml"], yaml_reply.json()["files"]["cases.yaml"]) == ["    - Type: PH2\n"]
+
+
+def test_builder_sources_normalize_device_aliases_and_inherit_shared_config():
+    config = (
+        "permissions:\n  camera: allow\n"
+        "element_source:\n  - playwright_find_element: {enabled: true}\n"
+        "devices:\n  PH1:\n    driver_sources:\n"
+        "      - playwright: {enabled: true}\n"
+        "    llm_models:\n      - openai: {enabled: true}\n"
+        "    values: {username: alice}\n"
+    )
+    files = {**MODULE_FILES["csv"], "config.yaml": config}
+    reply = edits(files, [])
+    assert reply.status_code == 200, reply.text
+    device = reply.json()["sources"]["devices"]["PH1"]
+    assert "element_source" not in device
+    assert device["elements_sources"][0]["playwright_find_element"]["enabled"] is True
+    assert device["llm_models"][0]["openai"]["enabled"] is True
+    assert device["permissions"] == {"camera": "allow"}
+    assert device["values"] == {"username": "alice"}
+
+    unresolved = {**files, "config.yaml": config.replace("alice", "$RIDER")}
+    assert_refused(edits(unresolved, []), "$NAME")
+
+    from_file = {**files, "config.yaml": "devices:\n  $from: $RUN_DEVICES\n"}
+    assert_refused(edits(from_file, []), "$from")
+
+    empty_entry = {**files, "config.yaml": config + "  PH2:\n"}
+    assert_refused(edits(empty_entry, []), "PH2", "map")
 
 
 def test_builder_page_loads_with_api_token_while_api_routes_require_it(monkeypatch):

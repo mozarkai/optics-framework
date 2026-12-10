@@ -32,6 +32,15 @@ def test_make_dependency_entry_refuses_a_storage_state_path():
     assert entry["playwright"].capabilities["storage_state"] == state
 
 
+def test_a_remote_session_cannot_read_an_llm_api_key_from_server_environment():
+    with pytest.raises(OpticsError) as err:
+        expose_api._make_dependency_entry("openai", {"capabilities": {"api_key_env": "DATABASE_PASSWORD"}})
+    assert err.value.code == Code.E0501
+
+    entry = expose_api._make_dependency_entry("openai", {"capabilities": {"api_key": "caller-key"}})
+    assert entry["openai"].capabilities == {"api_key": "caller-key"}
+
+
 @pytest.mark.parametrize("cfg", [{"url": "http://169.254.169.254/"}, {"capabilities": {"url": "10.0.0.5:3000"}}])
 def test_a_remote_session_reads_only_the_servers_camera(cfg):
     with pytest.raises(OpticsError) as err:

@@ -11,6 +11,9 @@ const state = {
   files: new Map(),     // project file name -> {handle, text}: the text exactly as read, BOM included
   project: null,        // the project as the runner reads it (from POST /v1/project/edits)
   session: null,
+  parentSession: null,     // the group session returned by a multi-device start
+  deviceSessions: {},      // device name -> {session_id, driver_id}
+  deviceSwitching: false,
   stream: null,
   rows: [],
   renderedSig: "",
@@ -174,13 +177,41 @@ async function startSession() {
   const text = $("sources").value.trim();
   if (!text) throw new Error("Give the session's sources, or open a project whose config.yaml has them");
   const sources = JSON.parse(text);
-  if (sources && typeof sources === "object" && "devices" in sources) {
-    throw new Error("The builder drives one device at a time: give driver_sources/elements_sources for one device, or attach to an existing device session id");
-  }
   const csv = state.project ? {modules_csv: state.project.modules_csv, elements_csv: state.project.elements_csv} : {};
   const reply = await api("POST", "/v1/sessions/start", {...sources, ...csv});
+  const previous = {
+    parentSession: state.parentSession,
+    deviceSessions: state.deviceSessions,
+    session: state.session,
+    stream: state.stream,
+    sessionId: $("session-id").value,
+    testDevice: $("test-device").value,
+    picker: pickerState(),
+  };
+  const deviceSessions = reply.devices ?? {};
+  const devices = Object.keys(deviceSessions);
+  const picker = $("session-device");
+  picker.replaceChildren(...devices.map((name) => Object.assign(document.createElement("option"), {value: name, textContent: name})));
+  picker.disabled = devices.length === 0;
   $("session-id").value = reply.session_id;
-  await attach(reply.session_id);
+  if (devices.length) {
+    try {
+      await attach(deviceSessions[devices[0]].session_id, devices[0]);
+    } catch (error) {
+      await cleanupStartedSession(reply.session_id, deviceSessions, previous, error);
+      throw error;
+    }
+  } else {
+    try {
+      await attach(reply.session_id);
+      $("test-device").value = "";
+    } catch (error) {
+      await cleanupStartedSession(reply.session_id, deviceSessions, previous, error);
+      throw error;
+    }
+  }
+  state.parentSession = reply.session_id;
+  state.deviceSessions = deviceSessions;
 }
 
 function handleStreamChunk(chunk) {
@@ -217,7 +248,7 @@ async function consumeStream(id, handle, controller) {
   if (!controller.signal.aborted && state.stream === handle) {
     say(`The screen of session ${id} stopped coming: the session ended or the server restarted. Start or pick a session; your steps are kept.`, true);
     state.session = null;
-    $("stop").disabled = true;
+    $("stop").disabled = Object.keys(state.deviceSessions).length === 0;
   }
 }
 
@@ -228,23 +259,114 @@ function openStream(id) {
   return handle;
 }
 
-async function attach(id) {
+async function attach(id, deviceName = null) {
   if (!id) throw new Error("Give a session id");
   await api("GET", `/v1/sessions/${encodeURIComponent(id)}/variables`);
   await syncSession(id);
   state.stream?.close();
   state.session = id;
+  if (deviceName !== null) {
+    $("session-device").value = deviceName;
+    $("test-device").value = deviceName;
+  }
   $("stop").disabled = false;
   state.stream = openStream(id);
   say(`Using session ${id}`);
 }
 
+function clearDeviceSessions() {
+  state.parentSession = null;
+  state.deviceSessions = {};
+  $("session-device").replaceChildren();
+  $("session-device").disabled = true;
+}
+
+function pickerState() {
+  const picker = $("session-device");
+  return {options: [...picker.options].map(({value, textContent}) => ({value, textContent})), value: picker.value, disabled: picker.disabled};
+}
+
+function restorePicker(stateToRestore) {
+  const picker = $("session-device");
+  picker.replaceChildren(...stateToRestore.options.map(({value, textContent}) => Object.assign(document.createElement("option"), {value, textContent})));
+  picker.value = stateToRestore.value;
+  picker.disabled = stateToRestore.disabled;
+}
+
+async function cleanupStartedSession(sessionId, deviceSessions, previous, originalError) {
+  try {
+    await api("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}/stop`);
+  } catch (cleanupError) {
+    state.parentSession = sessionId;
+    state.deviceSessions = deviceSessions;
+    $("session-id").value = sessionId;
+    $("stop").disabled = false;
+    throw new Error(`${originalError.message}; could not stop the failed session: ${cleanupError.message}`);
+  }
+  if (state.session !== previous.session || state.stream !== previous.stream) return;
+  state.parentSession = previous.parentSession;
+  state.deviceSessions = previous.deviceSessions;
+  $("session-id").value = previous.sessionId;
+  $("test-device").value = previous.testDevice;
+  restorePicker(previous.picker);
+}
+
+async function attachSingleSession() {
+  const id = $("session-id").value.trim();
+  if (state.deviceSwitching) throw new Error("Wait for the device switch to finish before attaching a session.");
+  if (state.steps.some((step) => !step.saved) && id !== state.session) {
+    throw new Error("Save or remove the current unsaved steps before attaching another session.");
+  }
+  if (id === state.parentSession && Object.keys(state.deviceSessions).length) {
+    const name = $("session-device").value;
+    const device = state.deviceSessions[name];
+    if (!device) throw new Error("Select a device before attaching its multi-device session.");
+    await selectDevice(name);
+    return;
+  }
+  const selected = Object.entries(state.deviceSessions).find(([, device]) => device.session_id === id);
+  if (selected) {
+    await selectDevice(selected[0]);
+    return;
+  }
+  await attach(id);
+  if (!selected) clearDeviceSessions();
+}
+
+async function selectDevice(name) {
+  if (!name || !state.deviceSessions[name]) return;
+  if (state.deviceSwitching) return;
+  if (name === $("session-device").value && state.session === state.deviceSessions[name].session_id) return;
+  const current = Object.entries(state.deviceSessions).find(([, device]) => device.session_id === state.session)?.[0] ?? "";
+  if (state.steps.some((step) => !step.saved)) {
+    $("session-device").value = current;
+    throw new Error("Save or remove the current unsaved steps before switching devices.");
+  }
+  state.deviceSwitching = true;
+  $("session-device").disabled = true;
+  try {
+    await attach(state.deviceSessions[name].session_id, name);
+  } catch (error) {
+    if (current) $("session-device").value = current;
+    throw error;
+  } finally {
+    state.deviceSwitching = false;
+    $("session-device").disabled = Object.keys(state.deviceSessions).length === 0;
+  }
+}
+
 async function stopSession() {
-  const id = state.session;
+  const id = state.parentSession || state.session;
+  const ownership = {parentSession: state.parentSession, deviceSessions: state.deviceSessions, session: state.session};
   state.stream?.close();
   state.session = null;
   $("stop").disabled = true;
   await api("DELETE", `/v1/sessions/${encodeURIComponent(id)}/stop`);
+  if (state.parentSession === ownership.parentSession
+      && state.deviceSessions === ownership.deviceSessions
+      && state.session === ownership.session) {
+    clearDeviceSessions();
+  }
   say(`Stopped session ${id}`);
 }
 
@@ -544,6 +666,7 @@ function buildStepElement(params, name) {
 }
 
 async function addStep(event) {
+  if (state.deviceSwitching) throw new Error("Wait for the device switch to finish before adding a step.");
   const form = $("step-form");
   if (!form.reportValidity()) return;
   const info = keywordInfo();
@@ -826,7 +949,8 @@ async function start() {
   $("apply-token").addEventListener("click", guarded(applyToken));
   $("open-project").addEventListener("click", guarded(openProject));
   $("start").addEventListener("click", guarded(startSession));
-  $("attach").addEventListener("click", guarded(() => attach($("session-id").value.trim())));
+  $("attach").addEventListener("click", guarded(attachSingleSession));
+  $("session-device").addEventListener("change", guarded((event) => selectDevice(event.target.value)));
   $("stop").addEventListener("click", guarded(stopSession));
   $("shot").addEventListener("click", guarded((event) => pick(rowAt(event))));
   $("shot").addEventListener("mousemove", hover);
