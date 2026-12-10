@@ -44,6 +44,25 @@ from optics_framework.common.error import Code, OpticsError, plain
 _DROP_PAUSE_S = 0.3
 # A swipe turns the wheel the way Playwright's does: down and right scroll the content down and right.
 _WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# The middle of the part of an element that shows: its box cut by the viewport and by each ancestor that clips its
+# overflow. A W3C element origin is the middle of the box cut by the viewport only, which can lie outside the pane the
+# element scrolls in, so the wheel would scroll what is there instead. None when nothing of the element shows.
+_SHOWN_MIDDLE_JS = """
+const box = arguments[0].getBoundingClientRect();
+let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
+// The body's overflow is the viewport's, cut below.
+for (let node = arguments[0].parentElement; node && node !== document.body; node = node.parentElement) {
+  const style = getComputedStyle(node);
+  const outer = node.getBoundingClientRect();
+  const x = outer.left + node.clientLeft, y = outer.top + node.clientTop;
+  if (style.overflowX !== 'visible') { left = Math.max(left, x); right = Math.min(right, x + node.clientWidth); }
+  if (style.overflowY !== 'visible') { top = Math.max(top, y); bottom = Math.min(bottom, y + node.clientHeight); }
+}
+const view = document.documentElement;
+[left, top] = [Math.max(left, 0), Math.max(top, 0)];
+[right, bottom] = [Math.min(right, view.clientWidth), Math.min(bottom, view.clientHeight)];
+return right > left && bottom > top ? [(left + right) / 2, (top + bottom) / 2] : null;
+"""
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -667,9 +686,14 @@ class SeleniumDriver(DriverInterface):
         self.swipe(width * x_percentage / 100, height * y_percentage / 100, direction, length, event_name)
 
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        """Turn the wheel over the element, so the nearest container that can scroll that way scrolls, as Playwright's
-        does."""
-        self._wheel(element, 0, 0, direction, swipe_length, event_name)
+        """Turn the wheel over the part of the element that shows, so the nearest container that can scroll that way
+        scrolls, as Playwright's does. When none of it shows, the wheel turns at the element where WebDriver puts
+        it."""
+        middle = self.require_webdriver().execute_script(_SHOWN_MIDDLE_JS, element)
+        if middle is None:
+            self._wheel(element, 0, 0, direction, swipe_length, event_name)
+        else:
+            self.swipe(middle[0], middle[1], direction, swipe_length, event_name)
 
     def _wheel(self, origin: Any, x: int, y: int, direction: str, length: int, event_name: str | None) -> None:
         step_x, step_y = _WHEEL[direction]
