@@ -28,7 +28,9 @@ def raise_for_failed_reply(response: dict[str, Any]) -> None:
             if type(error) is WebDriverException and _names_no_session(response):
                 raise InvalidSessionIdException(msg=error.msg, stacktrace=error.stacktrace) from error
             raise
-    raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
+    # Selenium 4.10 cannot read a JSON Wire body whose ``value`` is empty, so the session check is made here too.
+    error_class = InvalidSessionIdException if _names_no_session(response) else WebDriverException
+    raise error_class(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
 def _names_no_session(response: dict[str, Any]) -> bool:
