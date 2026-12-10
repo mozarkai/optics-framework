@@ -84,6 +84,16 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",
+        "Assert Presence,items in cart,2",
+        "Press Element,Save draft",
+        "Assert Presence,hit draft",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",
