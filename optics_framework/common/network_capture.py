@@ -15,7 +15,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 
 from optics_framework.common import expression
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import mask_secret_values, mask_secrets
+from optics_framework.common.logging_config import mask_secret_values, mask_secrets, masked_excerpt
 
 BODY_LIMIT = 1_000_000
 _BUFFER_BYTES = 20_000_000
@@ -362,13 +362,10 @@ def check_response_body(
 ) -> None:
     value = _response_value(response, path, parsed)
     if condition and not _condition_matches(condition, value):
-        shown = mask_secrets(
-            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False)
+        shown = masked_excerpt(
+            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False), _SHOWN_CHARS
         )
         message = mask_secrets(
             f"The response failed '{condition}' at JSONPath '{path}': the value is "
         )
-        raise OpticsError(
-            Code.E0401,
-            message=f"{message}{shown[:_SHOWN_CHARS]}{'…' if len(shown) > _SHOWN_CHARS else ''}",
-        )
+        raise OpticsError(Code.E0401, message=f"{message}{shown}")

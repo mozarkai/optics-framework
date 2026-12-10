@@ -564,6 +564,12 @@ def restore_console_logs():
     logging_manager.internal_console_handler.setLevel(internal_logger.level)
 
 
+def masked_excerpt(text: str, chars: int) -> str:
+    """At most ``chars`` of ``text``, masked before the cut, so a cut never leaves part of a secret masking replaces whole."""
+    masked = mask_log_secrets(text)
+    return masked if len(masked) <= chars else masked[:chars] + "…"
+
+
 __all__ = ["internal_logger","execution_logger",
            "reconfigure_logging", "quiet_console_logs", "restore_console_logs", "console_logs_to_stderr",
            "decouple_console_logs", "drain_console_logs",
