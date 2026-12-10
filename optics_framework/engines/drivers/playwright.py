@@ -25,6 +25,7 @@ from playwright.async_api import (
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
+from optics_framework.common.caller_policy import refuse_private_driver_url, resolve_remote_cdp_url
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
@@ -700,17 +701,33 @@ class Playwright(DriverInterface):
                     raise OpticsError(Code.E0501, f'{key} applies to a new context; it cannot change the browser\'s own (context: existing)')
         return remote
 
+    async def _remote_endpoint(self, config: Any, remote: RemoteBrowser) -> str:
+        if remote.protocol == "cdp":
+            return await asyncio.to_thread(
+                resolve_remote_cdp_url, config, remote.url, remote.expanded_headers(), self._connect_timeout_ms() / 1000
+            )
+        await asyncio.to_thread(refuse_private_driver_url, config, self.NAME, remote.url, allow_ws=True)
+        return remote.url
+
     async def _open_remote(self, browser_type, remote: RemoteBrowser):
         internal_logger.info(
             "[Playwright] Connecting to remote browser at %s over %s", utils.redact_url(remote.url), remote.protocol
         )
+        config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+        is_remote = getattr(config, "remote_caller", False) is True
         connect = getattr(browser_type, self._CONNECT_METHODS[remote.protocol])
         # Expanded values are never bound to a local: tracebacks can be logged with locals.
         # Any Playwright error from here on can repeat the endpoint, not only connect's.
         try:
-            self._browser = await connect(
-                expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
-            )
+            if is_remote:
+                endpoint = await self._remote_endpoint(config, remote)
+                self._browser = await connect(
+                    endpoint, headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
+                )
+            else:
+                self._browser = await connect(
+                    expand_env(remote.url), headers=remote.expanded_headers(), timeout=self._connect_timeout_ms()
+                )
             if remote.context == "existing" and self._browser.contexts:
                 self._context = self._browser.contexts[0]
                 pages = self._context.pages
@@ -722,6 +739,11 @@ class Playwright(DriverInterface):
             return
         except PlaywrightError as e:
             message = remote.mask(str(e))
+            if is_remote:
+                internal_logger.debug("[Playwright] Remote connect failed: %s", message)
+                raise OpticsError(
+                    Code.E0102, "Playwright could not connect to the remote browser; check the server logs for details."
+                ) from None
         raise OpticsError(Code.E0102, message)
 
     async def _launch_other_app_async(self, app_name: str, event_name=None):

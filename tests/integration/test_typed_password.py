@@ -35,6 +35,7 @@ def _playwright(sources):
 def _selenium(sources):
     def config(request):
         url = request.getfixturevalue("server_url")
+        request.getfixturevalue("monkeypatch").setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "127.0.0.1")
         return {"driver_sources": [{"selenium": {"url": url, "capabilities": SELENIUM_CHROME}}], "elements_sources": sources}
     return config
 

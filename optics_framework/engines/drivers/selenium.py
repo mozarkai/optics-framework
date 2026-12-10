@@ -1,5 +1,6 @@
 import contextlib
 from contextlib import suppress
+import importlib
 import json
 import re
 
@@ -15,11 +16,17 @@ from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
+from selenium.webdriver.remote.remote_connection import RemoteConnection
+try:
+    from selenium.webdriver.remote.client_config import ClientConfig as _SeleniumClientConfig
+except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
+    _SeleniumClientConfig = None  # type: ignore[assignment, misc]
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
@@ -58,6 +65,38 @@ def _browser_record(entry: dict[str, Any]) -> LogRecord:
         _BROWSER_SOURCES.get(source, source), _BROWSER_LEVELS.get(str(entry.get("level")), "debug"), message,
         at / 1000 if isinstance(at, (int, float)) else None,
     )
+
+
+_CHROMIUM_CONNECTIONS = {
+    "chrome": ("selenium.webdriver.chrome.remote_connection", "ChromeRemoteConnection", "goog", "chrome"),
+    "edge": ("selenium.webdriver.edge.remote_connection", "EdgeRemoteConnection", "ms", "MicrosoftEdge"),
+    "microsoftedge": ("selenium.webdriver.edge.remote_connection", "EdgeRemoteConnection", "ms", "MicrosoftEdge"),
+}
+
+
+def _remote_connection_spec(browser_name: str) -> tuple[type, dict[str, Any]]:
+    """Browser-specific RemoteConnection subclass and extra kwargs so vendor commands (e.g. Chrome setPermissions) stay registered."""
+    if browser_name in _CHROMIUM_CONNECTIONS:
+        mod_name, cls_name, vendor_prefix, name = _CHROMIUM_CONNECTIONS[browser_name]
+        try:
+            module = importlib.import_module(mod_name)
+            return getattr(module, cls_name), {}
+        except ImportError:
+            from selenium.webdriver.chromium.remote_connection import ChromiumRemoteConnection
+            return ChromiumRemoteConnection, {"vendor_prefix": vendor_prefix, "browser_name": name}
+    if browser_name == "firefox":
+        with suppress(ImportError):
+            from selenium.webdriver.firefox.remote_connection import FirefoxRemoteConnection
+            return FirefoxRemoteConnection, {}
+    return RemoteConnection, {}
+
+
+def _remote_command_executor(browser_name: str, server_url: str, addresses: tuple[str, ...]) -> Any:
+    conn_cls, extra = _remote_connection_spec(browser_name)
+    kwargs: dict[str, Any] = {"remote_server_addr": server_url, **extra}
+    if _SeleniumClientConfig is not None:
+        kwargs["client_config"] = _SeleniumClientConfig(remote_server_addr=server_url)
+    return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
 
 
 class SeleniumDriver(DriverInterface):
@@ -150,10 +189,15 @@ class SeleniumDriver(DriverInterface):
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
+        config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+        addresses = refuse_private_driver_url(config, self.NAME, self.selenium_server_url)
+        command_executor: Any = self.selenium_server_url
+        if getattr(config, "remote_caller", False) is True:
+            command_executor = _remote_command_executor(browser_name_val, self.selenium_server_url, addresses)
 
         try:
             self.driver = webdriver.Remote(
-                command_executor=self.selenium_server_url,
+                command_executor=command_executor,
                 options=options
             )
             if event_name:
@@ -162,8 +206,14 @@ class SeleniumDriver(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             internal_logger.debug(
                 f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
+            if getattr(config, "remote_caller", False) is True:
+                raise OpticsError(
+                    Code.E0102, message="Selenium could not start a session; check the server logs for details."
+                ) from None
             raise
         return self.driver
 
