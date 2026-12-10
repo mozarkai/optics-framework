@@ -1272,6 +1272,7 @@ class PytestRunner(Runner):
         self._guard = SetupGuard()
         self._clear_failure()
         self._stop: Optional[BaseException] = None
+        self._last_exit_code: Optional[int] = None
         self.popup_run = PopupRun()
         PytestRunner.instance = self
 
@@ -1521,15 +1522,21 @@ class PytestRunner(Runner):
             passed = self._run_modules(node, test_case, testcase_id, dry_run)
         except _STOPS as stop:
             stopped = True
-            self._stop = stop
-            if isinstance(stop, SystemExit):
-                # pytest records a SystemExit as a failed test and runs the next one.
-                pytest.exit("The run was stopped.", returncode=1)
-            raise
+            self._record_stop(stop)
         finally:
             if not stopped:
-                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat)
+                try:
+                    self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat)
+                except _STOPS as stop:
+                    self._record_stop(stop)
         return result
+
+    def _record_stop(self, stop: BaseException) -> NoReturn:
+        self._stop = stop
+        if isinstance(stop, SystemExit):
+            # pytest records a SystemExit as a failed test and runs the next one.
+            pytest.exit("The run was stopped.", returncode=1)
+        raise stop
 
     def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat):
         if not dry_run:
@@ -1584,7 +1591,8 @@ class PytestRunner(Runner):
         test_cases = [node.name for node in self._iter_test_cases()]
         result = self._run_pytest(test_cases, dry_run=False)
         reported_failure = any(case.status != "PASS" for case in self.result_printer.test_state.values())
-        if not result and not reported_failure:
+        failed_only = self._last_exit_code == pytest.ExitCode.TESTS_FAILED and reported_failure
+        if not result and not failed_only:
             raise RuntimeError("Pytest execution failed")
 
     async def dry_run_all(self) -> None:
@@ -1611,6 +1619,7 @@ class PytestRunner(Runner):
         """
         self._guard = SetupGuard()
         self._stop = None
+        self._last_exit_code = None
         self.popup_run = PopupRun()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
@@ -1660,6 +1669,7 @@ def runner():
                 ]
             )
         shutil.rmtree(temp_dir)
+        self._last_exit_code = int(result)
         for line in self.popup_run.summary_lines():
             execution_logger.info(line)
         if self._stop is not None:
