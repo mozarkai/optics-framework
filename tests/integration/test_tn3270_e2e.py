@@ -583,3 +583,54 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert tls_pinned.is_connected() is True
         finally:
             tls_pinned.close()
+
+
+def _connected_transport(server: MockTn3270Server) -> TnzTransport:
+    transport = TnzTransport(ConnectionSpec(host="127.0.0.1", port=server.port, settle_quiet_s=0.03))
+    transport.connect()
+    return transport
+
+
+def _screen_of(transport: TnzTransport) -> Screen3270:
+    planes = transport.read_planes()
+    return Screen3270.from_planes(
+        planes.rows, planes.cols, planes.curadd, planes.locked,
+        planes.plane_fa, planes.plane_dc, planes.plane_fg, planes.plane_bg, planes.plane_eh,
+        model=planes.model, lu_name=planes.lu_name,
+    )
+
+
+def test_writing_a_screen_with_no_fields_keeps_its_attribute_plane() -> None:
+    """tnz sets the MDT bit at plane_fa[-1] when the cursor has no field, which turns the last cell into one."""
+    with MockTn3270Server() as server:
+        transport = _connected_transport(server)
+        try:
+            transport.send_aid("CLEAR")  # the host answers with a screen that has no field attributes
+            blank = transport.read_planes()
+            assert not any(blank.plane_fa)
+
+            transport.write_at(1, 1, "HELLO")
+
+            after = transport.read_planes()
+            assert not any(after.plane_fa)
+            assert after.plane_dc[:5] == "HELLO".encode("cp037")
+        finally:
+            transport.close()
+
+
+def test_a_write_refuses_a_field_that_moved_while_the_keyboard_was_locked() -> None:
+    with MockTn3270Server() as server:
+        transport = _connected_transport(server)
+        try:
+            screen = _screen_of(transport)
+            writable = [f for f in screen.fields if not f.protected]
+            target, elsewhere = writable[0], next(f for f in writable if f.start_addr != writable[0].start_addr)
+
+            with pytest.raises(OpticsError) as err:
+                transport.write_at(target.row, target.col, "X", field_data_addr=elsewhere.start_addr)
+            assert err.value.code == Code.E0201
+
+            transport.write_at(target.row, target.col, "Z", field_data_addr=target.start_addr)
+            assert _screen_of(transport).field_at(target.row, target.col).text.startswith("Z")
+        finally:
+            transport.close()
