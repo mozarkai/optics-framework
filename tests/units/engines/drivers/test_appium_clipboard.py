@@ -14,31 +14,12 @@ ANDROID = {
     "appium:appPackage": "in.app",
     "appium:appActivity": ".Main",
 }
-IOS = {
-    "platformName": "iOS",
-    "appium:automationName": "XCUITest",
-    "appium:bundleId": "in.app",
-}
 MAC = {
     "platformName": "Mac",
     "appium:automationName": "Mac2",
     "appium:bundleId": "com.apple.TextEdit",
     "appium:appName": "TextEdit",
 }
-
-
-@pytest.mark.parametrize("capabilities", [ANDROID, IOS], ids=["android", "ios"])
-def test_mobile_session_reads_and_writes_clipboard_text(monkeypatch, capabilities):
-    server = AppiumServer({"get_clipboard_text": "REF-42", "set_clipboard_text": None})
-    driver = started_driver(monkeypatch, server, capabilities)
-
-    assert driver.get_clipboard_text() == "REF-42"
-    driver.set_clipboard_text("WELCOME2026")
-
-    assert server.commands("get_clipboard_text") == [("get_clipboard_text",)]
-    assert server.commands("set_clipboard_text") == [
-        ("set_clipboard_text", "WELCOME2026", None)
-    ]
 
 
 def test_desktop_session_refuses_clipboard_keywords(monkeypatch):

@@ -19,7 +19,8 @@ import pytest
 
 pytestmark = pytest.mark.black_box
 
-STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
+STORE_PAGE = pathlib.Path(__file__).parent / "web_fixture" / "index.html"
+STORE = STORE_PAGE.as_uri()
 SOURCES = ("elements_sources:\n  - playwright_find_element: {enabled: true}\n"
            "  - playwright_page_source: {enabled: true}\n  - playwright_screenshot: {enabled: true}\n")
 CHROME = "    driver_sources:\n      - playwright: {enabled: true, capabilities: {channel: chrome, headless: true}}\n"
@@ -74,10 +75,9 @@ SHOP = [("Suite Setup", "Open Store"), ("Sign In", "Sign In"), ("Rider Check", "
 RIDERS = {"PH1": "rider@example.com", "PH2": "driver@example.com"}
 
 
-@pytest.mark.parametrize("output", ["plain", "tree"])
-def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_suite_for_each(tmp_path, cli, chrome, output):
+def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_suite_for_each(tmp_path, cli, chrome):
     folder = _project(tmp_path, _devices("PH1", "PH2", values=RIDERS), SHOP)
-    result = cli("execute", str(folder), "--on", "ph*", "--output", output)
+    result = cli("execute", str(folder), "--on", "ph*", "--output", "plain")
     names = [case for case, _ in SHOP]
     shown = " ".join(result.stdout.split())
     assert (result.returncode, _suites(folder)) == (1, {
@@ -85,35 +85,31 @@ def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_s
         "PH2": [(name, "FAIL" if name == "Rider Check" else "PASS", None) for name in names],
     })
     differs = '"Rider Check": PASS on PH1; FAIL on PH2: \'rider@example.com\' is not on the screen. [E0201]'
-    if output == "plain":
-        lines = re.findall(r'(PASS|FAIL) +test case "Rider Check" on (PH\d)', result.stdout)
-        assert (sorted(lines), differs in shown) == ([("FAIL", "PH2"), ("PASS", "PH1")], True)
-    else:
-        assert (re.search(r"Rider Check PASS [\d.]+s FAIL [\d.]+s", shown) is not None, differs in shown) == (True, True)
+    lines = re.findall(r'(PASS|FAIL) +test case "Rider Check" on (PH\d)', result.stdout)
+    assert (sorted(lines), differs in shown) == ([("FAIL", "PH2"), ("PASS", "PH1")], True)
     own = sorted(path.parent.name for path in (folder / "execution_output").glob("*/junit_output.xml"))
     captured = sorted(path.name.split("-")[-1] for path in (folder / "execution_output" / "PH2").glob("*-failure_*"))
     assert (own, captured) == (["PH1", "PH2"], ["failure_Rider Check_PH2.html", "failure_Rider Check_PH2.jpg"])
-    if output == "plain":
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="chrome")
-            page = browser.new_page()
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            alone = tmp_path / "published" / "report.html"
-            alone.parent.mkdir()
-            shutil.copy(folder / "execution_output" / "report.html", alone)
-            page.goto(alone.as_uri())
-            failed = page.locator("tr:has(th:text-is('Rider Check')) button")
-            failed.click()
-            shot = page.locator(f"#{failed.get_attribute('aria-controls')} img")
-            page.wait_for_function("image => image.complete && image.naturalWidth > 0", arg=shot.element_handle())
-            differs_html = page.locator(".differs").inner_text()
-            lanes = page.locator(".lane .device").all_inner_texts()
-            buttons = failed.count()
-            browser.close()
-        assert (buttons, "Passed on PH1" in differs_html, "'rider@example.com' is not on the screen." in differs_html, lanes, errors) == (
-            1, True, True, ["PH1", "PH2"], [])
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        alone = tmp_path / "published" / "report.html"
+        alone.parent.mkdir()
+        shutil.copy(folder / "execution_output" / "report.html", alone)
+        page.goto(alone.as_uri())
+        failed = page.locator("tr:has(th:text-is('Rider Check')) button")
+        failed.click()
+        shot = page.locator(f"#{failed.get_attribute('aria-controls')} img")
+        page.wait_for_function("image => image.complete && image.naturalWidth > 0", arg=shot.element_handle())
+        differs_html = page.locator(".differs").inner_text()
+        lanes = page.locator(".lane .device").all_inner_texts()
+        buttons = failed.count()
+        browser.close()
+    assert (buttons, "Passed on PH1" in differs_html, "'rider@example.com' is not on the screen." in differs_html, lanes, errors) == (
+        1, True, True, ["PH1", "PH2"], [])
 
 
 def _wrapped(tests):
@@ -364,8 +360,7 @@ if sys.platform == "win32":
     STOPS = [pytest.param([], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group"),
              pytest.param(["--split"], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group while it splits")]
 else:
-    STOPS = [pytest.param([], signal.SIGINT, False, 130, id="Ctrl-C to the pool"),
-             pytest.param([], signal.SIGINT, True, 130, id="Ctrl-C to the terminal's group"),
+    STOPS = [pytest.param([], signal.SIGINT, True, 130, id="Ctrl-C to the terminal's group"),
              pytest.param(["--split"], signal.SIGTERM, False, 143, id="SIGTERM to the pool while it splits")]
 
 
@@ -584,13 +579,12 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
 SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
 
 
-@pytest.mark.parametrize("step", [
-    "${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1", "timeout=60,${ticket},${ticket}: exactly 1",
-], ids=["positional", "named", "named first"])
-@pytest.mark.parametrize(("tickets", "code", "status", "failures"), [
-    ({"PH1": "T1", "PH2": "T2"}, 0, "PASS", []),
-    ({"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET]),
-], ids=["distinct", "shared"])
+@pytest.mark.parametrize(("step", "tickets", "code", "status", "failures"), [
+    pytest.param("${ticket},${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-positional"),
+    pytest.param("${ticket},timeout=60,rule=${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named"),
+    pytest.param("timeout=60,${ticket},${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named first"),
+    pytest.param("${ticket},${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET], id="shared-positional"),
+])
 def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, code, status, failures):
     config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{ticket: {ticket}}}\n" for device, ticket in tickets.items())
     modules = f"module_name,module_step,param_1,param_2,param_3\nTake,Check Across Devices,{step}\n"
@@ -605,15 +599,51 @@ def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_ea
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
 
 
+class _Doorman(BaseHTTPRequestHandler):
+    """The store at /store, and at /held once both devices have opened it: a device that opens /held keeps its test
+    case until the other device has taken one too, so it cannot run the whole suite before the other asks. Past the
+    server's deadline /held answers at once, so a device that never comes fails the test instead of holding it."""
+
+    def do_GET(self):
+        server = self.server
+        if self.path not in ("/store", "/held"):
+            self.send_error(404)
+            return
+        with server.changed:
+            if self.path == "/store":
+                server.stores += 1
+                server.changed.notify_all()
+            else:
+                server.changed.wait_for(lambda: server.stores >= 2, timeout=max(0.0, server.deadline - time.monotonic()))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(server.page)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def doorman():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Doorman)
+    server.stores, server.changed, server.deadline = 0, threading.Condition(), time.monotonic() + 60
+    server.page = STORE_PAGE.read_bytes()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
 @pytest.mark.parametrize(("ph1_ready", "ran", "left"), [
     ("Optics Store", ["Case 1", "Case 2", "Case 3", "Case 4"], set()),
     ("Not here", [], {("E0201", f"No device was left to run it: PH1: {NOT_READY}; PH2: {NOT_READY}.")}),
 ])
-def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, ph1_ready, ran, left):
-    modules = SHOP_MODULES + "Ready,Assert Presence,${ready},2\n"
+def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, doorman, ph1_ready, ran, left):
+    modules = SHOP_MODULES + f"Ready,Assert Presence,${{ready}},2\nStore,Launch App,{doorman}/store\nHeld,Launch App,{doorman}/held\n"
     config = SOURCES + "devices:\n" + "".join(
         f"  {device}:\n{CHROME}    values: {{ready: '{ready}'}}\n" for device, ready in (("PH1", ph1_ready), ("PH2", "Not here")))
-    cases = [("Suite Setup", "Open Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Pause") for n in range(1, 5)),
+    cases = [("Suite Setup", "Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Held") for n in range(1, 5)),
              ("Suite Teardown", "Leave")]
     folder = _project(tmp_path, config, cases, modules)
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")

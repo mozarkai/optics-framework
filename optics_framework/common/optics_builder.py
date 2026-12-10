@@ -88,6 +88,7 @@ class OpticsBuilder:
                 if isinstance(item[key], dict):
                     item[key]["project_path"] = project_path
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
                     if templates is not None:
                         item[key]["templates"] = templates
         self.config.image_config = normalized
@@ -101,6 +102,7 @@ class OpticsBuilder:
             for key in item:
                 if isinstance(item[key], dict):
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
         self.config.text_config = normalized
         return self
 

@@ -1,8 +1,10 @@
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
 import operator
+import os
 import re
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
@@ -31,6 +33,8 @@ import time
 NO_SESSION_PRESENT = "Session is None after ensure_session call."
 NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or is None."
 ENV_SOURCE_PREFIX = "ENV:"
+ENV_MAX_LOOP_ITERATIONS = "OPTICS_MAX_LOOP_ITERATIONS"
+DEFAULT_MAX_LOOP_ITERATIONS = 1000
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
 _SENSITIVE_API_HEADERS = frozenset({
@@ -181,17 +185,64 @@ class StepFailed(OpticsError):
         return cls((module, step), error)
 
 
+def _max_loop_iterations() -> int:
+    """Maximum iterations a Run Loop call (including nested loops) may execute; 0 disables the cap."""
+    raw = os.environ.get(ENV_MAX_LOOP_ITERATIONS, "").strip()
+    if not raw:
+        return DEFAULT_MAX_LOOP_ITERATIONS
+    if not raw.isdigit():
+        raise OpticsError(Code.E0501, f"{ENV_MAX_LOOP_ITERATIONS} must be a whole number of 0 or more, not {raw!r}")
+    return int(raw)
+
+
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
     def __init__(
         self,
         session: Session,
-        keyword_map: dict[str, Callable[..., Any]]
+        keyword_map: dict[str, Callable[..., Any]],
+        device_keywords: frozenset[str] = frozenset(),
     ) -> None:
         self.session = session
         self.keyword_map = keyword_map
+        self.device_keywords = device_keywords
         self.config_handler: ConfigHandler = self.session.config_handler
+        self._loop_depth = 0
+        self._loop_iterations = 0
+
+    def _check_cancelled(self) -> None:
+        cancel = getattr(self.session, "cancel_event", None)
+        if cancel is not None and cancel.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+
+    @contextmanager
+    def _loop_scope(self):
+        limit = _max_loop_iterations()
+        self._loop_depth += 1
+        try:
+            yield limit
+        finally:
+            self._loop_depth -= 1
+            if self._loop_depth == 0:
+                self._loop_iterations = 0
+
+    def _check_loop_budget(self, requested: int, limit: int) -> None:
+        total = self._loop_iterations + requested
+        if limit and total > limit:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop iteration count ({total}) exceeds the maximum of {limit} ({ENV_MAX_LOOP_ITERATIONS}).",
+            )
+
+    def _next_loop_iteration(self, limit: int) -> None:
+        self._check_cancelled()
+        self._loop_iterations += 1
+        if limit and self._loop_iterations > limit:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Run Loop exceeded the maximum of {limit} total iterations ({ENV_MAX_LOOP_ITERATIONS}).",
+            )
 
     @property
     def modules(self) -> Any:
@@ -263,6 +314,11 @@ class FlowControl:
         nested_def = self._try_get_module_definition(keyword)
         if nested_def is not None:
             return self._execute_nested_module(module_name, keyword)
+        if func_name in self.device_keywords and getattr(self.session, "driver", None) is None:
+            raise OpticsError(
+                Code.E0104,
+                message=f"'{keyword}' needs an enabled driver in config.yaml's driver_sources.",
+            )
         raise OpticsError(Code.E0402, message=f"'{keyword}' is not a keyword or a module")
 
     @runs_module("module_name")
@@ -280,6 +336,7 @@ class FlowControl:
         results = []
         execution_logger.info(f"Executing module: {module_name}")
         for index, (keyword, params) in enumerate(module_def, 1):
+            self._check_cancelled()
             try:
                 with test_context.observe_nested_step(module_name, index, keyword):
                     results.append(self._execute_single_keyword(module_name, keyword, params))
@@ -303,6 +360,11 @@ class FlowControl:
         self._ensure_session()
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
+        if len(args) == 0:
+            raise OpticsError(
+                Code.E0403,
+                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
+            )
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
@@ -323,10 +385,13 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Expected an integer for loop count, got '{count_str}'.")
 
         results = []
-        for i in range(iterations):
-            internal_logger.debug(f"[_LOOP_BY_COUNT] Iteration {i + 1} of {iterations} for target '{target}'")
-            result = self.execute_module(target)
-            results.append(result)
+        with self._loop_scope() as limit:
+            self._check_loop_budget(iterations, limit)
+            for i in range(iterations):
+                self._next_loop_iteration(limit)
+                internal_logger.debug(f"[_LOOP_BY_COUNT] Iteration {i + 1} of {iterations} for target '{target}'")
+                result = self.execute_module(target)
+                results.append(result)
         internal_logger.debug(f"[_LOOP_BY_COUNT] Completed {iterations} iterations for target '{target}'")
         return results
 
@@ -348,16 +413,19 @@ class FlowControl:
         runner_elements = self._get_or_create_session_elements()
 
         results = []
-        for i in range(min_length):
-            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
-            for var_name, iterable_values in zip(var_names, parsed_iterables):
-                value = iterable_values[i]
-                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
-                runner_elements.remove_element(var_name)
-                runner_elements.add_element(var_name, value)
-            internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
-            result = self.execute_module(target)
-            results.append(result)
+        with self._loop_scope() as limit:
+            self._check_loop_budget(min_length, limit)
+            for i in range(min_length):
+                self._next_loop_iteration(limit)
+                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Iteration {i + 1} of {min_length}")
+                for var_name, iterable_values in zip(var_names, parsed_iterables):
+                    value = iterable_values[i]
+                    internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Setting {var_name} = {value}")
+                    runner_elements.remove_element(var_name)
+                    runner_elements.add_element(var_name, value)
+                internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Executing target '{target}'")
+                result = self.execute_module(target)
+                results.append(result)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {min_length} iterations for target '{target}'")
         return results
 
@@ -382,6 +450,10 @@ class FlowControl:
                 internal_logger.warning(
                     f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
                 )
+            if not var_name:
+                raise OpticsError(Code.E0403, message="Loop variable name must not be empty.")
+            if var_name in var_names:
+                raise OpticsError(Code.E0403, message=f"Loop variable '{var_name}' is supplied more than once.")
             var_names.append(var_name)
         return var_names
 
@@ -1147,7 +1219,8 @@ class FlowControl:
         """Invokes an API call based on a definition from the session's API data.
 
         :param api_identifier: API to call, in ``collection.api_name`` form.
-        :return: ``status_code``, ``headers``, ``body`` and ``elapsed_ms`` of the response.
+        :return: ``status_code``, ``headers``, ``body`` and ``elapsed_ms`` of the response; ``elapsed_ms`` runs
+            until the response headers arrive and counts every redirect hop, as ``expected_result.max_ms`` does.
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
@@ -1162,10 +1235,10 @@ class FlowControl:
         internal_logger.debug(
             f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
-        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+        response, elapsed_ms = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
-            self._process_response(response, api_def)
+            self._process_response(response, api_def, elapsed_ms)
         except Exception:
             self._forget_extracts(api_def)
             raise
@@ -1174,7 +1247,7 @@ class FlowControl:
             "status_code": response.status_code,
             "headers": dict(response.headers),
             "body": self._response_body(response),
-            "elapsed_ms": round(response.elapsed.total_seconds() * 1000, 3),
+            "elapsed_ms": elapsed_ms,
         }
 
     def _forget_extracts(self, api_def) -> None:
@@ -1251,8 +1324,8 @@ class FlowControl:
 
     def _execute_request(
         self, url: str, headers: dict, body: Optional[Any], method: str, timeout: int | None = None,
-    ) -> requests.Response:
-        """Executes the HTTP request and returns the response."""
+    ) -> tuple[requests.Response, float]:
+        """Executes the HTTP request and returns the response with the milliseconds it took (``_answer_ms``)."""
         if timeout is not None and timeout <= 0:
             raise OpticsError(Code.E0503, message="API request timeout must be greater than zero.")
         try:
@@ -1271,12 +1344,12 @@ class FlowControl:
             response = _send_api_request(
                 config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
             )
-            time_taken = response.elapsed.total_seconds() * 1000
+            time_taken = _answer_ms(response)
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
 
             if api_log_dir and api_log_file_path is not None:
                 self._write_api_log(
-                    api_log_file_path, method, url, headers, body, response
+                    api_log_file_path, method, url, headers, body, response, time_taken
                 )
                 self._write_api_har(
                     api_har_file_path,
@@ -1289,7 +1362,7 @@ class FlowControl:
                     response,
                 )
 
-            return response
+            return response, time_taken
         except requests.RequestException as e:
             internal_logger.error(f"API request to {url} failed: {e}")
             raise OpticsError(Code.E0401, message=f"API request to {url} failed: {plain(e)}", cause=e)
@@ -1385,7 +1458,7 @@ class FlowControl:
                 elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
         use_secrets(elements.secrets)
 
-    def _write_api_log(self, log_file_path, method, url, headers, body, response):
+    def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
@@ -1394,6 +1467,7 @@ class FlowControl:
             "headers": _redact_headers(headers),
             "body": body,
             "status_code": response.status_code,
+            "elapsed_ms": elapsed_ms,
             "response_body": self._response_body(response),
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
@@ -1461,7 +1535,7 @@ class FlowControl:
             },
             "cache": {},
             "timings": {
-                "wait": response.elapsed.total_seconds() * 1000,
+                "wait": time_taken,
                 "send": -1,
                 "receive": -1,
             },
@@ -1469,8 +1543,8 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def) -> None:
-        """Extracts data from the response and saves it to session elements."""
+    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
+        """Checks the response against its definition, then saves what it extracts to session elements."""
         if not api_def.expected_result:
             internal_logger.debug("No expected_result defined in API definition.")
             return
@@ -1480,6 +1554,12 @@ class FlowControl:
             raise OpticsError(
                 Code.E0410,
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
+            )
+        max_ms = api_def.expected_result.max_ms
+        if max_ms is not None and elapsed_ms > max_ms:
+            raise OpticsError(
+                Code.E0410,
+                message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
         if self.session is None:
@@ -1660,6 +1740,12 @@ def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     if _is_raw_text_request(body, headers):
         return {"data": body.encode("utf-8")}
     return {"json": body}
+
+
+def _answer_ms(response: requests.Response) -> float:
+    """Milliseconds until the answer's headers arrived, over every redirect hop, as ``_send_api_request`` follows each itself."""
+    waited = sum((hop.elapsed for hop in response.history), response.elapsed)
+    return round(waited.total_seconds() * 1000, 3)
 
 
 def _send_api_request(

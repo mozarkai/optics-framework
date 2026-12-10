@@ -5,12 +5,12 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common import utils
+from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
     BOUNDS_JS,
     SUGGEST_LOCATORS_JS,
     WebDomInspector,
-    masked_page,
 )
 
 _INNER_TEXT_JS = (

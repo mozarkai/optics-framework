@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
+from optics_framework.common.utils import walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
@@ -370,16 +371,15 @@ class Optics:
         :return: TemplateData containing image name to path mappings.
         :rtype: TemplateData
         """
-        project_dir = Path(project_path)
         template_data = TemplateData()
 
         # Common image extensions
         image_extensions = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif"}
 
-        # Recursively find all image files
-        for image_file in project_dir.rglob("*"):
-            if image_file.is_file() and image_file.suffix.lower() in image_extensions:
-                template_data.add_template(image_file.name, str(image_file))
+        for root, _dirs, files in walk_project(project_path):
+            for name in files:
+                if Path(name).suffix.lower() in image_extensions:
+                    template_data.add_template(name, os.path.join(root, name))
         return template_data
 
     def _initialize_session_and_keywords(self) -> None:
@@ -1576,7 +1576,7 @@ class Optics:
         )
 
     @keyword("Get Interactive Elements")
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
 
@@ -1587,7 +1587,7 @@ class Optics:
             - "inputs": Only input/text field elements
             - "images": Only image elements
             - "text": Only text elements
-            Can be combined: ["buttons", "inputs"]
+            Can be combined: ["buttons", "inputs"], or as one string: "buttons,inputs"
         :param compact: When True, return only actionable elements (folded labels,
             with an ``act`` list) plus read-only text, as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.

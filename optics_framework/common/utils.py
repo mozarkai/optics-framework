@@ -45,9 +45,18 @@ VISIBLE_RECTS_JS = """
     let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
     if (!onScreen) return [left, top, right, bottom];
     if (style.opacity === '0') return null;
+    // An absolute or fixed box escapes the overflow of every ancestor below the box it is positioned in.
+    const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
+        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
+            .some((value) => value && value !== 'none')
+        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
+        || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
+    let position = style.position;
     for (let node = el.parentElement; node; node = node.parentElement) {
         const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0') return null;
+        if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
+        if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
+        position = nodeStyle.position;
         if (nodeStyle.overflow === 'visible') continue;
         const clip = node.getBoundingClientRect();
         [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
@@ -1687,3 +1696,19 @@ def did_you_mean(name: str, names: list[str]) -> str:
     """`` Did you mean '<closest>'?`` for a name not among ``names``, else empty."""
     close = difflib.get_close_matches(name, sorted(names), n=1, cutoff=0.6)
     return f" Did you mean '{close[0]}'?" if close else ""
+
+
+# Folders that never hold a project's own files: a project's virtualenv carries optics's bundled
+# sample suites, which would be run, linted and merged with the project's.
+SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output", "venv", "env"}
+
+
+def skip_scan_dir(name: str) -> bool:
+    return name in SKIP_SCAN_DIRS or name.startswith(".")
+
+
+def walk_project(folder_path: str):
+    """``os.walk`` over a project, without its hidden folders, caches, virtualenvs or run output."""
+    for root, dirs, files in os.walk(folder_path):
+        dirs[:] = [d for d in dirs if not skip_scan_dir(d)]
+        yield root, dirs, files

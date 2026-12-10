@@ -355,9 +355,17 @@ class DeviceEntry(BaseModel):
     image_detection: Optional[Sources] = None
     llm_models: Optional[Sources] = None
     permissions: Optional[Permissions] = None
+    popup_rules: Optional[List[PopupRule]] = None
     values: Dict[str, Annotated[str, BeforeValidator(_quoted_text)]] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("popup_rules")
+    @classmethod
+    def _unique_popup_rule_names(cls, rules: Optional[List[PopupRule]]) -> Optional[List[PopupRule]]:
+        if rules is not None and len({rule.name for rule in rules}) != len(rules):
+            raise ValueError("rule names must be unique")
+        return rules
 
     @model_validator(mode="after")
     def _has_an_enabled_driver(self) -> "DeviceEntry":
@@ -564,6 +572,10 @@ class Config(BaseModel):
         own = {field: value for field, value in self.devices[identifier]
                if field not in ("values", "lease") and value is not None}
         own.setdefault("elements_sources", self._shared_element_sources(identifier))
+        if "popup_rules" in own:
+            # The first rule that matches wins, so the device's rules come before the shared ones.
+            names = {rule.name for rule in own["popup_rules"]}
+            own["popup_rules"] = [*own["popup_rules"], *(rule for rule in self.popup_rules if rule.name not in names)]
         # A session changes its config, so the deep copy leaves no list or mapping shared between two devices.
         return self.model_copy(update={**own, "devices": {}}).model_copy(deep=True)
 
@@ -588,10 +600,7 @@ class Config(BaseModel):
             device: {name for source in entry.driver_sources for name, details in source.items() if details.enabled}
             for device, entry in self.devices.items()
         }
-        of_others = set().union(*drivers.values()) - drivers[identifier]
-        # An element source is named after its driver: appium_find_element is for the appium driver.
-        return [kept for source in self.elements_sources
-                if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
+        return sources_of_device(self.elements_sources, drivers, identifier)
 
     @property
     def capture_dir(self) -> Optional[str]:
@@ -603,6 +612,14 @@ class Config(BaseModel):
         Get a config attribute by key, returning default if not present.
         """
         return getattr(self, key, default)
+
+
+def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: str) -> list:
+    """``sources`` without the element sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
+    of_others = set().union(*drivers.values()) - drivers[identifier]
+    # An element source is named after its driver: appium_find_element is for the appium driver.
+    return [kept for source in sources
+            if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
 
 
 def config_from(data: Mapping[str, Any]) -> Config:

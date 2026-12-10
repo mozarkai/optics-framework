@@ -71,7 +71,6 @@ _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
 _USB_SCREEN = "usb screenshot"
 _ANY_DRIVER_SOURCES = frozenset({"camera_screenshot", "usb_screenshot"})
-_AIRHAND_DOCS = "https://github.com/chinmayajha/airhand"
 _XA11Y_DRIVER = "xa11y driver"
 _XA11Y_PACKAGE = "appium-xa11y-driver"
 _XA11Y_INSTALL = f"appium driver install --source=npm {_XA11Y_PACKAGE}"
@@ -478,7 +477,9 @@ def _appium_platforms() -> Any:
 
 
 def _cap(caps: dict, key: str) -> Any:
-    return caps.get(key) or caps.get(f"appium:{key}")
+    """A capability under its own name, its ``appium:`` name, or in a ``<vendor>:options`` block, where a cloud hub reads it."""
+    blocks = (block for name, block in caps.items() if name.endswith(":options") and isinstance(block, dict))
+    return caps.get(key) or caps.get(f"appium:{key}") or next((block[key] for block in blocks if block.get(key)), None)
 
 
 def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
@@ -630,9 +631,9 @@ def check_ble(caps: Any) -> list[Check]:
     except ValueError as exc:
         return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml.")]
     except airhand.DongleLost as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the airhand dongle named in config.yaml.")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the ESP32; airhand list shows the boards that are plugged in.")]
     except airhand.WrongFirmware as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), f"Install the firmware for this airhand version: {_AIRHAND_DOCS}#quick-start")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Run: airhand setup")]
     with dongle:
         try:
             status = dongle.status()
@@ -640,9 +641,7 @@ def check_ble(caps: Any) -> list[Check]:
             return [Check(_BLE_DONGLE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
         rows = [Check(_BLE_DONGLE, "ok", dongle.identity)]
         try:
-            hosts: list[airhand.Host] | None = dongle.hosts()
-        except airhand.Unsupported:
-            hosts = None
+            hosts = dongle.hosts()
         except airhand.AirhandError as exc:
             return rows + [Check(_BLE_DEVICE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
     if hosts:
@@ -650,15 +649,15 @@ def check_ble(caps: Any) -> list[Check]:
     host_row = _host_row(caps.get("host"), hosts)
     if host_row:
         rows.append(host_row)
-    return rows + [_link_row(status, hosts or [])]
+    return rows + [_link_row(status, hosts)]
 
 
 def _link_row(status: dict[str, str], hosts: "list[airhand.Host]") -> Check:
     if status.get("conn") != "yes":
-        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand in the device's Bluetooth settings.")
+        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand HID in the device's Bluetooth settings.")
     if int(status.get("sec", "0")) < 2:
         return Check(_BLE_DEVICE, "warn", "connected, but the link is not encrypted",
-                     "Forget airhand in the device's Bluetooth settings and pair again.")
+                     "Forget airhand HID in the device's Bluetooth settings and pair again.")
     linked = next((h.name or h.address for h in hosts if h.connected), None)
     return Check(_BLE_DEVICE, "ok", f"{linked} connected and encrypted" if linked else "connected and encrypted")
 
@@ -668,16 +667,13 @@ def _host_label(host: "airhand.Host") -> str:
     return f"{host.name or '?'} ({host.address})" + (f" [{', '.join(marks)}]" if marks else "")
 
 
-def _host_row(host: Any, hosts: "list[airhand.Host] | None") -> Check | None:
+def _host_row(host: Any, hosts: "list[airhand.Host]") -> Check | None:
     """A failure when capabilities.host is one the dongle cannot choose, so the session would stop with E0501."""
     if host is None:
         return None
     if not isinstance(host, str) or not host.strip():
         return Check(_BLE_HOSTS, "fail", f"capabilities.host must be a device name or address, not {host!r}",
                      "Set capabilities.host to a paired device's name or address.")
-    if hosts is None:
-        return Check(_BLE_HOSTS, "fail", "the dongle's firmware cannot choose a host",
-                     "Run airhand update, or remove capabilities.host.")
     airhand = _airhand()
     try:
         airhand.find_host(hosts, host)

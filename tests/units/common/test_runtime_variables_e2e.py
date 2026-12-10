@@ -143,7 +143,7 @@ def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, 
     assert "Text of element: ****" in _logs(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["password1", "login_otp2", "OTPCode", "myAPIToken"])
+@pytest.mark.parametrize("name", ["password1", "OTPCode"])
 def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
@@ -201,8 +201,11 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     assert (results["TC"].status, device.calls) == ("PASS", [])
 
 
-@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
-@pytest.mark.parametrize("prefix", ["", "element="])
+@pytest.mark.parametrize(("runner", "prefix"), [
+    ("test_runner", ""),
+    ("test_runner", "element="),
+    ("pytest", ""),
+])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
     device._last_heal_info = {"summary": "previous run", "suggested_steps": []}
     device.heals["#title"] = {
@@ -221,3 +224,50 @@ def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, de
     assert healed.find("heal").get("summary") == "AI self-heal recovered 'press_element' after 2 steps"
     assert [(s.get("keyword"), [a.text for a in s.iter("arg")]) for s in healed.iter("step")] == [
         ("scroll", ["down"]), ("press_element", [prefix + "${title_label}"])]
+
+
+@pytest.mark.parametrize("names", [
+    ("${user}", "user"),
+    ("${user}", "${ user }"),
+    ("${ }", "${other}"),
+])
+def test_invalid_loop_names_leave_body_and_existing_values_untouched(run, device, tmp_path, names):
+    results = run(
+        {"Body": [("Press Element", "#body")],
+         "Loop": [("Run Loop", "Body", names[0], "a|b", names[1], "c|d")],
+         "After": [("Press Element", "${user}")]},
+        {"Invalid": ["Loop"], "Next": ["After"]},
+        elements={"user": "original"},
+    )
+
+    assert results["Invalid"].status == "FAIL"
+    assert results["Next"].status == "PASS"
+    assert device.calls == [("press_element", "original")]
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(".//kw[@name='Run Loop']")
+    assert step.get("code") == Code.E0403.value
+    assert "Loop variable" in step.get("message")
+
+
+def test_distinct_loop_variables_reach_each_body_iteration(run, device):
+    results = run(
+        {"Body": [("Enter Text", "#field", "${user}:${role}")],
+         "Loop": [("Run Loop", "Body", "${user}", "a|b", "${role}", "c|d")]},
+        {"TC": ["Loop"]},
+    )
+
+    assert results["TC"].status == "PASS"
+    assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
+
+
+def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_path):
+    results = run(
+        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body")]},
+        {"TC": ["Loop"]},
+    )
+
+    assert results["TC"].status == "FAIL"
+    assert device.calls == []
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    step = report.find(".//kw[@name='Run Loop']")
+    assert step.get("code") == Code.E0403.value

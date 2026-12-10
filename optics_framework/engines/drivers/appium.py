@@ -36,6 +36,7 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
+from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
@@ -51,7 +52,7 @@ from optics_framework.common.utils import (
 )
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
-from optics_framework.engines.drivers import appium_fields, tv_page_source
+from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
@@ -117,7 +118,8 @@ _PROBE_JS = (
     "const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=\"true\"]')]"
     ".filter(e => e.getClientRects().length).pop();"
     "(modal || document.documentElement).appendChild(p); const r = p.getBoundingClientRect();"
-    "return [r.left, r.top, r.width, r.height];"
+    "return [r.left, r.top, r.width, r.height,"
+    " [v.offsetLeft, v.offsetTop, v.width, v.height, devicePixelRatio * v.scale]];"
 )
 _PROBE_REMOVE_JS = "document.getElementById(arguments[0])?.remove();"
 _GET_CONTEXTS = "mobile: getContexts"
@@ -234,9 +236,9 @@ def _merge_capabilities(defaults: dict[str, Any], caps: dict[str, Any]) -> dict[
 class _QueryForwardingConnection(AppiumConnection):
     """Re-appends the server URL's query string after each command path."""
 
-    def __init__(self, query: str, client_config: AppiumClientConfig) -> None:
+    def __init__(self, query: str, client_config: AppiumClientConfig, **kwargs: Any) -> None:
         self._forwarded_query = query
-        super().__init__(client_config=client_config)
+        super().__init__(client_config=client_config, **kwargs)
 
     def _request(self, method, url, body=None):  # type: ignore[override]
         parts = urlsplit(url)
@@ -295,19 +297,27 @@ _IOS_HOME = "com.apple.springboard"
 
 
 def _command_executor_and_config(
-    server_url: str, timeout: int
+    server_url: str,
+    timeout: int,
+    *,
+    remote: bool = False,
+    addresses: tuple[str, ...] = (),
 ) -> tuple[str | AppiumConnection, AppiumClientConfig | None]:
     """The ``command_executor`` and ``client_config`` to hand ``webdriver.Remote``.
 
     A connection built here holds its own client config, so none is returned with it.
     """
     if "?" not in server_url and "#" not in server_url:
-        return server_url, AppiumClientConfig(remote_server_addr=server_url, timeout=timeout)
+        cfg = AppiumClientConfig(remote_server_addr=server_url, timeout=timeout)
+        if remote:
+            return remote_webdriver_connection(AppiumConnection, server_url, addresses, client_config=cfg), None
+        return server_url, cfg
     parts = urlsplit(server_url)
     base_url = urlunsplit(parts._replace(query="", fragment=""))
-    connection = _QueryForwardingConnection(
-        parts.query, AppiumClientConfig(remote_server_addr=base_url, timeout=timeout)
-    )
+    cfg = AppiumClientConfig(remote_server_addr=base_url, timeout=timeout)
+    if remote:
+        return remote_webdriver_connection(_QueryForwardingConnection, server_url, addresses, parts.query, cfg), None
+    connection = _QueryForwardingConnection(parts.query, cfg)
     return connection, None
 
 
@@ -435,6 +445,7 @@ class Appium(DriverInterface):
         self._tv: tuple[str, TvWebApp] | None = None
         self._ios_web_context: str | None = None
         self._attached_tabs: list[str] = []
+        self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
 
@@ -571,8 +582,15 @@ class Appium(DriverInterface):
                 all_caps.pop(key, None)
             return None
 
+    def _session_config(self) -> Any:
+        return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+
+    def _is_remote_caller(self) -> bool:
+        return getattr(self._session_config(), "remote_caller", False) is True
+
     def _create_new_driver_session(self, options: Any, event_name: Optional[str]) -> str:
         """Create Remote driver, set self.driver and ui_helper; return session_id. Raises on failure."""
+        addresses = refuse_private_driver_url(self._session_config(), self.NAME, self.appium_server_url)
         if event_name:
             self.event_sdk.capture_event(event_name)
         internal_logger.debug(
@@ -582,7 +600,10 @@ class Appium(DriverInterface):
             f"Connection/session-creation timeout: {self.CONNECTION_TIMEOUT}s"
         )
         command_executor, client_config = _command_executor_and_config(
-            self.appium_server_url, self.CONNECTION_TIMEOUT
+            self.appium_server_url,
+            self.CONNECTION_TIMEOUT,
+            remote=self._is_remote_caller(),
+            addresses=addresses,
         )
         try:
             self.driver = webdriver.Remote(
@@ -601,13 +622,22 @@ class Appium(DriverInterface):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
                 self.driver.switch_to.context(self.NATIVE_CONTEXT)
             return new_session_id
+        except OpticsError:
+            self.driver = None
+            raise
         except Exception as e:
             internal_logger.debug(f"Failed to create new Appium session: {e}")
             self.driver = None
+            if self._is_remote_caller():
+                raise OpticsError(Code.E0102, message=self._session_error(e)) from None
             raise OpticsError(Code.E0102, message=self._session_error(e), cause=e) from e
 
     def _session_error(self, error: Exception) -> str:
         missing = _MISSING_DRIVER.search(str(error))
+        if self._is_remote_caller():
+            if missing is not None:
+                return f"The Appium server has no driver for automationName '{missing[1]}'."
+            return "Appium could not start a session; check the server logs for details."
         if missing is None:
             return f"Appium could not start a session: {plain(error)}"
         return (
@@ -926,8 +956,11 @@ class Appium(DriverInterface):
         executor = executor_url or self.appium_server_url
         if not executor:
             raise OpticsError(Code.E0104, message="Appium server URL is not configured.")
+        addresses = refuse_private_driver_url(self._session_config(), self.NAME, executor)
 
-        command_executor, client_config = _command_executor_and_config(executor, self.CONNECTION_TIMEOUT)
+        command_executor, client_config = _command_executor_and_config(
+            executor, self.CONNECTION_TIMEOUT, remote=self._is_remote_caller(), addresses=addresses
+        )
 
         class SessionAttachmentWebDriver(webdriver.Remote):
             def __init__(
@@ -972,9 +1005,14 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             internal_logger.info(f"Attached to existing Appium session with session_id: {session_id}")
             return attached_driver
+        except OpticsError:
+            self.driver = None
+            raise
         except Exception as e:
             internal_logger.debug(f"Failed to attach to existing Appium session {session_id}: {e}")
             self.driver = None
+            if self._is_remote_caller():
+                raise OpticsError(Code.E0102, message=f"Failed to attach to existing Appium session: {session_id}") from None
             raise OpticsError(
                 Code.E0102,
                 message=f"Failed to attach to existing Appium session: {session_id} due to: {plain(e)}",
@@ -2064,12 +2102,15 @@ class Appium(DriverInterface):
     @_on_tv
     @supported_on(*POINTER)
     def get_text_element(self, element: Any) -> str:
-        text = element.get_attribute("text")
-        if text is None:
+        # XCUITest has no "text" attribute and raises for it; its own text read gives the value, else the label.
+        text = element.text if self._is_ios() else element.get_attribute("text")
+        # A field of a web page has an empty text read: what it holds is in its value.
+        if text is None or (text == "" and self.is_web_page()):
             try:
-                text = element.get_attribute("value")
+                value = element.get_attribute("value")
             except WebDriverException:
-                text = None
+                value = None
+            text = text if value is None else value
         if text is None:
             raise OpticsError(Code.E0401, message="The element has no text")
         return text
@@ -2419,10 +2460,10 @@ class Appium(DriverInterface):
         return [None if rect is None else transform.to_screen(rect) for rect in rects]
 
     def _web_transform(self, driver: WebDriver) -> _PageTransform:
-        """Screen origin and screen units per CSS pixel of the page: browsers draw it under toolbars, so measure a probe."""
+        """Screen origin and screen units per CSS pixel of the page, from a probe or, for an unlisted page, the browser's views."""
         label = f"optics-probe-{uuid.uuid4().hex}"
         context = driver.current_context
-        left, top, width, height = driver.execute_script(_PROBE_JS, label)
+        *box, viewport = driver.execute_script(_PROBE_JS, label)
         platform = "ios" if self._is_ios() else "android"
         # Some Chrome builds report an image's aria-label as its text rather than its content description.
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
@@ -2432,10 +2473,15 @@ class Appium(DriverInterface):
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
                 rects, web_views = self._native_probe(driver, query, platform)
+                if self._page_unlisted:
+                    # A modal with a transform moves the probe inside it, so take the viewport's own box.
+                    box = viewport[:4]
+                    rects = web_views = self._unlisted_viewport(driver, *viewport[2:])
             finally:
                 driver.switch_to.context(context)
         finally:
             driver.execute_script(_PROBE_REMOVE_JS, label)
+        left, top, width, height = box
         if len(rects) != 1 or not width or not height:
             raise OpticsError(
                 Code.E0201,
@@ -2452,13 +2498,35 @@ class Appium(DriverInterface):
         self, driver: WebDriver, query: tuple[str, str], platform: str,
     ) -> tuple[list[dict[str, int]], list[dict[str, int]]]:
         """The probe's native rects and the web views on the screen."""
+        # Showing the browser again did not list this page, so no probe is there to wait for.
+        if self._page_unlisted and self._in_browser(driver, platform) and not self._web_views(driver, platform):
+            return [], []
         rects = self._probe_rects(driver, query)
-        if not rects and platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values():
+        shown_again = not rects and self._in_browser(driver, platform)
+        if shown_again:
             # Chrome drops the page from the accessibility tree when a tab is activated just after the
             # one in front closed, until the browser is shown again.
             driver.execute_script("mobile: backgroundApp", {"seconds": 0})
             rects = self._probe_rects(driver, query)
-        return rects, [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+        web_views = self._web_views(driver, platform)
+        self._page_unlisted = shown_again and not web_views
+        return rects, web_views
+
+    def _in_browser(self, driver: WebDriver, platform: str) -> bool:
+        return platform == "android" and driver.current_package in self.ANDROID_BROWSER_PACKAGES.values()
+
+    @staticmethod
+    def _web_views(driver: WebDriver, platform: str) -> list[dict[str, int]]:
+        return [e.rect for e in driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[platform])]
+
+    def _unlisted_viewport(
+        self, driver: WebDriver, width: float, height: float, pixel_ratio: float,
+    ) -> list[dict[str, int]]:
+        """Screen rect of the visual viewport of a browser page that Android does not list, from the browser's own views."""
+        root = etree.fromstring(driver.page_source.encode("utf-8"))
+        area = appium_browser_view.page_area(root, tuple(self.ANDROID_BROWSER_PACKAGES.values()))
+        viewport = area and appium_browser_view.viewport_in(area, width, height, pixel_ratio)
+        return [viewport] if viewport else []
 
     @staticmethod
     def _probe_rects(driver: WebDriver, query: tuple[str, str]) -> list[dict[str, int]]:

@@ -29,8 +29,8 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
-from optics_framework.common.utils import escape_csv_value
-from optics_framework.helper.execute import SKIP_SCAN_DIRS, identify_file_content, load_elements, load_modules, load_test_cases
+from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
+from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
 MODULES, ELEMENTS, TEST_CASES = "modules", "elements", "test_cases"
@@ -110,8 +110,8 @@ def _invalid_relpath(name: str, path: PurePosixPath) -> bool:
 
 
 def _read_by_runner(name: str) -> bool:
-    """False for a file in a folder that optics execute does not read (``SKIP_SCAN_DIRS``)."""
-    return not SKIP_SCAN_DIRS.intersection(PurePosixPath(name).parts[:-1])
+    """False for a file in a folder that optics execute does not read (hidden folders or ``SKIP_SCAN_DIRS``)."""
+    return not any(skip_scan_dir(part) for part in PurePosixPath(name).parts[:-1])
 
 
 def checked_name(name: str) -> str:
@@ -340,7 +340,7 @@ def _target(change: Change, project: Project, texts: Mapping[str, str]) -> tuple
         )
     wanted = checked_name(change.file) if change.file else None
     if wanted and not _read_by_runner(wanted):
-        raise refuse(f"optics execute does not read {wanted}: it skips the folders {', '.join(sorted(SKIP_SCAN_DIRS))}",
+        raise refuse(f"optics execute does not read {wanted}: it skips hidden folders and {', '.join(sorted(SKIP_SCAN_DIRS))}",
                      hint="Save into a file outside those folders.")
     if owners:
         if wanted and wanted != owners[0]:

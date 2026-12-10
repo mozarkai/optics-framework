@@ -133,7 +133,8 @@ def chrome():
 
 
 @pytest.fixture
-def served():
+def served(monkeypatch):
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
     with static_site(FIXTURE) as site, serving(expose_api.app) as url:
         try:
             yield site, url
@@ -346,3 +347,71 @@ def test_an_element_is_picked_on_the_screenshot_after_a_frame_that_came_without_
     add_step(page, "execute_module", run=True, module_name="Open Shop")
     pick(page, "Password")
     assert missed == [True, True]
+
+
+FAIL_A_WRITE_AFTER_AN_EDIT = """() => {
+  const original = FileSystemFileHandle.prototype.createWritable;
+  const written = [];
+  let armed = true;
+  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+    if (armed && written.length === 1) {
+      armed = false;
+      const writable = await original.call(written[0]);
+      await writable.write("edited while the save was half done");
+      await writable.close();
+      throw new Error("disk full");
+    }
+    written.push(this);
+    return original.apply(this, args);
+  };
+}"""
+
+
+def test_a_failed_save_keeps_an_edit_made_after_it_wrote_a_file(chrome, served):
+    """A later write fails after an editor changed the first file: the rollback must not overwrite that edit."""
+    site, url = served
+    page = builder(chrome, url, project(site))
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.evaluate(FAIL_A_WRITE_AFTER_AN_EDIT)
+
+    save(page, "Rollback", "Case")
+
+    sync_api.expect(page.locator("#status")).to_contain_text("not rolled back")
+    texts = list(page.evaluate(READ_FILES).values())
+    assert texts.count("edited while the save was half done") == 1
+    assert not page.errors
+
+
+DELETE_A_WRITTEN_FILE_THEN_FAIL = """() => {
+  const original = FileSystemFileHandle.prototype.createWritable;
+  const written = [];
+  let armed = true;
+  const remove = async (folder, name) => {
+    for await (const [entry, handle] of folder.entries()) {
+      if (handle.kind === "directory") await remove(handle, name);
+      else if (entry === name) await folder.removeEntry(name);
+    }
+  };
+  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+    if (armed && written.length === 1) {
+      armed = false;
+      await remove(await navigator.storage.getDirectory(), written[0].name);
+      throw new Error("disk full");
+    }
+    written.push(this);
+    return original.apply(this, args);
+  };
+}"""
+
+
+def test_a_failed_save_reports_a_written_file_that_vanished(chrome, served):
+    """An editor deletes a file the save wrote: the rollback cannot restore it, so the error names it."""
+    site, url = served
+    page = builder(chrome, url, project(site))
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.evaluate(DELETE_A_WRITTEN_FILE_THEN_FAIL)
+
+    save(page, "Gone", "Case")
+
+    sync_api.expect(page.locator("#status")).to_contain_text("not rolled back")
+    assert not page.errors

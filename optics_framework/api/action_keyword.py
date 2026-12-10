@@ -25,7 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -133,7 +133,7 @@ def _keyword_name(func_name: str) -> str:
 def _refuse_covered(located: Any, element: Any, allow_covered: bool) -> None:
     """Fail a web point that something else covers, so the next strategy's result gets a try."""
     if _is_covered(located, allow_covered):
-        raise OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+        raise NotActed(f"'{element}' is covered by another element on the page.")
 
 
 def _bounds_area(bounds: Optional[dict]) -> int:
@@ -309,6 +309,7 @@ class ActionKeyword:
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
+        self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
         self._own_popup_run = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
@@ -695,9 +696,9 @@ class ActionKeyword:
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
-            act_ran = act_ran or not _is_covered(result.value, allow_covered)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
+                act_ran = act_ran or not isinstance(error, NotActed)
                 last_exception = error
                 unsupported = unsupported and _unsupported(error)
                 continue
@@ -1713,7 +1714,23 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        if self._cancel_event is None:
+            time.sleep(seconds)
+            return
+        if self._cancel_event.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+        if seconds <= 0:
+            time.sleep(seconds)
+            return
+        # Short waits keep Ctrl-C (SIGINT) responsive on Windows Python 3.12/3.13, where a long Event.wait() blocks it.
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._cancel_event.wait(min(remaining, 0.2)):
+                raise OpticsError(Code.E0401, message="Session was stopped.")
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

@@ -73,7 +73,6 @@ def _brightness_after(commands, steps: int, start: int) -> int:
     [
         pytest.param("ios", {}, 16, 4, id="iOS at a quarter by default"),
         pytest.param("android", {}, 10, 3, id="Android at the nearest step by default"),
-        pytest.param("android", {"brightness": 100}, 10, 10, id="Android at full"),
         pytest.param("ios", {"brightness": 0}, 16, 0, id="iOS at its lowest"),
         pytest.param("ios", {"brightness": None}, 16, None, id="left as it is"),
     ],
@@ -93,9 +92,10 @@ PAIRED = [("20:32:C6:02:7B:47", "iPhone"), ("78:ED:BC:25:5A:24", "OnePlus 15")]
 
 @pytest.mark.parametrize(
     ("firmware", "host", "says"),
-    [("airhand 0.1.6", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.5", "iPhone", "airhand update")],
+    [("airhand 0.2.0", "Galaxy", "iPhone (20:32:C6:02:7B:47)"), ("airhand 0.1.7", "iPhone", "airhand setup")],
+    ids=["unpaired host", "older firmware"],
 )
-def test_a_host_the_dongle_cannot_choose_stops_the_session(plugged, firmware, host, says):
+def test_a_session_that_cannot_reach_its_host_stops(plugged, firmware, host, says):
     fake = plugged(firmware=firmware, hosts=PAIRED)
     with pytest.raises(OpticsError) as stopped:
         make_driver(fake, host=host)

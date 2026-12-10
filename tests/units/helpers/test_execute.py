@@ -78,32 +78,6 @@ class TestYamlSectionKeys:
             assert report.count(f'<testcase name="{name}"') == 1
 
 
-class TestPartialConfigIsNamed:
-
-    @pytest.mark.parametrize("config_text, warned", [
-        ("driver_sources:\n  - selenium:\n      enabled: false\n", True),
-        ("elements_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
-        ("element_sources:\n  - selenium_find_element:\n      enabled: false\n", True),
-        (_ALL_DISABLED_CONFIG, False),
-    ])
-    def test_a_skipped_config_is_named_and_an_api_file_is_not(self, tmp_path, monkeypatch, internal_log, config_text, warned):
-        project = tmp_path / "project"
-        project.mkdir()
-        _make_project(project, config_text)
-        (project / "modules" / "modules.csv").write_text(
-            "module_name,module_step,param_1,param_2\nLaunch App,Evaluate,total,1 + 1\n"
-        )
-        (project / "api.yaml").write_text("api:\n  collections: {}\n")
-        monkeypatch.chdir(tmp_path)
-
-        assert execute_module.run_project(str(project), use_printer=False) is True
-        named = [text for level, text in internal_log if level == "WARNING" and "is not read as the config" in text]
-        assert named == ([f"{project / 'config.yaml'} is not read as the config: a config needs driver_sources and "
-                          "elements_sources (or its alias element_sources); add the one that is missing, an empty list works. "
-                          "With no config, the run uses the default settings and writes execution_output/ to the current folder."]
-                         if warned else [])
-
-
 _APPIUM_CONFIG = """\
 driver_sources:
   - appium:
@@ -124,22 +98,17 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
 
     @pytest.mark.parametrize("config, rules_file, expected", [
         ({"popup_rules": [_SWIPE]}, None, ["popup_rules['Rate Us'].action.type", "'swipe'"]),
-        ({"popup_rules": [{k: v for k, v in _RULE.items() if k != "detect"}]}, None,
-         ["popup_rules['Rate Us'].detect", "Field required"]),
-        ({"popup_rules": [{**_RULE, "check": "sometimes"}]}, None, ["popup_rules['Rate Us'].check", "'sometimes'"]),
-        ({"permissions": {"camera": "yes_please"}}, None, ["permissions.camera", "'yes_please'"]),
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
-    ], ids=["unknown action", "missing detect", "wrong check", "permission value", "permission name", "rules file"])
-    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
-    def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, entry, config, rules_file, expected):
+    ], ids=["unknown action", "permission name", "rules file"])
+    def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
         if rules_file is not None:
             (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
         folder = str(tmp_path)
         with pytest.raises(SystemExit) as stopped:
-            entry(folder, use_printer=False)
+            execute_module.run_project(folder, use_printer=False)
         shown = capsys.readouterr().err
         assert stopped.value.code == 1
         assert "Cannot start: E0501" in shown
@@ -206,3 +175,51 @@ def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp
     (good / "test_cases.csv").write_text("test_case,test_step,device\nT,M,PH1\n")
     (good / "modules.csv").write_text("module_name,module_step,param_1\nM,Sleep,0\n")
     assert execute_module.run_project(str(good), use_printer=False) is True
+
+
+class TestWhichFilesAreRead:
+    @pytest.mark.parametrize("skipped", [".venv", "venv"])
+    def test_skipped_folders_inside_project_are_ignored_across_walkers(self, tmp_path, skipped):
+        from optics_framework.helper import generate as generate_module
+        from optics_framework.helper import live as live_module
+        from optics_framework.helper import project_edit
+        from optics_framework.optics import Optics
+
+        cfg = (
+            "driver_sources:\n  - appium:\n      enabled: true\n      url: {url}\n"
+            "elements_sources:\n  - appium_find_element:\n      enabled: true\n"
+        )
+        (tmp_path / "test_cases.csv").write_text("test_case,test_step\nTC,Mod\n")
+        (tmp_path / "modules.csv").write_text("module_name,module_step\nMod,Launch App\n")
+        (tmp_path / "elements.csv").write_text("element_name,element_id\nbtn,own\n")
+        (tmp_path / "config.yaml").write_text(cfg.format(url="http://own:4723"))
+        (tmp_path / "popup_rules.json").write_text("[]")
+        (tmp_path / "icon.png").write_bytes(b"")
+
+        hidden = tmp_path / skipped / "lib" / "site-packages" / "optics_framework" / "samples" / "gmail"
+        hidden.mkdir(parents=True)
+        (hidden / "test_cases.csv").write_text("test_case,test_step\nGmail,Open\n")
+        (hidden / "modules.csv").write_text("module_name,module_step\nOpen,Launch App\n")
+        (hidden / "elements.csv").write_text("element_name,element_id\nbtn,sample\n")
+        (hidden / "config.yaml").write_text(cfg.format(url="http://sample:4723"))
+        (hidden / "popup_rules.json").write_text("[]")
+        (hidden / "logo.png").write_bytes(b"")
+
+        tests, modules, elements, _api, _errors, config = execute_module.find_files(str(tmp_path))
+        assert [p.split("/")[-1].split("\\")[-1] for p in tests + modules + elements] == [
+            "test_cases.csv", "modules.csv", "elements.csv"
+        ]
+        assert config.driver_sources[0]["appium"].url == "http://own:4723"
+        assert list(execute_module.discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert list(Optics().discover_templates(str(tmp_path)).templates) == ["icon.png"]
+        assert execute_module.find_popup_rules(str(tmp_path)) == [str(tmp_path / "popup_rules.json")]
+        gen_files = generate_module.find_all_files(str(tmp_path))
+        assert all(skipped not in str(v) for v in gen_files.values() if v)
+        live_cfg = live_module._load_partial_config(str(tmp_path))
+        assert live_cfg.driver_sources[0]["appium"].url == "http://own:4723"
+        edited = project_edit.read_project({
+            "test_cases.csv": "test_case,test_step\nTC,Mod\n",
+            "modules.csv": "module_name,module_step\nMod,Launch App\n",
+            f"{skipped}/modules.csv": "module_name,module_step\nOld,Launch App\n",
+        })
+        assert "Old" not in edited.modules

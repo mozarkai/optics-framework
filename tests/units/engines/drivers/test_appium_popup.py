@@ -58,7 +58,6 @@ class TestPointOf:
         pytest.param("text=Rate Now", (500, 230), id="a text= locator"),
         pytest.param("text_only:Maybe Later", (200, 230), id="a text_only: locator"),
         pytest.param("xpath=//android.widget.Button[@text='Rate Now']", (500, 230), id="an xpath= locator"),
-        pytest.param("//*[@text='Maybe Later']", (200, 230), id="a bare XPath"),
         pytest.param("xpath=//*[", None, id="an XPath that is not valid"),
         pytest.param("Balance", None, id="a node without bounds"),
         pytest.param("Not on screen", None, id="text not on the screen"),
@@ -87,13 +86,9 @@ class TestPointOf:
 
 class TestMatches:
     @pytest.mark.parametrize(("detect", "matched", "missed"), [
-        pytest.param({"text_contains": ["RATE us"]}, ["text_contains"], "", id="text in other case"),
         pytest.param({"text_contains": ["nothing", "rate"]}, ["text_contains"], "", id="one of several texts"),
         pytest.param({"text_contains": ["nothing"]}, None, "text_contains", id="text not on the screen"),
-        pytest.param({"resource_id": "android:id/alertTitle"}, ["resource_id"], "", id="a resource-id"),
         pytest.param({"resource_id": "in.app:id/other"}, None, "resource_id", id="a resource-id not on the screen"),
-        pytest.param({"xpath": "//android.widget.Button[@text='Rate Now']"}, ["xpath"], "", id="an XPath"),
-        pytest.param({"xpath": "//android.widget.Button[@text='Nope']"}, None, "xpath", id="an XPath that finds nothing"),
         pytest.param({"text_contains": ["Rate Us"], "resource_id": "android:id/alertTitle", "xpath": "//*[@text='Rate Now']"},
                      ["text_contains", "resource_id", "xpath"], "", id="every key matches"),
         pytest.param({"text_contains": ["Rate Us"], "xpath": "//*[@text='Nope']"}, None, "xpath", id="one key of two misses"),

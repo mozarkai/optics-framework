@@ -9,12 +9,13 @@ import subprocess  # nosec B404
 import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial
 from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api import ActionKeyword, AppManagement, Verifier
+from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
@@ -49,6 +50,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -134,14 +136,12 @@ def discover_templates(project_path: str) -> TemplateData:
     # Common image extensions
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
 
-    # Recursively find all image files
     for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions:
+        if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
+            skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
+        ):
             template_data.add_template(image_file.name, str(image_file))
     return template_data
-
-
-SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
 
 
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
@@ -162,8 +162,7 @@ def _find_files_with_config_path(
     config_obj: Config | None = None
     config_path: str | None = None
 
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if d not in SKIP_SCAN_DIRS]
+    for root, _dirs, files in walk_project(folder_path):
         for fname in files:
             file_path = os.path.join(root, fname)
             lname = fname.lower()
@@ -172,6 +171,7 @@ def _find_files_with_config_path(
             if lname.endswith((".yml", ".yaml")):
                 loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
                 if loaded is not config_obj:
+                    _warn_replaced_config(file_path, config_path)
                     config_obj, config_path = loaded, file_path
             elif lname.endswith(".csv"):
                 _process_csv_file(file_path, file_collections)
@@ -194,7 +194,7 @@ def find_popup_rules(folder_path: str) -> list[str]:
     """Paths of the ``popup_rules.json`` files under ``folder_path`` (by name: JSON has no header to sniff), sorted."""
     return sorted(
         os.path.join(root, POPUP_RULES_FILE)
-        for root, _dirs, files in os.walk(folder_path)
+        for root, _dirs, files in walk_project(folder_path)
         if POPUP_RULES_FILE in files
     )
 
@@ -536,6 +536,10 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
     """One line for each step that names no device of the ``devices`` block of config.yaml, and one for those past the first few; none without a block."""
     if not devices:
         return []
+    named = [getattr(step, "device", None) for steps in test_cases.values() for step in steps]
+    if named and not any(named):
+        return [f"No step names a device, and config.yaml has {', '.join(devices)}.",
+                "Name the devices to run the suite on with --on, or give each step its device in the device column."]
     problems = []
     for case, steps in test_cases.items():
         for step in steps:
@@ -736,7 +740,7 @@ class StartProblem(BaseModel):
         return f"{self.code}: {self.lines[0]}"
 
 
-def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartProblem | None:
+def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
     """
     Beginner-facing environment gate for ``optics execute``, run before any
     test executes so failures surface as guidance instead of a fake
@@ -770,7 +774,7 @@ def _preflight(config: Config | None, folder_path: str = "<folder>") -> StartPro
         for name, details in source.items()
         if details.enabled
     )
-    checks = {"appium": _preflight_appium, "selenium": _preflight_selenium}
+    checks = {"appium": partial(_preflight_appium, leased=leased), "selenium": _preflight_selenium}
     first_problem = None
     for name, details in enabled:
         check = checks.get(name)
@@ -791,7 +795,7 @@ def _first_start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem
     if not (config and config.devices):
         return _preflight(config, folder_path)
     for identifier in runner.named_devices():
-        problem = _preflight(config.for_device(identifier), folder_path)
+        problem = _preflight(config.for_device(identifier), folder_path, leased=identifier == runner.leased_device)
         if problem is not None:
             return StartProblem(lines=[f"Device {identifier}: {problem.lines[0]}", *problem.lines[1:]], code=problem.code)
     return None
@@ -833,8 +837,8 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     return None
 
 
-def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
-    """Probe the Appium server and, for Android, adb + an attached device."""
+def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool = False) -> StartProblem | None:
+    """Probe the Appium server and, for an Android device of this machine, adb + an attached device. A leased device is its provider's."""
     url = details.url or _APPIUM_DEFAULT_URL
     if not _probe_tcp(url, default_port=4723):
         return StartProblem(lines=[
@@ -844,8 +848,9 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             f"Then re-run:  optics execute {folder_path}",
         ], code=Code.E0102.value)
     platform = str(details.capabilities.get("platformName", "")).lower()
-    if platform != "android" or not _is_local_server(url):
+    if platform != "android" or leased or not _is_local_server(url):
         return None
+    tunnel = f"If {url} is a tunnel to a server on another machine, skip this check:  {_PREFLIGHT_SKIP_ENV}=1"
     device_count = _adb_device_count()
     if device_count is None:
         return StartProblem(lines=[
@@ -854,6 +859,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             "Install Android platform-tools (any option that puts adb on PATH),",
             "then check:  adb devices",
             f"Then re-run:  optics execute {folder_path}",
+            tunnel,
         ], code=Code.E0102.value)
     if device_count == 0:
         return StartProblem(lines=[
@@ -862,6 +868,7 @@ def _preflight_appium(details: DependencyConfig, folder_path: str) -> StartProbl
             "Connect a device (USB debugging on) or start an emulator,",
             "then check:  adb devices",
             f"Then re-run:  optics execute {folder_path}",
+            tunnel,
         ], code=Code.E0102.value)
     return None
 
@@ -955,8 +962,10 @@ class BaseRunner:
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
-        if args.leased_from is not None and args.device is not None:
-            self.config.lease_device(args.device, args.leased_from, args.leased_capabilities)
+        self.leased_device = args.device if args.leased_from is not None else None
+        if self.leased_device is not None:
+            self.config.lease_device(self.leased_device, args.leased_from, args.leased_capabilities)
+        self.on_device = args.device
         if args.device is not None:
             self._run_on(args.device)
         self._load_popup_rules()
@@ -1065,7 +1074,8 @@ class BaseRunner:
 
     def _exit_wrong_devices(self) -> None:
         problems = device_problems(self.filtered_test_cases, self.config.devices)
-        leases = [name for name in self.named_devices() if name in self.config.devices and self.config.devices[name].lease]
+        # The entry that --on put this run on is the pool's to lease; a step cannot name a leased entry itself.
+        leases = [name for name in self.named_devices() if name != self.on_device and self.config.devices[name].lease]
         if leases:
             problems.append(f"Leased entries ({', '.join(leases)}) must be selected with optics execute --on.")
         if problems:
@@ -1143,12 +1153,7 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = {
-            name
-            for api_class in (ActionKeyword, AppManagement, Verifier)
-            for name in dir(api_class)
-            if not name.startswith("_")
-        }
+        device_keywords = device_keyword_names()
         modules = self.modules_data.modules
         pending = [name for steps in self.filtered_test_cases.values() for name in steps]
         seen: set[str] = set()
@@ -1385,10 +1390,25 @@ def dryrun_main(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude,
     )
-    runner_instance = DryRunRunner(args)
-    results = run_until_stopped(runner_instance.execute())
+    passed = dry_run_project(args)
+    dry_run_note(output)
+    if not passed:
+        sys.exit(1)
+
+
+def dry_run_project(args: RunnerArgs) -> bool:
+    """Dry-run the project as ``args`` select it; True when every check passed."""
+    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+
+
+def dry_run_note(output: OutputMode) -> None:
     note_stream = sys.stderr if prints_lines(output) else sys.stdout
     print("\ndry_run checks the keywords, their params and the names they use. "
           "It does not check locators, the app or the device: optics execute does.", file=note_stream)
-    if _has_failed_results(results):
-        sys.exit(1)
+
+
+def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
+    if previous_path is not None:
+        internal_logger.warning(
+            f"More than one config file in the project: {file_path} replaces {previous_path}."
+        )

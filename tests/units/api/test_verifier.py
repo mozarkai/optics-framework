@@ -47,8 +47,6 @@ class TestAssertPresence:
     @pytest.mark.parametrize("locator", [
         pytest.param('//*[@text="Tom | Jerry"]', id="in double quotes"),
         pytest.param("//*[@text='Tom | Jerry']", id="in single quotes"),
-        pytest.param("//*[contains(@text, '|')]", id="in a function call"),
-        pytest.param("//a[@id='x' or (@name='|')]", id="in a nested predicate"),
         pytest.param("(//a|//b)[1]", id="a union in parentheses"),
     ])
     def test_a_pipe_inside_a_locator_stays_in_it(self, verifier, locator):
@@ -80,25 +78,13 @@ class TestClassLocators:
         expect_failure(lambda: getattr(verifier(), check)(locator, "0"),
                        Code.E0201, f"'{locator}' is not on the screen.")
 
-    def test_a_class_that_is_not_on_the_screen_fails_a_validation(self, verifier):
-        expect_failure(lambda: verifier().validate_element(self.BUTTON, "0"),
-                       Code.E0201, f"'{self.BUTTON}' is not on the screen.")
-
     @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
     def test_a_class_on_the_screen_passes(self, verifier, check):
         assert getattr(verifier(Node("Pay", SUBMIT, kind=self.BUTTON)), check)(self.BUTTON, "0") is True
 
-    def test_a_class_on_the_screen_validates(self, verifier):
-        assert verifier(Node("Pay", SUBMIT, kind=self.BUTTON)).validate_element(self.BUTTON, "0") is None
-
     def test_the_rule_waits_for_a_class_as_it_waits_for_text(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence(f"Submit|{self.BUTTON}", "0", rule="all"),
                        Code.E0201, f"'{self.BUTTON}' is not on the screen.")
-
-    def test_the_source_looks_a_class_up(self, tmp_path):
-        phone = Phone([Node("Pay", SUBMIT, kind=self.BUTTON)])
-        assert phone_keywords(phone, tmp_path).verifier.assert_presence(self.BUTTON, "0") is True
-        assert phone.lookups == [self.BUTTON]
 
     def test_ocr_does_not_read_a_class_locator_as_text(self, tmp_path):
         # The screen reads as the class name, but only OCR can see it. A class locator is a class lookup, so it

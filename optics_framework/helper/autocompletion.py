@@ -93,7 +93,6 @@ _optics_completions() {
         dry_run|dry-run|execute)
           local -a execute_only
           [[ $words[1] == execute ]] && execute_only=(
-            '*--on=[Run on these devices from config.yaml]:device:'
             '--split[With --on, share the test cases out across the devices]'
             '--repeat=[Run each test case N times]:times:'
           )
@@ -105,6 +104,7 @@ _optics_completions() {
             '--no-use-printer[Same as --output none]' \
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
+            '*--on=[Devices of the devices block]:device:' \
             $execute_only \
             '--help[-h]'
           ;;
@@ -126,6 +126,7 @@ _optics_completions() {
             '--output=[Output file name]::output_file:_files' \
             '--framework=[Framework]:framework:(${frameworks[@]})' \
             '--keep-secrets[Keep literal secrets in the generated config]' \
+            '--on=[Device of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -264,8 +265,8 @@ _optics_completions() {
       ;;
 
     dry_run|dry-run|execute)
-      local run_options="--runner --output --use-printer --no-use-printer --include --exclude"
-      [[ ${COMP_WORDS[1]} == execute ]] && run_options+=" --on --split --repeat"
+      local run_options="--runner --output --use-printer --no-use-printer --include --exclude --on"
+      [[ ${COMP_WORDS[1]} == execute ]] && run_options+=" --split --repeat"
       if [[ $prev == "--runner" ]]; then
         _optics_words "$runner_options"
       elif [[ $prev == "--output" ]]; then
@@ -296,7 +297,7 @@ _optics_completions() {
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
       elif [[ $cur == -* ]] || _optics_has_project; then
-        _optics_words "--framework --output --keep-secrets -h --help"
+        _optics_words "--framework --output --keep-secrets --on -h --help"
       else
         _optics_paths -d
       fi
