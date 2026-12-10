@@ -144,14 +144,27 @@ orders_heading,text=Your orders,
 
 def test_a_browser_journey_runs_nested_loops_with_runtime_variables(tmp_path):
     project = _project(tmp_path, [])
+    fixture = (FIXTURE.parent / "mobile_web_fixture" / "index.html").read_text(encoding="utf-8")
+    store = tmp_path / "nested-loop-store.html"
+    store.write_text(fixture.replace("</body>", """\
+<p id="observed-emails"></p>
+<script>
+  const observed = [];
+  document.getElementById("sign-in").addEventListener("submit", () => {
+    observed.push(document.getElementById("email").value);
+    document.getElementById("observed-emails").textContent = observed.join(" / ");
+  });
+</script>
+</body>"""), encoding="utf-8")
     modules = [
         "module_name,module_step,param_1,param_2,param_3,param_4,param_5",
-        f"Open Store,Launch App,{(FIXTURE.parent / 'mobile_web_fixture' / 'index.html').as_uri()}",
+        f"Open Store,Launch App,{store.as_uri()}",
         "Journey,Run Loop,Region,${region},north|south",
         "Region,Run Loop,Credentials,${account},one|two",
-        "Credentials,Enter Text,${email_field},${region}-${account}@example.com",
-        "Credentials,Assert Text,${email_field},${region}-${account}@example.com",
-        "Journey,Press Element,${sign_in}",
+        "Credentials,Enter Text,css=#email,${region}-${account}@example.com",
+        "Credentials,Press Element,${sign_in}",
+        "Journey,Assert Text,css=#observed-emails,north-one@example.com / north-two@example.com / "
+        "south-one@example.com / south-two@example.com",
         'Journey,Assert Text,${welcome},"Welcome, south-two@example.com"',
         "Close Store,Close And Terminate App",
     ]
