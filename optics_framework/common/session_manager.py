@@ -186,6 +186,8 @@ class Session:
         self.session_id = session_id
         self.devices: Dict[str, "Session"] = {}
         self.group: "Session" = self
+        # A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
+        self.meeting: Optional[Callable[[str, Optional[str], float], Dict[str, Optional[str]]]] = None
         self.device: Optional[str] = None
         self.idle = IdleDevices()
         self.cancel_event = threading.Event()

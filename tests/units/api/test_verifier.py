@@ -4,14 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.common import fallback, test_context, utils
+from optics_framework.common import fallback, utils
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
-from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
 
@@ -188,47 +187,37 @@ class TestIsElement:
                        Code.E0401, "check › Is Element: Element 'Sign in' is visible but expected invisible.")
 
     def test_invisible_recurring_popup_hits_max_per_step_e0407(self, tmp_path):
-        popups = PopupRun(id="run1")
-        token = test_context.popup_run.set(popups)
-        try:
-            def rate_us_layer():
-                return Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", (10, 20), closes=True)], hides=True)
+        def rate_us_layer():
+            return Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", (10, 20), closes=True)], hides=True)
 
-            phone = Phone([], rate_us_layer())
-            original = phone.find
+        phone = Phone([], rate_us_layer())
+        original = phone.find
 
-            def popup_returns_on_second_locator(text, index=0):
-                if text == "Login" and not phone.layers:
-                    phone.layers.append(rate_us_layer())
-                return original(text, index)
+        def popup_returns_on_second_locator(text, index=0):
+            if text == "Login" and not phone.layers:
+                phone.layers.append(rate_us_layer())
+            return original(text, index)
 
-            phone.find = popup_returns_on_second_locator
-            keywords = phone_keywords(phone, tmp_path, rules=(rule(max_per_step=1),),
-                                      modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
-            for locator in ("Sign in", "Login"):
-                keywords.flow_control.session.elements.add_element("login", locator)
-            with pytest.raises(OpticsError) as failure:
-                keywords.flow_control.execute_module("check")
-            assert (failure.value.__cause__.code, failure.value.message) == (
-                Code.E0407, "check › Is Element: Popup 'Rate Us' came back too often (step 1/1, run 1/5)")
-        finally:
-            test_context.popup_run.reset(token)
+        phone.find = popup_returns_on_second_locator
+        keywords = phone_keywords(phone, tmp_path, rules=(rule(max_per_step=1),),
+                                  modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
+        for locator in ("Sign in", "Login"):
+            keywords.flow_control.session.elements.add_element("login", locator)
+        with pytest.raises(OpticsError) as failure:
+            keywords.flow_control.execute_module("check")
+        assert (failure.value.__cause__.code, failure.value.message) == (
+            Code.E0407, "check › Is Element: Popup 'Rate Us' came back too often (step 1/1, run 1/5)")
 
     def test_invisible_unknown_popup_does_not_rescan_all_locators(self, tmp_path):
-        popups = PopupRun(id="run1")
-        token = test_context.popup_run.set(popups)
-        try:
-            phone = Phone([], Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", (10, 20), closes=True)], hides=True))
-            keywords = phone_keywords(phone, tmp_path, rules=(rule("Other", detect={"text_contains": ["unrelated"]}),),
-                                      modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
-            for locator in ("Sign in", "Login", "Submit"):
-                keywords.flow_control.session.elements.add_element("login", locator)
-            with pytest.raises(OpticsError) as failure:
-                keywords.flow_control.execute_module("check")
-            assert failure.value.__cause__.code == Code.E0206
-            assert phone.lookups == ["Sign in"]
-        finally:
-            test_context.popup_run.reset(token)
+        phone = Phone([], Layer([Node("Rate Us", (50, 50), "android:id/alertTitle"), Node("Maybe Later", (10, 20), closes=True)], hides=True))
+        keywords = phone_keywords(phone, tmp_path, rules=(rule("Other", detect={"text_contains": ["unrelated"]}),),
+                                  modules={"check": [("Is Element", ["${login}", "invisible", "0"])]})
+        for locator in ("Sign in", "Login", "Submit"):
+            keywords.flow_control.session.elements.add_element("login", locator)
+        with pytest.raises(OpticsError) as failure:
+            keywords.flow_control.execute_module("check")
+        assert failure.value.__cause__.code == Code.E0206
+        assert phone.lookups == ["Sign in"]
 
     @pytest.mark.parametrize(("step_params", "locators", "expected_hit"), [
         pytest.param(["timeout=0", "${login}", "invisible"], ["Sign in", "Login"], "Login", id="named param before element"),

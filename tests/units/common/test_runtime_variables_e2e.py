@@ -5,6 +5,7 @@ import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
@@ -28,12 +29,10 @@ SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com",
 class Device:
     """Stands in for ActionKeyword and Verifier: answers from SCREEN and records what it was asked."""
 
-    _pop_last_heal_info = ActionKeyword._pop_last_heal_info
-
     def __init__(self):
         self.calls = []
         self.heals = {}
-        self._last_heal_info = None
+        self._heals = HealRecord()
 
     def get_text(self, element, index="0"):
         self.calls.append(("get_text", element))
@@ -44,7 +43,7 @@ class Device:
 
     def press_element(self, element, repeat="1", offset_x="0", offset_y="0", event_name=None):
         self.calls.append(("press_element", element))
-        self._last_heal_info = self.heals.get(element)
+        self._heals.put(self.heals.get(element))
 
     def enter_text(self, element, text, event_name=None):
         self.calls.append(("enter_text", element, text))
@@ -207,7 +206,6 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     ("pytest", ""),
 ])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
-    device._last_heal_info = {"summary": "previous run", "suggested_steps": []}
     device.heals["#title"] = {
         "summary": "AI self-heal recovered 'press_element' after 2 steps",
         "suggested_steps": [{"keyword": "scroll", "params": ["down"]}, {"keyword": "press_element", "params": [prefix + "#title"]}],

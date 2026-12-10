@@ -1020,7 +1020,7 @@ class FlowControl:
         raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
     def _require_pool_meeting(self, keyword_name: str):
-        meet = test_context.devices_meeting.get()
+        meet = self.session.group.meeting if self.session is not None else None
         if meet is None and self.session is not None and len(self.session.group.devices) > 1:
             raise OpticsError(
                 Code.E0501,
