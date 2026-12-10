@@ -50,3 +50,49 @@ assert "pytest" not in sys.modules
     )
     assert ran.returncode == 0, ran.stderr
     assert "usage: optics" in ran.stdout
+
+
+class _TerminalLikeStdin:
+    """A stdin that reports a terminal, as the Windows NUL device does, with no answer to give."""
+
+    def __init__(self, *lines):
+        self._lines = list(lines)
+
+    def isatty(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else ""
+
+
+class TestInitNamePrompt:
+    """``optics init`` with no name must ask for the positional, not raise EOFError."""
+
+    @pytest.mark.parametrize(
+        ("answers", "message"),
+        [
+            pytest.param((), "A project name is required (pass it as a positional).", id="end-of-input"),
+            pytest.param(("\n",), "A project name is required.", id="blank-answer"),
+        ],
+    )
+    def test_a_missing_name_exits_with_the_validation_error(self, monkeypatch, capsys, answers, message):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin(*answers))
+
+        with pytest.raises(SystemExit) as stop:
+            _run(["init"])
+
+        assert stop.value.code == 3
+        err = capsys.readouterr().err
+        assert f"Error: {message}" in err
+
+    def test_the_typed_name_creates_the_project(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(cli.sys, "stdin", _TerminalLikeStdin("demo\n"))
+
+        _run(["init", "--path", str(tmp_path)])
+
+        created = tmp_path / "demo"
+        assert (created / "config.yaml").is_file()
+        assert (created / "test_cases" / "test_cases.csv").is_file()
