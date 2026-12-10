@@ -176,20 +176,17 @@ class AppiumFindElement(ElementSourceInterface):
         Compatible with Android (UIAutomator2) and iOS (XCUITest); both expose
         W3C location/size/rect on the WebElement.
         """
-        return utils.bboxes_from_webelements(self.locate, elements)
+        return utils.bboxes_from_webelements(self.locate, elements, bbox_fn=self.get_bbox_for_element)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
         """
-        Return bounding box for an already-located Appium WebElement.
-        Uses location/size or rect first (Android and iOS); falls back to
-        get_attribute("bounds") (Android) or get_attribute("rect") (iOS).
+        Return bounding box for an already-located Appium WebElement in screen points.
+        Uses web_element_screen_rect on mobile web sessions; falls back to .rect/.location+.size
+        or get_attribute("bounds") / get_attribute("rect").
         """
-        bbox = utils.bbox_from_webelement_like(element)
-        if bbox is not None:
-            return bbox
-        return utils.bbox_from_appium_attribute_fallback(element)
+        return appium_element_bbox(self.driver, element)
 
     def _assert_elements_one_pass(
         self, elements: List[str], found: dict, rule: str, check_fn: Callable[[str], bool]
@@ -267,7 +264,8 @@ class AppiumFindElement(ElementSourceInterface):
                 return False
             (x1, y1), (x2, y2) = bbox
             return largest_part({"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}, self.driver.app_areas()) is not None
-        except (OpticsError, WebDriverException):
+        except (OpticsError, WebDriverException) as e:
+            raise_if_session_dead(e)
             return False
 
     def _is_located_and_displayed(self, element: str) -> bool:
@@ -318,3 +316,41 @@ class AppiumFindElement(ElementSourceInterface):
             elements, timeout, rule, self._is_located_and_displayed,
             error_desc="element visibility assertion", not_found_desc="Elements not visible",
         )
+
+
+def _uses_web_screen_coords(driver: Any) -> bool:
+    """True on phone/tablet web sessions (e.g. iOS Safari/autoWebview) whose DOM rects are in CSS pixels."""
+    return (
+        driver is not None
+        and bool(getattr(driver, "is_web_page", lambda: False)())
+        and not bool(getattr(driver, "is_web_ui", lambda: False)())
+        and hasattr(driver, "web_element_screen_rect")
+    )
+
+
+def appium_element_bbox(
+    driver: Any, element: Any
+) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+    """Return an Appium element's bounding box in device screen coordinates."""
+    if element is None:
+        return None
+    if _uses_web_screen_coords(driver):
+        try:
+            rect = driver.web_element_screen_rect(element)
+        except (OpticsError, WebDriverException) as e:
+            raise_if_session_dead(e)
+            return None
+        if not isinstance(rect, dict):
+            return None
+        try:
+            x1 = int(rect.get("x", 0))
+            y1 = int(rect.get("y", 0))
+            w = int(rect.get("width", 0))
+            h = int(rect.get("height", 0))
+        except (TypeError, ValueError):
+            return None
+        return ((x1, y1), (x1 + w, y1 + h))
+    bbox = utils.bbox_from_webelement_like(element)
+    if bbox is not None:
+        return bbox
+    return utils.bbox_from_appium_attribute_fallback(element)
