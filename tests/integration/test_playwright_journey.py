@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -104,17 +105,18 @@ def full_chromium():
         pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
 
 
-def _project(tmp_path, steps, config=CONFIG, launch_url=STORE_URL):
-    modules = [
+def _project(tmp_path, steps, config=CONFIG, launch_url=STORE_URL, modules=()):
+    rows = [
         "module_name,module_step,param_1,param_2",
         f"Open Store,Launch App,{launch_url}",
         *(f"Journey,{step}" for step in steps),
+        *modules,
         "Close Store,Close And Terminate App",
     ]
     files = {
         "config.yaml": config,
         "test_cases/test_cases.csv": TEST_CASES,
-        "modules/modules.csv": "\n".join(modules) + "\n",
+        "modules/modules.csv": "\n".join(rows) + "\n",
         "test_data/elements.csv": ELEMENTS,
     }
     for name, content in files.items():
@@ -310,6 +312,28 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
+def test_a_suite_signs_in_as_each_user_from_its_data(tmp_path):
+    (tmp_path / "test_data").mkdir()
+    (tmp_path / "test_data" / "users.csv").write_text(
+        "email,password,tier\nana@example.com,secret,gold\nben@example.com,secret,basic\n", encoding="utf-8")
+    project = _project(tmp_path, [
+        "Evaluate,${gold_users},0",
+        "Run Loop,Sign In As,${email},ana@example.com|ben@example.com,${password},secret|secret",
+        "Assert Equality,${gold_users},1",
+        "Assert Equality,${email},ben@example.com",
+    ], modules=[
+        "Sign In As,Execute Module,Open Store",
+        "Sign In As,Enter Text,${email_field},${email}",
+        "Sign In As,Enter Text,${password_field},${password}",
+        "Sign In As,Press Element,${sign_in}",
+        'Sign In As,Assert Presence,"Welcome, ${email}"',
+        "Sign In As,Read Data,${tier},test_data/users.csv,email == ${email};select=tier",
+        "Sign In As,Condition,${tier} == 'gold',Count Gold User",
+        "Count Gold User,Evaluate,${gold_users},${gold_users} + 1",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 @pytest.mark.parametrize(("enabled", "passes", "teardown", "runner"), [
     pytest.param(False, False, True, "test_runner", id="off-test_runner"),
     pytest.param(True, True, True, "test_runner", id="pass-test_runner"),
@@ -424,6 +448,50 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
                 assert archive.testzip() is None
     finally:
         driver.terminate()
+
+
+CORNERS_URL = (FIXTURE / "corners.html").as_uri()
+IMAGE_CONFIG = CONFIG + "image_detection:\n  - templatematch:\n      enabled: true\n"
+BOTTOM_RIGHT = "aoi_x=50,aoi_y=50,aoi_width=50,aoi_height=50"
+
+
+def _icon_project(tmp_path, steps):
+    for icon in ("cart_icon.png", "gift_icon.png"):
+        shutil.copyfile(FIXTURE / icon, tmp_path / icon)
+    return _project(tmp_path, [f"Launch App,{CORNERS_URL}", *steps], config=IMAGE_CONFIG)
+
+
+def test_a_journey_presses_an_icon_by_its_image_and_inside_an_area(tmp_path):
+    project = _icon_project(tmp_path, [
+        "Press Element,cart_icon.png",
+        "Assert Presence,1 top icon",
+        "Press Element,cart_icon.png,index=1",
+        "Assert Presence,2 bottom icon",
+        f"Press Element,cart_icon.png,{BOTTOM_RIGHT}",
+        "Assert Presence,3 bottom icon",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,4 bottom button",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("step", [
+    pytest.param(f"Press Element,Add to cart,{BOTTOM_RIGHT}", id="a match outside the area"),
+    pytest.param("Assert Presence,gift_icon.png,2", id="an image the page does not show"),
+])
+def test_a_step_fails_on_what_its_area_or_the_page_does_not_hold(tmp_path, step):
+    assert run_project(_icon_project(tmp_path, [step]), use_printer=False) is False
+
+
+# The page sets no meta viewport, so a phone profile zooms it out to fit: the area holds what the screen shows there.
+@pytest.mark.parametrize("engine,device", TOUCH_PROFILES)
+def test_a_zoomed_phone_page_presses_inside_an_area(tmp_path, engine, device):
+    project = _project(tmp_path, [
+        f"Launch App,{CORNERS_URL}",
+        f"Press Element,Add to cart,index=1,{BOTTOM_RIGHT}",
+        "Assert Presence,1 bottom button",
+    ], config=_browser_config(engine, device))
+    assert run_project(project, use_printer=False) is True
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.

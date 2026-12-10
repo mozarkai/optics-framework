@@ -348,3 +348,37 @@ async def on_iframe(frame: Any, script: str) -> Any | None:
         if element is not None:
             with contextlib.suppress(PlaywrightError):  # the frame already went away
                 await element.dispose()
+
+
+# A phone profile zooms a page without a meta viewport out to fit, so a page box is moved by the visual viewport's
+# offset and scaled by its zoom to where the screen shows it, as `Playwright._tap_on_screen` does.
+_ON_SCREEN = """([x, y, width, height]) => {
+    const {offsetLeft, offsetTop, scale} = visualViewport;
+    return [(x - offsetLeft) * scale, (y - offsetTop) * scale, width * scale, height * scale];
+}"""
+
+# Null inside an iframe, whose viewport coordinates lack the frame's offset on the page.
+_RECT_SCRIPT = f"""els => {{
+    if (!els.length) return [];
+    if (window !== window.top) return null;
+    const r = els[0].getBoundingClientRect();
+    return ({_ON_SCREEN})([r.x, r.y, r.width, r.height]);
+}}"""
+
+
+def bbox(driver: Playwright, locator: Any) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The box of a located element where the screen shows it, in the window's pixels (those of
+    ``get_window_size`` and of a screenshot), or None."""
+    if locator is None:
+        return None
+    try:
+        # One round trip; bounding_box() costs several and waits on a missing element.
+        rect = driver.run(locator.evaluate_all(_RECT_SCRIPT))
+        if rect is None:
+            box = driver.run(locator.first.bounding_box())
+            rect = driver.run(driver.page.evaluate(_ON_SCREEN, [box["x"], box["y"], box["width"], box["height"]]))
+        x, y, width, height = rect
+    except (TypeError, ValueError, AttributeError):
+        return None
+    x1, y1 = int(x), int(y)
+    return ((x1, y1), (int(x1 + width), int(y1 + height)))
