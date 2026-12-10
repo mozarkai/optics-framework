@@ -799,12 +799,14 @@ class ActionKeyword:
             else:
                 self.driver.press_element(located, 1)
 
-        try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
-        except OpticsError as e:
-            internal_logger.debug(f"Popup target '{target}' not found: {e}")
+        # The popup's target is not the step's element, so finding it is not the step's find.
+        with keyword_outcome.aside():
+            try:
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
+            except OpticsError as e:
+                internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
 
     def _popup_while_waiting(self) -> Callable[[], None]:

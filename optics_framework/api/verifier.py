@@ -5,7 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, poll_wait, utils
+from optics_framework.common import fallback, keyword_outcome, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -22,6 +22,13 @@ _GONE_POLL_S = 0.5
 def _one_line_ending(text: str) -> str:
     """A Windows field reports CRLF where a suite writes \\n."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _no_value_passed(e: OpticsError) -> None:
+    """The check ends on ``e``: when it is a miss, what another kind of locator found under ``rule=all`` does not make the
+    value pass, even when the check ends without raising (Validate Screen, ``fail=false``)."""
+    if _is_miss(e):
+        keyword_outcome.check_missed()
 
 
 def _is_miss(error: OpticsError) -> bool:
@@ -375,6 +382,7 @@ class Verifier:
                 status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
+                    _no_value_passed(e)
                     raise
                 misses.append(e)
                 continue
