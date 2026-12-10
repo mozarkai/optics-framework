@@ -426,6 +426,41 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         driver.terminate()
 
 
+def test_a_call_that_outlasts_action_timeout_ms_fails_its_step_not_the_session(tmp_path):
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 3000\n        action_timeout_ms: 2000")
+    project = _project(tmp_path, ['Execute Script,"return new Promise(done => setTimeout(done, 5000))"'], config=config)
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    failure = report.find(".//testcase[@name='Shop']/failure")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    assert "action_timeout_ms" in failure.text
+
+
+def test_a_teardown_that_outlasts_its_budget_fails_as_a_session_that_did_not_end(tmp_path, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    real_exit = playwright_api.PlaywrightContextManager.__aexit__
+
+    async def exit_late(self, *args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await real_exit(self, *args)
+
+    # A started Playwright's stop() is its context manager's __aexit__.
+    monkeypatch.setattr(playwright_api.PlaywrightContextManager, "__aexit__", exit_late)
+    # Without the driver's own exit allowance, teardown has action_timeout_ms to stop Playwright.
+    monkeypatch.setattr(Playwright, "DRIVER_EXIT_S", 0)
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 3000\n        action_timeout_ms: 2000")
+    project = _project(tmp_path, ["Assert Presence,Sign in,2"], config=config)
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    failure = report.find(".//testcase[@name='Suite Teardown']/failure")
+    assert failure is not None
+    assert failure.get("code") == "E0103"
+
+
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
 @pytest.mark.parametrize(("engine", "device", "page", "button", "webkit_reason"), [
     pytest.param("chromium", None, "covered.html", "Pay", "No tested point can receive a tap.", id="covered-chromium-None"),
