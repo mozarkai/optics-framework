@@ -4,6 +4,8 @@ import json
 import cv2
 import numpy as np
 import base64
+from optics_framework.common.caller_policy import post_remote_endpoint
+from optics_framework.common.error import OpticsError
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.common.config_handler import Config
 from optics_framework.common.logging_config import internal_logger
@@ -29,6 +31,7 @@ class RemoteOCR(TextInterface):
         internal_logger.debug(f"Remote OCR config: {config}")
         # Provide a unified getter for both dicts and Config objects
         self.ocr_url = config.get("url", None)
+        self._remote_caller: bool = bool(config.get("remote_caller", False))
         caps = config.get("capabilities", {}) or {}
         # ensure capabilities is a plain dict
         self.capabilities: Dict[str, Any] = dict(caps)
@@ -53,15 +56,19 @@ class RemoteOCR(TextInterface):
                 "image": image_b64,
                 "language": self.language
             }
-            response = requests.post(
+            response = post_remote_endpoint(
+                self._remote_caller,
+                self.NAME,
                 f"{self.ocr_url}/detect-text",
-                json=payload,
-                timeout=self.timeout
+                payload=payload,
+                timeout=self.timeout,
             )
             response.raise_for_status()
             result = response.json()
             detected_text, formatted_results = self._parse_ocr_results(result)
             return detected_text, formatted_results
+        except OpticsError:
+            raise
         except requests.exceptions.RequestException as e:
             internal_logger.error(f"Failed to detect text via API: {str(e)}")
             raise RuntimeError(

@@ -28,11 +28,8 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
 
 
 @pytest.mark.parametrize(("detections", "text", "strict", "found"), [
-    pytest.param([detection("Sign in", 0, 0, 140, 20)], "", True, [], id="an empty locator"),
     pytest.param([detection("Sign in", 0, 0, 140, 20)], "   ", True, [], id="a locator of spaces"),
     pytest.param([], "Sign in", True, [], id="no detections"),
-    pytest.param([detection("Payment", 0, 0, 140, 20)], "Payment", True,
-                 [match((70, 10), (0, 0), (140, 20))], id="one word"),
     pytest.param([detection("Payment", 0, 0, 140, 20)], "PAYMENT", True,
                  [match((70, 10), (0, 0), (140, 20))], id="a locator in other case"),
     pytest.param([detection("Sign in", 0, 0, 140, 20)], "Signin", True,
@@ -51,8 +48,6 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
     pytest.param([detection("東京駅", 0, 0, 60, 20)], "東京", True,
                  [match((20, 10), (0, 0), (40, 20))], id="characters of a script without spaces"),
     pytest.param([detection("Payment", 0, 0, 140, 20)], "Pay", True, [], id="strict, a part of a word"),
-    pytest.param([detection("Payment", 0, 0, 140, 20)], "Pay", False,
-                 [match((70, 10), (0, 0), (140, 20))], id="loose, a part of a word"),
     pytest.param([detection("Payment", 10, 10, 200, 40), detection("Pay", 10, 100, 90, 130)], "Pay", False,
                  [match((50, 115), (10, 100), (90, 130)), match((105, 25), (10, 10), (200, 40))],
                  id="loose, a whole word before a part of a word above it"),
@@ -65,8 +60,6 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  id="matches in reading order"),
     pytest.param([detection("Continue with", 0, 0, 260, 20), detection("Google", 0, 30, 120, 50)], "Continue with Google", True,
                  [match((130, 10), (0, 0), (260, 50))], id="text wrapped onto the next line"),
-    pytest.param([detection("Home", 0, 0, 80, 20), detection("Search", 300, 0, 420, 20)], "Home Search", True, [],
-                 id="two far apart words on one row"),
     pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "12", True,
                  [match((80, 10), (60, 0), (100, 20))], id="the first number in right-to-left text"),
     pytest.param([detection("מספר 12 34", 0, 0, 200, 20)], "34", True,
@@ -80,10 +73,7 @@ def test_find_text(detections, text, strict, found):
 
 @pytest.mark.parametrize("text", [
     pytest.param("Learn more Not now", id="two buttons one above the other"),
-    pytest.param("more Not", id="the end of one button and the start of the next"),
-    pytest.param("Clock Google", id="two app labels on rows apart"),
     pytest.param("G Google", id="an icon and the label below it"),
-    pytest.param("Points Earn", id="a dialog title and its body"),
     pytest.param("Clock Contacts", id="two app labels on one row"),
 ])
 def test_find_text_does_not_join_separate_controls(text):

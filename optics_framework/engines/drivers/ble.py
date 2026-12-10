@@ -14,6 +14,8 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers.ble_popup import OCRPopupScreen
 
 try:
     import airhand
@@ -22,6 +24,9 @@ except ImportError:
 
 LEGACY_KEYS = frozenset({"device_id", "x_invert", "y_invert", "pixel_width", "pixel_height", "mickeys_width", "mickeys_height"})
 SWIPE_MS = 1000
+# Android and iOS lift a row or a view for a drag only after a long press, so a drag on a phone holds before it moves.
+DRAG_HOLD_MS = 1000
+DRAG_MS = 1000
 # In frame heights per second; iOS reads a slower drag as a tap at its start, or ignores it.
 MIN_DRAG_SPEED = 0.75
 WHEEL_LINES = 5
@@ -326,6 +331,20 @@ class BLEDriver(DriverInterface):
                 self._dongle.tap(percentage_x / 100, percentage_y / 100)
             self._park()
 
+    def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
+        self._begin_action(event_name)
+        with _mapped():
+            self._dongle.hold(*self._to_fractions(*target), round(seconds * 1000))
+            self._park()
+
+    def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
+        start, end = self._to_fractions(*source), self._to_fractions(*target)
+        self._begin_action(event_name)
+        with _mapped():
+            hold_ms = DRAG_HOLD_MS if self.platform.touch else 0
+            self._dongle.swipe(start, end, self._drag_ms(start, end, DRAG_MS), hold_ms)
+            self._park()
+
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
         dx, dy = _direction(direction)
         frame = self.capabilities.frame
@@ -508,6 +527,17 @@ class BLEDriver(DriverInterface):
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         self._read_screen = read
 
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if self._read_screen is None:
+            return BlankScreen()
+        frame = self.capabilities.frame
+        try:
+            strict = self.event_sdk.config_handler.config.strict_element_match
+        except AttributeError:
+            strict = False
+        return OCRPopupScreen(self._read(), frame.width, frame.height, platform=self.capabilities.platform,
+                              strict_element_match=strict)
+
     def _open_app(self, app_name: str | None, event_name: str | None) -> None:
         name = (app_name or "").strip()
         if not name:
@@ -556,7 +586,9 @@ class BLEDriver(DriverInterface):
         with _mapped():
             self._type_query(name)
         search = self._read()
-        if search is not None and len(_labels(search, name)) < SEARCH_SHOWS_NAME:
+        if search is None:
+            return False
+        if len(_labels(search, name)) < SEARCH_SHOWS_NAME:
             return method == "drawer_search" and box is None and self._launched_from_search_box(search, name)
         with _mapped():
             self._commit(box)
@@ -610,6 +642,9 @@ class BLEDriver(DriverInterface):
     def _opened(self, before: Optional[list[dict]], method: str, name: str) -> bool:
         time.sleep(APP_OPEN_S)
         after = self._read() if before is not None else None
+        if after is None:
+            internal_logger.info(f"Could not verify '{name}' with {method}: the camera read failed")
+            return False
         if not after:
             internal_logger.info(f"Opened '{name}' with {method}; the camera did not read the screen, so the launch is not checked")
             return True
@@ -701,11 +736,15 @@ class BLEDriver(DriverInterface):
             time.sleep(SEARCH_CLOSED_S)
 
     def _drag(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> None:
+        with _mapped():
+            self._dongle.swipe(start, end, self._drag_ms(start, end, ms))
+            self._park()
+
+    def _drag_ms(self, start: tuple[float, float], end: tuple[float, float], ms: int) -> int:
+        """``ms``, or less, so the move from ``start`` to ``end`` is not slower than ``MIN_DRAG_SPEED``."""
         frame = self.capabilities.frame
         heights = math.hypot((end[0] - start[0]) * frame.width, (end[1] - start[1]) * frame.height) / frame.height
-        with _mapped():
-            self._dongle.swipe(start, end, max(1, min(ms, round(1000 * heights / MIN_DRAG_SPEED))))
-            self._park()
+        return max(1, min(ms, round(1000 * heights / MIN_DRAG_SPEED)))
 
     def _park(self) -> None:
         """Move the pointer off the screen; a refused move must not make the touch before it count as failed."""

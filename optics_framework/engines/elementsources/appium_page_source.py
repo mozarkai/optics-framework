@@ -1,6 +1,6 @@
 import time
+from contextlib import nullcontext
 from typing import Optional, Any, Tuple, List
-from lxml import etree  # type: ignore
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import NoSuchElementException
@@ -9,6 +9,7 @@ from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
+from optics_framework.common.page_masking import masked_appium_source
 
 APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSource."
 
@@ -62,17 +63,29 @@ class AppiumPageSource(ElementSourceInterface):
         Returns:
             str: The page source.
         """
+        ui_helper = self._ui_helper()
+        if ui_helper is not None:
+            page_source, time_stamp, self.tree = ui_helper.read()
+            self.root = self.tree.getroot()
+            return str(page_source), str(time_stamp)
         time_stamp = utils.get_timestamp()
 
         self._require_webdriver()
-        page_source = utils.appium_page_source(self.driver)
-        self.tree = etree.ElementTree(etree.fromstring(page_source.encode('utf-8')))
+        self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
         if self.tree is not None:
             self.root = self.tree.getroot()
         else:
             self.root = None
         internal_logger.debug('Page source fetched at: %s', time_stamp)
         return str(page_source), str(time_stamp)
+
+    def _ui_helper(self) -> Optional[Any]:
+        return getattr(self.driver, "ui_helper", None)
+
+    def _one_read(self):
+        """One page source for a whole lookup, shared with the driver's UIHelper (``UIHelper.one_read``)."""
+        ui_helper = self._ui_helper()
+        return ui_helper.one_read() if ui_helper is not None else nullcontext()
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False):
         if self.driver is not None and hasattr(self.driver, "ui_helper"):
@@ -154,10 +167,11 @@ class AppiumPageSource(ElementSourceInterface):
         if element_type == 'Image':
             internal_logger.debug('Appium Page Source does not support finding images.')
             return None
-        elif element_type == 'Text':
-            return self._locate_by_text(driver, element, element_type, index)
-        elif element_type == 'XPath':
-            return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type)
+        with self._one_read():
+            if element_type == 'Text':
+                return self._locate_by_text(driver, element, element_type, index)
+            if element_type == 'XPath':
+                return self._locate_by_xpath(driver, utils.without_prefix(element, utils.XPATH_PREFIX), element_type)
         raise RuntimeError("Unknown element type.")
 
     def count(self, element: str) -> Optional[int]:
@@ -247,9 +261,10 @@ class AppiumPageSource(ElementSourceInterface):
         )
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
-        self.get_page_source()
-        strict = self._strict_element_match()
-        return [self._in_page_source(element, strict) for element in elements]
+        with self._one_read():
+            self.get_page_source()
+            strict = self._strict_element_match()
+            return [self._in_page_source(element, strict) for element in elements]
 
     def _in_page_source(self, element: str, strict: bool) -> bool:
         element_type = utils.determine_element_type(element)

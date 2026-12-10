@@ -1,16 +1,36 @@
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from optics_framework.common.events import Event, EventStatus, redact_event
 from optics_framework.common.logging_config import mask_secrets, register_secret
-from optics_framework.common.models import ElementData
+from optics_framework.engines.drivers.appium import Appium
+from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
+from optics_framework.engines.elementsources.appium_page_source import AppiumPageSource
 
 
-def test_a_marked_element_stays_masked_after_the_first_stored_value():
-    elements = ElementData()
-    elements.add_element("pin", "@:5555")
-    register_secret(elements.secrets, "title", "Backpack")
+@pytest.mark.parametrize(
+    "caps",
+    [
+        {"platformName": "TizenTV"},
+        {"platformName": "iOS", "browserName": "Safari"},
+    ],
+    ids=["tizen_tv_web", "ios_safari_web"],
+)
+@pytest.mark.parametrize("source_cls", [AppiumPageSource, AppiumFindElement], ids=["page_source", "find_element"])
+def test_appium_web_page_source_masks_typed_password(caps, source_cls):
+    html = '<html><body><input id="pw" type="password" value="Hunter2"></body></html>'
+    field = ["input", {"id": "pw", "type": "password", "value": "Hunter2"}, [0, 0, 300, 40], False, []]
+    tv_snapshot = json.dumps(["html", {}, None, False, [["body", {}, None, False, [field]]]])
+    wrapper = Appium.__new__(Appium)
+    wrapper.capabilities = caps
+    wrapper.driver = SimpleNamespace(capabilities=caps, page_source=html, execute_script=lambda _script: tv_snapshot)
 
-    assert mask_secrets("PIN 5555") == "PIN ****"
+    source = source_cls(driver=wrapper)
+    returned, _ = source.get_page_source()
+    assert "Hunter2" not in returned
+    assert "****" in returned
 
 
 def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digits():
@@ -27,3 +47,15 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
     redacted = redact_event(event)
 
     assert json.loads(redacted.extra["lookup_times"]) == {"Element": 12.5}
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        ("https://u:pa#ss@hub.example.com/wd/hub", "https://u:****@hub.example.com/wd/hub"),
+        ("https://hub.example.com/wd/hub?api_key=rawkey&page=1", "https://hub.example.com/wd/hub?api_key=****&page=1"),
+        ("https://hub.example.com/wd/hub?token=alpha;omega", "https://hub.example.com/wd/hub?token=****"),
+    ],
+)
+def test_mask_secrets_masks_url_credentials_including_hash_and_semicolon(raw_url, expected):
+    assert mask_secrets(raw_url) == expected

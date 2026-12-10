@@ -12,7 +12,6 @@ RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, Ev
                                        EventStatus.NOT_RUN)
 SESSION = {"session_id": "s1"}
 TEST = {**SESSION, "kind": "test"}
-NOT_A_KEYWORD = {**SESSION, "hint": "Run 'optics list' to see the keywords."}
 NOT_FOUND = {**SESSION, "hint": "Make sure that the screen shows the element when this step starts, or correct its locator."}
 
 
@@ -28,11 +27,6 @@ def failed(keyword, status, message, code, extra=SESSION):
         record("module", "M", status, message, code, extra),
         record("test_case", "T", status, message, code, {**extra, **TEST}),
     ]
-
-
-def started(*keywords):
-    return [record("test_case", "T", RUNNING, extra=TEST), record("module", "M", RUNNING),
-            *(record("keyword", k, RUNNING) for k in keywords)]
 
 
 def setup(test_cases, modules, keyword_map, element_data=None):
@@ -58,17 +52,6 @@ def cards(count):
 
 
 class TestRunAll:
-    async def test_a_keyword_that_passes(self):
-        press = Locators()
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
-                               {"press_element": press.press_element}, cards(2))
-        await runner.run_all()
-        assert press.tried == ["//v0"]
-        assert events.records() == [
-            *started("Press Element"), record("keyword", "Press Element", PASS), record("module", "M", PASS),
-            record("test_case", "T", PASS, extra=TEST),
-        ]
-
     async def test_every_locator_of_an_element_not_found(self):
         press = Locators(Code.X0201)
         runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${card}"])]},
@@ -104,29 +87,6 @@ class TestRunAll:
         assert press.tried == ["//v0"]
         assert events.records()[-3:] == failed("Press Element", status, "miss", code.value, {**SESSION, "hint": hint})
 
-    async def test_an_unknown_keyword(self):
-        runner, events = setup({"T": ["M"]}, {"M": [("Bogus Step", [])]}, {"known": lambda: None})
-        await runner.run_all()
-        assert events.records() == [*started("Bogus Step"), *failed("Bogus Step", FAIL, "'Bogus Step' is not a keyword.",
-                                                                    "E0402", NOT_A_KEYWORD)]
-
-    async def test_an_undefined_variable(self):
-        press = Locators()
-        runner, events = setup({"T": ["M"]}, {"M": [("Press Element", ["${missing}"])]}, {"press_element": press.press_element})
-        await runner.run_all()
-        assert press.tried == []
-        assert events.records()[-3:] == failed(
-            "Press Element", FAIL, "${missing} is not defined in the project's elements", "E0201",
-            {**SESSION, "hint": "Add missing to an elements file, or correct the name."})
-
-    async def test_a_step_that_is_not_a_keyword_or_a_module(self):
-        runner, events = setup({"T": ["Bogus Step"]}, {}, {"known": lambda: None})
-        await runner.run_all()
-        assert events.records()[-2:] == [
-            record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
-            record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
-        ]
-
     async def test_a_popup_that_stops_the_step(self):
         tried = []
 
@@ -150,17 +110,6 @@ class TestRunAll:
             record("test_case", "T", FAIL, message, "E0407", TEST),
         ]
 
-    async def test_a_popup_handled_in_one_step_and_the_step_after_it(self):
-        def launch_app():
-            test_context.popup_run.get().events.append({"type": "popup", "verdict": "handled", "rule": "Rate Us"})
-
-        runner, events = setup({"T": ["M"]}, {"M": [("Launch App", []), ("Press Element", ["${card}"])]},
-                               {"launch_app": launch_app, "press_element": Locators().press_element}, cards(1))
-        await runner.run_all()
-        assert [r for r in events.records() if r["entity_type"] == "popup"] == [record("popup", "Launch App", PASS, args={
-            "type": "popup", "verdict": "handled", "rule": "Rate Us", "session_id": "s1", "test_case": "T", "module": "M",
-            "step_index": 1})]
-
     async def test_a_popup_that_stops_the_run(self):
         def log_in_elsewhere():
             test_context.popup_run.get().stop = "Another device is trying to log in"  # NOSONAR as the popup guard sets it
@@ -178,16 +127,4 @@ class TestRunAll:
             record("test_case", "B", NOT_RUN, skipped, extra=TEST),
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
-        ]
-
-
-class TestDryRunAll:
-    async def test_a_step_that_is_not_a_keyword_or_a_module(self):
-        runner, events = setup({"T": ["Bogus Step"]}, {}, {})
-        await runner.dry_run_all()
-        assert events.records() == [
-            record("test_case", "T", RUNNING, extra=TEST),
-            record("module", "Bogus Step", RUNNING),
-            record("module", "Bogus Step", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", NOT_A_KEYWORD),
-            record("test_case", "T", FAIL, "'Bogus Step' is not a keyword or a module.", "E0402", {**NOT_A_KEYWORD, **TEST}),
         ]

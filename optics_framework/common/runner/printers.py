@@ -37,11 +37,21 @@ class KeywordResult(BaseModel):
 class ModuleResult(BaseModel):
     id: str = ""
     name: str
+    device: str = ""
     elapsed: str
     status: str
     reason: str = ""
     hint: str = ""
     keywords: List[KeywordResult] = Field(default_factory=list)
+
+    @property
+    def on_device(self) -> str:
+        return f" on {self.device}" if self.device else ""
+
+    @property
+    def label(self) -> str:
+        """The module with the device that its step names."""
+        return self.name + self.on_device
 
 
 class IResultPrinter(abc.ABC):
@@ -177,7 +187,8 @@ class TreeResultPrinter(IResultPrinter):
         self.task_id = self.progress.add_task(
             "Running tests", total=max(1, total_test_cases))
 
-    def create_label(self, display_name: str, elapsed: str, status: str, level: int) -> Text:
+    def create_label(self, display_name: str, elapsed: str, status: str, level: int, suffix: str = "") -> Text:
+        """One row of the tree; a name too long for the row is cut, and its suffix stays when the row has room for it."""
         terminal_width = self.terminal_width_provider.get_terminal_width()
         ELAPSED_WIDTH, STATUS_WIDTH = 10, 10
         SEPARATOR = " | "
@@ -185,8 +196,14 @@ class TreeResultPrinter(IResultPrinter):
         indentation_width = level * 4
         name_width = terminal_width - indentation_width - FIXED_FIELDS_WIDTH - 2
 
-        name_part = display_name[:max(name_width - 3, 0)] + "..." if len(
-            display_name) > name_width else display_name.ljust(name_width)
+        label = display_name + suffix
+        room = name_width - 3 - len(suffix)
+        if len(label) <= name_width:
+            name_part = label.ljust(name_width)
+        elif room > 0:
+            name_part = display_name[:room] + "..." + suffix
+        else:
+            name_part = label[:max(name_width - 3, 0)] + "..."
         elapsed_part = "..." + \
             elapsed[-7:] if len(elapsed) > ELAPSED_WIDTH else elapsed.rjust(ELAPSED_WIDTH)
         status_part = status.center(STATUS_WIDTH)
@@ -205,10 +222,10 @@ class TreeResultPrinter(IResultPrinter):
         for tc_result in self.test_state.values():
             for module in tc_result.modules:
                 if module.status == "FAIL" and module.reason:
-                    failures.append((f"{tc_result.name} › {module.name}", module.reason, module.hint))
+                    failures.append((f"{tc_result.name} › {module.label}", module.reason, module.hint))
                 for keyword in module.keywords:
                     if keyword.status == "FAIL" or keyword.reason:
-                        where = f"{tc_result.name} › {module.name} › {keyword.resolved_name}"
+                        where = f"{tc_result.name} › {module.label} › {keyword.resolved_name}"
                         failures.append((where, keyword.reason, keyword.hint))
         return [tuple(mask_secrets(part) for part in failure) for failure in failures]
 
@@ -234,7 +251,7 @@ class TreeResultPrinter(IResultPrinter):
                 tc_result.name, tc_result.elapsed, tc_result.status, 0))
             for module in tc_result.modules:
                 module_node = test_case_node.add(self.create_label(
-                    module.name, module.elapsed, module.status, 1))
+                    module.name, module.elapsed, module.status, 1, module.on_device))
                 for keyword in module.keywords:
                     module_node.add(self.create_label(
                         keyword.resolved_name, keyword.elapsed, keyword.status, 2))

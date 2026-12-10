@@ -90,6 +90,7 @@ class TestQuickstartNonInteractive:
             ("ios", "appium", ["appium"], "bundleId"),
             ("desktop", "appium", ["appium"], "automationName"),
             ("bluetooth", "ble", ["ble"], "frame"),
+            ("mainframe", "tn3270", ["tn3270"], "model"),
         ],
     )
     def test_platform_flag_scaffolds_matching_driver_config(
@@ -117,6 +118,7 @@ class TestQuickstartNonInteractive:
             ("ios", "appium", "bundleId"),
             ("desktop", "appium", "automationName"),
             ("bluetooth", "ble", "frame"),
+            ("mainframe", "tn3270", "model"),
         ],
     )
     def test_template_blank_creates_empty_skeleton_with_platform_defaults(
@@ -254,6 +256,9 @@ class TestQuickstartNonInteractive:
         assert _enabled_sources(config, "text_detection") == ["rapidocr"]
         assert stub_side_effects.calls["install"] == [["ble"]]
 
+    def test_cli_platform_choices_match_quickstart_platforms(self):
+        assert cli._QUICKSTART_PLATFORMS == quickstart.PLATFORM_CHOICES
+
     def test_runs_first_test_automatically_when_doctor_reports_ready(self, tmp_path, monkeypatch, stub_side_effects):
         stub_side_effects.ready["value"] = True
         _run_cli(
@@ -301,6 +306,8 @@ class TestQuickstartNonInteractive:
             (["--yes", "--platform", "ios", "--template", "mobile_web"], "does not match"),
             (["--yes", "--platform", "web-selenium", "--template", "electron"], "does not match"),
             (["--yes", "--platform", "web-selenium", "--template", "browser_profile"], "does not match"),
+            (["--yes", "--platform", "web-selenium", "--template", "two_browsers"], "does not match"),
+            (["--yes", "--platform", "mainframe", "--template", "android"], "does not match"),
             (["--yes", "--name", "   "], "cannot be empty"),
         ],
     )

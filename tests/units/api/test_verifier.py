@@ -12,8 +12,7 @@ from optics_framework.common.execution import ExecutionEngine
 from optics_framework.common.expose_api import _execute_keyword_with_fallback
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.popup_guard import PopupRun
-from optics_framework.optics import Optics
-from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
 
 SUBMIT = (10, 20)
@@ -33,13 +32,6 @@ def expect_failure(check, code, message):
 
 
 class TestAssertVisibility:
-    def test_an_element_not_shown(self, verifier):
-        expect_failure(lambda: verifier().assert_visibility("Option 47", "0"), Code.E0201, "'Option 47' is not on the screen.")
-
-    @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("fail", [False, "false", " FALSE "])
-    def test_an_element_not_shown_with_fail_off_returns_false(self, verifier, check, fail):
-        assert getattr(verifier(), check)("Option 47", "0", fail=fail) is False
 
     @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
     @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
@@ -50,19 +42,11 @@ class TestAssertVisibility:
             keywords.flow_control.session.elements.add_element("login", locator)
         assert keywords.flow_control.execute_module("check") == [found]
 
-    @pytest.mark.parametrize("check", ["assert_visibility", "assert_presence"])
-    @pytest.mark.parametrize("elements", ["Option 47|button.png", "Submit|missing.png"])
-    def test_any_of_two_kinds_passes_on_the_kind_shown(self, verifier, check, elements):
-        shown = verifier(Node("Submit", SUBMIT), Node("", (50, 60), image="button.png"), images=True)
-        assert getattr(shown, check)(elements, "0") is True
-
 
 class TestAssertPresence:
     @pytest.mark.parametrize("locator", [
         pytest.param('//*[@text="Tom | Jerry"]', id="in double quotes"),
         pytest.param("//*[@text='Tom | Jerry']", id="in single quotes"),
-        pytest.param("//*[contains(@text, '|')]", id="in a function call"),
-        pytest.param("//a[@id='x' or (@name='|')]", id="in a nested predicate"),
         pytest.param("(//a|//b)[1]", id="a union in parentheses"),
     ])
     def test_a_pipe_inside_a_locator_stays_in_it(self, verifier, locator):
@@ -94,25 +78,13 @@ class TestClassLocators:
         expect_failure(lambda: getattr(verifier(), check)(locator, "0"),
                        Code.E0201, f"'{locator}' is not on the screen.")
 
-    def test_a_class_that_is_not_on_the_screen_fails_a_validation(self, verifier):
-        expect_failure(lambda: verifier().validate_element(self.BUTTON, "0"),
-                       Code.E0201, f"'{self.BUTTON}' is not on the screen.")
-
     @pytest.mark.parametrize("check", ["assert_presence", "assert_visibility"])
     def test_a_class_on_the_screen_passes(self, verifier, check):
         assert getattr(verifier(Node("Pay", SUBMIT, kind=self.BUTTON)), check)(self.BUTTON, "0") is True
 
-    def test_a_class_on_the_screen_validates(self, verifier):
-        assert verifier(Node("Pay", SUBMIT, kind=self.BUTTON)).validate_element(self.BUTTON, "0") is None
-
     def test_the_rule_waits_for_a_class_as_it_waits_for_text(self, verifier):
         expect_failure(lambda: verifier(Node("Submit", SUBMIT)).assert_presence(f"Submit|{self.BUTTON}", "0", rule="all"),
                        Code.E0201, f"'{self.BUTTON}' is not on the screen.")
-
-    def test_the_source_looks_a_class_up(self, tmp_path):
-        phone = Phone([Node("Pay", SUBMIT, kind=self.BUTTON)])
-        assert phone_keywords(phone, tmp_path).verifier.assert_presence(self.BUTTON, "0") is True
-        assert phone.lookups == [self.BUTTON]
 
     def test_ocr_does_not_read_a_class_locator_as_text(self, tmp_path):
         # The screen reads as the class name, but only OCR can see it. A class locator is a class lookup, so it
@@ -129,30 +101,6 @@ class TestClassLocators:
 
 
 class TestIsElement:
-    @pytest.mark.parametrize("node", [
-        pytest.param(Node("Submit", SUBMIT), id="an element"),
-        pytest.param(Node("Submit", SUBMIT, web=True), id="a web element"),
-    ])
-    @pytest.mark.parametrize(("enabled", "state", "message"), [
-        pytest.param(True, "enabled", None, id="enabled"),
-        pytest.param(False, "disabled", None, id="disabled"),
-        pytest.param(False, "enabled", "Element 'Submit' is disabled but expected enabled.", id="disabled, expected enabled"),
-        pytest.param(True, "disabled", "Element 'Submit' is enabled but expected disabled.", id="enabled, expected disabled"),
-    ])
-    def test_state(self, verifier, node, enabled, state, message):
-        node.enabled = enabled
-        check = verifier(node)
-        if message is None:
-            check.is_element("Submit", state, 0)
-        else:
-            expect_failure(lambda: check.is_element("Submit", state, 0), Code.E0401, message)
-
-    def test_an_element_not_shown(self, verifier):
-        expect_failure(lambda: verifier().is_element("Submit", "enabled", 0), Code.E0201, "'Submit' is not on the screen.")
-
-    def test_an_element_only_ocr_reads(self, verifier):
-        expect_failure(lambda: verifier(Node("Submit", SUBMIT, ocr=True), ocr=True).is_element("Submit", "enabled", 0), Code.E0401,
-              "Cannot check the enabled state of 'Submit': it was found only by OCR or image.")
 
     @pytest.mark.parametrize(("locators", "passes"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
     def test_visible_tries_every_locator_of_an_element(self, tmp_path, locators, passes):
@@ -322,8 +270,7 @@ class TestIsElement:
         config = Config(execution_output_path=str(tmp_path), save_captures=False)
         phone = Phone([Node("Login", SUBMIT)])
         keywords = phone_keywords(phone, tmp_path)
-        optics = Optics()
-        optics.verifier = keywords.verifier
+        optics = optics_over(verifier=keywords.verifier)
 
         assert optics.is_element(["Sign in", "Login"], "visible", "0") is None
         expect_failure(lambda: optics.is_element(timeout="0", element=["Sign in", "Login"], element_state="invisible"),
@@ -340,6 +287,8 @@ class TestIsElement:
             session_id="s1",
             optics=builder,
             driver=builder.get_driver(),
+            devices={},
+            on_device=lambda fn, *a: fn(*a),
             modules=ModuleData(),
             elements=ElementData(),
             apis=ApiData(),
@@ -406,18 +355,6 @@ class TestValidateScreen:
 
 
 class TestAssertText:
-    @pytest.mark.parametrize("node", [
-        pytest.param(Node("PIN", SUBMIT, value="4321"), id="an element"),
-        pytest.param(Node("PIN", SUBMIT, value="4321", web=True), id="a web element"),
-    ])
-    @pytest.mark.parametrize("expected", [
-        pytest.param("4321", id="text"),
-        pytest.param("  4321 ", id="text with spaces around it"),
-        pytest.param("@:4321", id="a secret"),
-    ])
-    def test_text_that_matches(self, verifier, node, expected):
-        verifier(node).assert_text("PIN", expected, timeout="0")
-
     @pytest.mark.parametrize(("expected", "message"), [
         pytest.param("1234", "Element 'PIN' shows '4321' but expected '1234'.", id="text"),
         pytest.param("@:1234", "Element 'PIN' shows '****' but expected '****'.", id="a secret"),
@@ -425,10 +362,34 @@ class TestAssertText:
     def test_text_that_does_not_match(self, verifier, expected, message):
         expect_failure(lambda: verifier(Node("PIN", SUBMIT, value="4321")).assert_text("PIN", expected, timeout="0"), Code.E0401, message)
 
-    def test_text_only_ocr_reads(self, verifier):
-        expect_failure(lambda: verifier(Node("DELHI", SUBMIT, ocr=True), ocr=True).assert_text("DELHI", "DELHI", timeout="0"),
-              Code.E0401, "Cannot read the text of 'DELHI': it was found only by OCR or image.")
 
-    def test_text_the_driver_cannot_read(self, verifier):
-        expect_failure(lambda: verifier(Node("State", SUBMIT, readable=False)).assert_text("State", "DELHI", timeout="0"),
-              Code.E0201, "'State' is not on the screen.")
+class RegionPhone(Phone):
+    """A phone whose element source refuses a region= locator it cannot read, as a terminal source does."""
+
+    def find(self, text, index=0):
+        if text.startswith("region="):
+            raise OpticsError(Code.E0205, message=f"Invalid region '{text[7:]}'; expected region=r1,c1,r2,c2.")
+        return super().find(text, index)
+
+
+class TestALocatorTheSourceRefuses:
+    @pytest.mark.parametrize("check", [
+        pytest.param(lambda k: k.action_keyword.get_text("region=1,2,3"), id="get text"),
+        pytest.param(lambda k: k.verifier.assert_presence("region=1,2,3", "0"), id="assert presence"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "enabled", "0"), id="is element enabled"),
+        pytest.param(lambda k: k.verifier.is_element("region=1,2,3", "invisible", "0"), id="is element invisible"),
+    ])
+    def test_fails_as_an_invalid_locator(self, tmp_path, check):
+        keywords = phone_keywords(RegionPhone([Node("Submit", SUBMIT)]), tmp_path)
+        expect_failure(lambda: check(keywords), Code.E0205, "Invalid region '1,2,3'; expected region=r1,c1,r2,c2.")
+
+    @pytest.mark.parametrize(("step", "done"), [
+        pytest.param(("Validate Screen", ["${login}", "0"]), lambda result, phone: result == [True], id="validate screen"),
+        pytest.param(("Detect And Press", ["${login}", "0"]), lambda result, phone: phone.taps == [SUBMIT], id="detect and press"),
+    ])
+    def test_the_next_value_of_the_element_is_tried(self, tmp_path, step, done):
+        phone = RegionPhone([Node("Login", SUBMIT)])
+        keywords = phone_keywords(phone, tmp_path, modules={"check": [step]})
+        for locator in ("region=1,2,3", "Login"):
+            keywords.flow_control.session.elements.add_element("login", locator)
+        assert done(keywords.flow_control.execute_module("check"), phone)

@@ -32,11 +32,35 @@ _console = Console()
 
 _DEFAULT_NAME = "my-optics-project"
 _BLANK_TEMPLATE = "blank"
+_TEMPLATE_DOMAINS = {
+    "android": "mobile",
+    "ios": "mobile",
+    "android_tv": "mobile",
+    "lg_tv": "mobile",
+    "samsung_tv": "mobile",
+    "mobile_web": "mobile",
+    "browser": "web",
+    "browser_profile": "web",
+    "electron": "web",
+    "two_browsers": "web",
+    "ble_camera": "bluetooth",
+    "ble_usb": "bluetooth",
+    "mac_local": "desktop",
+    "mac_cloud": "desktop",
+    "windows_cloud": "desktop",
+    "mainframe": "mainframe",
+}
 
 # Playwright needs only a browser, so a web user reaches a passing test with no
 # hardware at all.
-_DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local", "bluetooth": "ble_camera"}
-_PLATFORM_SAMPLE = {**_DOMAIN_SAMPLE, "android": "android", "ios": "ios", "web-playwright": "browser", "web-selenium": "browser"}
+_DOMAIN_SAMPLE = {
+    "mobile": "android", "web": "browser", "desktop": "mac_local",
+    "bluetooth": "ble_camera", "mainframe": "mainframe",
+}
+_PLATFORM_SAMPLE = {
+    **_DOMAIN_SAMPLE, "android": "android", "ios": "ios",
+    "web-playwright": "browser", "web-selenium": "browser",
+}
 
 # The engine a domain or platform installs, when it is not itself a `setup` bundle.
 _INSTALL_TOKEN = {"desktop": "appium", "web-playwright": "playwright", "web-selenium": "selenium"}
@@ -51,25 +75,9 @@ _PLATFORM_TARGETS: dict[str, tuple[str, str | None]] = {
     "web-selenium": ("web", "web-selenium"),
     "desktop": ("desktop", "desktop"),
     "bluetooth": ("bluetooth", "bluetooth"),
+    "mainframe": ("mainframe", "mainframe"),
 }
 PLATFORM_CHOICES = tuple(_PLATFORM_TARGETS)
-
-_TEMPLATE_DOMAINS = {
-    "android": "mobile",
-    "ios": "mobile",
-    "android_tv": "mobile",
-    "lg_tv": "mobile",
-    "samsung_tv": "mobile",
-    "mobile_web": "mobile",
-    "browser": "web",
-    "browser_profile": "web",
-    "electron": "web",
-    "ble_camera": "bluetooth",
-    "ble_usb": "bluetooth",
-    "mac_local": "desktop",
-    "mac_cloud": "desktop",
-    "windows_cloud": "desktop",
-}
 
 _TEMPLATE_PLATFORMS = {
     "ios": "ios",
@@ -81,15 +89,17 @@ _TEMPLATE_PLATFORMS = {
     "browser": "web-playwright",
     "browser_profile": "web-playwright",
     "electron": "web-playwright",
+    "two_browsers": "web-playwright",
     "ble_camera": "bluetooth",
     "ble_usb": "bluetooth",
     "mac_local": "desktop",
     "mac_cloud": "desktop",
     "windows_cloud": "desktop",
+    "mainframe": "mainframe",
 }
 
-# The config editor cannot write TV or mobile-browser capabilities (webOS/Tizen, browserName: Chrome).
-_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "mobile_web"}
+# The config editor cannot write TV, mobile-browser, or multi-device configs (webOS/Tizen, browserName: Chrome, devices block).
+_CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "mobile_web", "two_browsers"}
 # Only the generic browser sample can switch from its shipped Playwright config to Selenium.
 _SELENIUM_COMPATIBLE_TEMPLATES = {"browser"}
 
@@ -113,31 +123,6 @@ class QuickstartOptions:
             name=getattr(args, "name", None),
             path=getattr(args, "path", None),
         )
-
-
-def add_quickstart_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register CLI flags for ``optics quickstart``."""
-    templates = ", ".join([_BLANK_TEMPLATE, *initialize.available_templates()])
-    parser.add_argument(
-        "-y", "--yes", action="store_true",
-        help="Accept defaults for every prompt and run without interactive input",
-    )
-    parser.add_argument(
-        "--platform", choices=PLATFORM_CHOICES, default=None,
-        help="Target domain or platform (skips the platform prompt)",
-    )
-    parser.add_argument(
-        "--template", default=None,
-        help=f"Starting project template ({templates})",
-    )
-    parser.add_argument(
-        "--name", default=None,
-        help=f"Project name (default with --yes: {_DEFAULT_NAME})",
-    )
-    parser.add_argument(
-        "--path", default=None,
-        help="Directory where the project will be created (default with --yes: current directory)",
-    )
 
 
 def _check_existing_project(options: QuickstartOptions) -> None:
@@ -379,7 +364,7 @@ def _suggest_free_name(base_path: str, name: str) -> str:
 def _ask_domain() -> str:
     onboarding.blank_line()
     return Prompt.ask(
-        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth"],
+        "What do you want to automate?", choices=["mobile", "web", "desktop", "bluetooth", "mainframe"],
         default="mobile")
 
 
@@ -460,8 +445,11 @@ def _should_keep_template_config(
     if yes:
         return not (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
     # Interactively, a device or desktop sample pins one machine's app and server, so
-    # default to overwriting with the user's own answers; the browser sample runs as shipped.
-    overwrite_default = domain != "web" or (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
+    # default to overwriting with the user's own answers; the browser and mainframe samples run as shipped.
+    overwrite_default = (
+        domain not in ("web", "mainframe")
+        or (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
+    )
     onboarding.blank_line()
     return not Confirm.ask(
         f"'{template}' ships its own working config.yaml. Overwrite it "
