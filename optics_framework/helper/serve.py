@@ -89,10 +89,12 @@ def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int =
                 "stream": "ext://sys.stdout",
             }
         },
+        # Each uvicorn logger writes its own lines: a worker never runs _apply_optics_logging_to_uvicorn, so without
+        # propagate False a line would also reach the console through "uvicorn" and root, three times in all.
         "loggers": {
-            "uvicorn": {"handlers": ["console"], "level": "DEBUG"},
-            "uvicorn.error": {"handlers": ["console"], "level": "ERROR"},
-            "uvicorn.access": {"handlers": ["console"], "level": "INFO"},
+            "uvicorn": {"handlers": ["console"], "level": "DEBUG", "propagate": False},
+            "uvicorn.error": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+            "uvicorn.access": {"handlers": ["console"], "level": "INFO", "propagate": False},
         },
         "root": {"handlers": ["console"], "level": "DEBUG"},
     }
