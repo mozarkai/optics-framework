@@ -58,7 +58,12 @@ class GeminiLLM(LLMInterface):
 
         # Explicit overrides win over env vars; absent kwargs fall back to SDK env auto-config.
         client_kwargs: Dict[str, Any] = {
-            "http_options": genai_types.HttpOptions(timeout=int(request_timeout_s(caps) * 1000)),
+            "http_options": genai_types.HttpOptions(
+                timeout=int(request_timeout_s(caps) * 1000),
+                # Three tries in all, as the openai and anthropic SDKs make by default; google-genai tries once unless told.
+                # Not on a 429: a Gemini quota error asks for a longer wait than this backoff gives.
+                retry_options=genai_types.HttpRetryOptions(attempts=3, http_status_codes=[408, 500, 502, 503, 504]),
+            ),
             **_vertex_kwargs(caps),
         }
         api_key = caps.get("api_key") or caps.get("gemini_api_key")
