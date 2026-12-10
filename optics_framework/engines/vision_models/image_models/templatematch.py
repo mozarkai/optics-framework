@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 import cv2
 import numpy as np
-from optics_framework.common.image_interface import ImageInterface
+from optics_framework.common.image_interface import ImageInterface, ImageMatchNotFound
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.engines.vision_models.base_methods import load_template
 from optics_framework.common import utils
@@ -388,7 +388,7 @@ class TemplateMatchingHelper(ImageInterface):
         """SIFT + FLANN + RANSAC homography.
 
         Returns ``(center_x, center_y, top_left, bottom_right)``; raises
-        ``RuntimeError`` on a miss (legacy contract).
+        ``ImageMatchNotFound`` on a miss (a ``RuntimeError`` for existing callers).
         """
         sift = self._get_sift()
         flann = self._get_flann()
@@ -398,8 +398,8 @@ class TemplateMatchingHelper(ImageInterface):
         kp_template, des_template = (prepared or _PreparedTemplate(bgr=template)).get_sift(sift)
         del frame_gray
 
-        if des_template is None or des_frame is None:
-            raise RuntimeError("SIFT feature detection failed.")
+        if des_template is None or des_frame is None or len(des_frame) < 2:
+            raise ImageMatchNotFound("Not enough SIFT features found.")
 
         try:
             matches = flann.knnMatch(des_template, des_frame, k=2)
@@ -416,7 +416,7 @@ class TemplateMatchingHelper(ImageInterface):
         del des_frame, matches
 
         if len(good_matches) < min_inliers:
-            raise RuntimeError("Not enough good matches found.")
+            raise ImageMatchNotFound("Not enough good matches found.")
 
         src_pts = np.float32(
             [kp_template[m.queryIdx].pt for m in good_matches]
@@ -427,12 +427,12 @@ class TemplateMatchingHelper(ImageInterface):
 
         m, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
         if m is None:
-            raise RuntimeError("Homography computation failed.")
+            raise ImageMatchNotFound("Homography computation failed.")
 
         matches_mask = mask.ravel().tolist()
         inliers = int(np.sum(matches_mask))
         if inliers < min_inliers:
-            raise RuntimeError("Not enough inliers found.")
+            raise ImageMatchNotFound("Not enough inliers found.")
 
         h, w = template.shape[:2]
         center_template = np.float32([[w / 2, h / 2]]).reshape(-1, 1, 2)

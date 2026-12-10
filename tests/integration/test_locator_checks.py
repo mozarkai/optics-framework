@@ -1,6 +1,8 @@
 """``POST /v1/sessions/{id}/locators`` and the MCP locators resource, in Google Chrome against pages served over HTTP."""
 
+import base64
 import functools
+import io
 import json
 import os
 import pathlib
@@ -9,6 +11,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from optics_framework.common import expose_api
 
@@ -84,6 +87,78 @@ def _by_locator(report):
 
 def _found(candidate):
     return [r["found"] for r in candidate["results"]]
+
+
+@pytest.fixture
+def detector_service(monkeypatch):
+    def configure(fail_on):
+        requests = []
+
+        def detect(handler):
+            requests.append(handler.path)
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            if len(requests) == fail_on:
+                handler.send_error(503)
+                return
+            result = b'{"results":[{"center":[140,163],"bbox":[[84,129],[198,197]]}]}'
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(result)))
+            handler.end_headers()
+            handler.wfile.write(result)
+
+        monkeypatch.setattr(_Quiet, "do_POST", detect, raising=False)
+        return requests
+
+    return configure
+
+
+@pytest.mark.parametrize("fail_on", [1, 2], ids=["first match", "uniqueness check"])
+def test_an_image_locator_reports_a_detector_service_failure(client, site, detector_service, fail_on):
+    detector_service(fail_on)
+    sid = _open(client, f"{site}/locator_checks.html", sources=["playwright_screenshot"],
+                image_detection=[{"remote_oir": {"enabled": True, "url": site}}])
+    try:
+        path = f"/v1/sessions/{sid}"
+        png = io.BytesIO()
+        Image.new("RGB", (16, 16), "red").save(png, format="PNG")
+        uploaded = client.post(f"{path}/templates", json={
+            "name": "target.png", "image_base64": base64.b64encode(png.getvalue()).decode("ascii"),
+        })
+        assert uploaded.status_code == 200, uploaded.text
+        checked = client.post(f"{path}/image-locators/target.png")
+        if fail_on == 1:
+            assert checked.status_code == 500, checked.text
+            error = checked.json()["detail"]
+            assert "Image detection failed" in error["message"]
+            assert "image detection service" in error["hint"]
+        else:
+            assert checked.status_code == 200, checked.text
+            assert checked.json() == {"match": [[84, 129], [198, 197]], "ambiguous": None}
+    finally:
+        client.delete(f"/v1/sessions/{sid}/stop")
+
+
+def test_image_uniqueness_uses_the_detector_that_found_the_match(client, site, detector_service):
+    requests = detector_service(fail_on=1)
+    sid = _open(client, f"{site}/builder_canvas.html?mode=duplicate", sources=["playwright_screenshot"],
+                image_detection=[{"remote_oir": {"enabled": True, "url": site}}, "templatematch"])
+    path = f"/v1/sessions/{sid}"
+    try:
+        screenshot = client.get(f"{path}/screenshot").json()["data"]["result"]
+        png = io.BytesIO()
+        with Image.open(io.BytesIO(base64.b64decode(screenshot))) as frame:
+            frame.crop((84, 129, 198, 197)).save(png, format="PNG")
+        uploaded = client.post(f"{path}/templates", json={
+            "name": "target.png", "image_base64": base64.b64encode(png.getvalue()).decode("ascii"),
+        })
+        assert uploaded.status_code == 200, uploaded.text
+        checked = client.post(f"{path}/image-locators/target.png")
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["ambiguous"] is True
+        assert requests == ["/detect-image"]
+    finally:
+        client.delete(f"{path}/stop")
 
 
 def test_each_locator_is_judged_by_what_it_finds_on_every_look(client, site):

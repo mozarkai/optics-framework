@@ -15,9 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from optics_framework.api import Verifier
 from optics_framework.common import locator_checks
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.image_interface import ImageInterface, ImageMatchNotFound
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import use_secrets
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_manager import Session
+from optics_framework.common.strategies import ImageDetectionStrategy, screen_of
 
 DEFAULT_LOOKS: list[str | dict[str, Any]] = [locator_checks.REREAD, "scroll"]
 _Dim = Annotated[int, Field(ge=1, le=7680)]
@@ -127,6 +130,56 @@ async def check_locked(session: Session, body: LocatorCheck, sharing: list[Sessi
         return await asyncio.to_thread(session.on_device, check, session, body, sharing)
 
 
+def _find_image(engine: ImageInterface | InstanceFallback[ImageInterface], frame: Any, name: str, index: int):
+    try:
+        return engine.find_element(frame, name, index)
+    except ImageMatchNotFound:
+        return None
+    except RuntimeError as error:
+        raise_if_session_dead(error)
+        raise OpticsError(
+            Code.E0801, message="Image detection failed.",
+            hint="Check the image detector configuration and make sure any remote image detection service is reachable.",
+        ) from error
+
+
+def _image_ambiguity(
+    engine: ImageInterface | InstanceFallback[ImageInterface], frame: Any, name: str,
+    first_bounds: tuple[tuple[int, int], tuple[int, int]],
+) -> bool | None:
+    detector = engine.active_instance if isinstance(engine, InstanceFallback) else engine
+    if detector is None:
+        return None
+    try:
+        second = _find_image(detector, frame, name, 1)
+    except OpticsError as error:
+        if error.code != Code.E0801:
+            raise
+        return None
+    if not second or not second[0] or second[2] is None:
+        return False
+    # SIFT returns its best hit for either index, so repeated bounds leave uniqueness unknown.
+    return True if second[2] != first_bounds else None
+
+
+def _image_matches(session: Session, name: str) -> dict[str, Any]:
+    manager = session.optics.build(Verifier).strategy_manager
+    for strategy in manager.locator_strategies:
+        if not isinstance(strategy, ImageDetectionStrategy) or strategy.image_detection is None:
+            continue
+        frame = screen_of(strategy.element_source)
+        engine = strategy.image_detection
+        first = _find_image(engine, frame, name, 0)
+        if first is None or not first[0] or first[2] is None:
+            continue
+        bounds = [[int(x), int(y)] for x, y in first[2]]
+        ambiguous = _image_ambiguity(engine, frame, name, first[2])
+        return {"match": bounds, "ambiguous": ambiguous}
+    if not locator_checks.matches_images(manager):
+        raise _refused(Code.E0201, "Configure a screenshot source and an image detection engine first.")
+    return {"match": None, "ambiguous": False}
+
+
 def router(find: Callable[[str], Session], sharing: Callable[[Session], list[Session]]) -> APIRouter:
     """The route; ``find`` returns a session a step may run on, or raises the HTTP error for it."""
     routes = APIRouter()
@@ -139,5 +192,17 @@ def router(find: Callable[[str], Session], sharing: Callable[[Session], list[Ses
             return await check_locked(session, body, sharing(session))
         except OpticsError as e:
             raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+
+    @routes.post("/v1/sessions/{session_id}/image-locators/{name}", responses={400: {}, 404: {}, 500: {}})
+    async def check_image(session_id: str, name: str) -> dict[str, Any]:
+        """Check an uploaded template on one frame. ``ambiguous`` is null if uniqueness could not be checked."""
+        session = find(session_id)
+        async with session.keyword_lock:
+            if name not in session.inline_templates:
+                raise HTTPException(status_code=404, detail="No uploaded template with that name in this session.")
+            try:
+                return await asyncio.to_thread(session.on_device, _image_matches, session, name)
+            except OpticsError as e:
+                raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
     return routes

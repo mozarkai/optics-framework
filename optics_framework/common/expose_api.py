@@ -1714,9 +1714,14 @@ async def _gather_workspace_data(
         # from it, so bounds are scaled to the exact screenshot pixel space the client
         # renders (see Verifier._collect_interactive_elements).
         screenshot_np = await asyncio.to_thread(session.on_device, verifier._safe_capture_screenshot_np)
-        elements = await asyncio.to_thread(
-            session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
-        )
+        try:
+            elements = await asyncio.to_thread(
+                session.on_device, verifier._collect_interactive_elements, filter_config, screenshot_np
+            )
+        except OpticsError as e:
+            if e.code != Code.E0202 or screenshot_np is None:
+                raise
+            elements = []  # Camera and screenshot sources can supply pixels without yielding element rows.
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""

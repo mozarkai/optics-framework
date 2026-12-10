@@ -4,9 +4,11 @@ The project lives in the browser's own private file system (the same FileSystemD
 returns), since a test cannot answer the picker's dialog; every read and write goes through that handle as it does
 for a folder on disk. The saved files are then run by ``optics execute``'s runner.
 """
+import base64
 import contextlib
 import functools
 import http.server
+import io
 import os
 import pathlib
 import subprocess
@@ -16,6 +18,7 @@ import time
 
 import pytest
 import uvicorn
+from PIL import Image
 
 from optics_framework.common import expose_api
 from tests.units.helpers.test_project_edits import only_added
@@ -55,12 +58,15 @@ WRITE_FILES = """async (files) => {
     await writable.close();
   }
 }"""
-READ_FILES = """async () => {
+READ_FILES = """async (binary) => {
   const files = {};
   const walk = async (dir, prefix) => {
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind === "directory") await walk(handle, `${prefix}${name}/`);
-      else files[prefix + name] = new TextDecoder("utf-8", {ignoreBOM: true}).decode(await (await handle.getFile()).arrayBuffer());
+      else {
+        const bytes = await (await handle.getFile()).arrayBuffer();
+        files[prefix + name] = binary ? Array.from(new Uint8Array(bytes)) : new TextDecoder("utf-8", {ignoreBOM: true}).decode(bytes);
+      }
     }
   };
   await walk(await navigator.storage.getDirectory(), "");
@@ -346,3 +352,155 @@ def test_an_element_is_picked_on_the_screenshot_after_a_frame_that_came_without_
     add_step(page, "execute_module", run=True, module_name="Open Shop")
     pick(page, "Password")
     assert missed == [True, True]
+
+
+def select_checkout_region(page):
+    image = page.locator("#shot")
+    page.wait_for_function("document.querySelector('#shot').naturalWidth >= 760")
+    dimensions = image.evaluate("(shot) => [shot.naturalWidth, shot.naturalHeight, shot.clientWidth, shot.clientHeight]")
+    width, height, shown_width, shown_height = dimensions
+    page.locator("#shot").scroll_into_view_if_needed()
+    position = image.bounding_box()
+    left, top = position["x"] + 1, position["y"] + 1
+    page.mouse.move(left + 84 * shown_width / width, top + 129 * shown_height / height)
+    page.mouse.down()
+    page.mouse.move(left + 198 * shown_width / width, top + 197 * shown_height / height, steps=4)
+    page.mouse.up()
+
+
+@pytest.mark.parametrize(("vision_driver", "literal"), [("playwright", True), ("selenium", False)])
+def test_an_image_locator_outlives_the_builder_session(chrome, served, tmp_path, monkeypatch, vision_driver, literal, request):
+    """A canvas has no element rows, yet the saved project can find and click a moved image."""
+    site, url = served
+    hits = []
+    original_log = QuietHandler.log_message
+
+    def record_click(handler, fmt, *args):
+        if handler.path.startswith("/builder_canvas.html?clicked="):
+            hits.append(handler.path.split("=", 1)[1])
+        original_log(handler, fmt, *args)
+
+    monkeypatch.setattr(QuietHandler, "log_message", record_click)
+    if vision_driver == "selenium":
+        remote = request.getfixturevalue("server_url")
+        drivers = (
+            "driver_sources:\n"
+            "  - selenium:\n"
+            "      enabled: true\n"
+            f"      url: {remote}\n"
+            "      capabilities:\n"
+            "        browserName: chrome\n"
+            "        goog:chromeOptions: {args: [\"--headless=new\", \"--window-size=1280,900\"]}\n"
+        )
+    else:
+        drivers = CONFIG.split("elements_sources:", 1)[0]
+    config = drivers + (
+        f"elements_sources:\n  - {vision_driver}_screenshot: {{enabled: true}}\n"
+        "image_detection:\n  - templatematch: {enabled: true}\n"
+    )
+    files = {
+        "config.yaml": config,
+        "modules/modules.csv": f"module_name,module_step,param_1\nOpen Canvas,Launch App,{site}/builder_canvas.html?mode=moved\n",
+        "test_cases/test_cases.csv": "test_case,test_step\nCheckout,Open Canvas\n",
+    }
+    page = builder(chrome, url, files)
+    page.click("#start")
+    sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+    canvas = f"{site}/builder_canvas.html"
+    started = page.input_value("#session-id")
+    def launch(mode):
+        response = page.request.post(f"{url}/v1/sessions/{started}/action", data={
+            "mode": "keyword", "keyword": "Launch App", "params": [f"{canvas}?mode={mode}"],
+        })
+        assert response.ok, response.text()
+
+    launch("live")
+    page.wait_for_function("""() => {
+      const image = document.querySelector('#shot');
+      if (!image.complete || !image.naturalWidth) return false;
+      const context = document.createElement('canvas').getContext('2d');
+      context.drawImage(image, -82, -127);
+      const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+      return red < 85 && green > 205 && blue > 160 && blue < 215;
+    }""", timeout=WAIT_MS)
+    sync_api.expect(page.locator("#elements option")).to_have_count(0)
+    page.click("#image-mode")
+    select_checkout_region(page)
+    sync_api.expect(page.locator("#candidates-note")).to_contain_text("One match near", timeout=WAIT_MS)
+    artifact = page.locator("#image-preview").get_attribute("src")
+    with Image.open(io.BytesIO(base64.b64decode(artifact.split(",", 1)[1]))) as png:
+        assert 110 <= png.width <= 118
+        assert 64 <= png.height <= 72
+    name = page.locator("#candidates input:checked").input_value()
+    if literal:
+        add_step(page, "press_element", run=True, element=name)
+    else:
+        alias = page.input_value("#element-name")
+        add_step(page, "press_element")
+        page.click("#stop")
+        sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+        page.click("#start")
+        sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+        started = page.input_value("#session-id")
+        launch("live")
+        page.fill("#element-name", "another_image")
+        page.locator("#element-name").blur()
+        add_step(page, "press_element", run=True, element=f"${{{alias}}}")
+        page.get_by_role("button", name="Remove step 2").click()
+    # A different file at the generated path must abort the whole save. The same step can be saved on retry.
+    template_path = f"templates/{name}"
+    page.evaluate(WRITE_FILES, {template_path: "existing file"})
+    page.fill("#module", "Click Visual Checkout")
+    page.fill("#test-case", "Checkout")
+    page.click("#preview")
+    sync_api.expect(page.locator("#save")).to_be_enabled()
+    page.click("#save")
+    sync_api.expect(page.locator("#status")).to_contain_text("different contents")
+    assert page.evaluate(READ_FILES) == {**files, template_path: "existing file"}
+    page.evaluate("""async (name) => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('templates');
+      await dir.removeEntry(name);
+    }""", name)
+    save(page, "Click Visual Checkout", "Checkout")
+    sync_api.expect(page.locator("#status")).to_contain_text("Wrote", timeout=WAIT_MS)
+    launch("duplicate")
+    check = f"{url}/v1/sessions/{started}/image-locators/{name}"
+    assert page.request.post(check).json()["ambiguous"] is True
+    launch("scaled")
+    scaled = page.request.post(check).json()
+    assert scaled["match"] is not None
+    assert scaled["ambiguous"] is None
+    launch("missing")
+    assert page.request.post(check).json() == {"match": None, "ambiguous": False}
+    page.click("#stop")
+    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+    assert page.request.get(f"{url}/v1/sessions/{started}/variables").status == 404
+
+    assert not page.errors
+    page.close()
+    page = builder(chrome, url)
+    page.click("#start")
+    sync_api.expect(page.locator("#status")).to_contain_text("Using session", timeout=WAIT_MS)
+    started = page.input_value("#session-id")
+    launch("moved")
+    add_step(page, "execute_module", run=True, module_name="Click Visual Checkout")
+    page.click("#stop")
+    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
+
+    written = page.evaluate(READ_FILES, True)
+    png_paths = [name for name in written if name.endswith(".png")]
+    assert len(png_paths) == 1
+    assert png_paths[0] == template_path
+    assert bytes(written[png_paths[0]]) == base64.b64decode(artifact.split(",", 1)[1])
+    assert bytes(written["config.yaml"]) == config.encode()
+    for name, data in written.items():
+        destination = tmp_path / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(bytes(data))
+    executed = subprocess.run(
+        [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(tmp_path), "--output", "plain"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert executed.returncode == 0, executed.stdout + executed.stderr
+    assert hits == ["live-target", "moved-target", "moved-target"]
+    assert not page.errors
