@@ -17,3 +17,13 @@ def test_one_keyword_shows_its_parameters_in_column_order(optics_list):
     assert lines[1].split() == ["param_1", "elements"]
     assert lines[2].split() == ["param_2", "timeout_str", "=", "30"]
     assert "Asserts the presence of elements" in result.stdout
+
+
+def test_one_keyword_leaks_no_raw_sphinx_markup(optics_list):
+    result = optics_list("Assert Visibility")
+    assert result.returncode == 0
+    for marker in (":param", ":return", ":returns", ":raises", ":rtype", ":meth:`"):
+        assert marker not in result.stdout
+    assert "elements: Elements separated by" in result.stdout
+    assert "Returns: True if the rule is satisfied, False otherwise." in result.stdout
+    assert "from assert_presence, which reports found even for elements" in result.stdout  # :meth:`assert_presence`

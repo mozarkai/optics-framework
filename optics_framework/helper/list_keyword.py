@@ -1,8 +1,38 @@
+import re
 import sys
 from typing import Optional
 
 from optics_framework.common.expose_api import KeywordInfo, KeywordParameter, discover_keywords
 from optics_framework.common.runner.keyword_register import keyword_not_found
+
+# Sphinx field lists and roles in a keyword's docstring, rendered readable for `optics list`.
+_PARAM_LINE = re.compile(r"^:param\s+([A-Za-z_]\w*):\s*(.*)$")
+_RETURN_LINE = re.compile(r"^:returns?:\s*(.*)$")
+_RAISES_LINE = re.compile(r"^:raises?\s+([A-Za-z_][\w.]*):\s*(.*)$")
+_RTYPE_LINE = re.compile(r"^:rtype:\s*(.*)$")
+_ROLE = re.compile(r":(?:meth|func|class|data|mod|obj|attr|exc|const|pep):`([^`<]+)(?:<[^`>]+>)?`")
+
+
+def _readable(text: str) -> str:
+    """A keyword's docstring without raw Sphinx markup: field lists readable, roles plain."""
+    rendered = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        param = _PARAM_LINE.match(line)
+        if param:
+            rendered.append(f"{param.group(1)}: {param.group(2)}".rstrip())
+            continue
+        if returns := _RETURN_LINE.match(line):
+            rendered.append(f"Returns: {returns.group(1)}".rstrip())
+            continue
+        if raises := _RAISES_LINE.match(line):
+            rendered.append(f"Raises {raises.group(1)}: {raises.group(2)}".rstrip())
+            continue
+        if rtype := _RTYPE_LINE.match(line):
+            rendered.append(f"Return type: {rtype.group(1)}".rstrip())
+            continue
+        rendered.append(_ROLE.sub(r"\1", raw))
+    return "\n".join(rendered)
 
 # A signature wider than this is elided: the whole listing stays scannable in a narrow
 # terminal, and the columns left out are one `optics list <keyword>` away.
@@ -44,7 +74,7 @@ def signature(info: KeywordInfo, width: int = SIGNATURE_WIDTH) -> str:
 def describe(info: KeywordInfo) -> str:
     """One keyword as a suite writes it: its name, its params in CSV column order, then its docstring."""
     columns = [_column(i, p) for i, p in enumerate(info.parameters, 1)]
-    return "\n".join([info.keyword, *columns, "", info.description])
+    return "\n".join([info.keyword, *columns, "", _readable(info.description)])
 
 
 def main(name: Optional[str] = None) -> None:
