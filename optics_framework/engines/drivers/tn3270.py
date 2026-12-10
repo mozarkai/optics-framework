@@ -448,6 +448,9 @@ class Tn3270(DriverInterface):
         if self.driver is None:
             return None
         # A drain runs tnz's event loop, applying host data that the next step's own read would otherwise be first to see.
+        # The bump still reads the planes afresh: a key that failed after the host answered (keyboard left locked)
+        # skipped its own bump, so the cached screen would be the one from before that key.
+        self._bump()
         return StepObservation("tn3270_xml", self.render_xml(drain=False))
 
     def popup_screen(self, source: Optional[str]) -> Tn3270PopupScreen:

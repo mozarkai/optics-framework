@@ -126,3 +126,37 @@ def test_mainframe_sample_repeat_fingerprints_each_screen_and_names_the_step_tha
         "phase": "after",
         "path": [{"module": "Submit Empty Option", "occurrence": 1, "keyword": "Press Keycode", "index": 1}],
     }
+
+
+def test_mainframe_repeat_reads_the_screen_an_enter_left_when_the_keyboard_stays_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize.create_project(
+        SimpleNamespace(name="bank-demo", path=str(tmp_path), force=False, template="mainframe", git_init=False),
+        show_next_steps=False,
+        pick_template=False,
+    )
+    project_dir = tmp_path / "bank-demo"
+    config = project_dir / "config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace("settle_quiet_ms: 40", "settle_quiet_ms: 40\n        aid_timeout_ms: 500"),
+        encoding="utf-8",
+    )
+    # HOLD makes the mock answer with a new menu screen but never unlock the keyboard, so ENTER fails with E0405.
+    with (project_dir / "test_cases" / "test_cases.csv").open("a", encoding="utf-8") as cases:
+        cases.write("Menu Hold,Submit Hold Option\n")
+    with (project_dir / "modules" / "modules.csv").open("a", encoding="utf-8") as modules:
+        modules.write("Submit Hold Option,Enter Text Using Keyboard,HOLD\nSubmit Hold Option,Press Keycode,ENTER\n")
+
+    with MockTn3270Server(tn3270e=True) as server:
+        monkeypatch.setenv("MAINFRAME_URL", server.url)
+        assert execute.run_project(str(project_dir), use_printer=False, include=["Menu Hold"], repeat=2) is False
+
+    trace = (project_dir / "execution_output" / "runs.jsonl").read_text(encoding="utf-8")
+    # The second run fails already at typing HOLD, as the session's keyboard is still locked.
+    enter, = (
+        row for row in map(json.loads, trace.splitlines())
+        if row["record"] == "step" and row["path"][-1]["module"] == "Submit Hold Option" and row["path"][-1]["index"] == 2
+    )
+    assert (enter["status"], enter["code"]) == ("FAIL", "E0405")
+    assert enter["after"]["fingerprint"] != enter["before"]["fingerprint"]
