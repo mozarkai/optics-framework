@@ -181,6 +181,23 @@ file_log: true
 """
 
 
+def resolve_dotdot(project_path: str) -> str:
+    """``project_path`` with its parent folder resolved as the OS does when it holds a ``..``, else unchanged.
+
+    ``os.makedirs("a/../a")`` fails on its ``..`` once ``a`` is gone, so a ``--force`` removal would
+    delete the folder and then crash. Only the parent is resolved: the folder itself keeps the name written.
+    """
+    if ".." not in pathlib.PurePath(project_path).parts:
+        return project_path
+    target = pathlib.Path(project_path)
+    return str(target.parent.resolve() / target.name)
+
+
+def _last_part(path: str) -> str:
+    """The last part of ``path`` as written, so a trailing ``..`` or ``.`` is seen (``Path.name`` drops ``.``)."""
+    return path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def _contains_cwd(project_path: str) -> bool:
     """Return True if ``project_path`` is the current directory or an ancestor of it, or if that cannot be checked.
 
@@ -214,6 +231,10 @@ def _check_and_prepare_directory(project_path: str, force: bool) -> None:
                     f"--force cannot delete '{project_path}': it is the current folder or contains it,"
                     " or Optics could not check that, so the files there could be lost. Run `optics init` from the folder that should"
                     " hold the project, and pass a new project name.")
+            if _last_part(project_path) in (".", ".."):
+                raise ValueError(
+                    f"--force cannot remove '{project_path}': a project name must not end in '.' or '..',"
+                    " because that names a folder above the project and removes what is in it.")
             shutil.rmtree(project_path)
             print(
                 f"Existing project folder removed due to --force: {project_path}")
@@ -350,7 +371,7 @@ def create_project(args, *, show_next_steps: bool = True,
     """
     project_name = args.name
     base_path = args.path if args.path else os.getcwd()
-    project_path = os.path.join(base_path, project_name)
+    project_path = resolve_dotdot(os.path.join(base_path, project_name))
 
     template, cancelled = _resolve_template(args, pick_template)
     if cancelled:
