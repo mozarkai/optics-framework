@@ -34,12 +34,44 @@ Box = tuple[tuple[int, int], tuple[int, int]]
 _worker = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="optics-ocr")
 
 
+class RecognitionInterval(NamedTuple):
+    """When ``recognise`` ran: capture, worker queue and region check excluded."""
+    started_at: float
+    finished_at: float
+
+    @property
+    def duration(self) -> float:
+        return max(self.finished_at - self.started_at, 0.0)
+
+    def overlap_between(self, started_at: float, finished_at: float) -> float:
+        """Seconds of the interval that fell inside ``[started_at, finished_at]``."""
+        return max(min(self.finished_at, finished_at) - max(self.started_at, started_at), 0.0)
+
+
 class ScreenHit(NamedTuple):
     """Where OCR found the text, in the pixels of ``frame``."""
     frame: Any
     point: tuple[int, int]
     box: Box
     drawn: bool = True  # False when the engine gave no box and ``box`` is a square around ``point``
+    recognition: RecognitionInterval | None = None
+    overlap_s: float = 0.0
+
+    @property
+    def recognition_s(self) -> float:
+        return self.recognition.duration if self.recognition else 0.0
+
+    def with_recognition(self, started_at: float, finished_at: float) -> "ScreenHit":
+        return self._replace(recognition=RecognitionInterval(started_at, finished_at))
+
+    def with_overlap(self, started_at: float, finished_at: float) -> "ScreenHit":
+        overlap = self.recognition.overlap_between(started_at, finished_at) if self.recognition else 0.0
+        return self._replace(overlap_s=overlap)
+
+    def record_reused_timing(self, strategy: object) -> None:
+        """Count this hit's recognition as the strategy's lookup time and as the reused-OCR phase."""
+        keyword_outcome.timed(strategy, self.recognition_s)
+        keyword_outcome.reused_ocr(self.recognition_s, self.overlap_s)
 
 
 def region_unchanged(old: Any, new: Any, box: Box) -> bool:
@@ -80,6 +112,11 @@ class OcrProbe:
             return False
         done, _ = futures.wait([self._pending], timeout=pause)
         return bool(done) and self._take_result()
+
+    def record_poll_overlap(self, poll_started_at: float, poll_finished_at: float) -> None:
+        """Annotate a reused hit with recognition time that overlapped polling, avoiding double-counting."""
+        if self.hit is not None:
+            self.hit = self.hit.with_overlap(poll_started_at, poll_finished_at)
 
     def finish(self) -> None:
         """The lookup ended without its element: a read still running is waited for (up to FINISH_WAIT_S) and kept if
@@ -134,4 +171,8 @@ class OcrProbe:
 def _read_apart(recognise: Callable[[Any], ScreenHit | None], frame: Any) -> ScreenHit | None:
     """The read on the worker. It can outlive its step, so what it logs belongs to no keyword's outcome."""
     with keyword_outcome.apart():
-        return recognise(frame)
+        started_at = time.monotonic()
+        found = recognise(frame)
+        if found is None:
+            return None
+        return found.with_recognition(started_at, time.monotonic())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -10,7 +11,11 @@ from optics_framework.common.Junit_eventhandler import (
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.events import Event, EventStatus
+from optics_framework.common import keyword_outcome
 from optics_framework.common.models import ElementData
+from optics_framework.common.runner.printers import NullResultPrinter
+from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
+from tests.units.fakes import FakeSession, RecordingEvents
 
 
 def _config(output_dir, json_log=False, json_path=None):
@@ -84,3 +89,56 @@ class TestCharactersXmlCannotHold:
         written = [kw.get("message"), kw.find("heal").get("summary"),
                    *(e.text for e in kw.iter("arg")), *(e.text for e in kw.iter("log"))]
         assert not any("SECRET" in value for value in written), written
+
+
+@pytest.mark.parametrize("with_lookups", [True, False], ids=["with-lookup-rows", "timing-rows-only"])
+async def test_timing_rows_for_lookup_click_cpu_and_reused_ocr(tmp_path, with_lookups):
+    registry = JUnitHandlerRegistry()
+    sid = "timing"
+    registry.setup_junit_for_session(sid, _config(tmp_path))
+    handler = registry.get_handler(sid)
+    await handler.on_event(_tc_event(sid, "tc-1", "TC", EventStatus.RUNNING))
+    await handler.on_event(Event(entity_type="module", entity_id="mod-1", name="Mod",
+                                 status=EventStatus.RUNNING, parent_id="tc-1", extra={"session_id": sid}))
+    await handler.on_event(Event(
+        entity_type="keyword", entity_id="kw-1", name="Press Element", status=EventStatus.PASS,
+        parent_id="mod-1", extra={"session_id": sid,
+                                  **({"lookup_times": json.dumps({"Text": 1.0, "OCR": 0.2})} if with_lookups else {}),
+                                  "timing_times": json.dumps({"lookup": 1.1, "click": 0.05, "cpu": 0.3,
+                                                              "ocr_reused": 0.2, "ocr_overlap": 0.15})}))
+    await handler.on_event(_tc_event(sid, "tc-1", "TC", EventStatus.PASS))
+    registry.cleanup_session(sid)
+    root = ET.parse(tmp_path / "junit_output.xml").getroot()
+    kw = next(e for e in root.iter("kw") if e.get("name") == "Press Element")
+    assert {e.get("strategy"): e.get("time") for e in kw.findall("lookup")} == (
+        {"Text": "1.000", "OCR": "0.200"} if with_lookups else {})
+    assert {e.get("phase"): e.get("time") for e in kw.findall("timing")} == {
+        "lookup": "1.100", "click": "0.050", "cpu": "0.300", "ocr_reused": "0.200", "ocr_overlap": "0.150"}
+
+
+async def test_runner_timing_reaches_the_junit_rows(tmp_path):
+    def press_element(element):
+        keyword_outcome.current().timing.add_lookup(1.1)
+        keyword_outcome.current().timing.add_click(0.05)
+        keyword_outcome.reused_ocr(0.2, 0.15)
+
+    events = RecordingEvents()
+    runner = _TestRunner(FakeSession({"T": ["M"]}, {"M": [("Press Element", ["Pay"])]}),
+                        {"press_element": press_element}, NullResultPrinter(), events)
+    await runner.run_all()
+
+    registry = JUnitHandlerRegistry()
+    registry.setup_junit_for_session("s1", _config(tmp_path))
+    handler = registry.get_handler("s1")
+    for event in events.events:
+        await handler.on_event(event)
+    registry.cleanup_session("s1")
+
+    root = ET.parse(tmp_path / "junit_output.xml").getroot()
+    kw = next(e for e in root.iter("kw") if e.get("name") == "Press Element")
+    rows = {e.get("phase"): float(e.get("time")) for e in kw.findall("timing")}
+    assert rows["lookup"] == 1.1
+    assert rows["click"] == 0.05
+    assert rows["ocr_reused"] == 0.2
+    assert rows["ocr_overlap"] == 0.15
+    assert rows["cpu"] >= 0

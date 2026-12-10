@@ -94,6 +94,15 @@ class Runner:
         """What every event of a module or a keyword carries: its session, and its device when the step names one."""
         return {"session_id": session_id, **({"device": self._device} if self._device else {})}
 
+    @staticmethod
+    def _keyword_extra(base: dict[str, str], outcome=None, stored=None, healed=None) -> dict[str, str]:
+        return {
+            **base,
+            **({"stored": json.dumps(stored)} if stored else {}),
+            **(healed or {}),
+            **keyword_outcome.extra_for(outcome),
+        }
+
     def _clear_failure(self) -> None:
         self._last_failure_reason: Optional[str] = None
         self._last_failure_code: Optional[str] = None
@@ -553,7 +562,7 @@ class TestRunner(Runner):
         stored: dict[str, str] | None = None,
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
-        lookups: dict[str, float] | None = None,
+        outcome: keyword_outcome.Outcome | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -572,11 +581,11 @@ class TestRunner(Runner):
             code=code,
             parent_id=parent_id,
             extra={
-                **({"session_id": self.session_id, "kind": node.kind.value, **node.repeat_attributes()} if isinstance(node, TestCaseNode)
-                   else self._step_extra(self.session_id)),
-                **({"stored": json.dumps(stored)} if stored else {}),
-                **(healed or {}),
-                **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                **self._keyword_extra(
+                    {"session_id": self.session_id, "kind": node.kind.value, **node.repeat_attributes()}
+                    if isinstance(node, TestCaseNode) else self._step_extra(self.session_id),
+                    outcome, stored, healed,
+                ),
                 **self._failure_extra(status, reason),
             },
             args=args,
@@ -740,7 +749,7 @@ class TestRunner(Runner):
                 stored, healed = self._run_step(keyword_node.name, method, param_candidates, store_as)
         except Exception as exc:
             await self._handle_keyword_failure(
-                keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome.lookup_s,
+                keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome,
             )
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
@@ -756,13 +765,13 @@ class TestRunner(Runner):
             logs=capture_handler.records,
             stored=stored,
             healed=healed,
-            lookups=outcome.lookup_s,
+            outcome=outcome,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
 
     async def _handle_keyword_failure(
-        self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, lookups=None,
+        self, keyword_node, module_node, keyword_result, start_time, test_case_result, exc, capture_handler, outcome=None,
     ):
         keyword_node.state = State.COMPLETED_FAILED
         explanation = explain(exc)
@@ -784,7 +793,7 @@ class TestRunner(Runner):
             end_time=time.time(),
             elapsed=time.time() - start_time,
             logs=capture_handler.records,
-            lookups=lookups,
+            outcome=outcome,
         )
         self._update_status(keyword_result, "FAIL", time.time() - start_time, test_case_result.name)
         self._save_failure_elements(test_case_result.name, keyword_result.resolved_name)
@@ -1356,7 +1365,7 @@ class PytestRunner(Runner):
             self.event_manager
         )
 
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None):
+    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, outcome=None):
         self._note_failure(message, code, hint=hint)
         queue_event_sync(
             Event(
@@ -1368,9 +1377,8 @@ class PytestRunner(Runner):
                 code=code,
                 parent_id=module_id,
                 extra={
-                    **self._step_extra(self.session.session_id),
+                    **self._keyword_extra(self._step_extra(self.session.session_id), outcome),
                     **self._failure_extra(EventStatus.FAIL, message),
-                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 },
             ),
             self.event_manager
@@ -1389,14 +1397,13 @@ class PytestRunner(Runner):
                 stored, healed = self._run_step(keyword, method, param_candidates, store_as)
         except Exception as exc:
             failure = exc
-            lookups = outcome.lookup_s
         else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed)
+            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, outcome=outcome, healed=healed)
             return True
         # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
+        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, outcome)
 
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, healed=None):
+    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, outcome=None, healed=None):
         queue_event_sync(
             Event(
                 entity_type=EntityType.KEYWORD,
@@ -1404,19 +1411,14 @@ class PytestRunner(Runner):
                 name=keyword,
                 status=EventStatus.PASS,
                 parent_id=module_id,
-                extra={
-                    **self._step_extra(self.session.session_id),
-                    **({"stored": json.dumps(stored)} if stored else {}),
-                    **(healed or {}),
-                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
-                },
+                extra=self._keyword_extra(self._step_extra(self.session.session_id), outcome, stored, healed),
             ),
             self.event_manager
         )
 
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, lookups=None):
+    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, outcome=None):
         explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, lookups)
+        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, outcome)
         _fail(explanation.summary)
 
     def _process_module(

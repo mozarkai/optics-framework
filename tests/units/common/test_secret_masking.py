@@ -33,7 +33,8 @@ def test_appium_web_page_source_masks_typed_password(caps, source_cls):
     assert "****" in returned
 
 
-def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digits():
+@pytest.mark.parametrize("key", ["lookup_times", "timing_times"])
+def test_redaction_keeps_timing_json_valid_when_a_secret_matches_its_digits(key):
     secrets = set()
     register_secret(secrets, "password", "12.5")
     event = Event(
@@ -41,12 +42,12 @@ def test_redaction_keeps_lookup_times_valid_json_when_a_secret_matches_its_digit
         entity_id="step-1",
         name="Press Element",
         status=EventStatus.RUNNING,
-        extra={"lookup_times": json.dumps({"Element": 12.5})},
+        extra={key: json.dumps({"Element": 12.5})},
     )
 
     redacted = redact_event(event)
 
-    assert json.loads(redacted.extra["lookup_times"]) == {"Element": 12.5}
+    assert json.loads(redacted.extra[key]) == {"Element": 12.5}
 
 
 @pytest.mark.parametrize(

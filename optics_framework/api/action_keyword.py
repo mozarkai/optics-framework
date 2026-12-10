@@ -552,7 +552,7 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
-            with one_capture_per_source():
+            with keyword_outcome.lookup_attempt(), one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
@@ -650,7 +650,7 @@ class ActionKeyword:
         try:
             _refuse_covered(result.value, element, allow_covered)
             # Only the driver behind this result's element source can use its element handle.
-            with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
+            with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)), keyword_outcome.click_phase():
                 return act(result.value), None
         except OpticsError as e:
             if e.code in (Code.E0403, Code.E0405, Code.E0106):

@@ -1041,7 +1041,7 @@ class StrategyManager:
             if locate_result:
                 yielded = True
                 yield locate_result
-                reading.hit = None  # the act on this result failed: a frame from before it must not be used after it
+                reading.forget_hit()  # the act on this result failed: a frame from before it must not be used after it
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
@@ -1051,6 +1051,7 @@ class StrategyManager:
     ) -> tuple[LocateResult | None, ScreenHit | None]:
         """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
         probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index))
+        poll_started = time.monotonic()
         try:
             with poll_wait.during(probe.wait):
                 found = self._try_strategy_locate(poller, element, element_type, False, None, None, None, None, index)
@@ -1060,7 +1061,9 @@ class StrategyManager:
         if found:
             probe.close()
             return found, None
+        poll_finished = time.monotonic()
         probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
+        probe.record_poll_overlap(poll_started, poll_finished)
         return None, probe.hit
 
     @property
@@ -1491,6 +1494,9 @@ class _ReadDuringPolls:
         self.poller, self.ocr = (None, None) if use_aoi else _ocr_during_polls(strategies, element_type, element)
         self.hit: ScreenHit | None = None
 
+    def forget_hit(self) -> None:
+        self.hit = None
+
     def handles(self, strategy: Any) -> bool:
         return strategy is self.poller or (strategy is self.ocr and self.hit is not None)
 
@@ -1500,6 +1506,7 @@ class _ReadDuringPolls:
             return found
         hit, self.hit = self.hit, None
         if _still_shown(self.ocr, hit):
+            hit.record_reused_timing(self.ocr)
             return _from_screen_hit(self.ocr, self._element, hit)
         # A lookup between the poll and here moved the screen (a scroll): read it again, as the ladder always did.
         return self._manager._try_strategy_locate(

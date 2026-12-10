@@ -292,3 +292,21 @@ def test_a_text_that_moves_while_ocr_reads_is_pressed_at_its_new_position(web, m
     action.press_element("Pay")
 
     assert phone.taps == [moved]
+
+
+@pytest.mark.parametrize("ocr_only,setting", [(False, True), (False, False), (True, True), (True, False)],
+                         ids=["dom-overlap-on", "dom-overlap-off", "canvas-overlap-on", "canvas-overlap-off"])
+def test_press_timing_phases_dom_canvas_overlap_on_off(web, ocr_only, setting):
+    phone, action = web.build(Node("Pay", PAY, ocr=ocr_only), setting=setting)
+
+    with keyword_outcome.capture() as outcome:
+        action.press_element("Pay")
+
+    assert phone.taps == [PAY]
+    assert outcome.timing.lookup >= 0  # Windows timer resolution can make a fast attempt read as zero
+    assert outcome.timing.click >= 0
+    assert outcome.timing.cpu >= 0
+    if ocr_only and setting:
+        assert outcome.lookup_s.get("OCR", 0) > 0
+        assert outcome.timing.ocr_reused > 0
+        assert 0 <= outcome.timing.ocr_overlap <= outcome.timing.ocr_reused
