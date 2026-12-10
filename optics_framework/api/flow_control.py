@@ -1227,9 +1227,9 @@ class FlowControl:
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
-        default_max_ms = self._default_api_max_ms()
 
         try:
+            default_max_ms = self._default_api_max_ms()
             url, headers, body = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
@@ -1553,7 +1553,7 @@ class FlowControl:
         api_data = getattr(self.session, "apis", None)
         defaults = api_data.global_defaults if isinstance(api_data, ApiData) else {}
         nested = defaults.get("expected_result")
-        source = nested if isinstance(nested, dict) and "max_ms" in nested else defaults
+        source = nested if isinstance(nested, dict) and nested.get("max_ms") is not None else defaults
         max_ms = source.get("max_ms")
         if max_ms is not None and (type(max_ms) is not int or max_ms <= 0):
             raise OpticsError(Code.E0503, message="API global_defaults.max_ms must be a positive integer.")
