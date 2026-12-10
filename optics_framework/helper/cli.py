@@ -728,6 +728,9 @@ def main():
     for cmd in commands:
         cmd.register(subparsers)
 
+    from optics_framework.helper.report_compare import register
+    register(subparsers)
+
     args = parser.parse_args()
     notify = bool(sys.stderr and sys.stderr.isatty()) and args.command not in _OWN_NOTICE
     if notify:
