@@ -872,6 +872,27 @@ async def test_mcp_offers_and_taps_an_option_a_script_handles():
     assert "· verified: pass" in tapped.content[0].text
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_press_keycode_types_prefixed_characters(tmp_path, engine):
+    """Type prefixed and bare keys, use a chord, and reject an unknown name."""
+    optics = Optics()
+    optics.setup(_browser_config(engine), execution_output_path_param=str(tmp_path))
+    field = 'css=input[aria-label^="First Name"]'
+    try:
+        optics.launch_app((FIXTURE / "fields.html").as_uri())
+        optics.press_element(field)
+        for key in ("KEYCODE_A", "KEYCODE_1", "B", "KEYCODE_SPACE", "2", "Shift+ArrowLeft", "Z"):
+            optics.press_keycode(key)
+        assert optics.get_text(field) == "a1B Z"
+
+        with pytest.raises(OpticsError, match="Unknown key 'KEYCODE_NOT_A_KEY'") as error:
+            optics.press_keycode("KEYCODE_NOT_A_KEY")
+        assert error.value.code == Code.E0403
+        assert optics.get_text(field) == "a1B Z"
+    finally:
+        optics.close_and_terminate_app()
+
+
 async def test_mcp_get_logs_shows_the_newest_lines_when_the_reply_is_cut():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server

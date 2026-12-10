@@ -1197,6 +1197,8 @@ class Playwright(DriverInterface):
         name = str(keycode).strip().strip("<>")
         if len(name) == 1 or "+" in name:
             return name
+        if re.fullmatch(r"KEYCODE_[A-Z0-9]", name, re.ASCII | re.IGNORECASE):
+            return name[-1].lower()
         folded = name.upper().removeprefix("KEYCODE_").replace("_", "").lower()
         folded = self._KEY_ALIASES.get(folded, folded)
         try:
