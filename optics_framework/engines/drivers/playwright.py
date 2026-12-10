@@ -193,7 +193,9 @@ class Playwright(DriverInterface):
         "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
     }
 
-    _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
+    # "Connection closed" is the transport's error when the browser's CDP pipe dies under a command in flight
+    # (playwright's _impl/transport.py): the session is gone even though no target named one.
+    _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed", "connection closed")
 
     # WebKit rejects "clipboard-write" (the whole context fails), and lets a page write without it.
     _CLIPBOARD_PERMISSIONS = {"chromium": ["clipboard-read", "clipboard-write"], "webkit": ["clipboard-read"]}
