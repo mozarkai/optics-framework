@@ -464,6 +464,11 @@ def test_mask_url_secrets_handles_many_unterminated_defaults():
     assert _mask_url_secrets(url) == "https://hub.example.com/?token=****;page=1"
 
 
+def test_mask_url_secrets_counts_braces_inside_a_consumed_default():
+    url = "${OUTER:-https://hub.example.com/?token=${SECRET:-a{b}}fake-tail}/path"
+    assert _mask_url_secrets(url) == "${OUTER:-https://hub.example.com/?token=${SECRET:-****}****}/path"
+
+
 def test_mask_url_secrets_keeps_braces_in_unwrapped_parameter_names():
     url = "https://hub.example.com/?token}=fake-secret;password}=fake-password&page=1"
     assert _mask_url_secrets(url) == "https://hub.example.com/?token}=****;password}=****&page=1"

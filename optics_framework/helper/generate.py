@@ -1100,6 +1100,8 @@ def _query_value_end(text: str, start: int, last_brace: int, inside_env: bool) -
             else None
         )
         if reference:
+            # The opener and first closer balance. Raw braces in the default still affect depth.
+            depth += reference.group().count("{")
             pos = reference.end()
             continue
         if token in ("{", "${"):
