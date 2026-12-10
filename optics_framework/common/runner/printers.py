@@ -147,7 +147,7 @@ class TerminalWidthProvider:
 class TreeResultPrinter(IResultPrinter):
     _instance: Optional["TreeResultPrinter"] = None
     STATUS_COLORS: Dict[str, str] = {
-        "NOT RUN": "grey50",
+        "NOT_RUN": "grey50",
         "RUNNING": "yellow",
         "PASS": "green",
         "FAIL": "red",
