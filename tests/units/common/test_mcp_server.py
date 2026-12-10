@@ -347,13 +347,15 @@ def feedback_site(monkeypatch):
 _JAPANESE = "ログイン画面でボタンを押しても何も起きません。" * 200
 
 
-@pytest.mark.parametrize("fields", [
-    {"description": ("Tapped the Confirm button and nothing happened. " * 90)[:4000]},
-    {"description": ("Tapped the ✅ Confirm button 🚀 and nothing happened. " * 80)[:4000]},
-    {"description": _JAPANESE[:3000]},
-    {"description": _JAPANESE[:4000], "error": _JAPANESE[:1000], "suggestion": _JAPANESE[:1000]},
+# Each row's fields, and those that fit the site's limits and so must arrive whole: an emoji takes two of the site's
+# units, so the emoji row is cut to them, and the Japanese in every field is over the body's bytes.
+@pytest.mark.parametrize(("fields", "whole"), [
+    ({"description": ("Tapped the Confirm button and nothing happened. " * 90)[:4000]}, {"description"}),
+    ({"description": ("Tapped the ✅ Confirm button 🚀 and nothing happened. " * 80)[:4000]}, set()),
+    ({"description": _JAPANESE[:3000]}, {"description"}),
+    ({"description": _JAPANESE[:4000], "error": _JAPANESE[:1000], "suggestion": _JAPANESE[:1000]}, set()),
 ], ids=["ascii", "emoji", "japanese", "japanese in every field"])
-def test_send_feedback_delivers_a_report_the_site_accepts(feedback_site, fields):
+def test_send_feedback_delivers_a_report_the_site_accepts(feedback_site, fields, whole):
     async def send():
         async with Client(mcp_server.build_server()) as client:
             return await client.call_tool("send_feedback", {"kind": "broken", "impact": "blocked", "task": "check out", **fields})
@@ -361,6 +363,7 @@ def test_send_feedback_delivers_a_report_the_site_accepts(feedback_site, fields)
     (status, report), = feedback_site
     assert status == 201
     assert all(text.startswith(report[name]) for name, text in fields.items())
+    assert {name: report[name] for name in whole} == {name: fields[name] for name in whole}
     assert reply.content[0].text.startswith("Thanks, the Optics maintainers will read it.")
 
 
