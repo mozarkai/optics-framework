@@ -44,6 +44,8 @@ Hidden Token,Assert API,shop.secret,$,$ == 'ready',timeout=1
 Plain Body,Assert API,shop.note,$.ready,$ == 'yes',timeout=5
 Slow Body,Assert API,shop.drip,$.status,$ == 'shipped',timeout=1
 Fades Away,Assert API,shop.fade,$.status,$ == 'shipped',timeout=2
+Secret Extract,Assert API,shop.token,$.id,$ == 'ready',timeout=1
+Slow Redirect,Assert API,shop.go,$.status,$ == 'shipped',timeout=1
 """
 
 _CASES = """\
@@ -64,6 +66,8 @@ Hidden token,Hidden Token
 Plain body,Plain Body
 Slow body,Slow Body
 Fades away,Fades Away
+Secret extract,Secret Extract
+Slow redirect,Slow Redirect
 """
 
 
@@ -181,6 +185,22 @@ api:
             method: GET
           expected_result:
             expected_status: 200
+        token:
+          name: Token
+          endpoint: /token
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
+            extract:
+              api_token: $.id
+        go:
+          name: Go
+          endpoint: /go
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
 """
 
 
@@ -188,7 +208,7 @@ class _Shop(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - the stdlib server calls this name
         self.server.calls.append(("GET", self.path))
         if self.path in ("/pending", "/once"):
-            self._reply(200, {"status": "pending"})
+            self._reply(200, {"status": "pending", "api_key": 1234567890123456})
         elif self.path == "/ready":
             self._raw(200, b"ready", "text/plain")
         elif self.path == "/count":
@@ -199,6 +219,10 @@ class _Shop(BaseHTTPRequestHandler):
             self._drip()
         elif self.path == "/fade":
             self._fade()
+        elif self.path == "/token":
+            self._reply(200, {"id": "opaque123"})
+        elif self.path == "/go":
+            self._slow_redirect()
         elif self.path.startswith("/lookup/"):
             self._reset()
         elif self.path.startswith("/orders/"):
@@ -233,6 +257,22 @@ class _Shop(BaseHTTPRequestHandler):
             self.server.drip_finished = True
         except OSError:
             self.server.drip_closed = True
+
+    def _slow_redirect(self) -> None:
+        raw = b"redirect-body-padding"
+        try:
+            self.send_response(302)
+            self.send_header("Location", "/pending")
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            for index in range(len(raw)):
+                self.wfile.write(raw[index:index + 1])
+                self.wfile.flush()
+                time.sleep(0.2)
+            self.server.redirect_finished = True
+        except OSError:
+            self.server.redirect_closed = True
 
     def _fade(self) -> None:
         self.server.fades += 1
@@ -324,6 +364,15 @@ class _ErrorLog(logging.Handler):
         self.lines.append(record.getMessage())
 
 
+def _seen(predicate, seconds: float = 2) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return bool(predicate())
+
+
 @pytest.mark.black_box
 def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(tmp_path):
     logs = _ErrorLog()
@@ -332,6 +381,7 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
     server.calls, server.order_gets, server.again, server.counts = [], 0, 0, 0
     server.note_body = b""
     server.drip_closed, server.drip_finished, server.fades = False, False, 0
+    server.redirect_closed, server.redirect_finished = False, False
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         _project(tmp_path, server.server_port)
@@ -407,6 +457,19 @@ def test_assert_api_waits_until_the_value_arrives_and_does_not_repeat_a_create(t
         assert faded.get("code") == "E0410"
         assert "'pending'" in (faded.get("message") or "")
         assert "status 404" in (faded.get("message") or "")
+
+        hidden_extract = _step(cases["Secret extract"], "Assert API")
+        assert "opaque123" not in (hidden_extract.get("message") or "")
+        api_log = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8")
+        assert "1234567890123456" not in api_log
+        assert "opaque123" not in api_log
+        assert '"status_code": 200' in api_log
+
+        redirect = _step(cases["Slow redirect"], "Assert API")
+        assert cases["Slow redirect"].get("status") == "FAIL"
+        assert 0.5 < float(redirect.get("elapsed")) < 2.5
+        assert _seen(lambda: server.redirect_closed)
+        assert server.redirect_finished is False
     finally:
         internal_logger.removeHandler(logs)
         server.shutdown()

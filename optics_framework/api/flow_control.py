@@ -19,7 +19,7 @@ from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import (
-    MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secret_values, mask_secrets,
+    MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets,
     register_secret, use_secrets,
 )
 from optics_framework.common.session_manager import Session
@@ -1206,7 +1206,9 @@ class FlowControl:
         internal_logger.debug(
             f"[INVOKE_API] Prepared request details: url={url}, headers={_redact_headers(headers)}, body={body}, method={api_def.request.method}"
         )
-        response = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+        response = self._execute_request(
+            url, headers, body, api_def.request.method, api_def.request.timeout, api_def,
+        )
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
             self._process_response(response, api_def)
@@ -1356,11 +1358,13 @@ class FlowControl:
     def _attempt_request(self, url, headers, body, api_def, seconds: float, deadline: float) -> requests.Response:
         """One try through the same request path as Invoke API. The time left is that call's timeout."""
         if seconds == 0:
-            return self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
+            return self._execute_request(
+                url, headers, body, api_def.request.method, api_def.request.timeout, api_def,
+            )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise OpticsError(Code.E0401, message="The request did not finish before the timeout.")
-        return self._execute_request(url, headers, body, api_def.request.method, remaining)
+            raise OpticsError(Code.E0401, message=_REQUEST_UNFINISHED)
+        return self._execute_request(url, headers, body, api_def.request.method, remaining, api_def)
 
     def _wait_for_next_attempt(self, deadline: float) -> bool:
         """Sleep until the next attempt. True when the deadline has already passed."""
@@ -1548,6 +1552,7 @@ class FlowControl:
 
     def _execute_request(
         self, url: str, headers: dict, body: Optional[Any], method: str, timeout: float | None = None,
+        api_def=None,
     ) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         if timeout is not None and timeout <= 0:
@@ -1568,6 +1573,7 @@ class FlowControl:
             )
             time_taken = response.elapsed.total_seconds() * 1000
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
+            self._learn_secret_extracts(response, api_def)
 
             if api_log_dir and api_log_file_path is not None:
                 self._write_api_log(
@@ -1685,7 +1691,7 @@ class FlowControl:
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response):
         """Append one JSON object per call, so no URL or response text can forge another record."""
-        record = mask_secret_values({
+        record = _mask_api_record({
             "timestamp": datetime.now().isoformat(),
             "method": method,
             "url": url,
@@ -1765,7 +1771,7 @@ class FlowControl:
             },
         }
 
-        _append_har_entry(har_file_path, json.dumps(mask_secret_values(har_entry)).encode("utf-8"))
+        _append_har_entry(har_file_path, json.dumps(_mask_api_record(har_entry)).encode("utf-8"))
 
     def _process_response(self, response: requests.Response, api_def) -> None:
         """Extracts data from the response and saves it to session elements."""
@@ -1816,6 +1822,22 @@ class FlowControl:
             internal_logger.debug(
                 f"Attempting to extract values using paths: {extract_paths}"
             )
+
+    def _learn_secret_extracts(self, response: requests.Response, api_def) -> None:
+        """Register secret extract values before a log or a timeout message can show them. Storage waits for a match."""
+        extracts = api_def.expected_result.extract if api_def and api_def.expected_result else None
+        if not extracts:
+            return
+        try:
+            data = response.json()
+        except ValueError:
+            return
+        values: set[str] = set()
+        for name, path in extracts.items():
+            if is_secret_name(name):
+                values |= self._named_texts(self._read_quietly(data, path))
+        if values:
+            self._remember_secrets(values, MIN_SECRET_LENGTH)
 
     def _extract_values_from_response(self, response_data, extract_paths):
         """Extracts values from response data using specified paths."""
@@ -1908,6 +1930,7 @@ def _join_api_url(base_url: str, endpoint: str) -> str:
 
 
 _MAX_API_REDIRECTS = 10
+_REQUEST_UNFINISHED = "The request did not finish before the timeout."
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _REDIRECT_DROP_HEADERS = frozenset({"cookie"})
 _CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
@@ -1953,16 +1976,20 @@ def _next_redirect_request(
     return next_method, next_headers, next_body, cross_origin
 
 
-def _response_socket(response: requests.Response) -> socket.socket | None:
-    """The socket the body is read from, once the headers have arrived."""
-    raw = getattr(response, "raw", None)
-    connection = getattr(raw, "_connection", None)
-    sock = getattr(connection, "sock", None)
-    if isinstance(sock, socket.socket) and not getattr(sock, "_closed", False):
-        return sock
-    reader = getattr(getattr(raw, "_fp", None), "fp", None)
-    sock = getattr(getattr(reader, "raw", None), "_sock", None)
-    return sock if isinstance(sock, socket.socket) else None
+def _mask_api_record(value: Any) -> Any:
+    """Mask registered secrets in an API log record, including numeric credentials, and leave other numbers alone."""
+    if isinstance(value, str):
+        return mask_secrets(value)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        text = str(value)
+        return "****" if mask_secrets(text) != text else value
+    if isinstance(value, dict):
+        return {key: _mask_api_record(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_mask_api_record(item) for item in value]
+    return value
 
 
 def _close_socket(sock: socket.socket | None) -> None:
@@ -1979,31 +2006,69 @@ def _close_socket(sock: socket.socket | None) -> None:
         pass
 
 
-def _read_body_by(response: requests.Response, deadline: float) -> None:
-    """Read the body. The deadline closes the socket, so bytes that keep arriving cannot outlive the wait."""
+def _read_body_by(response: requests.Response, deadline: float, aborted: threading.Event) -> None:
+    """Read the body. ``aborted`` is set when the deadline has closed the socket."""
+    try:
+        response.content
+    except requests.RequestException as error:
+        if aborted.is_set() or time.monotonic() >= deadline:
+            raise requests.Timeout(_REQUEST_UNFINISHED) from error
+        raise
+    if aborted.is_set() or time.monotonic() >= deadline:
+        response.close()
+        raise requests.Timeout(_REQUEST_UNFINISHED)
+
+
+def _watching_pool(pool_cls: type, register) -> type:
+    """A pool whose connections are reported as soon as they connect, before any body is read."""
+    connection_cls = pool_cls.ConnectionCls
+
+    class _Watching(connection_cls):  # type: ignore[misc, valid-type]
+        def connect(self) -> None:
+            super().connect()
+            register(getattr(self, "sock", None))
+
+    class _Pool(pool_cls):  # type: ignore[misc, valid-type]
+        ConnectionCls = _Watching
+
+    return _Pool
+
+
+def _arm_deadline(session: requests.Session, deadline: float) -> tuple[threading.Event, threading.Event, threading.Thread]:
+    """Close every socket this session opens once ``deadline`` passes, including a redirect body."""
+    sockets: list[socket.socket] = []
+    lock = threading.Lock()
     stop = threading.Event()
     aborted = threading.Event()
+
+    def register(sock: socket.socket | None) -> None:
+        if not isinstance(sock, socket.socket):
+            return
+        with lock:
+            sockets.append(sock)
+            if aborted.is_set():
+                _close_socket(sock)
+
+    for adapter in session.adapters.values():
+        pool = getattr(adapter, "poolmanager", None)
+        schemes = getattr(pool, "pool_classes_by_scheme", None)
+        if isinstance(schemes, dict):
+            pool.pool_classes_by_scheme = {
+                scheme: _watching_pool(pool_cls, register) for scheme, pool_cls in schemes.items()
+            }
 
     def close_late() -> None:
         if stop.wait(max(0.0, deadline - time.monotonic())):
             return
         aborted.set()
-        _close_socket(_response_socket(response))
+        with lock:
+            found = list(sockets)
+        for sock in found:
+            _close_socket(sock)
 
     watcher = threading.Thread(target=close_late, daemon=True)
     watcher.start()
-    try:
-        response.content
-    except requests.RequestException as error:
-        if aborted.is_set() or time.monotonic() >= deadline:
-            raise requests.Timeout("The request did not finish before the timeout.") from error
-        raise
-    finally:
-        stop.set()
-        watcher.join(timeout=1)
-    if aborted.is_set() or time.monotonic() >= deadline:
-        response.close()
-        raise requests.Timeout("The request did not finish before the timeout.")
+    return stop, aborted, watcher
 
 
 def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
@@ -2011,6 +2076,73 @@ def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     if _is_raw_text_request(body, headers):
         return {"data": body.encode("utf-8")}
     return {"json": body}
+
+
+def _hop_budget(hop: int, timeout: float, deadline: float, url: str) -> float:
+    """Time left for this hop. The first hop gets the caller's timeout; a later one shares the same deadline."""
+    remaining = timeout if hop == 0 else deadline - time.monotonic()
+    if hop > 0 and remaining <= 0:
+        raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
+    return remaining
+
+
+def _receive_response(
+    session: requests.Session,
+    method: str,
+    url: str,
+    headers: dict,
+    body: Any,
+    hop_timeout: float,
+    deadline: float,
+    started: float,
+    history: list[requests.Response],
+) -> tuple[requests.Response, str | None]:
+    """One hop. A response with no Location already has its body, and the deadline covers that read."""
+    stop, aborted, watcher = _arm_deadline(session, deadline)
+    try:
+        response = session.request(
+            method, url, headers=headers, timeout=hop_timeout, allow_redirects=False, stream=True,
+            **_sent_body(body, headers),
+        )
+        if aborted.is_set() or time.monotonic() >= deadline:
+            response.close()
+            raise requests.Timeout(_REQUEST_UNFINISHED)
+        location = _redirect_location(response)
+        if location is None:
+            _read_body_by(response, deadline, aborted)
+            response.elapsed = timedelta(seconds=time.perf_counter() - started)
+            if history:
+                response.history = history
+        return response, location
+    finally:
+        stop.set()
+        watcher.join(timeout=1)
+
+
+def _follow_redirect(
+    response: requests.Response,
+    hop: int,
+    url: str,
+    current_url: str,
+    location: str,
+    method: str,
+    headers: dict,
+    body: Any,
+    cookies: requests.cookies.RequestsCookieJar,
+    config: Any,
+) -> tuple[str, str, dict, Any, Any, requests.cookies.RequestsCookieJar]:
+    """Close this hop and build the next one, checking the new target and dropping cross-origin credentials."""
+    response.close()
+    if hop == _MAX_API_REDIRECTS:
+        raise OpticsError(Code.E0401, message=f"API request to {url} exceeded {_MAX_API_REDIRECTS} redirects")
+    next_url = urljoin(current_url, location)
+    addresses = refuse_private_target(config, next_url)
+    method, headers, body, cross_origin = _next_redirect_request(
+        response.status_code, method, current_url, next_url, headers, body,
+    )
+    if cross_origin:
+        cookies = requests.cookies.RequestsCookieJar()
+    return next_url, method, headers, body, addresses, cookies
 
 
 def _send_api_request(
@@ -2023,38 +2155,17 @@ def _send_api_request(
     deadline = time.monotonic() + timeout
     addresses = refuse_private_target(config, current_url)
     for hop in range(_MAX_API_REDIRECTS + 1):
-        hop_timeout: float = timeout if hop == 0 else deadline - time.monotonic()
-        if hop > 0 and hop_timeout <= 0:
-            raise OpticsError(Code.E0401, message=f"API request to {url} timed out while following redirects")
         with open_api_session(config, addresses, cookies) as session:
-            started = time.perf_counter()
-            response = session.request(
-                current_method,
-                current_url,
-                headers=current_headers,
-                timeout=hop_timeout,
-                allow_redirects=False,
-                stream=True,
-                **_sent_body(current_body, current_headers),
+            response, location = _receive_response(
+                session, current_method, current_url, current_headers, current_body,
+                _hop_budget(hop, timeout, deadline, url), deadline, time.perf_counter(), history,
             )
             cookies = session.cookies
-            location = _redirect_location(response)
-            if location is None:
-                _read_body_by(response, deadline)
-                response.elapsed = timedelta(seconds=time.perf_counter() - started)
-                if history:
-                    response.history = history
-                return response
-        response.close()
+        if location is None:
+            return response
         history.append(response)
-        if hop == _MAX_API_REDIRECTS:
-            raise OpticsError(Code.E0401, message=f"API request to {url} exceeded {_MAX_API_REDIRECTS} redirects")
-        next_url = urljoin(current_url, location)
-        addresses = refuse_private_target(config, next_url)
-        current_method, current_headers, current_body, cross_origin = _next_redirect_request(
-            response.status_code, current_method, current_url, next_url, current_headers, current_body,
+        current_url, current_method, current_headers, current_body, addresses, cookies = _follow_redirect(
+            response, hop, url, current_url, location,
+            current_method, current_headers, current_body, cookies, config,
         )
-        if cross_origin:
-            cookies = requests.cookies.RequestsCookieJar()
-        current_url = next_url
     raise AssertionError("unreachable")  # pragma: no cover
