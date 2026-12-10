@@ -662,6 +662,7 @@ class EngineInstaller(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
+        from optics_framework.helper.console import write_safe
         from optics_framework.helper.setup import (
             EngineInstallerApp, SetupError, install_extras, list_engines,
             print_install_next_steps, resolve_engines,
@@ -680,7 +681,7 @@ class EngineInstaller(Command):
                 print("Use `optics setup --list` to see available engines")
                 sys.exit(1)
             success, message = install_extras(engines)
-            print(message)
+            write_safe(f"{message}\n")
             if not success:
                 sys.exit(1)
             print_install_next_steps()

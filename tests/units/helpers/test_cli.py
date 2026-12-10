@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import io
 import subprocess  # nosec B404
 import sys
 from unittest.mock import patch
 
 import pytest
 
-from optics_framework.helper import cli
+from optics_framework.helper import cli, setup
 
 
 def _run(argv):
@@ -50,3 +51,30 @@ assert "pytest" not in sys.modules
     )
     assert ran.returncode == 0, ran.stderr
     assert "usage: optics" in ran.stdout
+
+
+class _Cp1252Stream(io.StringIO):
+    @property
+    def encoding(self) -> str:
+        return "cp1252"
+
+    def write(self, text: str) -> int:
+        text.encode("cp1252")
+        return super().write(text)
+
+
+class TestSetupInstallEncoding:
+    def test_setup_install_failure_writes_safely_and_keeps_extras_brackets(self, monkeypatch):
+        stream = _Cp1252Stream()
+        monkeypatch.setattr(cli.sys, "stdout", stream)
+        failure = (
+            "Installation failed: Command '['pip', 'install', 'optics-framework[appium]']' "
+            "returned non-zero exit status 1.\nDownloading ━━━ 🚀 東京 café"
+        )
+        monkeypatch.setattr(setup, "install_extras", lambda _engines: (False, failure))
+        with pytest.raises(SystemExit) as exc:
+            _run(["setup", "--install", "appium"])
+        assert exc.value.code == 1
+        out = stream.getvalue()
+        assert "optics-framework[appium]" in out
+        assert "Downloading ??? ? ?? café" in out

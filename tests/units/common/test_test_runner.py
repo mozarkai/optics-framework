@@ -1,11 +1,15 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
+import builtins
+from xml.etree import ElementTree
 import pytest
 
 from optics_framework.common import test_context
+from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.events import EventStatus
+from optics_framework.common.events import EventManager, EventStatus, EventSubscriber
+from optics_framework.common.runner import test_runnner as test_runner_module
 from optics_framework.common.runner.printers import NullResultPrinter
-from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
+from optics_framework.common.runner.test_runnner import PytestRunner, TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, RecordingEvents, elements
 
 RUNNING, PASS, FAIL, ERROR, NOT_RUN = (EventStatus.RUNNING, EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR,
@@ -128,3 +132,62 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+class _EventCollector(EventSubscriber):
+    def __init__(self):
+        self.events = []
+
+    async def on_event(self, event):
+        self.events.append(event)
+
+
+class TestPytestRunner:
+    async def test_unicode_and_emoji_test_names_run_under_cp1252_default(self, tmp_path, monkeypatch):
+        real_open = builtins.open
+
+        def _open_with_cp1252_default(file, mode="r", *args, encoding=None, **kwargs):
+            if "b" not in mode and encoding is None:
+                encoding = "cp1252"
+            return real_open(file, mode, *args, encoding=encoding, **kwargs)
+
+        monkeypatch.setattr(test_runner_module, "open", _open_with_cp1252_default, raising=False)
+        monkeypatch.setattr(test_runner_module, "_plan_report", lambda *_args, **_kwargs: None)
+
+        names = ["café", "東京", "Launch 🚀", "Deploy 🎉"]
+        session = FakeSession({name: ["M"] for name in names}, {"M": [("Pass Step", [])]})
+        session.config = Config(execution_output_path=str(tmp_path), save_captures=False, halt_duration=0)
+        session.config_handler = ConfigHandler(session.config)
+        events = EventManager()
+        collector = _EventCollector()
+        events.subscribe("collector", collector)
+        runner = PytestRunner(session, {"pass_step": lambda: None}, events)
+
+        await runner.run_all()
+
+        finished = [
+            (e.name, e.status)
+            for e in collector.events
+            if e.entity_type == "test_case" and e.status != RUNNING
+        ]
+        assert finished == [(name, PASS) for name in names]
+        report = ElementTree.parse(tmp_path / "junit_output.xml")
+        suite = report.find(".//testsuite")
+        assert suite is not None
+        assert suite.attrib["tests"] == "4"
+        assert suite.attrib["failures"] == "0"
+        assert suite.attrib["errors"] == "0"
+        assert suite.attrib["skipped"] == "0"
+        cases = report.findall(".//testcase")
+        assert [case.attrib["name"] for case in cases] == [
+            "test_0_café",
+            "test_1_東京",
+            "test_2_Launch__",
+            "test_3_Deploy__",
+        ]
+        assert all(
+            case.find("failure") is None
+            and case.find("error") is None
+            and case.find("skipped") is None
+            for case in cases
+        )
