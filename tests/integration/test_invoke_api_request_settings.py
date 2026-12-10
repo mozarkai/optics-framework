@@ -176,3 +176,58 @@ def test_an_invalid_max_ms_stops_the_run_before_any_request(tmp_path, backend, c
     assert "expected_result.max_ms" in "".join(shown.split())
     assert "s3cr3t" not in shown
     assert backend.seen_paths == []
+
+
+def test_global_default_max_ms_checks_api_without_own_expected_result(tmp_path, backend):
+    _write_api_project(tmp_path, backend, {
+        "name": "Late call",
+        "endpoint": "/late",
+        "request": {"method": "GET"},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = {"expected_result": {"max_ms": _LIMIT_MS}}
+    api_path.write_text(json.dumps(data))
+
+    run_project(str(tmp_path), use_printer=False)
+    case = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase")
+    assert case is not None
+    step = case.find(".//kw[@status='FAIL']")
+    assert step is not None
+    assert step.get("code") == "E0410"
+    assert "max_ms" in step.get("message", "")
+
+
+def test_explicit_api_max_ms_overrides_project_default(tmp_path, backend):
+    _write_api_project(tmp_path, backend, {
+        "name": "Late call",
+        "endpoint": "/late",
+        "request": {"method": "GET"},
+        "expected_result": {"max_ms": 5000},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = {"max_ms": _LIMIT_MS}
+    api_path.write_text(json.dumps(data))
+
+    run_project(str(tmp_path), use_printer=False)
+    case = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase")
+    assert case is not None
+    assert case.get("status") == "PASS"
+
+
+@pytest.mark.parametrize("bad_limit", [0, "800", True])
+def test_invalid_global_max_ms_refused_before_network_request(tmp_path, backend, cli, bad_limit):
+    _write_api_project(tmp_path, backend, {
+        "name": "Read order",
+        "endpoint": "/orders/101",
+        "request": {"method": "GET"},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = {"max_ms": bad_limit}
+    api_path.write_text(json.dumps(data))
+
+    result = cli("execute", str(tmp_path), "--no-use-printer")
+    assert result.returncode != 0
+    assert backend.seen_paths == []
