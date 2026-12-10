@@ -9,7 +9,7 @@ from optics_framework.common import fallback, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
-from optics_framework.common.runner.step_params import resolve_scalar_param
+from optics_framework.common.runner.step_params import renamed_params, resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -285,24 +285,26 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return True
 
-    def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_presence(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements in seconds.
+        :param timeout: The time to wait for the elements in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_presence"))
 
-    def assert_visibility(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_visibility(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts that elements are actually rendered/visible on screen right now -- distinct
         from :meth:`assert_presence`, which reports found even for elements that exist in
@@ -310,14 +312,14 @@ class Verifier:
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements to become visible, in seconds.
+        :param timeout: The time to wait for the elements to become visible, in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
 
