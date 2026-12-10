@@ -32,11 +32,12 @@ def expect_failure(check, code, message):
 
 class TestAssertVisibility:
 
+    @pytest.mark.parametrize("timeout", ["timeout", "timeout_str"], ids=["timeout", "its old name"])
     @pytest.mark.parametrize("check", ["Assert Visibility", "Assert Presence"])
     @pytest.mark.parametrize(("locators", "found"), [(["Sign in", "Login"], True), (["Sign in", "Log on"], False)])
-    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found):
+    def test_fail_off_tries_every_locator_of_an_element(self, tmp_path, check, locators, found, timeout):
         keywords = phone_keywords(Phone([Node("Login", SUBMIT)]), tmp_path,
-                                  modules={"check": [(check, ["${login}", "timeout_str=0", "fail=false"])]})
+                                  modules={"check": [(check, ["${login}", f"{timeout}=0", "fail=false"])]})
         for locator in locators:
             keywords.flow_control.session.elements.add_element("login", locator)
         assert keywords.flow_control.execute_module("check") == [found]

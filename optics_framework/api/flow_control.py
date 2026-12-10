@@ -26,7 +26,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
+    step_candidates,
 )
 import time
 
@@ -650,15 +651,16 @@ class FlowControl:
     @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
+    @renamed_params(file_path="source")
     def read_data(
-        self, input_element: str, file_path: str | List[Any], query: str = ""
+        self, input_element: str, source: str | List[Any], query: str = ""
     ) -> List[Any]:
         """
         Reads tabular data from a CSV file, JSON file, environment variable, or a 2D list,
         applies optional filtering and column selection, and stores the result in the session's elements.
 
         :param input_element: Variable name where the result is stored (e.g. ``${data}``). Prefer ``${name}`` form.
-        :param file_path: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
+        :param source: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
@@ -668,14 +670,14 @@ class FlowControl:
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
         """
-        internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, file_path={file_path}, query={query}")
+        internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, source={source}, query={query}")
         self._ensure_session()
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
         elem_name = self._extract_element_name(input_element)
         internal_logger.debug(f"[READ_DATA] Extracted element name: {elem_name}")
 
-        df, direct_env_value = self._load_data_frame(file_path, raw_env=query.strip().lower() == "raw")
+        df, direct_env_value = self._load_data_frame(source, raw_env=query.strip().lower() == "raw")
         if direct_env_value is not None:
             # Always store the value in session.elements, even if not in ${name} format
             runner_elements = getattr(self.session, "elements", None)

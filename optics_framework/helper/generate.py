@@ -33,13 +33,19 @@ _OFF = frozenset({"0", "off", "f", "false", "n", "no"})
 
 
 @lru_cache(maxsize=None)
-def _sdk_parameters(method_name: str) -> Optional[frozenset]:
-    """Parameter names of the Optics SDK method a generated step calls, or None if unknown."""
+def _sdk_method(method_name: str) -> Any:
+    """The Optics SDK method a generated step calls, or None if unknown."""
     try:
         from optics_framework.optics import Optics  # deferred: pulls in the vision stack
     except ImportError:
         return None
-    method = getattr(Optics, method_name, None)
+    return getattr(Optics, method_name, None)
+
+
+@lru_cache(maxsize=None)
+def _sdk_parameters(method_name: str) -> Optional[frozenset]:
+    """Parameter names of the Optics SDK method a generated step calls, or None if unknown."""
+    method = _sdk_method(method_name)
     if method is None:
         return None
     try:
@@ -112,7 +118,7 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     name, value = match.groups()
     return name, value
 
-_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "element"}
+_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
 
 TestCaseKey = "Test Cases"
 
@@ -341,13 +347,14 @@ def _element_values(elements: Elements) -> Dict[str, List[str]]:
 
 def _written_args(params: list[str], method_name: str) -> list[_Arg]:
     accepted = _sdk_parameters(method_name)
+    renamed = getattr(_sdk_method(method_name), "_renamed_params", {})
     kwargs = [_keyword_argument(param, accepted) for param in params]
     # In `Enter Text text=Email hello`, `text=Email` is the locator.
     first_named = len(params)
     while first_named and kwargs[first_named - 1]:
         first_named -= 1
     return [
-        _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
+        _Arg(kwarg[1], name=renamed.get(kwarg[0], kwarg[0])) if i >= first_named and kwarg
         else _Arg(param, looks_named=bool(kwarg) and accepted is not None)
         for i, (param, kwarg) in enumerate(zip(params, kwargs))
     ]
