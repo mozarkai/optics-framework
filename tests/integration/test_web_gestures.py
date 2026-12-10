@@ -156,10 +156,13 @@ def test_a_suite_swipes_the_page_and_a_pane_by_point_percentage_and_element(tmp_
 
 
 def test_a_suite_swipes_a_body_that_scrolls_on_its_own(tmp_path, config):
-    """With the root's own overflow set, the body is a scroll pane of its own and a swipe from its content scrolls it."""
+    """With the root's own overflow set, the body is a scroll pane of its own and a swipe from its content scrolls it,
+    while a fixed pane inside it, which the body does not clip, scrolls on its own."""
     project = _project(tmp_path, config, [
         "Swipe From Element,Swipe the body,down,80",
-        "Assert Presence,Body 0 80,5",
+        "Assert Presence,Body 0 80 Fixed 0 0,5",
+        "Swipe From Element,Swipe the fixed,down,80",
+        "Assert Presence,Body 0 80 Fixed 0 80,5",
     ], page=(FIXTURE / "swipe_body.html").as_uri())
     assert run_project(project, use_printer=False) is True
 

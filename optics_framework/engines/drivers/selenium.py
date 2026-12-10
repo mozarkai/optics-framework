@@ -54,9 +54,15 @@ const view = document.documentElement;
 // The body's overflow is the viewport's, cut below, unless the root sets its own: then the body clips like any box.
 const rootStyle = getComputedStyle(view);
 const bodyClips = rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible';
+// An ancestor clips the element only when it holds the element's containing block: a fixed box skips every ancestor
+// up to one with a transform, filter or containment, an absolute one every ancestor up to a positioned one.
+let placed = getComputedStyle(arguments[0]).position;
 for (let node = arguments[0].parentElement; node && node !== view; node = node.parentElement) {
-  if (node === document.body && !bodyClips) continue;
   const style = getComputedStyle(node);
+  const contains = style.transform !== 'none' || style.filter !== 'none' || /paint|layout|strict|content/.test(style.contain);
+  if (placed === 'fixed' ? !contains : placed === 'absolute' && style.position === 'static' && !contains) continue;
+  placed = style.position;
+  if (node === document.body && !bodyClips) continue;
   const outer = node.getBoundingClientRect();
   // The rect is drawn, transforms included; client sizes are not, so they are scaled to it.
   const sx = node.offsetWidth ? outer.width / node.offsetWidth : 1;
