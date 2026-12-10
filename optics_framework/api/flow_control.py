@@ -2034,12 +2034,47 @@ def _watching_pool(pool_cls: type, register) -> type:
     return _Pool
 
 
+def _watch_manager(manager, register, seen: set[int]) -> None:
+    """Report connections from this pool, including one a proxy manager creates during the request."""
+    if manager is None or id(manager) in seen:
+        return
+    schemes = getattr(manager, "pool_classes_by_scheme", None)
+    if not isinstance(schemes, dict):
+        return
+    seen.add(id(manager))
+    manager.pool_classes_by_scheme = {
+        scheme: _watching_pool(pool_cls, register) for scheme, pool_cls in schemes.items()
+    }
+
+
+def _watch_proxy_managers(adapter, register, seen: set[int]) -> None:
+    """A proxy uses its own manager, created on the first request, not the adapter's direct pool."""
+    managers = getattr(adapter, "proxy_manager", None)
+    if isinstance(managers, dict):
+        for manager in managers.values():
+            _watch_manager(manager, register, seen)
+    if id(adapter) in seen:
+        return
+    original = getattr(adapter, "proxy_manager_for", None)
+    if not callable(original):
+        return
+    seen.add(id(adapter))
+
+    def proxy_manager_for(proxy, **kwargs):
+        manager = original(proxy, **kwargs)
+        _watch_manager(manager, register, seen)
+        return manager
+
+    adapter.proxy_manager_for = proxy_manager_for
+
+
 def _arm_deadline(session: requests.Session, deadline: float) -> tuple[threading.Event, threading.Event, threading.Thread]:
-    """Close every socket this session opens once ``deadline`` passes, including a redirect body."""
+    """Close every socket this session opens once ``deadline`` passes, including a redirect body through a proxy."""
     sockets: list[socket.socket] = []
     lock = threading.Lock()
     stop = threading.Event()
     aborted = threading.Event()
+    seen: set[int] = set()
 
     def register(sock: socket.socket | None) -> None:
         if not isinstance(sock, socket.socket):
@@ -2050,12 +2085,8 @@ def _arm_deadline(session: requests.Session, deadline: float) -> tuple[threading
                 _close_socket(sock)
 
     for adapter in session.adapters.values():
-        pool = getattr(adapter, "poolmanager", None)
-        schemes = getattr(pool, "pool_classes_by_scheme", None)
-        if isinstance(schemes, dict):
-            pool.pool_classes_by_scheme = {
-                scheme: _watching_pool(pool_cls, register) for scheme, pool_cls in schemes.items()
-            }
+        _watch_manager(getattr(adapter, "poolmanager", None), register, seen)
+        _watch_proxy_managers(adapter, register, seen)
 
     def close_late() -> None:
         if stop.wait(max(0.0, deadline - time.monotonic())):

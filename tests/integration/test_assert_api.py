@@ -204,6 +204,30 @@ api:
 """
 
 
+class _SlowProxy(BaseHTTPRequestHandler):
+    """An HTTP proxy that answers the first request with a slow redirect body."""
+
+    def do_GET(self):  # noqa: N802 - the stdlib server calls this name
+        self.server.hits += 1
+        raw = b"redirect-body-padding"
+        try:
+            self.send_response(302)
+            self.send_header("Location", "/pending")
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            for index in range(len(raw)):
+                self.wfile.write(raw[index:index + 1])
+                self.wfile.flush()
+                time.sleep(0.2)
+            self.server.redirect_finished = True
+        except OSError:
+            self.server.redirect_closed = True
+
+    def log_message(self, format, *args):  # noqa: A002 - matches the stdlib method
+        return
+
+
 class _Shop(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - the stdlib server calls this name
         self.server.calls.append(("GET", self.path))
@@ -502,3 +526,53 @@ def test_assert_api_refuses_a_private_address_for_a_remote_caller(tmp_path, monk
     finally:
         execution_logger.removeHandler(notes)
         server.shutdown()
+
+
+@pytest.mark.black_box
+def test_assert_api_stops_a_slow_redirect_sent_through_an_environment_proxy(tmp_path, monkeypatch):
+    origin = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    origin.calls, origin.order_gets, origin.again, origin.counts = [], 0, 0, 0
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), _SlowProxy)
+    proxy.hits, proxy.redirect_closed, proxy.redirect_finished = 0, False, False
+    proxy_url = f"http://127.0.0.1:{proxy.server_port}"
+    monkeypatch.setenv("HTTP_PROXY", proxy_url)
+    monkeypatch.setenv("http_proxy", proxy_url)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    for server in (origin, proxy):
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        (tmp_path / "test_cases").mkdir()
+        (tmp_path / "modules").mkdir()
+        (tmp_path / "config.yaml").write_text(_CONFIG)
+        (tmp_path / "apis.yaml").write_text(f"""\
+api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:{origin.server_port}
+      apis:
+        go:
+          name: Go
+          endpoint: /go
+          request:
+            method: GET
+          expected_result:
+            expected_status: 200
+""")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2,param_3,param_4\n"
+            "Go,Assert API,shop.go,$.status,$ == 'shipped',timeout=1\n"
+        )
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSlow redirect,Go\n")
+        passed = run_project(str(tmp_path), use_printer=False)
+        step = _step(_cases(tmp_path)["Slow redirect"], "Assert API")
+        assert passed is False
+        assert 0.5 < float(step.get("elapsed")) < 2.5
+        assert proxy.hits == 1
+        assert _calls(origin, "GET", "/go") == 0
+        assert _seen(lambda: proxy.redirect_closed)
+        assert proxy.redirect_finished is False
+    finally:
+        origin.shutdown()
+        proxy.shutdown()
