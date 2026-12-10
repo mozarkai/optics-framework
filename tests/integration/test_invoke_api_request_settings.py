@@ -32,7 +32,24 @@ class _Backend(BaseHTTPRequestHandler):
         if self.path == "/v1/slow":
             self.server.release_slow.wait(timeout=5)
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        if self.path == "/v1/orders-list":
+            body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": -5}]}
+        elif self.path == "/v1/orders-valid":
+            body = {"orders": [{"id": "A1", "price": 10}, {"id": "B2", "price": 25}]}
+        elif self.path == "/v1/special":
+            body = {
+                "@": 8,
+                "订单": 7,
+                "value": "x",
+                "nested": {
+                    "@": [{"id": "B2", "price": 15}],
+                    "订单": [{"id": "B2", "price": 20}],
+                },
+                "orders": [{"id": "A1", "value": "x"}],
+            }
+        else:
+            body = {"status": "PENDING"}
+        payload = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -130,3 +147,124 @@ def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backe
     failure = case.find("failure")
     assert failure is not None
     assert failure.get("code") == expected_code
+
+
+def test_jsonpath_filter_expressions_work_in_extract_and_assertions(tmp_path, backend):
+    collection = {
+        "name": "Orders",
+        "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
+        "apis": {
+            "list_orders": {
+                "name": "List orders",
+                "endpoint": "/orders-list",
+                "request": {"method": "GET"},
+                "expected_result": {
+                    "expected_status": 200,
+                    "jsonpath_assertions": [{"path": "$.orders[?(@.id == 'A1')].price", "condition": "$ > 0"}],
+                    "extract": {"picked_id": "$.orders[?(@.price < 0)].id"},
+                },
+            },
+            "get_order": {
+                "name": "Get order",
+                "endpoint": "/orders/${picked_id}",
+                "request": {"method": "GET"},
+                "expected_result": {"expected_status": 200},
+            },
+        },
+    }
+    (tmp_path / "test_cases").mkdir(exist_ok=True)
+    (tmp_path / "modules").mkdir(exist_ok=True)
+    (tmp_path / "config.yaml").write_text(_CONFIG)
+    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\npicked_id,placeholder\n")
+    (tmp_path / "modules" / "modules.csv").write_text(
+        "module_name,module_step,param_1\n"
+        "Check,Invoke API,orders.list_orders\n"
+        "Check,Invoke API,orders.get_order\n"
+    )
+    (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Check\n")
+
+    run_project(str(tmp_path), use_printer=False)
+
+    suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
+    assert suite is not None
+    case = suite.find("testcase")
+    assert case is not None
+    assert case.get("status") == "PASS"
+    assert backend.seen_paths == ["/v1/orders-list", "/v1/orders/B2"]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "path", "expected_status", "expected_code"),
+    [
+        ("/orders-valid", "$.orders[?(@.id == 'B2')].price", "PASS", None),
+        ("/orders-list", "$.orders[?(@.id == 'B2')].price", "FAIL", "E0410"),
+        ("/orders-list", "$.orders[?(@.id == 'MISSING')].price", "FAIL", "E0410"),
+    ],
+    ids=["filter matches and passes", "filter matches and fails", "filter matches nothing"],
+)
+def test_jsonpath_filter_assertions_check_matched_or_missing(tmp_path, backend, endpoint, path, expected_status, expected_code):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Check items",
+        "endpoint": endpoint,
+        "request": {"method": "GET"},
+        "expected_result": {
+            "expected_status": 200,
+            "jsonpath_assertions": [{"path": path, "condition": "$ > 0"}],
+        },
+    })
+    assert case.get("status") == expected_status
+    failure = case.find("failure")
+    if expected_code is None:
+        assert failure is None
+    else:
+        assert failure is not None
+        assert failure.get("code") == expected_code
+
+
+@pytest.mark.parametrize(
+    ("path", "condition", "expected_status", "expected_code"),
+    [
+        ("$.@", "$ == 8", "PASS", None),
+        ("$.订单", "$ == 7", "PASS", None),
+        ("$.nested.@[?(@.id == 'B2')].price", "$ == 15", "PASS", None),
+        ("$.nested.订单[?(@.id == 'B2')].price", "$ == 20", "PASS", None),
+        ("$.orders[?(@.value == 'x')].`this`.id", "$ == 'A1'", "PASS", None),
+        ("$.orders[/id][?(@.value == 'x')].id", "$ == 'A1'", "PASS", None),
+        ("$.value * 1000000000", "$ == 'x'", "FAIL", "E0406"),
+        ("$.orders[?(@.value * 1000000000 == 'x')].id", "$ == 'A1'", "FAIL", "E0406"),
+        ("$.orders[?(@.id =~ '^(A+)+$')].id", "$ == 'A1'", "FAIL", "E0406"),
+        ("$.value.`sub(/^(a+)+$/, x)`", "$ == 'x'", "FAIL", "E0406"),
+    ],
+    ids=[
+        "literal at field",
+        "cjk unquoted field",
+        "literal at field with filter",
+        "cjk field with filter",
+        "explicit this preserved after filter",
+        "sorted this preserved after filter",
+        "unbounded arithmetic rejected",
+        "arithmetic inside filter rejected",
+        "regex filter rejected",
+        "regex sub rejected",
+    ],
+)
+def test_jsonpath_preserves_literal_at_cjk_fields_and_blocks_arithmetic(
+    tmp_path, backend, path, condition, expected_status, expected_code,
+):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Special JSONPath",
+        "endpoint": "/special",
+        "request": {"method": "GET"},
+        "expected_result": {
+            "expected_status": 200,
+            "jsonpath_assertions": [{"path": path, "condition": condition}],
+        },
+    })
+    assert case.get("status") == expected_status
+    failure = case.find("failure")
+    if expected_code is None:
+        assert failure is None
+    else:
+        assert failure is not None
+        assert failure.get("code") == expected_code

@@ -8,7 +8,13 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
-from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng import Fields as JsonPathFields, This as JsonPathThis, parse as _base_jsonpath_parse
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+from jsonpath_ng.ext.arithmetic import Operation as JsonPathOperation
+from jsonpath_ng.ext.filter import Expression as JsonPathFilterExpression, Filter as JsonPathFilter
+from jsonpath_ng.ext.parser import ExtendedJsonPathLexer, ExtendedJsonPathParser
+from jsonpath_ng.ext.string import Sub as JsonPathSub
+import jsonpath_ng._ply.lex as _jp_lex
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -271,10 +277,100 @@ def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, 
     return _Evaluator(expression, names, functions or {}).run()
 
 
-def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
-    """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
-    matches = jsonpath_parse(path).find(data)
-    return (True, matches[0].value) if matches else (False, None)
+class _CJKExtendedLexer(ExtendedJsonPathLexer):
+    """Extended JSONPath lexer preserving CJK and emoji characters in unquoted field names."""
+
+    _compiled: Any = None
+
+    def tokenize(self, string: str) -> Iterator[Any]:
+        if type(self)._compiled is None:
+            type(self)._compiled = _jp_lex.lex(module=self, debug=False, optimize=False)
+        lexer = type(self)._compiled.clone()
+        lexer.latest_newline = 0
+        lexer.string_value = None
+        lexer.input(string)
+        while (token := lexer.token()) is not None:
+            token.col = token.lexpos - lexer.latest_newline
+            yield token
+        if lexer.string_value is not None:
+            raise JsonPathLexerError("Unexpected EOF in string literal or identifier")
+
+    def t_ID(self, t: Any) -> Any:
+        r"@?([a-zA-Z_]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])([a-zA-Z0-9_@\-]|[\u4E00-\u9FA5]|[\U0001F600-\U0001F64F])*"
+        t.type = self.reserved_words.get(t.value, "ID")
+        if t.value == "null":
+            t.type = "NULL"
+        return t
+
+
+class _BareAt(JsonPathThis):
+    """Marks bare ``@`` outside singular filter queries so ``$.@`` keeps field semantics."""
+
+
+class _OpticsExtendedParser(ExtendedJsonPathParser):
+    """Extended parser preserving bare ``@`` vs explicit ``this`` / ``sorted`` distinction."""
+
+    def p_jsonpath_this(self, p: Any) -> None:
+        "jsonpath : '@'"
+        p[0] = _BareAt()
+
+
+_EXT_PARSER: _OpticsExtendedParser | None = None
+
+
+def _ext_jsonpath_parser() -> _OpticsExtendedParser:
+    global _EXT_PARSER
+    if _EXT_PARSER is None:
+        _EXT_PARSER = _OpticsExtendedParser(lexer_class=_CJKExtendedLexer)
+    return _EXT_PARSER
+
+
+def _assert_safe_jsonpath(node: Any, path: str) -> None:
+    """Refuse arithmetic operations and regex filters in extended JSONPath ASTs before ``.find()`` runs."""
+    pending = [node]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, JsonPathOperation):
+            raise _refuse(path, "arithmetic in JSONPath is not allowed")
+        if isinstance(current, JsonPathSub):
+            raise _refuse(path, "regex substitution in JSONPath is not allowed")
+        if isinstance(current, JsonPathFilterExpression) and current.op == "=~":
+            raise _refuse(path, "regex filters in JSONPath are not allowed")
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+        elif hasattr(current, "__dict__"):
+            pending.extend(vars(current).values())
+
+
+def _rewrite_this_outside_filter(node: Any) -> Any:
+    """Keep bare ``@`` as the literal ``'@'`` field outside filter expressions."""
+    if isinstance(node, _BareAt):
+        return JsonPathFields("@")
+    if isinstance(node, JsonPathFilter):
+        return node
+    if hasattr(node, "left") and hasattr(node, "right"):
+        node.left = _rewrite_this_outside_filter(node.left)
+        node.right = _rewrite_this_outside_filter(node.right)
+    return node
+
+
+def jsonpath_parse(path: str) -> Any:
+    """Parse JSONPath ``path`` with filter support while keeping CJK fields, literal ``@``, and cost bounds."""
+    try:
+        return _base_jsonpath_parse(path)
+    except (JsonPathLexerError, JsonPathParserError):
+        parsed = _ext_jsonpath_parser().parse(path)
+        _assert_safe_jsonpath(parsed, path)
+        return _rewrite_this_outside_filter(parsed)
+
+
+def jsonpath_matches(data: Any, path: str) -> list[Any]:
+    """All values matched by JSONPath ``path`` in ``data``."""
+    return [match.value for match in jsonpath_parse(path).find(data)]
 
 
 def validate_condition(condition: str) -> None:

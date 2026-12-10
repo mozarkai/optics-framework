@@ -12,7 +12,6 @@ import json
 import csv
 import pandas as pd
 from io import StringIO
-from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
@@ -1389,7 +1388,8 @@ class FlowControl:
     def _read_quietly(data: Any, path: str) -> list[Any]:
         """What ``path`` matches, or nothing when it does not parse; the extract itself reports that."""
         try:
-            return [match.value for match in jsonpath_parse(path if path.lstrip().startswith("$") else f"$.{path}").find(data)]
+            query_path = path if path.lstrip().startswith("$") else f"$.{path}"
+            return expression.jsonpath_matches(data, query_path)
         except Exception:
             return []
 
@@ -1567,7 +1567,7 @@ class FlowControl:
         return runner_elements
 
     def _evaluate_jsonpath_assertions(
-    self, data: Any, assertions: list[dict[str, Any]]
+        self, data: Any, assertions: list[dict[str, Any]]
     ) -> None:
         """Evaluates JSONPath assertions against the response data."""
         for assertion in assertions:
@@ -1578,42 +1578,50 @@ class FlowControl:
                     f"Skipping malformed JSONPath assertion: {assertion}"
                 )
                 continue
+            self._evaluate_single_jsonpath_assertion(data, assertion, path, condition)
 
-            try:
-                found, matched_value = expression.jsonpath_first(data, path)
+    def _evaluate_single_jsonpath_assertion(
+        self, data: Any, assertion: dict[str, Any], path: str, condition: str
+    ) -> None:
+        try:
+            matches = expression.jsonpath_matches(data, path)
+            if not matches:
+                internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
+                raise OpticsError(Code.E0410, message=f"JSONPath '{path}' found no match.")
 
-                if not found:
-                    internal_logger.warning(f"[JSONPATH] JSONPath '{path}' found no match.")
-                    raise OpticsError(Code.E0410, message=f"JSONPath '{path}' found no match.")
-
-                if not expression.check_condition(condition, matched_value):
-                    internal_logger.warning(f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.")
-                    raise OpticsError(
-                        Code.E0410,
-                        message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.",
-                    )
-                internal_logger.debug(
-                    f"JSONPath assertion passed: Path '{path}', Condition '{condition}'."
+            matched_value = matches[0]
+            if not expression.check_condition(condition, matched_value):
+                internal_logger.warning(
+                    f"[JSONPATH] JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'."
                 )
-            except OpticsError:
-                raise
-            except Exception as e:
                 raise OpticsError(
-                    Code.E0503, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
-                ) from e
+                    Code.E0410,
+                    message=f"JSONPath assertion failed: Path '{path}', Condition '{condition}', Matched value '{matched_value}'.",
+                )
+            internal_logger.debug(
+                f"JSONPath assertion passed: Path '{path}', Condition '{condition}'."
+            )
+        except OpticsError:
+            raise
+        except Exception as e:
+            raise OpticsError(
+                Code.E0503, message=f"Error evaluating JSONPath assertion {assertion}", cause=e,
+            ) from e
 
     def _extract_from_json(self, data: Any, element_name: str, path: str) -> Any:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
-        expression = path if path.lstrip().startswith("$") else f"$.{path}"
+        query_path = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
-            matches = jsonpath_parse(expression).find(data)
+            matches = expression.jsonpath_matches(data, query_path)
+        except OpticsError:
+            raise
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' matched nothing in the response.")
-        if matches[0].value is None:
+        if matches[0] is None:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' is null in the response.")
-        return matches[0].value
+        return matches[0]
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:
