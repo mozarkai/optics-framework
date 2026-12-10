@@ -134,7 +134,8 @@ class Tn3270PopupScreen:
         return "\n".join(lines) if any(lines) else None
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
-        if self.root is None:
+        if self.root is None or target.strip().lower().startswith("key="):
+            # A key target is pressed through the key path, never tapped as a same-named field.
             return None
         nodes = [node for node in self._nodes_of(target) if node.tag != "key"]
         return next((pt for node in nodes if (pt := _parse_bounds_centre(node.get("bounds") or ""))), None)

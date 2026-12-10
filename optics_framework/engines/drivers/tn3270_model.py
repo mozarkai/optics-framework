@@ -154,9 +154,24 @@ def _parse_pf_keys(lines: tuple[str, ...]) -> tuple[PFKey, ...]:
     return tuple(keys)
 
 
-def _pfkey_to_row(pf_key: PFKey, label_counts: dict[str, int], cols: int, cell_w: int, cell_h: int) -> dict:
+def _normalize_aid(target: str) -> str:
+    """A key name as the AID it sends: ``F3`` and ``PF3`` are both ``PF3``."""
+    norm = target.upper()
+    return f"P{norm}" if norm.startswith("F") and norm[1:].isdigit() else norm
+
+
+def _pfkey_to_row(pf_key: PFKey, keys: tuple[PFKey, ...], cols: int, cell_w: int, cell_h: int) -> dict:
     (x1, y1), (x2, y2) = pf_key.bbox(cols, cell_w, cell_h)
-    loc = f"key={pf_key.label}" if label_counts.get(pf_key.label, 0) == 1 else f"//key[@aid='{pf_key.key}']"
+    # ``key=<label>`` resolves by AID first, so a label another key uses as its AID must not be advertised that way.
+    label_counts: dict[str, int] = {}
+    for k in keys:
+        label_counts[k.label] = label_counts.get(k.label, 0) + 1
+    label_is_other_aid = any(k is not pf_key and k.key == _normalize_aid(pf_key.label) for k in keys)
+    loc = (
+        f"key={pf_key.label}"
+        if label_counts.get(pf_key.label, 0) == 1 and not label_is_other_aid
+        else f"//key[@aid='{pf_key.key}'][@row='{pf_key.row}']"
+    )
     return {
         "text": pf_key.label,
         "hint": pf_key.key,
@@ -546,10 +561,7 @@ class Screen3270:
             for f in self.fields
             if (not f.protected or f.text.strip()) and not (compact and f.paired_id)
         ]
-        key_counts: dict[str, int] = {}
-        for k in self.pf_keys:
-            key_counts[k.label] = key_counts.get(k.label, 0) + 1
-        rows.extend(_pfkey_to_row(k, key_counts, self.cols, cell_w, cell_h) for k in self.pf_keys)
+        rows.extend(_pfkey_to_row(k, self.pf_keys, self.cols, cell_w, cell_h) for k in self.pf_keys)
         return rows
 
     def locate(self, element: str, *, strict: bool = False) -> list[Element3270]:
@@ -618,8 +630,7 @@ class Screen3270:
     def _locate_pf_key(self, target: str, *, strict: bool) -> list[PFKey]:
         if not target:
             return []
-        norm = target.upper()
-        norm = f"P{norm}" if norm.startswith("F") and norm[1:].isdigit() else norm
+        norm = _normalize_aid(target)
         by_aid = [k for k in self.pf_keys if k.key == norm]
         return by_aid or self._fuzzy_match(list(self.pf_keys), lambda k: k.label, target, strict=strict)
 
@@ -642,7 +653,10 @@ class Screen3270:
         if node.tag == "key":
             aid, row = node.get("aid"), node.get("row")
             return next((k for k in self.pf_keys if k.key == aid and str(k.row) == row), None)
-        return self.field_by_id(node.get("id") or "") or _line_to_field(node, self.cols)
+        if node.tag == "line":
+            # An unformatted screen names both a line and its writable field line<N>, so the tag decides.
+            return _line_to_field(node, self.cols)
+        return self.field_by_id(node.get("id") or "")
 
     def _locate_by_xpath(self, expr: str) -> list[Element3270]:
         xp = expr[6:].strip() if expr.lower().startswith("xpath=") else expr
