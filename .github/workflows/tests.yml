@@ -81,7 +81,21 @@ jobs:
             playwright install "${engines[@]}"
           fi
       - name: Run tests
-        run: pytest -c pytest.toml --no-cov -q -n auto --dist worksteal
+        # Multi-process pool and timing-sensitive repeat tests need uncontested CPU;
+        # run the rest of the suite in parallel first, then those three files sequentially.
+        shell: bash
+        run: |
+          serial_tests=(
+            tests/integration/test_device_pool.py
+            tests/integration/test_repeat_runs.py
+            tests/units/helpers/test_device_lease.py
+          )
+          ignore_args=()
+          for path in "${serial_tests[@]}"; do
+            ignore_args+=("--ignore=$path")
+          done
+          pytest -c pytest.toml --no-cov -q -n auto --dist worksteal "${ignore_args[@]}"
+          pytest -c pytest.toml --no-cov -q "${serial_tests[@]}"
 
   # Wheel build, bare-image smoke installs (no libxcb/libGL), and Electron journey
   # clubbed onto one worker to avoid 4 separate runner allocations and artifact hops.

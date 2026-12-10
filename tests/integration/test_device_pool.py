@@ -265,7 +265,7 @@ def _pool_and_devices(run):
     while below:
         tree |= below
         below = {pid for pid, (parent, _) in processes.items() if parent in below} - tree
-    devices = sorted(pid for pid in tree if "spawn_main" in processes[pid][1])
+    devices = sorted(pid for pid in tree if pid in processes and "spawn_main" in processes[pid][1])
     pools = {processes[pid][0] for pid in devices}
     assert len(pools) == 1, f"the device processes {devices} have the parents {pools}"
     return pools.pop(), devices
