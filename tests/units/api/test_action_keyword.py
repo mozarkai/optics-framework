@@ -53,6 +53,7 @@ class TestPressElement:
 class TestDetectAndPress:
     PAY, CANCEL = Node("Pay", (60, 80)), Node("Cancel", (20, 80))
     LOGO = Node("", (40, 40), image="logo.png")
+    CANCEL_DRAWN = Node("Cancel", (20, 80), ocr=True)
 
     @pytest.mark.parametrize(("shown", "element", "taps"), [
         pytest.param([PAY], "Pay", [(60, 80)], id="one locator, shown"),
@@ -64,9 +65,10 @@ class TestDetectAndPress:
         pytest.param([PAY, LOGO], "logo.png|Pay", [(40, 40)], id="both shown, an image listed before a text"),
         pytest.param([PAY, LOGO], "Pay|logo.png", [(60, 80)], id="both shown, a text listed before an image"),
         pytest.param([PAY], "logo.png|Pay", [(60, 80)], id="an image listed first, only the text shown"),
+        pytest.param([PAY, CANCEL_DRAWN], "Cancel|Pay", [(20, 80)], id="the first listed read only by OCR"),
     ])
     def test_it_presses_the_locator_on_the_screen_or_nothing(self, keywords, shown, element, taps):
-        phone, action = keywords(*shown, images=True)
+        phone, action = keywords(*shown, images=True, ocr=True)
         action.detect_and_press(element, "0")
         assert phone.taps == taps
 
@@ -83,6 +85,18 @@ class TestDetectAndPress:
         monkeypatch.setattr(phone, "find", gone_once_seen)
         action.detect_and_press("Pay|Cancel", "0")
         assert (phone.taps, phone.lookups.count("Pay")) == ([], 2)
+
+    @pytest.mark.parametrize("values", [
+        pytest.param(["Cancel|Pay", "Back"], id="a later locator of the first value shown"),
+        pytest.param(["Cancel|Back", "Pay"], id="only the next value shown"),
+    ])
+    def test_a_list_among_a_names_values(self, tmp_path, fake_time, values):
+        phone = Phone([self.PAY])
+        keywords = phone_keywords(phone, tmp_path, modules={"pay": [("Detect And Press", ["${pay}", "0"])]})
+        for value in values:
+            keywords.flow_control.session.elements.add_element("pay", value)
+        keywords.flow_control.execute_module("pay")
+        assert phone.taps == [(60, 80)]
 
     def test_a_list_takes_no_more_camera_frames_than_the_one_locator_it_presses(self, keywords):
         runs = {}

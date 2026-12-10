@@ -913,9 +913,9 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         try:
-            shown = self.verifier._screen_shows(element, timeout)
+            shown = self.verifier._screen_shows(element, timeout, collect=True)
         except Exception as e:
-            if isinstance(e, OpticsError) and is_element_not_found(e.code) and e.code != Code.E0205 and fallback.more_to_try():
+            if isinstance(e, OpticsError) and (e.code == Code.E0205 or (fallback.advances(e) and fallback.more_to_try())):
                 raise
             internal_logger.error(f"Error in detect_and_press: {e}")
             shown = None

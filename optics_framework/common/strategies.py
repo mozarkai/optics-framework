@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
+from itertools import takewhile
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
 import cv2
@@ -614,6 +615,7 @@ class _AssertState:
     frame: np.ndarray | None = None
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
+    ordered: bool = False
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -1038,12 +1040,13 @@ class StrategyManager:
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
         return self.look(elements, element_type, timeout, rule, visible=True)[0]
 
-    def look(self, elements: list, element_type: str, timeout: int, rule: str, visible: bool = False):
-        """``assert_presence``, or ``assert_visibility`` when ``visible``, and the ``elements`` the passing look saw, in their order."""
+    def look(self, elements: list, element_type: str, timeout: int, rule: str, visible: bool = False, ordered: bool = False):
+        """``assert_presence``, or ``assert_visibility`` when ``visible``, and the ``elements`` the passing look saw, in their order.
+        With ``ordered``, an ``any`` hit passes only once every strategy of its round has looked for the elements listed before it."""
         method_name = "assert_elements_visible" if visible else "assert_elements"
-        return self._assert(elements, element_type, timeout, rule, method_name)
+        return self._assert(elements, element_type, timeout, rule, method_name, ordered)
 
-    def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
+    def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str, ordered: bool = False):
         """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
         self.require_screen()
         rule = checked_rule(rule)
@@ -1073,6 +1076,7 @@ class StrategyManager:
         state = _AssertState(
             elements, dict.fromkeys(effective_elements, False), strategies,
             visible=method_name == "assert_elements_visible", rule=rule, deadline=time.monotonic() + timeout,
+            ordered=ordered and rule == "any",
         )
         while state.strategies:
             round_start = time.monotonic()
@@ -1106,28 +1110,30 @@ class StrategyManager:
         """Give each strategy one look at the elements still pending; the result once the rule is met."""
         state.frame = None
         state.vision_due = self._vision_due(state)
-        checked = False
+        checked, passed = False, None
         for strategy in state.strategies.copy():
             pending = self._due_pending(strategy, state)
             if not pending:
                 continue
             if checked and not state.first_round and time.monotonic() >= state.deadline:
-                return None
+                return passed
             vision = _is_vision(strategy)
             frame = self._round_frame(state) if vision else None
             if vision and frame is None:
                 continue
             checked = True
             result = self._check_with(strategy, pending, frame, state)
-            if result is not None:
-                return result
-        return None
+            passed = passed or result
+            if passed is not None and not state.ordered:
+                return passed
+        return passed
 
     @staticmethod
     def _due_pending(strategy: LocatorStrategy, state: _AssertState) -> list[str]:
         if _is_vision(strategy) and not state.vision_due:
             return []
-        return [e for e, hit in state.found.items() if not hit and strategy.can_assert(e)]
+        candidates = takewhile(lambda e: not state.found[e], state.found) if state.ordered else state.found
+        return [e for e in candidates if not state.found[e] and strategy.can_assert(e)]
 
     @staticmethod
     def _vision_due(state: _AssertState) -> bool:

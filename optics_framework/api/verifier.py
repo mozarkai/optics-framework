@@ -382,7 +382,8 @@ class Verifier:
         found: Optional[list],
     ) -> bool:
         (status, timestamp, annotated_frame), seen = self.strategy_manager.look(
-            elements, element_type, max(0.0, deadline - time.monotonic()), rule, visible=method_name == "assert_visibility")
+            elements, element_type, max(0.0, deadline - time.monotonic()), rule, visible=method_name == "assert_visibility",
+            ordered=found is not None)
         if found is not None:
             found.extend(seen)
         if timestamp:
@@ -434,17 +435,20 @@ class Verifier:
         """
         return self._screen_shows(elements, timeout, rule, event_name) is not None
 
-    def _screen_shows(self, elements: str, timeout: str, rule: str = "any", event_name: Optional[str] = None) -> Optional[list]:
-        """The locators of ``elements`` that :meth:`validate_screen`'s look saw, in their order; None when it did not pass."""
+    def _screen_shows(
+        self, elements: str, timeout: str, rule: str = "any", event_name: Optional[str] = None, collect: bool = False,
+    ) -> Optional[list]:
+        """None when :meth:`validate_screen`'s look did not pass, else a list. With ``collect`` the list holds the
+        locators of ``elements`` the look saw, in their order, and an invalid locator fails instead of reading as absent."""
         internal_logger.debug(f"Validating screen for elements: {elements}")
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
-        found: list = []
+        found: Optional[list] = [] if collect else None
         try:
             seconds, rule = int(timeout), checked_rule(rule)
             passed = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence", found=found))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (_is_miss(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or (collect and e.code == Code.E0205) or (_is_miss(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return None
@@ -453,7 +457,7 @@ class Verifier:
             return None
         if not passed and fallback.more_to_try():
             raise ElementNotFound(elements)
-        return found if passed else None
+        return (found or []) if passed else None
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
