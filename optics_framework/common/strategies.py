@@ -1133,21 +1133,42 @@ class StrategyManager:
             elements, dict.fromkeys(effective_elements, False), strategies,
             visible=method_name == "assert_elements_visible", rule=rule, deadline=time.monotonic() + timeout,
         )
+        # One extra probe can catch a quick DOM update without changing the normal cadence.
+        quick_css = len(elements) == 1 and elements[0].startswith("css=") and len(strategies) == 1 and (
+            getattr(strategies[0].element_source, "REQUIRED_DRIVER_TYPE", None) == "playwright"
+            and not _is_vision(strategies[0])
+        )
+        result = self._poll_assertion(state, quick_css)
+        if result is not None:
+            return result
+
+        for strategy in state.strategies:
+            execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
+        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+
+    def _poll_assertion(
+        self, state: _AssertState, quick_css: bool
+    ) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
+        """Run assertion rounds, keeping any early probe separate from the regular cadence."""
+        normal_retry_at = None
         while state.strategies:
             round_start = time.monotonic()
             result = self._assert_round(state)
             if result is not None:
                 return result
-            state.first_round = False
-            now = time.monotonic()
-            if now >= state.deadline:
+            first_round, state.first_round = state.first_round, False
+            if time.monotonic() >= state.deadline:
                 break
             poll_wait.round_missed()
-            time.sleep(max(0.0, min(round_start + _ASSERT_POLL_INTERVAL_S, state.deadline) - time.monotonic()))
-
-        for strategy in state.strategies:
-            execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
-        raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
+            now = time.monotonic()
+            next_at = round_start + _ASSERT_POLL_INTERVAL_S
+            early_at = round_start + 0.1
+            if first_round and quick_css and now < early_at < state.deadline:
+                normal_retry_at, next_at = next_at, early_at
+            elif normal_retry_at is not None:
+                next_at, normal_retry_at = normal_retry_at, None
+            time.sleep(max(0.0, min(next_at, state.deadline) - now))
+        return None
 
     def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""
