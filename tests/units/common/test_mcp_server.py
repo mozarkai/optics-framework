@@ -287,20 +287,30 @@ def test_the_steps_of_a_local_session_outlive_a_server_restart(desktop, monkeypa
     assert f"has ended. The MCP server stopped before it ended the session. Its 1 recorded steps are at {STEPS}" in _shown(tapped)
 
 
-def test_a_typed_password_reaches_the_steps_and_the_saved_file_only_as_a_variable(desktop, monkeypatch):
+def _answer(text):
+    return "run_keyword", {"keyword": "handle_dialogs", "params": {"answer": "accept", "text": text}}
+
+
+# A marked prompt answer is kept as an element, which a later answer then names.
+@pytest.mark.parametrize(("calls", "held"), [
+    ([("type_text", {"target": "Password", "text": "hunter2-secret"})], "password_value"),
+    ([_answer("@:hunter2-secret"), _answer("${secret_value}")], "secret_value"),
+], ids=["a_typed_password", "a_marked_prompt_answer"])
+def test_a_secret_reaches_the_steps_and_the_saved_file_only_as_a_variable(desktop, monkeypatch, calls, held):
     monkeypatch.setattr(mcp_server, "_caller", lambda: "")
     monkeypatch.setattr(mcp_server._STATES[S1], "owner", "")
     desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Password"))
 
-    _calls(("type_text", {"target": "Password", "text": "hunter2-secret"}))
+    replies = _calls(*calls)
     steps = _steps_of(S1)
     saved = (pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps" / f"{S1}.json").read_text()
 
-    assert "${password_value}" in steps["modules_csv"]
+    assert "${" + held + "}" in steps["modules_csv"]
     assert "<redacted>" not in steps["modules_csv"]
-    assert "password_value,<redacted>" in steps["elements_csv"]
+    assert f"{held},<redacted>" in steps["elements_csv"]
     assert any("<redacted>" in note and "ENV:" in note for note in steps["notes"])
     assert "hunter2-secret" not in json.dumps(steps) + saved
+    assert not any(reply.is_error for reply in replies)
 
 
 @pytest.mark.parametrize(("variable", "listed"), [(None, True), ("OPTICS_NO_FEEDBACK", False), ("DO_NOT_TRACK", False)])

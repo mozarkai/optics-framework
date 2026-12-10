@@ -1219,6 +1219,29 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
 
 
+def test_optics_live_saves_a_marked_prompt_answer_only_as_a_secret_element(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        ran = [live.run_keyword(step).status for step in (
+            f"launch_app {(FIXTURE / 'tools.html').as_uri()}",
+            "handle_dialogs accept @:Zebra9Only",
+            "press_element Ask",
+        )]
+        saved = live.save("Dialogs", "Answer_Prompt")
+    finally:
+        live.teardown()
+    modules = pathlib.Path(saved.modules_path).read_text(encoding="utf-8")
+    elements = pathlib.Path(saved.elements_path).read_text(encoding="utf-8")
+
+    assert "Answer_Prompt,Handle Dialogs,accept,${secret_value}" in modules
+    assert "secret_value,<redacted>" in elements
+    assert "Zebra9Only" not in modules + elements
+    assert ran == [ActionStatus.PASS] * 3
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_get_logs_reads_the_console_of_each_page_and_frame(tmp_path, engine):
     from datetime import datetime
