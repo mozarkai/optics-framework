@@ -94,6 +94,7 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
 
 def _end(session: "Session") -> None:
     """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.cancel_event.set()
     # Every fallback driver, not just the first that answers: a later one may have a browser open.
     for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
         try:
@@ -113,8 +114,11 @@ def _end(session: "Session") -> None:
 
 
 def _end_group(group: "Session") -> None:
+    parts = [*group.devices.values(), group]
+    for part in parts:
+        part.cancel_event.set()
     group.idle.stop()
-    for part in [*group.devices.values(), group]:
+    for part in parts:
         _end(part)
 
 
@@ -184,6 +188,7 @@ class Session:
         self.group: "Session" = self
         self.device: Optional[str] = None
         self.idle = IdleDevices()
+        self.cancel_event = threading.Event()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)

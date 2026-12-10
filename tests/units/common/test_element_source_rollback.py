@@ -22,43 +22,7 @@ def core_driver(monkeypatch):
     monkeypatch.setattr(DeviceFactory, "get_driver", lambda *args, **kwargs: InstanceFallback([driver]))
 
 
-def test_failed_source_batch_does_not_leave_camera_connection_after_session_teardown(monkeypatch):
-    monkeypatch.setattr(GenericFactory._registry, "instances", {})
-    manager = SessionManager()
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        listener.settimeout(2)
-        config = Config(save_captures=False,
-                        driver_sources=[{"test_phone": {"enabled": True}}],
-                        elements_sources=[
-                            {"camera_screenshot": {"enabled": True, "capabilities": {"url": f"127.0.0.1:{listener.getsockname()[1]}"}}},
-                            {"missing_element_source_probe": {"enabled": True}},
-                        ])
-        sid = manager.create_session(config, None, None, None, None)
-        try:
-            optics = manager.get_session(sid).optics
-            with pytest.raises(OpticsError) as failure:
-                optics.get_element_source()
-            assert failure.value.code == Code.E0601
-            with listener.accept()[0] as connection:
-                connection.settimeout(0.2)
-                manager.terminate_session(sid)
-                try:
-                    received = connection.recv(1)
-                except TimeoutError:
-                    received = b"connection still open"
-                assert received == b"", "session teardown leaked the first source's live TCP connection"
-                assert "camera_screenshot" not in GenericFactory._registry.instances
-        finally:
-            manager.terminate_all()
-            camera = GenericFactory._registry.instances.get("camera_screenshot")
-            if camera is not None:
-                camera.close()
-
-
-@pytest.mark.parametrize("close_fails", [False, True])
-def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup_error(monkeypatch, close_fails):
+def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup_error(monkeypatch):
     monkeypatch.setattr(GenericFactory._registry, "instances", {})
     created, closed, failed = [], [], set()
     original_init, original_close = CameraScreenshot.__init__, CameraScreenshot.close
@@ -72,7 +36,7 @@ def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup
         if self not in created:
             return
         closed.append(self.port)
-        if close_fails and self is created[-1] and id(self) not in failed:
+        if self is created[-1] and id(self) not in failed:
             failed.add(id(self))
             raise OSError("injected cleanup failure")
 

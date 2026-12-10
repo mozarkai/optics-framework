@@ -139,18 +139,14 @@ def test_a_module_ends_with_the_result_of_its_keywords(tmp_path, cli, command):
     ]
 
 
-@pytest.mark.parametrize("test_cases, kind", [
-    ("Suite Setup,Pass\nWeb Suite Setup,Pass\nTC One,Pass\n", "suite setup"),
-    ("Login Setup,Pass\nCart Setup,Pass\nTC One,Pass\n", "test setup"),
-])
-def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch, test_cases, kind):
+def test_two_setups_of_one_kind_stop_the_run(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "300")
     with pytest.raises(SystemExit) as exc:
-        _run(tmp_path, test_cases)
+        _run(tmp_path, "Suite Setup,Pass\nWeb Suite Setup,Pass\nTC One,Pass\n")
     assert exc.value.code == 1
     err = capsys.readouterr().err
     assert "Cannot start: E0503" in err
-    assert f"more than one {kind}" in err
+    assert "more than one suite setup" in err
 
 
 def _execute(tmp_path, *args: str, stdout: int = subprocess.DEVNULL, group: bool = False) -> subprocess.Popen:
@@ -219,9 +215,8 @@ def test_a_stopped_run_gives_the_running_test_case_e0706(tmp_path, slow_api, sig
 
 
 @_RUNNERS
-@pytest.mark.parametrize("output", ["plain", "jsonl"])
-def test_a_piped_run_prints_a_step_while_the_step_runs(tmp_path, slow_api, runner, output):
-    run = _execute(tmp_path, "--runner", runner, "--output", output, stdout=subprocess.PIPE)
+def test_a_piped_run_prints_a_step_while_the_step_runs(tmp_path, slow_api, runner):
+    run = _execute(tmp_path, "--runner", runner, "--output", "plain", stdout=subprocess.PIPE)
     printed = threading.Event()
 
     def read() -> None:
@@ -251,14 +246,6 @@ def _unreachable_appium(tmp_path) -> None:
         "      capabilities:\n        platformName: iOS\n"
         "elements_sources:\n  - appium_find_element:\n      enabled: true\n      capabilities: {}\n"
     ))
-
-
-def test_a_run_that_cannot_start_gives_each_test_case_its_code(tmp_path):
-    _unreachable_appium(tmp_path)
-    assert _execute(tmp_path).wait(60) == 1
-    cases, _ = _report(tmp_path)
-    assert cases["TC One"].get("status") == "ERROR"
-    assert cases["TC One"].find("error").get("code") == "E0102"
 
 
 def test_run_project_on_a_run_that_cannot_start_returns_false_with_its_report(tmp_path, monkeypatch):

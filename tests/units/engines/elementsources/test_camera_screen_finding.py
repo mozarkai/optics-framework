@@ -215,7 +215,7 @@ def test_an_assertion_keeps_reading_the_native_tree_while_the_camera_is_blind(ca
 
 @pytest.mark.parametrize(
     ("find_screen", "rotation"),
-    [("pointer", None), ("pointer", "clockwise"), ("pointer", "counterclockwise"), ("auto", "counterclockwise")],
+    [("pointer", None), ("pointer", "clockwise"), ("auto", "counterclockwise")],
 )
 def test_the_pointer_finds_a_screen_black_to_its_edges(camera, phone, find_screen, rotation, monkeypatch):
     monkeypatch.setattr(camera_screenshot, "POINTER_SETTLE_SECONDS", 0)

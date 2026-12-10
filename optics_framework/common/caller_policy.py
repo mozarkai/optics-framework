@@ -1,12 +1,16 @@
 """What a remote caller (``Config.remote_caller``: ``optics serve``, HTTP MCP) may make the server touch."""
+import asyncio
 from collections.abc import Iterator
+from contextlib import suppress
 import fnmatch
 import ipaddress
 import os
 import socket
+import struct
 import sys
+import threading
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 import urllib3
@@ -21,12 +25,24 @@ _LOCAL_RESOURCE_SCHEMES = frozenset({
 })
 
 ENV_API_ALLOWED_HOSTS = "OPTICS_API_ALLOWED_HOSTS"
+ENV_DRIVER_ALLOWED_HOSTS = "OPTICS_DRIVER_ALLOWED_HOSTS"
+ENV_BROWSER_ALLOWED_HOSTS = "OPTICS_BROWSER_ALLOWED_HOSTS"
 _ALLOWED_API_SCHEMES = frozenset({"http", "https"})
+_WS_ONLY_SCHEMES = frozenset({"ws", "wss"})
+_ALLOWED_WS_SCHEMES = _ALLOWED_API_SCHEMES | _WS_ONLY_SCHEMES
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _BLOCKED_METADATA_HOSTS = frozenset({
     "localhost", "metadata", "metadata.google.internal", "metadata.goog",
     "instance-data", "instance-data.ec2.internal",
 })
 _NAT64_WELL_KNOWN_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+class _RemoteFlag:
+    remote_caller = True
+
+
+_REMOTE_CONFIG = _RemoteFlag()
 
 
 def _is_remote(config: Any) -> bool:
@@ -91,52 +107,56 @@ def _argument_value(value: Any) -> Any:
     return value
 
 
-def _parse_port(text: str, entry: str) -> int:
+def _parse_port(text: str, entry: str, env_var: str = ENV_API_ALLOWED_HOSTS) -> int:
     try:
         port = int(text)
     except ValueError as exc:
-        raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid port") from exc
+        raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid port") from exc
     if not 1 <= port <= 65535:
-        raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' port must be between 1 and 65535")
+        raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' port must be between 1 and 65535")
     return port
 
 
-def _split_allowed_host_port(entry: str) -> tuple[str, int | None]:
+def _split_allowed_host_port(entry: str, env_var: str = ENV_API_ALLOWED_HOSTS) -> tuple[str, int | None]:
     if entry.startswith("["):
         host, sep, rest = entry[1:].partition("]")
         if not sep or not host:
-            raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid IPv6 host")
+            raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid IPv6 host")
         if rest:
             if not rest.startswith(":"):
-                raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{entry}' has an invalid port")
-            return host, _parse_port(rest[1:], entry)
+                raise OpticsError(Code.E0501, f"{env_var} entry '{entry}' has an invalid port")
+            return host, _parse_port(rest[1:], entry, env_var)
         return host, None
     if entry.count(":") == 1:
         host, port_text = entry.rsplit(":", 1)
-        return host, _parse_port(port_text, entry)
+        return host, _parse_port(port_text, entry, env_var)
     return entry, None
 
 
-def _parse_allowed_entry(raw: str) -> tuple[str, int | None]:
+def _parse_allowed_entry(raw: str, env_var: str = ENV_API_ALLOWED_HOSTS) -> tuple[str, int | None]:
     entry = raw.strip().lower()
-    host, port = _split_allowed_host_port(entry)
+    host, port = _split_allowed_host_port(entry, env_var)
     host = host.rstrip(".")
     if not host or "/" in host:
-        raise OpticsError(Code.E0501, f"{ENV_API_ALLOWED_HOSTS} entry '{raw.strip()}' must be a host or host:port")
+        raise OpticsError(Code.E0501, f"{env_var} entry '{raw.strip()}' must be a host or host:port")
     if "*" in host:
         labels = host[2:].split(".") if host.startswith("*.") else []
         if "*" in host[2:] or len(labels) < 2 or not all(labels):
             raise OpticsError(
                 Code.E0501,
-                f"{ENV_API_ALLOWED_HOSTS} wildcards must keep a domain, such as '*.example.com': {raw.strip()}",
+                f"{env_var} wildcards must keep a domain, such as '*.example.com': {raw.strip()}",
             )
     return host, port
 
 
+def _allowed_hosts(env_var: str) -> list[tuple[str, int | None]]:
+    raw = os.environ.get(env_var, "")
+    return [_parse_allowed_entry(item, env_var) for item in raw.split(",") if item.strip()]
+
+
 def api_allowed_hosts() -> list[tuple[str, int | None]]:
     """Operator-allowed outbound API hosts from ``OPTICS_API_ALLOWED_HOSTS`` (comma-separated host or host:port)."""
-    raw = os.environ.get(ENV_API_ALLOWED_HOSTS, "")
-    return [_parse_allowed_entry(item) for item in raw.split(",") if item.strip()]
+    return _allowed_hosts(ENV_API_ALLOWED_HOSTS)
 
 
 def _entry_matches(host: str, port: int, pattern: str, allowed_port: int | None) -> bool:
@@ -163,57 +183,133 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return not ip.is_global or ip.is_multicast
 
 
-def _refuse_noncanonical_ipv4(host: str) -> None:
+def _refuse_noncanonical_ipv4(host: str, label: str = "API request") -> None:
     """Refuse octal, hex, short or integer IPv4 forms (e.g. ``0177.0.0.1``, ``2130706433``, ``127.1``) that resolvers parse inconsistently."""
     try:
         canonical = str(ipaddress.IPv4Address(socket.inet_aton(host)))
     except OSError:
         return
     if host != canonical:
-        raise OpticsError(Code.E0501, f"A remote session API request cannot use non-canonical IPv4 host '{host}'")
+        raise OpticsError(Code.E0501, f"A remote session {label} cannot use non-canonical IPv4 host '{host}'")
 
 
 def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
 
 
-def url_origin(url: str) -> tuple[str, str, int] | None:
-    """``(scheme, host, port)`` of an HTTP(S) URL for cross-origin redirect checks, else ``None``."""
+def _url_origin(url: str, schemes: frozenset[str]) -> tuple[str, str, int] | None:
     if not isinstance(url, str):
         return None
     try:
         parsed = urllib3.util.parse_url(url.strip())
     except ValueError:
         return None
-    if parsed.scheme not in _ALLOWED_API_SCHEMES or not parsed.host:
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in schemes or not parsed.host:
         return None
-    default_port = 443 if parsed.scheme == "https" else 80
-    port = default_port if parsed.port is None else parsed.port
-    return parsed.scheme, parsed.host.strip("[]").rstrip(".").lower(), port
+    port = _DEFAULT_PORTS[scheme] if parsed.port is None else parsed.port
+    if not 1 <= port <= 65535:
+        return None
+    return scheme, parsed.host.strip("[]").rstrip(".").lower(), port
 
 
-def _parse_api_target(url: str) -> tuple[str, int]:
+def url_origin(url: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, port)`` of an HTTP(S) URL for cross-origin redirect checks, else ``None``."""
+    return _url_origin(url, _ALLOWED_API_SCHEMES)
+
+
+def _parse_target(url: str, schemes: frozenset[str], label: str) -> tuple[str, int]:
+    if "ws" in schemes:
+        scheme_hint = "an http(s) or ws(s)" if "http" in schemes else "a ws(s)"
+    else:
+        scheme_hint = "an http(s)"
     if not isinstance(url, str) or _has_control_chars(url):
-        raise OpticsError(Code.E0501, "A remote session API request must use a valid http(s) URL")
-    origin = url_origin(url)
+        raise OpticsError(Code.E0501, f"A remote session {label} must use {scheme_hint} URL")
+    origin = _url_origin(url, schemes)
     if origin is None:
-        raise OpticsError(Code.E0501, "A remote session API request must use an http(s) URL with a host")
+        raise OpticsError(Code.E0501, f"A remote session {label} must use {scheme_hint} URL with a host")
     _, host, port = origin
     if not host or "%" in host:
-        raise OpticsError(Code.E0501, "A remote session API request has an invalid target host")
-    _refuse_noncanonical_ipv4(host)
+        raise OpticsError(Code.E0501, f"A remote session {label} has an invalid target host")
+    _refuse_noncanonical_ipv4(host, label)
     return host, port
 
 
-def _resolve_target_ips(host: str, port: int) -> tuple[str, ...]:
+def _resolve_target_ips(host: str, port: int, label: str = "API target") -> tuple[str, ...]:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise OpticsError(Code.E0501, f"A remote session cannot resolve API target host '{host}'") from exc
+        raise OpticsError(Code.E0501, f"A remote session cannot resolve {label} host '{host}'") from exc
     addresses = tuple(dict.fromkeys(str(info[4][0]).split("%", 1)[0] for info in infos if info[4]))
     if not addresses:
-        raise OpticsError(Code.E0501, f"A remote session cannot resolve API target host '{host}'")
+        raise OpticsError(Code.E0501, f"A remote session cannot resolve {label} host '{host}'")
     return addresses
+
+
+def _refuse_blocked_addresses(addresses: tuple[str, ...], host: str, env_var: str, label: str) -> None:
+    for addr in addresses:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError as exc:
+            raise OpticsError(Code.E0501, f"A remote session cannot verify {label} address for '{host}'") from exc
+        if _is_blocked_ip(ip):
+            raise OpticsError(
+                Code.E0501,
+                f"A remote session cannot use private or internal {label} host '{host}'; "
+                f"set {env_var} to allow specific hosts",
+            )
+
+
+def _refuse_private_host(host: str, port: int, *, env_var: str, label: str) -> tuple[str, ...]:
+    host = host.strip("[]").rstrip(".").lower()
+    if not host or "%" in host or _has_control_chars(host) or not 1 <= port <= 65535:
+        raise OpticsError(Code.E0501, f"A remote session {label} has an invalid target host")
+    _refuse_noncanonical_ipv4(host, label)
+    if any(_entry_matches(host, port, pattern, allowed_port) for pattern, allowed_port in _allowed_hosts(env_var)):
+        return ()
+    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".localhost"):
+        raise OpticsError(
+            Code.E0501,
+            f"A remote session cannot use {label} host '{host}'; set {env_var} to allow specific hosts",
+        )
+    addresses = _resolve_target_ips(host, port, label)
+    _refuse_blocked_addresses(addresses, host, env_var, label)
+    return addresses
+
+
+def _refuse_private_url(url: str, *, schemes: frozenset[str], env_var: str, label: str) -> tuple[str, ...]:
+    host, port = _parse_target(url, schemes, label)
+    return _refuse_private_host(host, port, env_var=env_var, label=label)
+
+
+def refuse_private_navigation(config: Any, target: Any) -> tuple[str, ...]:
+    """Refuse remote browser navigation to loopback, link-local, private, reserved or metadata hosts."""
+    if not _is_remote(config) or not isinstance(target, str):
+        return ()
+    stripped = target.strip()
+    if not stripped or stripped.lower() == "about:blank":
+        return ()
+    if stripped.startswith("//"):
+        check_url = f"http:{stripped}"
+    elif urlsplit(stripped).scheme.lower() in _ALLOWED_API_SCHEMES:
+        check_url = stripped
+    else:
+        return ()
+    return _refuse_private_url(
+        check_url,
+        schemes=_ALLOWED_API_SCHEMES,
+        env_var=ENV_BROWSER_ALLOWED_HOSTS,
+        label="browser navigation",
+    )
+
+
+def refuse_private_capabilities(capabilities: dict[str, Any], *, enabled: bool = True) -> None:
+    """Refuse remote session capabilities carrying private browser start URLs (e.g. Selenium ``browserURL``)."""
+    if not enabled:
+        return
+    browser_url = capabilities.get("browserURL")
+    if isinstance(browser_url, str) and browser_url.strip():
+        refuse_private_navigation(_REMOTE_CONFIG, browser_url)
 
 
 def refuse_private_target(config: Any, url: str) -> tuple[str, ...]:
@@ -224,27 +320,20 @@ def refuse_private_target(config: Any, url: str) -> tuple[str, ...]:
     """
     if not _is_remote(config):
         return ()
-    host, port = _parse_api_target(url)
-    if any(_entry_matches(host, port, pattern, allowed_port) for pattern, allowed_port in api_allowed_hosts()):
+    return _refuse_private_url(url, schemes=_ALLOWED_API_SCHEMES, env_var=ENV_API_ALLOWED_HOSTS, label="API request")
+
+
+def refuse_remote_endpoint(name: str, url: str, *, allow_ws: bool = False) -> tuple[str, ...]:
+    """Refuse a private, loopback, link-local, reserved or metadata driver/service endpoint URL for a remote caller."""
+    schemes = _ALLOWED_WS_SCHEMES if allow_ws else _ALLOWED_API_SCHEMES
+    return _refuse_private_url(url, schemes=schemes, env_var=ENV_DRIVER_ALLOWED_HOSTS, label=f"{name} endpoint")
+
+
+def refuse_private_driver_url(config: Any, name: str, url: str, *, allow_ws: bool = False) -> tuple[str, ...]:
+    """Enforce ``refuse_remote_endpoint`` only when ``config`` represents a remote caller."""
+    if not _is_remote(config):
         return ()
-    if host in _BLOCKED_METADATA_HOSTS or host.endswith(".localhost"):
-        raise OpticsError(
-            Code.E0501,
-            f"A remote session cannot send API requests to '{host}'; set {ENV_API_ALLOWED_HOSTS} to allow specific hosts",
-        )
-    addresses = _resolve_target_ips(host, port)
-    for addr in addresses:
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError as exc:
-            raise OpticsError(Code.E0501, f"A remote session cannot verify API target address for '{host}'") from exc
-        if _is_blocked_ip(ip):
-            raise OpticsError(
-                Code.E0501,
-                f"A remote session cannot send API requests to private or internal host '{host}'; "
-                f"set {ENV_API_ALLOWED_HOSTS} to allow specific hosts",
-            )
-    return addresses
+    return refuse_remote_endpoint(name, url, allow_ws=allow_ws)
 
 
 def _connect_pinned(conn: urllib3.connection.HTTPConnection, addresses: tuple[str, ...]) -> socket.socket:
@@ -275,6 +364,29 @@ def _connect_pinned(conn: urllib3.connection.HTTPConnection, addresses: tuple[st
     raise urllib3.exceptions.NewConnectionError(conn, "No verified target addresses")
 
 
+def _pin_pool_manager(pool: urllib3.PoolManager, addresses: tuple[str, ...]) -> urllib3.PoolManager:
+    """Bind a urllib3 PoolManager's HTTP/HTTPS pools to pre-verified IPs without re-resolving DNS."""
+    if not addresses:
+        return pool
+
+    class _PinnedHTTPConnection(urllib3.connection.HTTPConnection):
+        def _new_conn(self):
+            return _connect_pinned(self, addresses)
+
+    class _PinnedHTTPSConnection(urllib3.connection.HTTPSConnection):
+        def _new_conn(self):
+            return _connect_pinned(self, addresses)
+
+    class _PinnedHTTPPool(urllib3.connectionpool.HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSPool(urllib3.connectionpool.HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    pool.pool_classes_by_scheme = {"http": _PinnedHTTPPool, "https": _PinnedHTTPSPool}
+    return pool
+
+
 class _PinnedAdapter(requests.adapters.HTTPAdapter):
     """HTTPAdapter whose connections dial only pre-verified IPs while keeping Host and TLS SNI intact."""
 
@@ -283,24 +395,36 @@ class _PinnedAdapter(requests.adapters.HTTPAdapter):
         super().__init__(pool_connections=1, pool_maxsize=1)
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        addresses = self._addresses
+        pool = urllib3.PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
+        self.poolmanager = _pin_pool_manager(pool, self._addresses)
 
-        class _PinnedHTTPConnection(urllib3.connection.HTTPConnection):
-            def _new_conn(self):
-                return _connect_pinned(self, addresses)
 
-        class _PinnedHTTPSConnection(urllib3.connection.HTTPSConnection):
-            def _new_conn(self):
-                return _connect_pinned(self, addresses)
+def remote_webdriver_connection(
+    base_cls: type, url: str, addresses: tuple[str, ...], *args: Any, **kwargs: Any
+) -> Any:
+    """Wrap a Selenium/Appium RemoteConnection so remote callers cannot follow redirects, use server proxies or rebind DNS."""
+    origin = url_origin(url)
+    state = threading.local()
 
-        class _PinnedHTTPPool(urllib3.connectionpool.HTTPConnectionPool):
-            ConnectionCls = _PinnedHTTPConnection
+    class _GuardedConnection(base_cls):  # type: ignore[misc, valid-type]
+        def _get_connection_manager(self):
+            pool = super()._get_connection_manager()
+            pool.connection_pool_kw["retries"] = urllib3.Retry(total=0, redirect=False)
+            return _pin_pool_manager(pool, addresses)
 
-        class _PinnedHTTPSPool(urllib3.connectionpool.HTTPSConnectionPool):
-            ConnectionCls = _PinnedHTTPSConnection
+        def _request(self, method, req_url, body=None):
+            if getattr(state, "active", False):
+                raise OpticsError(Code.E0501, "A remote driver endpoint attempted an HTTP redirect")
+            if not isinstance(req_url, str) or url_origin(req_url) != origin:
+                raise OpticsError(Code.E0501, "A remote driver endpoint redirected to a different host or scheme")
+            state.active = True
+            try:
+                return super()._request(method, req_url, body=body)
+            finally:
+                state.active = False
 
-        self.poolmanager = urllib3.PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
-        self.poolmanager.pool_classes_by_scheme = {"http": _PinnedHTTPPool, "https": _PinnedHTTPSPool}
+    kwargs.setdefault("ignore_proxy", True)
+    return _GuardedConnection(*args, **kwargs)
 
 
 def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.cookies.RequestsCookieJar) -> requests.Session:
@@ -313,6 +437,179 @@ def open_api_session(config: Any, addresses: tuple[str, ...], cookies: requests.
         session.mount("http://", adapter)
         session.mount("https://", adapter)
     return session
+
+
+def post_remote_endpoint(
+    remote_caller: bool, name: str, url: str, *, payload: dict[str, Any], timeout: int | float
+) -> requests.Response:
+    """POST JSON to a remote service endpoint, enforcing target policy, IP pinning and no redirects for remote callers."""
+    if not remote_caller:
+        return requests.post(url, json=payload, timeout=timeout)
+    addresses = refuse_remote_endpoint(name, url)
+    with open_api_session(_REMOTE_CONFIG, addresses, requests.cookies.RequestsCookieJar()) as session:
+        return session.post(url, json=payload, timeout=timeout, allow_redirects=False)
+
+
+def resolve_remote_cdp_url(
+    config: Any, url: str, headers: dict[str, str] | None, timeout_s: float
+) -> str:
+    """Validate a Playwright remote URL and resolve HTTP CDP discovery with pinned IPs and no redirects for remote callers."""
+    addresses = refuse_private_driver_url(config, "playwright", url, allow_ws=True)
+    if not _is_remote(config) or urlsplit(url.strip()).scheme.lower() not in _ALLOWED_API_SCHEMES:
+        return url
+    parts = urlsplit(url.strip())
+    version_url = urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}/json/version/"))
+    try:
+        with open_api_session(_REMOTE_CONFIG, addresses, requests.cookies.RequestsCookieJar()) as session:
+            resp = session.get(version_url, headers=headers or {}, timeout=timeout_s, allow_redirects=False)
+        data = resp.json() if resp.status_code == 200 else None
+        ws_url = data.get("webSocketDebuggerUrl") if isinstance(data, dict) else None
+    except (requests.RequestException, ValueError):
+        ws_url = None
+    if not isinstance(ws_url, str) or not ws_url.strip():
+        raise OpticsError(Code.E0102, "Playwright could not discover the remote browser endpoint; check the server logs for details.")
+    ws_url = ws_url.strip()
+    _refuse_private_url(ws_url, schemes=_WS_ONLY_SCHEMES, env_var=ENV_DRIVER_ALLOWED_HOSTS, label="playwright endpoint")
+    return ws_url
+
+
+_SOCKS5_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_DENIED = b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_UNREACHABLE = b"\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00"
+_SOCKS5_UNSUPPORTED = b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00"
+
+
+async def _read_socks5_target(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> tuple[str, int] | None:
+    """Complete a no-auth SOCKS5 CONNECT handshake and return ``(host, port)`` or ``None``."""
+    ver, nmethods = await reader.readexactly(2)
+    if ver != 5:
+        return None
+    methods = await reader.readexactly(nmethods)
+    if 0 not in methods:
+        writer.write(b"\x05\xff")
+        await writer.drain()
+        return None
+    writer.write(b"\x05\x00")
+    await writer.drain()
+    ver, cmd, _, atyp = await reader.readexactly(4)
+    if ver != 5 or cmd != 1:
+        writer.write(_SOCKS5_UNSUPPORTED)
+        await writer.drain()
+        return None
+    if atyp == 1:
+        host = socket.inet_ntoa(await reader.readexactly(4))
+    elif atyp == 3:
+        length = (await reader.readexactly(1))[0]
+        host = (await reader.readexactly(length)).decode("ascii", errors="strict")
+    elif atyp == 4:
+        host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+    else:
+        writer.write(_SOCKS5_UNSUPPORTED)
+        await writer.drain()
+        return None
+    port = struct.unpack("!H", await reader.readexactly(2))[0]
+    return host, port
+
+
+async def _pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while chunk := await reader.read(65536):
+            writer.write(chunk)
+            await writer.drain()
+    except (OSError, asyncio.CancelledError):
+        # Peer closed, reset, or session teardown cancelled the tunnel; close the peer writer in finally.
+        return
+    finally:
+        with suppress(OSError):
+            writer.close()
+
+
+async def _open_verified_connection(
+    host: str, port: int, addresses: tuple[str, ...]
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Dial a pre-verified IP when pinning is active, or ``host`` when explicitly allowlisted."""
+    targets = addresses or (host,)
+    per_target_s = min(3.0, 10.0 / len(targets))
+    last_err: Exception | None = None
+    for target in targets:
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(target, port), timeout=per_target_s)
+        except OSError as exc:
+            last_err = exc
+    raise OSError(f"Could not connect to {host}:{port}") from last_err
+
+
+class BrowserNetworkGuard:
+    """Loopback SOCKS5 proxy that enforces ``ENV_BROWSER_ALLOWED_HOSTS`` and IP pinning on every browser TCP connection."""
+
+    def __init__(self) -> None:
+        self._server: asyncio.AbstractServer | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self.port: int = 0
+        self.server_url: str = ""
+        self.last_blocked: str | None = None
+
+    async def start(self) -> str:
+        self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
+        self.port = self._server.sockets[0].getsockname()[1]
+        self.server_url = f"socks5://127.0.0.1:{self.port}"
+        return self.server_url
+
+    async def stop(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+        # Cancel active tunnels before server.wait_closed(), which waits for accepted sockets on Python 3.12+.
+        tasks = tuple(self._tasks)
+        self._tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if server is not None:
+            with suppress(Exception):
+                await server.wait_closed()
+
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.create_task(self._handle(reader, writer))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        up_writer: asyncio.StreamWriter | None = None
+        try:
+            target = await _read_socks5_target(reader, writer)
+            if target is None:
+                return
+            host, port = target
+            try:
+                addresses = await asyncio.to_thread(
+                    _refuse_private_host, host, port, env_var=ENV_BROWSER_ALLOWED_HOSTS, label="browser navigation"
+                )
+            except OpticsError as exc:
+                self.last_blocked = exc.message
+                writer.write(_SOCKS5_DENIED)
+                await writer.drain()
+                return
+            try:
+                up_reader, up_writer = await _open_verified_connection(host, port, addresses)
+            except OSError:
+                writer.write(_SOCKS5_UNREACHABLE)
+                await writer.drain()
+                return
+            writer.write(_SOCKS5_OK)
+            await writer.drain()
+            await asyncio.gather(_pipe_stream(reader, up_writer), _pipe_stream(up_reader, writer))
+        except (OSError, asyncio.IncompleteReadError, UnicodeDecodeError, asyncio.CancelledError):
+            # Malformed handshake, aborted browser connection, or teardown cancellation; sockets close in finally.
+            return
+        finally:
+            for stream in (up_writer, writer):
+                if stream is not None:
+                    with suppress(OSError):
+                        stream.close()
 
 
 ENV_TN3270_ALLOWED_HOSTS = "OPTICS_TN3270_ALLOWED_HOSTS"

@@ -3,7 +3,7 @@ from typing import Optional
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.caller_policy import refuse_local_resource
+from optics_framework.common.caller_policy import refuse_local_resource, refuse_private_navigation
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.session_logs import LogRecord, check_log_options, select_logs
@@ -79,6 +79,7 @@ class AppManagement:
         :param event_name: The event triggering the app launch, if any.
         """
         refuse_local_resource(self._config, app_identifier)
+        refuse_private_navigation(self._config, app_identifier)
         return self.driver.launch_app(
             app_identifier=app_identifier,
             app_activity=app_activity,
@@ -105,6 +106,7 @@ class AppManagement:
         :param event_name: The event triggering the app start, if any.
         """
         refuse_local_resource(self._config, app_name)
+        refuse_private_navigation(self._config, app_name)
         self.driver.launch_other_app(app_name=app_name, event_name=event_name)
 
     def close_and_terminate_app(self) -> None:

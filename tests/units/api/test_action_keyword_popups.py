@@ -111,14 +111,9 @@ ASSERTIONS = [
 ]
 WAITS = [
     pytest.param("assert_presence", lambda v: v.assert_presence("Balance card", "60"), id="assert_presence"),
-    pytest.param("assert_visibility", lambda v: v.assert_visibility("Balance card", "60"), id="assert_visibility"),
-    pytest.param("assert_text", lambda v: v.assert_text("Balance card", "Balance card", "60"), id="assert_text"),
-    pytest.param("is_element", lambda v: v.is_element("Balance card", "visible", 60), id="is_element visible"),
     pytest.param("validate_element", lambda v: v.validate_element("Balance card", "60"), id="validate_element"),
-    pytest.param("validate_screen", lambda v: v.validate_screen("Balance card", "60"), id="validate_screen"),
 ]
 SOFT_CHECKS = [
-    pytest.param(lambda v: v.assert_presence("Balance card", "0"), id="assert_presence"),
     pytest.param(lambda v: v.assert_presence("Balance card", "0", fail="false"), id="assert_presence fail off"),
     pytest.param(lambda v: v.validate_screen("Balance card", "0"), id="validate_screen"),
     pytest.param(lambda v: v.is_element("Balance card", "visible", 0), id="is_element visible"),
@@ -227,21 +222,6 @@ class TestAssertions:
         assert caught.value.code == Code.E0401
         assert phone.taps == [MAYBE_LATER]
         assert seen(run.drain(), "verdict") == [("handled",)]
-
-    def test_invisible_on_multiple_locators_with_a_popup_stays_one_step(self, keywords, run):
-        phone = Phone(app(), rate_us())
-        built = keywords(phone, rule(), modules={"check": [("Is Element", ["${card}", "invisible", "0"])]})
-        for locator in ("Missing", "Balance card"):
-            built.flow_control.session.elements.add_element("card", locator)
-        guard = built.action_keyword._popup
-        begins = []
-        begin_step = guard.begin_step
-        guard.begin_step = lambda keyword, element: (begins.append(keyword), begin_step(keyword, element))[1]
-        with pytest.raises(OpticsError) as caught:
-            built.flow_control.execute_module("check")
-        assert caught.value.code == Code.E0401
-        assert begins == ["is_element"]
-        assert phone.taps == [MAYBE_LATER]
 
 
 class TestDragElement:

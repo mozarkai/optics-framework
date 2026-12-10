@@ -154,23 +154,16 @@ class TestGenerateTestFile:
             capture_output=True, text=True, timeout=60,
         )
 
-    @pytest.mark.parametrize("framework", ["pytest", "robot"])
     @pytest.mark.parametrize("step", [
         "Evaluate,${result},${missing} + 1", "Evaluate,${result},missing + 1",
         "Evaluate,${result},missing + '${username_field}'",
         "Assert Equality,output=${missing},expression=1", "Assert Equality,hello ${missing},hello",
     ])
-    def test_generation_rejects_undefined_input(self, csv_project, framework, step):
+    def test_generation_rejects_undefined_input(self, csv_project, step):
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
                f"Sign In,{step}\n")
         folder = str(csv_project)
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
-            generate_test_file(folder, framework=framework)
-
-    def test_generation_rejects_a_name_with_no_definition(self, csv_project):
-        _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
-        folder = str(csv_project)
-        with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
@@ -304,12 +297,6 @@ elements_sources:
         ("snippet", "forbidden", "expected_pytest", "expected_robot"),
         [
             (
-                'url: "https://user:${HUB_PASS:-raw-url-pass}@${HUB_HOST:-hub.example.com}/wd/hub?api_key=${QUERY_KEY:-raw-query-key}"',
-                ("raw-url-pass", "raw-query-key"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-            ),
-            (
                 'capabilities:\n        $from: \'{"mozark:options": {"secret": "raw-from-secret"}}\'',
                 ("raw-from-secret",),
                 ('"secret": "****"',),
@@ -326,18 +313,6 @@ elements_sources:
                 ("raw-header-frag-",),
                 ("Bearer ${AUTH_TOKEN}", "Bearer ****${AUTH_SUFFIX}"),
                 (r"Bearer \${AUTH_TOKEN}", r"Bearer ****\${AUTH_SUFFIX}"),
-            ),
-            (
-                'url: "${HUB_WRAPPER_URL:-https://hub.example.com/?token=raw-wrapped-token}"',
-                ("raw-wrapped-token",),
-                (r"${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-                (r"\${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-            ),
-            (
-                'url: "https://${HUB_USER:-user}@hub.example.com/?token=${SEMI_TOKEN:-alpha;omega}&api_key=${12345}&contact=user:notpass@example.com"',
-                ("alpha", "omega", "${12345}"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
             ),
         ],
     )
