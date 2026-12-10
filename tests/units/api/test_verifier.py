@@ -344,6 +344,14 @@ class TestValidateScreen:
                                            "branch": [("Condition", ["True", "hit", "element=${missing}"])]})
         assert keywords.flow_control.execute_module("branch") == [[True]]
 
+    def test_a_text_it_finds_spends_no_look_on_an_image_listed_before_it(self, tmp_path):
+        captures = {}
+        for elements in ("Login", "logo.png|Login"):
+            phone = Phone([Node("Login", SUBMIT)])
+            assert phone_keywords(phone, tmp_path, images=True).verifier.validate_screen(elements, "0") is True
+            captures[elements] = phone.captures
+        assert captures["logo.png|Login"] == captures["Login"]
+
     def test_detect_and_press_tries_every_locator_of_an_element(self, tmp_path):
         phone = Phone([Node("Login", SUBMIT)])
         keywords = phone_keywords(phone, tmp_path,

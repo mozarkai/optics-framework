@@ -332,13 +332,16 @@ class Verifier:
 
     def _assert_common(
         self, elements: str, timeout: int, rule: str,
-        event_name: Optional[str], fail: bool | str, method_name: str,
+        event_name: Optional[str], fail: bool | str, method_name: str, found: Optional[list] = None,
     ) -> bool:
         fail = str(fail).strip().lower() != "false"
         elements_list = utils.split_locators(elements)
 
         grouped_elements = self._group_elements_by_type(elements_list)
-        result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
+        result_parts, timestamps = self._process_element_groups(
+            grouped_elements, timeout, rule, method_name, found, elements_list)
+        if found is not None:
+            found.sort(key=elements_list.index)
 
         if not result_parts:
             internal_logger.warning("No valid elements provided for assertion.")
@@ -363,32 +366,42 @@ class Verifier:
             'Class': [el for el in elements_list if types[el] == 'Class'],
         }
 
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
-        """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
+    def _process_element_groups(
+        self, grouped_elements: dict, timeout: int, rule: str, method_name: str, found: Optional[list], order: list,
+    ) -> tuple:
+        """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look.
+        With ``found``, the locators each passing look saw go into it, and after an ``any`` hit a later group that
+        lists a locator before the hit (in ``order``) gets one look, so the first listed locator on screen is found."""
         result_parts, timestamps, misses = [], [], []
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
-            if not elem_group:
+            hit = rule == "any" and any(result_parts)
+            if _passed_over(elem_group, hit, found, order):
                 continue
             try:
-                status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
+                status = self._look_for_group(
+                    elem_group, elem_type, time.monotonic() if hit else deadline, rule, method_name, timestamps, found)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
                     raise
                 misses.append(e)
                 continue
             result_parts.append(status)
-            if rule == "any" and status:
-                break
 
         if misses and not any(result_parts):
             raise misses[0]
         return result_parts, timestamps
 
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
-        status, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
-            elements, element_type, max(0.0, deadline - time.monotonic()), rule)
+    def _look_for_group(
+        self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list,
+        found: Optional[list],
+    ) -> bool:
+        (status, timestamp, annotated_frame, found_by), seen = self.strategy_manager.look(
+            elements, element_type, max(0.0, deadline - time.monotonic()), rule, visible=method_name == "assert_visibility",
+            ordered=found is not None)
+        if found is not None:
+            found.extend(seen)
         if timestamp:
             timestamps.append(timestamp)
         if annotated_frame is not None and self.capture_output_dir is not None:
@@ -426,23 +439,31 @@ class Verifier:
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the verification, if any.
         """
+        return self._screen_shows(elements, timeout, rule, event_name) is not None
+
+    def _screen_shows(
+        self, elements: str, timeout: str, rule: str = "any", event_name: Optional[str] = None, collect: bool = False,
+    ) -> Optional[list]:
+        """None when :meth:`validate_screen`'s look did not pass, else a list. With ``collect`` the list holds the
+        locators of ``elements`` the look saw, in their order, and an invalid locator fails instead of reading as absent."""
         internal_logger.debug(f"Validating screen for elements: {elements}")
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
+        found: Optional[list] = [] if collect else None
         try:
             seconds, rule = int(timeout), checked_rule(rule)
-            found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, False, method_name="assert_presence"))
+            passed = self._popup_step("validate_screen", elements, lambda: self._assert_common(
+                elements, seconds, rule, event_name, False, method_name="assert_presence", found=found))
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS or (collect and e.code == Code.E0205) or (fallback.advances(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
-            return False
+            return None
         except Exception as e:
             internal_logger.error(f"Failed to Validate Screen: {e}")
-            return False
-        if not found and fallback.more_to_try():
+            return None
+        if not passed and fallback.more_to_try():
             raise ElementNotFound(elements)
-        return found
+        return (found or []) if passed else None
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
@@ -613,3 +634,11 @@ class Verifier:
             "screenshot": base64_screenshot,
             "elements": elements
         }
+
+
+def _passed_over(group: list, hit: bool, found: Optional[list], order: list) -> bool:
+    """Whether ``group`` gets no look: it is empty, or an ``any`` look already passed and it lists no locator
+    before every one in ``found`` (always, when the caller collects none)."""
+    if not group:
+        return True
+    return hit and (found is None or min(map(order.index, group)) >= min(map(order.index, found)))
