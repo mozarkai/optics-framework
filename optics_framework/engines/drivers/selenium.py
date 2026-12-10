@@ -278,12 +278,12 @@ class SeleniumDriver(DriverInterface):
             try:
                 if not self._clear_clipboard():
                     internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
-                self.driver.quit()
-                internal_logger.debug("Selenium session ended")
                 if event_name:
                     internal_logger.debug(
                         f"Ending Selenium session with event: {event_name}")
                     self.event_sdk.capture_event(event_name)
+                self.driver.quit()
+                internal_logger.debug("Selenium session ended")
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
