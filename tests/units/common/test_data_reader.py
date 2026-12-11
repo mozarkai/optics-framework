@@ -67,6 +67,7 @@ class TestAnEmptyParamCell:
         ("M,Condition,1 == 2,,Tap\n", {"taps": [(10, 10)]}),
         ("M,Condition,1 == 2,,1 == 1,,Tap\n", {}),
         ("M,Condition,1 == 2,Tap,,,Tap\n", {"taps": [(10, 10)]}),
+        ("M,Condition,,Tap,1 == 1,Tap\n", {"taps": [(10, 10)]}),
         ("M,Condition,1 == 2,Tap,Miss,,store_as=result\nMiss,Press Element,Gone\n", {"message": "Miss › Press Element: 'Gone' is not on the screen."}),
     ])
     async def test_a_condition_keeps_each_branch_in_its_place(self, tmp_path, rows, seen):
