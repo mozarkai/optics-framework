@@ -17,6 +17,7 @@ TN3270E_DEVICE_TYPE, TN3270E_FUNCTIONS = 0x02, 0x03
 TN3270E_REQUEST, TN3270E_IS, TN3270E_SEND = 0x07, 0x04, 0x08
 
 CMD_EW, WCC = 0xF5, 0xC3
+WCC_KEEP_LOCKED = 0xC1
 ORDER_SBA, ORDER_IC, ORDER_SF = 0x11, 0x13, 0x1D
 ORDER_BYTES = frozenset({0x11, 0x1D, 0x13, 0x3C, 0x05, 0x12, 0x28, 0x29, 0x2C, 0x08})
 
@@ -71,8 +72,8 @@ class _ScreenBuilder:
             self._cursor = data_addr
         return self
 
-    def build(self) -> bytes:
-        rec = bytes([CMD_EW, WCC]) + bytes(self._orders)
+    def build(self, wcc: int = WCC) -> bytes:
+        rec = bytes([CMD_EW, wcc]) + bytes(self._orders)
         if self._cursor is not None:
             rec += bytes([ORDER_SBA]) + _encode_addr(self._cursor) + bytes([ORDER_IC])
         return rec
@@ -170,9 +171,9 @@ class _MockClientSession:
         self.writer.write(bytes(raw))
         await self.writer.drain()
 
-    async def _send_screen(self, builder: _ScreenBuilder) -> None:
+    async def _send_screen(self, builder: _ScreenBuilder, wcc: int = WCC) -> None:
         self.inputs = builder.inputs
-        payload = builder.build()
+        payload = builder.build(wcc)
         if self.tn3270e:
             payload = b"\x00\x00\x00\x00\x00" + payload
         self.writer.write(payload.replace(b"\xff", b"\xff\xff") + bytes([IAC, EOR]))
@@ -318,6 +319,9 @@ class _MockClientSession:
         opt = fields.get("option", "").strip().upper()
         if opt == "DROP":
             self.writer.close()
+        elif opt == "HOLD":
+            # A busy host answers but leaves the keyboard locked.
+            await self._send_screen(_menu_screen("PLEASE WAIT"), wcc=WCC_KEEP_LOCKED)
         elif aid == AID_PF1 or opt == "1":
             self.state = "INQUIRY"
             await self._send_screen(_inquiry_screen())

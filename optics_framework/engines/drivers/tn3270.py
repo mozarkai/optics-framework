@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from optics_framework.common import caller_policy, utils
 from optics_framework.common.config_handler import expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, StepObservation
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -193,8 +193,8 @@ class Tn3270(DriverInterface):
         self._cached_png = None
         return screen
 
-    def render_xml(self) -> str:
-        screen = self.snapshot(drain=True)
+    def render_xml(self, *, drain: bool = True) -> str:
+        screen = self.snapshot(drain=drain)
         if self._cached_xml is None:
             self._cached_xml = screen.to_xml()
         return self._cached_xml
@@ -443,6 +443,15 @@ class Tn3270(DriverInterface):
         if isinstance(element, Field3270):
             return not element.protected
         return super().is_element_enabled(element)
+
+    def observe_repeat_step(self) -> StepObservation | None:
+        if self.driver is None:
+            return None
+        # A drain runs tnz's event loop, applying host data that the next step's own read would otherwise be first to see.
+        # The bump still reads the planes afresh: a key that failed after the host answered (keyboard left locked)
+        # skipped its own bump, so the cached screen would be the one from before that key.
+        self._bump()
+        return StepObservation("tn3270_xml", self.render_xml(drain=False))
 
     def popup_screen(self, source: Optional[str]) -> Tn3270PopupScreen:
         return Tn3270PopupScreen(source)
