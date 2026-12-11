@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
+import requests
 import yaml
 from pydantic import TypeAdapter, ValidationError
 from rich.cells import cell_len
@@ -53,6 +54,8 @@ if TYPE_CHECKING:
 _console = safe_console()
 
 _SOCKET_TIMEOUT_S = 3.0
+# The driver reads the desktop session for its answer, with waits of its own.
+_HOST_STATUS_TIMEOUT_S = 8.0
 _ADB_TIMEOUT_S = 10.0
 
 _STATUS_STYLE = {"ok": "green", "warn": "yellow", "fail": "red", "info": "blue"}
@@ -79,6 +82,7 @@ _LOCAL_APPIUM = {("127.0.0.1", 4723), ("localhost", 4723)}
 _DEFAULT_APPIUM = ("127.0.0.1", 4723)
 _DESKTOP_SYSTEMS = {"mac": "Darwin", "windows": "Windows", "linux": "Linux"}
 _MACOS_PERMISSIONS = "macOS permissions"
+_DESKTOP_HOST = "desktop host"
 
 
 class _Glyphs(NamedTuple):
@@ -174,19 +178,71 @@ def check_web(playwright_browser: str | None = None) -> list[Check]:
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
-                  target: str | None = None) -> list[Check]:
-    """Appium reachability, the xa11y driver in APPIUM_HOME, and on macOS the privacy permissions it needs."""
+                  target: str | None = None, url: str | None = None) -> list[Check]:
+    """Appium reachability, the xa11y driver in APPIUM_HOME, and what that driver tells about its desktop session."""
     system = system or platform.system()
     server = _appium_row(host, port)
     local = (host, port) in _LOCAL_APPIUM and _DESKTOP_SYSTEMS.get(target or "", system) == system
     rows = [server, _xa11y_row(_appium_home(), server.status == "ok", local)]
-    if system == "Darwin":
+    asks_host = server.status == "ok" and (target in _DESKTOP_SYSTEMS or (host, port) in _LOCAL_APPIUM)
+    told = _desktop_host_row(host, port, url) if asks_host else None
+    if told:
+        rows.append(told)
+    elif system == "Darwin":
         rows.append(Check(
             _MACOS_PERMISSIONS, "info", "not checked by doctor",
             "System Settings > Privacy & Security: give Accessibility, and Screen Recording for screenshots, "
             "to the Node.js that runs Appium (setup.sh shows its path), or to your terminal if you start Appium "
             "in it. Then restart Appium: launchctl kickstart -k gui/$(id -u)/appium-xa11y"))
     return rows
+
+
+def _desktop_host_row(host: str, port: int, url: str | None = None) -> Check | None:
+    """What appium-xa11y-driver tells about the desktop session it runs in; None when it tells nothing."""
+    status = _host_status(_host_status_url(host, port, url))
+    if status is None:
+        return None
+    facts = _host_facts(status)
+    step = status.get("next")
+    step = step if isinstance(step, str) else ""
+    if not facts and not step:
+        return None
+    session = status.get("session")
+    where = f"{status['platformName']}{f', {session} session' if isinstance(session, str) else ''}, at {host}:{port}"
+    missing = ", ".join(name for name, ready in facts.items() if not ready)
+    if missing or step:
+        return Check(_DESKTOP_HOST, "warn", f"{where}: not ready ({missing or 'see the next step'})", step)
+    return Check(_DESKTOP_HOST, "ok", f"{where}: ready ({', '.join(facts)})")
+
+
+def _host_facts(status: dict) -> dict[str, bool]:
+    """Each thing the driver checked and whether it is ready: the flags of the answer and the entries of its ``checks``."""
+    facts = {name: value for name, value in status.items() if isinstance(value, bool)}
+    checks = status.get("checks")
+    for check in checks if isinstance(checks, list) else []:
+        if isinstance(check, dict):
+            facts[str(check.get("name"))] = check.get("ok") is True
+    return facts
+
+
+def _host_status_url(host: str, port: int, url: str | None) -> str:
+    """Where the driver answers: below the server URL that config.yaml gives, else at the address, as Appium serves it."""
+    if url and "://" in url:
+        parts = urlparse(url)
+        return parts._replace(path=f"{parts.path.rstrip('/')}/xa11y/status", params="", query="", fragment="").geturl()
+    address = f"[{host}]" if ":" in host else host
+    return f"http://{address}:{port}/xa11y/status"  # NOSONAR Appium serves plain HTTP unless its URL tells another scheme
+
+
+def _host_status(url: str) -> dict | None:
+    """The answer of the driver's ``GET /xa11y/status``; None for a server without that driver or with an older one."""
+    try:
+        reply = requests.get(url, timeout=_HOST_STATUS_TIMEOUT_S, allow_redirects=False)
+        body = reply.json() if reply.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+    value = body.get("value") if isinstance(body, dict) else None
+    return value if isinstance(value, dict) and isinstance(value.get("platformName"), str) else None
 
 
 def _appium_home() -> Path:
@@ -799,7 +855,7 @@ def _required_rows(stack: dict) -> set[str]:
 def _target_rows() -> dict[str, tuple[str, ...]]:
     platforms = _appium_platforms()
     desktops = platforms.DESKTOP if platforms else ()
-    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER,) for name in desktops}}
+    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER, _DESKTOP_HOST) for name in desktops}}
 
 
 def _appium_platform(stack: dict) -> str:
@@ -813,6 +869,12 @@ def _appium_sessions(stacks: dict[str, dict]) -> list[tuple[tuple[str, int], str
     sessions = [(_split_host_port(_drivers(stack)["appium"].get("url")) or _DEFAULT_APPIUM, _appium_platform(stack))
                 for stack in stacks.values() if "appium" in _drivers(stack)]
     return list(dict.fromkeys(sessions)) or [(_DEFAULT_APPIUM, "android")]
+
+
+def _appium_urls(stacks: dict[str, dict]) -> dict[tuple[tuple[str, int], str], str]:
+    """The URL that config.yaml gives for each appium session: a server address and a platform."""
+    urls = ((_drivers(stack)["appium"].get("url"), _appium_platform(stack)) for stack in stacks.values() if "appium" in _drivers(stack))
+    return {(address, target): url for url, target in urls if (address := _split_host_port(url))}
 
 
 def _playwright_browser(stacks: dict[str, dict]) -> str | None:
@@ -956,8 +1018,9 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     sessions = _appium_sessions(stacks)
     (host, port), *others = dict.fromkeys(address for address, _ in sessions)
     desktops = [session for session in sessions if session[1] in _DESKTOP_SYSTEMS] or sessions[:1]
-    desktop_rows = [row for (desktop_host, desktop_port), target in desktops
-                    for row in check_desktop(desktop_host, desktop_port, target=target)]
+    urls = _appium_urls(stacks)
+    desktop_rows = [row for address, target in desktops
+                    for row in check_desktop(*address, target=target, url=urls.get((address, target)))]
     bluetooth: list[Check] = []
     usb_only: list[Check] = []
     mainframe: list[Check] = []
