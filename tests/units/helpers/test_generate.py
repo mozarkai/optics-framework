@@ -144,6 +144,32 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
+    def test_robot_modules_named_like_library_keywords_do_not_replace_them(self, csv_project):
+        pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nclosed,no\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nCheckout,Setup\nCheckout,Quit\n")
+        # Quit fails when it runs a second time, as it would in place of the teardown's Optics Quit.
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Setup,Assert Equality,${closed},no\n"
+               "Quit,Assert Equality,${closed},no\n"
+               "Quit,Evaluate,${closed},'yes'\n")
+        result = self._run_generated(csv_project, "robot", "robot")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+
+    @pytest.mark.parametrize("module", [
+        "Setup Optics", "quit_optics", "Collections.Set To Dictionary", "optics_framework.optics.Optics.Quit",
+    ])
+    def test_robot_generation_refuses_a_module_named_like_its_own_keywords(self, csv_project, module):
+        _write(csv_project, "test_cases.csv", f"test_case,test_step\nLogin Test,{module}\n")
+        _write(csv_project, "modules.csv", f"module_name,module_step,param_1\n{module},Launch App,\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match=f"rename the module '{module}'"):
+            generate_test_file(folder, framework="robot")
+
     @staticmethod
     def _run_generated(csv_project, framework, extension):
         generate_test_file(str(csv_project), framework=framework)
