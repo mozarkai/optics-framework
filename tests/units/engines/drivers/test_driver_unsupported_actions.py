@@ -25,6 +25,9 @@ class TestSeleniumUnsupportedCapabilities:
             built.action_keyword.swipe_by_percentage,
             built.action_keyword.swipe_from_element,
             built.app_management.get_app_version,
-            built.app_management.get_driver_session_id,
         )
         assert all(not runs_on(keyword, driver.supports) for keyword in excluded)
+        assert runs_on(built.app_management.get_driver_session_id, driver.supports)
+        assert driver.get_driver_session_id() is None
+        driver.driver = MagicMock(session_id="browser-session")
+        assert driver.get_driver_session_id() == "browser-session"
