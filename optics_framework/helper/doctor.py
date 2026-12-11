@@ -362,26 +362,27 @@ def _selenium_row() -> Check:
 # Project checks                                                               #
 # --------------------------------------------------------------------------- #
 
-def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
-    """Read ``<folder>/config.yaml`` with load_project_yaml and resolve its
-    environment references and relative paths. Returns
-    ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
-    whose constructor would create execution_output/ as a side effect."""
-    path = os.path.join(folder, "config.yaml")
+def _load_project_yaml(folder: str) -> tuple[dict | None, str, Check | None]:
+    """Read the project config ``optics execute`` reads (else ``<folder>/config.yaml``) with load_project_yaml and
+    resolve its environment references and relative paths. Returns ``(data, name, None)`` or ``(None, name, failing
+    row)`` — never constructs ConfigHandler, whose constructor would create execution_output/ as a side effect."""
+    from optics_framework.helper.execute import project_config_path  # loads the runner, which doctor alone does not need
+    path = project_config_path(folder) or os.path.join(folder, "config.yaml")
+    name = os.path.relpath(path, folder)
     recreate = "Re-create the project with `optics quickstart`."
     if not os.path.isfile(path):
-        return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
+        return None, name, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
     try:
         data = load_project_yaml(path) or {}
     except (yaml.YAMLError, OSError) as exc:
-        return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
+        return None, name, Check(_CONFIG_FILE, "fail", f"could not parse {name}: {exc}", recreate)
     if not isinstance(data, dict):
-        return None, Check(_CONFIG_FILE, "fail", "config.yaml is not a mapping", recreate)
+        return None, name, Check(_CONFIG_FILE, "fail", f"{name} is not a mapping", recreate)
     try:
-        return resolve_config_file(data, folder), None
+        return resolve_config_file(data, folder), name, None
     except OpticsError as exc:
-        return None, Check("config: references", "fail", exc.message,
-                           "Set the variable or add the file, then re-run.")
+        return None, name, Check("config: references", "fail", exc.message,
+                                 "Set the variable or add the file, then re-run.")
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
@@ -410,22 +411,23 @@ def _is_enabled(value: object) -> bool:
 
 def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     """The stack of each device by its identifier (one unnamed stack with no devices block), and the rows about no single device."""
-    data, problem = _load_project_yaml(folder)
+    data, name, problem = _load_project_yaml(folder)
     if problem:
         return {}, [problem]
+    read = Check(_CONFIG_FILE, "ok", f"read {name}")
     if not is_devices_block(data.get("devices")):
         ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
                          "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
-        return {"": data}, ignored if "devices" in data else []
+        return {"": data}, [read, *ignored] if "devices" in data else [read]
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
-    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message, f"Correct this value in {name}.")]
+    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, [read]
 
 
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally.
+    """Lint the project config (see ``_load_project_yaml``) structurally.
 
     Checks, for the project or for each device of its devices block, that
     exactly one driver is enabled, that it has at least one matching
@@ -437,7 +439,7 @@ def validate_project(folder: str) -> list[Check]:
     if stacks and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    return shared + rows
 
 
 def _named(identifier: str, row: Check) -> Check:

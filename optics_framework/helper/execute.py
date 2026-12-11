@@ -1412,3 +1412,20 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def project_config_path(folder_path: str) -> str | None:
+    """The YAML file ``find_files`` takes as the project config: the last one, in walk order, that
+    ``_is_config_file`` accepts; None when there is none. It only reads, so ``optics doctor`` can ask."""
+    found = None
+    for root, _dirs, files in walk_project(folder_path):
+        for fname in files:
+            if fname.lower().endswith((".yml", ".yaml")):
+                file_path = os.path.join(root, fname)
+                try:
+                    yaml_data = load_project_yaml(file_path)
+                except (OSError, UnicodeDecodeError, yaml.YAMLError):
+                    continue
+                if _is_config_file(yaml_data):
+                    found = file_path
+    return found
