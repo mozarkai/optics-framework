@@ -42,7 +42,8 @@ def _unspaced(char: str) -> bool:
 
 
 def _joins_word(char: str) -> bool:
-    return _in_word(char) and not _unspaced(char)
+    """A word character; in a script without spaces only a digit, since a number there is still one word."""
+    return _in_word(char) and (not _unspaced(char) or _is_digit(char))
 
 
 def _word_goes_on(text: str, i: int) -> bool:
