@@ -42,12 +42,22 @@ def _unspaced(char: str) -> bool:
 
 
 def _joins_word(char: str) -> bool:
-    return _in_word(char) and not _unspaced(char)
+    """A word character; in a script without spaces only a digit, since a number there is still one word."""
+    return _in_word(char) and (not _unspaced(char) or _is_digit(char))
 
 
 def _word_goes_on(text: str, i: int) -> bool:
-    """A letter, or an apostrophe between letters as in ``can't``."""
-    return _joins_word(text[i]) or (text[i] in "'’" and i + 1 < len(text) and _joins_word(text[i + 1]))
+    """A letter, an apostrophe between letters as in ``can't``, or a decimal or group mark between digits as in ``1,234.50``."""
+    char, following = text[i], text[i + 1] if i + 1 < len(text) else ""
+    if _joins_word(char):
+        return True
+    if char in "'’":
+        return bool(following) and _joins_word(following)
+    return char in ".," and bool(following) and _is_digit(text[i - 1]) and _is_digit(following)
+
+
+def _is_digit(char: str) -> bool:
+    return unicodedata.category(char) == "Nd"
 
 
 def _bidi_class(char: str) -> str:
