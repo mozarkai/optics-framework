@@ -300,34 +300,46 @@ def test_saved_rungs_never_promotes_positional_fallback_ahead_of_indexed_xpath()
     assert rungs.save[0] == first_btn.loc
 
 
-def _rows(*rows: tuple[str, str], card_ids: bool = False) -> str:
+LINEAR = "android.widget.LinearLayout"
+FRAME = "android.widget.FrameLayout"
+
+
+def _rows(*rows: tuple[str, tuple[str, ...], str], card_ids: bool = False) -> str:
     cards = "".join(
-        f'<android.widget.LinearLayout{f" resource-id={chr(34)}org.app:id/{title.lower()}{chr(34)}" if card_ids else ""}'
+        f'<{tag}{f" resource-id={chr(34)}org.app:id/{title.lower()}{chr(34)}" if card_ids else ""}'
         f' bounds="[0,{i * 100}][300,{i * 100 + 100}]">'
         f'<android.widget.TextView text="{title}" bounds="[0,{i * 100}][200,{i * 100 + 40}]"/>'
-        f'<android.widget.Button text="{button}" clickable="true" bounds="[200,{i * 100}][300,{i * 100 + 40}]"/>'
-        "</android.widget.LinearLayout>"
-        for i, (title, button) in enumerate(rows)
+        + "".join(
+            f'<android.widget.Button text="{button}" clickable="true" bounds="[200,{i * 100}][300,{i * 100 + 40}]"/>'
+            for button in buttons
+        )
+        + f"</{tag}>"
+        for i, (title, buttons, tag) in enumerate(rows)
     )
     return f'<hierarchy rotation="0"><android.widget.ListView bounds="[0,0][300,900]">{cards}</android.widget.ListView></hierarchy>'
 
 
-@pytest.mark.parametrize("card_ids", [False, True])
-def test_a_list_row_picked_by_place_is_found_by_its_row_after_rows_change(card_ids):
-    page = _rows(("Pizza Hut", "Add"), ("Dominos", "Add"), card_ids=card_ids)
-    rows = _helper(page).get_interactive_elements()
+def _picked(page: str, xpath: str) -> list[tuple[str, str]]:
+    return [(b.get("text"), b.getparent()[0].get("text")) for b in etree.fromstring(page.encode()).xpath(xpath)]
+
+
+@pytest.mark.parametrize(("card_ids", "tags"), [(False, (LINEAR, LINEAR)), (True, (LINEAR, LINEAR)), (False, (FRAME, LINEAR))])
+def test_a_list_row_picked_by_place_is_found_by_its_row_after_rows_change(card_ids, tags):
+    pizza, dominos = ("Pizza Hut", ("Add",), tags[0]), ("Dominos", ("Add",), tags[1])
+    rows = _helper(_rows(pizza, dominos, card_ids=card_ids)).get_interactive_elements()
     add = next(r for r in rows if r["text"] == "Add" and r["bounds"]["y1"] == 0)
     first = add["locators"][0]
     assert first != add["xpath"]
     assert add["locators"][1] == add["xpath"]
 
-    inserted = etree.fromstring(_rows(("Subway", "Add"), ("Pizza Hut", "Add"), ("Dominos", "Add"), card_ids=card_ids).encode())
-    found = inserted.xpath(first)
-    assert [b.getparent()[0].get("text") for b in found] == ["Pizza Hut"]
-    assert inserted.xpath(add["xpath"])[0].getparent()[0].get("text") == "Subway"
+    inserted = _rows(("Subway", ("Add",), tags[0]), pizza, dominos, card_ids=card_ids)
+    assert _picked(inserted, first) == [("Add", "Pizza Hut")]
+    assert _picked(inserted, add["xpath"]) == [("Add", "Subway")]
 
-    removed = etree.fromstring(_rows(("Dominos", "Add"), card_ids=card_ids).encode())
-    assert removed.xpath(first) == []
+    cancel_added = _rows(("Pizza Hut", ("Cancel", "Add"), tags[0]), dominos, card_ids=card_ids)
+    assert _picked(cancel_added, first) == [("Add", "Pizza Hut")]
+
+    assert _picked(_rows(dominos, card_ids=card_ids), first) == []
 
 
 def test_locator_checks_does_not_classify_unnumbered_ancestor_hop_as_positional():

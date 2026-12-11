@@ -158,12 +158,17 @@ def _by_place(node, xpath: str) -> bool:
     return not _is_desktop_node(node) and bool(_SIBLING_PLACE_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
 
 
-def _owns(node, xpath: str, by_place: bool, shape: str) -> list[str]:
-    """Steps that name ``node`` itself: each identifier, and for a non-reading picked by place its own step unplaced."""
-    owns = [f"{node.tag}[@{attr}={utils.xpath_literal(node.attrib[attr])}]" for attr in _identifiers(node)]
+def _unplaced_step(xpath: str, by_place: bool, shape: str) -> str | None:
+    """For a non-reading that ``xpath`` picks by place, ``(//step)[n]``, its ``step``."""
     if by_place and not shape and (unplaced := _MATCH_PLACE_RE.fullmatch(xpath)):
-        owns.append(unplaced["step"])
-    return owns
+        return unplaced["step"]
+    return None
+
+
+def _owns(node, own: str | None) -> list[str]:
+    """Steps that name ``node`` itself: each identifier, then ``own``."""
+    owns = [f"{node.tag}[@{attr}={utils.xpath_literal(node.attrib[attr])}]" for attr in _identifiers(node)]
+    return [*owns, own] if own else owns
 
 
 def _reading_unit(text: str) -> str | None:
@@ -289,19 +294,29 @@ def _crosses_like_siblings(ancestor, node, index: "XPathUniquenessIndex") -> boo
     return any(index.sibling_position(e) is not None for e in between)
 
 
-def _ancestors_within(node, index: "XPathUniquenessIndex", steady: bool, limit: int | None = None) -> Iterator[Any]:
-    """``node``'s ancestors, nearest first; with ``steady``, only those inside the row ``node`` belongs to."""
+def _in_row(ancestor, node, index: "XPathUniquenessIndex", own: str | None) -> bool:
+    """True when ``ancestor`` is inside the row ``node`` belongs to: it holds no other element ``own`` names, and no
+    element between them repeats beside like siblings."""
+    if own is not None and len(ancestor.xpath(f".//{own}")) != 1:
+        return False
+    return not _crosses_like_siblings(ancestor, node, index)
+
+
+def _ancestors_within(
+    node, index: "XPathUniquenessIndex", steady: bool, limit: int | None = None, own: str | None = None,
+) -> Iterator[Any]:
+    """``node``'s ancestors, nearest first; with ``steady``, only those inside its row (see ``_in_row``)."""
     ancestors = itertools.islice(node.iterancestors(), limit)
-    return itertools.takewhile(lambda a: not steady or not _crosses_like_siblings(a, node, index), ancestors)
+    return itertools.takewhile(lambda a: not steady or _in_row(a, node, index, own), ancestors)
 
 
 def _label_xpath(
-    node, index: "XPathUniquenessIndex", shown: set[str], shape: str, *, steady: bool = False,
+    node, index: "XPathUniquenessIndex", shown: set[str], shape: str, *, steady: bool = False, own: str | None = None,
 ) -> tuple[str, bool] | None:
     """``(candidate, numbered)`` from a static label beside ``node``; prefers an unnumbered path. With ``steady``,
     only from a label inside the row ``node`` belongs to."""
     fallback: str | None = None
-    for ancestor in _ancestors_within(node, index, steady, LABEL_MAX_LEVELS):
+    for ancestor in _ancestors_within(node, index, steady, LABEL_MAX_LEVELS, own):
         found = _ancestor_path(ancestor, node, index, shape)
         if found is None or (found[1] and fallback is not None):
             continue
@@ -1561,9 +1576,11 @@ class UIHelper:
         self, node: etree.Element, index: XPathUniquenessIndex, xpath: str, shown: set[str], shape: str, by_place: bool,
     ) -> tuple[str | None, tuple[str, bool] | None]:
         """A locator to put before ``xpath``, if any, and the label path found on the way."""
-        if scoped := self._scoped_xpath(node, index, _owns(node, xpath, by_place, shape), shown, steady=by_place):
+        own = _unplaced_step(xpath, by_place, shape)
+        if scoped := self._scoped_xpath(node, index, _owns(node, own), shown, steady=by_place, own=own):
             return scoped, None
-        labelled = _label_xpath(node, index, shown, shape, steady=by_place)
+        last_step = own[own.find("["):] if own and "[" in own else shape
+        labelled = _label_xpath(node, index, shown, last_step, steady=by_place, own=own)
         if labelled and not labelled[1] and (by_place or shape):
             return labelled[0], labelled
         return None, labelled
@@ -1577,14 +1594,15 @@ class UIHelper:
 
     def _scoped_xpath(
         self, node: etree.Element, index: XPathUniquenessIndex, owns: list[str], shown: set[str], *, steady: bool,
+        own: str | None,
     ) -> str | None:
         """One of ``owns`` under the nearest ancestor that names itself apart; with ``steady``, an ancestor inside
         the row ``node`` belongs to."""
-        for own in owns:
-            for ancestor in _ancestors_within(node, index, steady):
+        for step in owns:
+            for ancestor in _ancestors_within(node, index, steady, own=own):
                 anchor = self._anchor(ancestor, index, shown)
-                if anchor and _finds_only(node, f"{anchor}//{own}"):
-                    return f"{anchor}//{own}"
+                if anchor and _finds_only(node, f"{anchor}//{step}"):
+                    return f"{anchor}//{step}"
         return None
 
     def _positional_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> str | None:
