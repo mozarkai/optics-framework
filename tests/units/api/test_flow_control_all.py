@@ -93,6 +93,43 @@ class TestReadData:
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
+    @pytest.mark.parametrize("query, elements", [
+        pytest.param("site == 'North; HQ';select=account", {}, id="semicolon-in-value"),
+        pytest.param('site == "North; HQ";select=account', {}, id="semicolon-in-double-quoted-value"),
+        pytest.param("site == 'North; HQ' or region == 'east';status == 'active';select=account", {},
+                     id="semicolon-in-value-of-an-or"),
+        pytest.param("`site; label` == 'North; HQ';select=account", {}, id="semicolon-in-column-name"),
+        pytest.param("select=account;site == 'North; HQ'", {}, id="select-first"),
+        pytest.param("select=owner's account;site == 'North; HQ'", {}, id="apostrophe-in-selected-column"),
+        pytest.param("site == '${hq}';select=account", {"hq": "North; HQ"}, id="semicolon-in-variable-value"),
+        pytest.param("site == ${o'hq};select=account", {"o'hq": "North; HQ"}, id="apostrophe-in-variable-name"),
+        pytest.param("site == ${hq;site};select=account", {"hq;site": "North; HQ"}, id="semicolon-in-variable-name"),
+        pytest.param("site == 'x${y' or region == 'west';status == 'active' or status == '}';select=account", {},
+                     id="dollar-brace-in-a-quoted-value"),
+    ])
+    def test_a_query_keeps_only_the_rows_its_filters_match(self, flow_control, query, elements):
+        accounts = [
+            ["account", "region", "status", "site", "site; label", "owner's account"],
+            ["east-inactive", "east", "inactive", "South", "South", "east-inactive"],
+            ["west-active", "west", "active", "North; HQ", "North; HQ", "west-active"],
+            ["west-inactive", "west", "inactive", "North", "North", "west-inactive"],
+            ["north-active", "north", "active", "North", "North", "north-active"],
+        ]
+        for name, value in elements.items():
+            flow_control.session.elements.add_element(name, value)
+        assert flow_control.read_data("${accounts}", accounts, query) == ["west-active"]
+
+    @pytest.mark.parametrize("query, elements, code, words", [
+        pytest.param("region == 'west';" * (MAX_CHARS // 17 + 1), {}, Code.E0406, "longer than", id="too-long"),
+    ])
+    def test_a_query_the_evaluator_cannot_take_is_refused(self, flow_control, query, elements, code, words):
+        accounts = [["account", "region", "site"], ["west-active", "west", "North; HQ"]]
+        for name, value in elements.items():
+            flow_control.session.elements.add_element(name, value)
+        with pytest.raises(OpticsError) as refused:
+            flow_control.read_data("${accounts}", accounts, query)
+        assert (refused.value.code, words in refused.value.message) == (code, True)
+
     @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
     @pytest.mark.parametrize(
         "query, expected",
