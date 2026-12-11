@@ -1630,8 +1630,8 @@ def runner():
 """)
 
         test_code = "import pytest\n\n" + "".join(
-            f"def test_{i}_{re.sub(r'\W', '_', tc)}(runner):\n"
-            f"    result = runner.execute_test_case_sync({tc!r}, dry_run={dry_run})\n"
+            f"def test_{i}_{re.sub(r'\W', '_', tc, flags=re.ASCII)}(runner):\n"
+            f"    result = runner.execute_test_case_sync({tc!a}, dry_run={dry_run})\n"
             f"    assert result.status == 'PASS', 'Test case failed with status: ' + result.status\n"
             for i, tc in enumerate(test_cases)
         )
