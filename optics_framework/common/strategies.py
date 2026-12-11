@@ -396,10 +396,7 @@ class TextDetectionStrategy(LocatorStrategy):
         return rows
 
     def _strict(self) -> bool:
-        try:
-            return bool(self.element_source.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
+        return utils.strict_element_match(self.element_source.driver)
 
     def can_assert(self, element: str) -> bool:
         # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.

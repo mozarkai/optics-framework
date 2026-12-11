@@ -131,6 +131,10 @@ driver_sources:
       capabilities:
         browser: chromium
         headless: false
+  # Your own signed-in Chrome, Brave or Edge through the Optics Chrome Bridge.  Setup:  optics chrome setup
+  - chrome:
+      enabled: false
+      capabilities: {{}}
   # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270
   - tn3270:
       enabled: false
@@ -162,6 +166,9 @@ elements_sources:
   - playwright_page_source:
       enabled: false
   - playwright_screenshot:
+      enabled: false
+  # Your own browser through the Optics Chrome Bridge (locators, page source, screenshots):
+  - chrome_screen:
       enabled: false
   # Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):
   - tn3270_screen:

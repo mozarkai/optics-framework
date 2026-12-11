@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Upload Page</title></head>
+<body>
+<p><label for="resume">Resume</label> <input id="resume" type="file"></p>
+<p><button id="attach" onclick="document.getElementById('hidden').click()">Attach files</button><input id="hidden" type="file" aria-label="Hidden picker" multiple hidden></p>
+<p style="position:relative;width:160px;height:32px"><button id="styled" style="width:160px;height:32px">Choose</button><input id="overlay" type="file" aria-label="Overlay picker" style="position:absolute;inset:0;opacity:0"></p>
+<div id="host"></div>
+<p id="plain">No file field here</p>
+<p><a id="leave" href="page2.html">Leave the page</a></p>
+<iframe id="inner" src="upload-inner.html" title="Embedded upload" style="width:400px;height:80px;border:0"></iframe>
+<script>
+window.chosen = {};
+const note = (name, input) => input.addEventListener("change", () => { window.chosen[name] = [...input.files].map((f) => f.name); });
+note("resume", document.getElementById("resume"));
+note("hidden", document.getElementById("hidden"));
+note("overlay", document.getElementById("overlay"));
+const root = document.getElementById("host").attachShadow({ mode: "open" });
+root.innerHTML = '<input id="shadowed" type="file">';
+note("shadowed", root.getElementById("shadowed"));
+addEventListener("message", (e) => { window.chosen.framed = e.data; });
+</script>
+</body></html>

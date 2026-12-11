@@ -57,6 +57,42 @@ Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
 
+### chrome
+- What it does: Drives your own Chromium browser (Chrome, Chrome Beta, Chrome for Testing, Chromium, Brave, Edge) with your signed-in profiles and tabs through the bundled Optics Chrome Bridge MV3 extension and local Python native messaging host. No Playwright or Node.js install is required. Run `optics chrome setup` once per browser.
+```yaml
+driver_sources:
+  - chrome:
+      enabled: true
+      capabilities:
+        browser: chrome           # chrome | chrome-beta | chrome-for-testing | chromium | brave | msedge (optional)
+        profile: Work             # selector from `optics chrome status`; leave out for the default browser
+        tab: auto                 # auto (default) | new | active
+        auto_launch: true         # launch a closed profile that already has the extension
+        auto_setup: true          # bootstrap extension files and native host manifests on first run
+        trusted_input: false      # dispatch real CDP mouse input for element presses
+        allowed_origins:          # optional allowlist of http(s)://host[:port] origins
+          - "https://app.example.com"
+        element_timeout_ms: 10000
+        navigation_timeout_ms: 60000
+        action_timeout_ms: 15000
+        connect_timeout_ms: 20000
+        settle_timeout_ms: 3000
+
+elements_sources:
+  - chrome_screen:
+      enabled: true
+```
+- `capabilities.profile`: A selector shown by `optics chrome status` (Chrome profile name, directory, signed-in email, toolbar popup label, or a unique instance-id prefix of at least 6 characters). When set, Optics connects only to that profile and fails with `E0501` or `E0102` rather than falling back to another profile. Leave it out to use the default connected browser (chosen with `optics chrome default` or the toolbar popup).
+- `capabilities.browser`: Keeps the run to one browser. `optics chrome status` prints for each profile a selector that names only that profile; when two browsers hold a profile of the same name, set `browser` too. On Windows, Chrome Beta connects as `chrome`, so name its profile with `capabilities.profile`.
+- `capabilities.tab`: With `auto` (default), `Launch App <url>` opens a dedicated tab and teardown closes only tabs Optics opened (leaving a blank tab if it is the last tab so the browser stays open); `Launch App` with no URL attaches to the active tab and leaves it open on teardown. `tab: active` with a URL navigates the active tab in place. Window keywords (`Get Window Titles`, `Switch Window`, `Close Window`) see only tabs owned or attached by the run, and screen reads after `Close And Terminate App` raise `E0106`. Tab locks expire after 60 s of inactivity.
+- `capabilities.auto_setup`: On by default. In non-interactive runs (`CI` or `OPTICS_NON_INTERACTIVE=1`), auto-setup writes manifests only when a detected profile already has the extension installed; otherwise the run fails fast with the setup command.
+- `capabilities.trusted_input`: Off by default. With it on, element presses use real mouse input through Chrome's debugger, so a press can open a popup (`window.open`) and a page that reads `isTrusted` sees a real click. With it off, a press whose popup Chrome blocks fails with `E0405` and names this setting; the page's handler runs one time only.
+- Debugger input: `Press Keycode`, presses at a point, `Swipe`, `Long Press Element`, `Drag Element`, `Upload File` and `trusted_input` presses use Chrome's debugger, and Chrome shows its debugging infobar while they run. `Upload File` presses the element with the file chooser held back and gives the files to the field that the press opens: a file field, its label, a button that opens one or a button under a transparent file field, also in a shadow root or an iframe. `Drag Element` needs its element and its target in the viewport together.
+- `capabilities.allowed_origins`: Optional list of exact `http://host[:port]` or `https://host[:port]` origins. When set, both the driver and the extension refuse navigations, redirects, and actions on any tab whose origin is not in the list (`E0401`); teardown still closes or hands back the tab.
+- Environment variables: `OPTICS_NON_INTERACTIVE` (disable interactive setup guides, browser launches during setup, and clipboard writes), `OPTICS_CHROME_BRIDGE_HOME` (override state directory, default `$OPTICS_HOME/chrome-bridge`), `OPTICS_CHROME_BRIDGE_SOCKET` (override Unix socket path on macOS/Linux), `OPTICS_CHROME_BRIDGE_ENDPOINT` (force authenticated loopback TCP using a `broker.json` path; default on Windows), and `OPTICS_CHROME_BRIDGE_HOST_DIR` (write native host manifests to one directory and skip Windows HKCU registry writes).
+- Remote sessions and local security: `optics serve` and HTTP `optics mcp` refuse the `chrome` driver (`E0501`). Locally, any process running as the same OS user can reach the Optics Chrome Bridge broker (Unix socket `0600` inside a `0700` directory on macOS/Linux, or loopback TCP authenticated with the `0600` token in `broker.json` on Windows) and drive any browser profile where the extension is enabled. The extension shows a toolbar badge while connected (`ON`), while a command runs (`RUN`), and when paused (`OFF`); the toolbar popup includes an "Allow Optics to control this profile" toggle that blocks all automation RPCs (`control_disabled` -> `E0102`/`E0106`) without uninstalling the extension.
+- Supported keywords: Compared to Playwright, the `chrome` driver does not run `Wait For Response` or `Wait For Download` yet (and `Swipe` scrolls by mouse wheel, so swipe up scrolls down).
+
 ### ble
 - What it does: Drives a phone, tablet, computer or TV through an ESP32 board on USB that pairs with it over Bluetooth as a keyboard, pointer and touch screen. Flash the board once with `airhand setup`.
 ```yaml
@@ -156,6 +192,14 @@ elements_sources:
   - selenium_screenshot:
       enabled: false
       capabilities: {}
+```
+
+### chrome_screen
+- What it does: Locates web elements (`css=`, `xpath=`, `id=`, `testid=`, `role=`, `text=`, `label=`, `placeholder=`, `alt=`, `title=`) in the page and in its iframes, captures screenshots, and reads page sources and interactive elements through the `chrome` driver. The page source and the interactive elements list hold the top document; find an element inside an iframe with its locator.
+```yaml
+elements_sources:
+  - chrome_screen:
+      enabled: true
 ```
 ## Text Detection
 Text detection engines extract text from images or screenshots.
@@ -317,7 +361,7 @@ devices:
 - elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
 - lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
-- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
+- Own hardware: Two devices cannot use the same phone, dongle, camera, or browser profile. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), `camera_index` or `url` (camera_screenshot), or `profile` (chrome; one profile name in two browsers is two profiles when each entry sets its `browser`) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
 - $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name (ignoring case and `-`). The JSON gives each entry as it is: write full paths in it, not `./` paths. `$from` is resolved only when reading `config.yaml` (`optics execute`, `optics dry_run`, `optics live`, `optics doctor`); `optics generate`, the Python/Robot `Optics` SDK, and `optics serve`/MCP refuse `$from`.
 
 ### Pool runs, repeats, and builder
