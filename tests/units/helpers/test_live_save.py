@@ -100,9 +100,13 @@ def test_save_failure_keeps_the_recording_and_rolls_back_only_its_own_writes(c, 
     assert c.recorded == [("scroll", ["down"])]
 
 
-def test_save_adds_a_recorded_step_to_yaml_without_rewriting_the_project(c, tmp_path):
+@pytest.mark.parametrize("section", [b"Modules", b"modules"], ids=["title case", "lowercase"])
+def test_save_adds_a_recorded_step_to_yaml_without_rewriting_the_project(c, tmp_path, section):
     suite = tmp_path / "suite.yaml"
-    original = b"\xef\xbb\xbf# Keep this comment\r\nModules:\r\n  Open:\r\n    - Launch App\r\nTest Cases:\r\n  Smoke:\r\n    - Open\r\n"
+    original = (
+        b"\xef\xbb\xbf# Keep this comment\r\n" + section
+        + b":\r\n  Open:\r\n    - Launch App\r\nTest Cases:\r\n  Smoke:\r\n    - Open\r\n"
+    )
     suite.write_bytes(original)
     c.recorded = [("launch_app", ["store_as=app_state"])]
 

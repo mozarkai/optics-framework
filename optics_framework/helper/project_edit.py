@@ -26,7 +26,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
+    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step, yaml_section_name,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, require_store_name, skip_scan_dir, split_store_as
@@ -539,7 +539,7 @@ class _YamlEdit:
 
     def _section(self, kind: str) -> tuple[yaml.Node | None, yaml.Node | None]:
         for key, value in self.root.value if self.root is not None else []:
-            if isinstance(key, yaml.ScalarNode) and key.value == YAML_SECTIONS[kind]:
+            if isinstance(key, yaml.ScalarNode) and yaml_section_name(key.value) == kind:
                 return key, value
         return None, None
 
