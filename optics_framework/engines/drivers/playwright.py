@@ -40,7 +40,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
-from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.session_liveness import DEAD_SESSION_MESSAGE, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -352,6 +352,9 @@ class Playwright(DriverInterface):
 
     async def _launch_app_async(self, app_identifier, event_name):
         started_browser = False
+        # A page that closed on its own (not through Close And Terminate App, which clears it) in a browser we only
+        # attach to: the browser is gone, and starting again cannot reach it.
+        browser_lost = self.page is not None and self.page.is_closed() and bool(self.config.get("url"))
         try:
             if self.page is None or self.page.is_closed():
                 await self._end_session()
@@ -368,14 +371,18 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Application launched")
             return "PLAYWRIGHT_SESSION"
 
-        except (asyncio.CancelledError, OpticsError):
+        except (asyncio.CancelledError, OpticsError) as e:
             if started_browser:
                 await self._cleanup_resources()
+            if browser_lost and isinstance(e, OpticsError) and e.code != Code.E0106:
+                raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=e) from e
             raise
         except Exception as e:
             if started_browser:
                 await self._cleanup_resources()
             internal_logger.debug("[Playwright] Launch failed", exc_info=True)
+            if browser_lost:
+                raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=e) from e
             raise OpticsError(Code.E0102, str(e), cause=e)
 
     async def _start_browser(self):
