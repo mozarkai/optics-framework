@@ -3,6 +3,7 @@
 The MCP server reads the same report through ``check`` for an ``observe`` ref.
 """
 import asyncio
+import base64
 import hashlib
 import os
 import time
@@ -104,6 +105,7 @@ def _image_name(manager: Any, target: locator_checks.Target, sharing: list[Sessi
         file.write(png)
     for session in sharing:
         session.inline_templates[name] = os.path.join(folder, name)
+        session.template_payloads[name] = {"data": base64.b64encode(png).decode("ascii")}
     return name
 
 

@@ -1,5 +1,6 @@
 """``POST /v1/sessions/{id}/locators`` and the MCP locators resource, in Google Chrome against pages served over HTTP."""
 
+import base64
 import functools
 import json
 import os
@@ -169,6 +170,15 @@ def test_a_remote_caller_gets_an_image_by_name_and_cannot_name_a_server_file(cli
     try:
         report = _check(client, sid, at=_centre(client, sid, label="Pay now"), looks=["reread"])
         duplicate = _check(client, sid, at=_centre(client, sid, label="Submit"), looks=["reread"])
+        name = next(c["locator"] for c in report["candidates"] if c["kind"] == "image")
+        manager = expose_api.session_manager
+        store = manager.shared.store
+        _, checkpoint = store.take(sid, manager.server_id)
+        try:
+            saved = base64.b64decode(checkpoint.state["templates"][name]["data"], validate=True)
+            assert saved == pathlib.Path(manager.get_session(sid).inline_templates[name]).read_bytes()
+        finally:
+            store.give_back(sid, manager.server_id, None)
         server_file = client.post(f"/v1/sessions/{sid}/locators", json={"locator": str(FIXTURE / "../../../README.md.png")})
     finally:
         client.delete(f"/v1/sessions/{sid}/stop")
