@@ -469,7 +469,11 @@
         copy.setAttribute('value', ctrl.value);
       }
     });
-    return { html: clone.outerHTML, title: document.title, url: location.href };
+    // Light-DOM frames in document order, as window.frames counts them, so a child's index finds its iframe here.
+    const iframes = [...document.querySelectorAll('iframe, frame')].map((frame) => Object.fromEntries(
+      ['id', 'name', 'src', 'title'].map((name) => [name, frame.getAttribute(name) || '']),
+    ));
+    return { html: clone.outerHTML, title: document.title, url: location.href, iframes };
   }
 
   const TOGGLE_ROLES = ['switch', 'checkbox', 'radio', 'menuitemcheckbox', 'menuitemradio'];
@@ -573,6 +577,7 @@
     return {
       title: document.title,
       url: location.href,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
       elements: rows,
     };
   }
@@ -954,7 +959,12 @@
 
   function childFrameBox(index) {
     const frame = childFrameElement(index);
-    return frame && isVisible(frame) ? contentBoxOf(frame) : null;
+    return frame && isVisible(frame) ? { ...contentBoxOf(frame), css: uniqueCss(frame) } : null;
+  }
+
+  function childFrameIndex(query) {
+    const frame = resolveQuery(query).find((el) => el.localName === 'iframe' || el.localName === 'frame');
+    return frame ? childWindows(window).indexOf(frame.contentWindow) : -1;
   }
 
   // The point of a framed element in this document, where a pointer reaches the frame.
@@ -1017,6 +1027,7 @@
     frameIndex,
     childFrameBox,
     pointThroughFrame,
+    childFrameIndex,
     readPopupDom,
     waitUntilIdle,
   };

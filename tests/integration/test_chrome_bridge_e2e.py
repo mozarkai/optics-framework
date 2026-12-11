@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from urllib.parse import quote
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -632,6 +633,32 @@ def test_trusted_press_inside_an_iframe(bridge, chrome, other_site, cross_origin
     finally:
         if cross_origin:
             driver.terminate()
+
+
+def test_rows_and_locators_reach_into_nested_cross_site_iframes(bridge, other_site):
+    form = f"{bridge.site}/nested-form.html"
+    middle = f"{other_site.replace('127.0.0.1', 'localhost')}/nested-middle.html?inner={quote(form)}"
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app(f"{bridge.site}/nested-outer.html?inner={quote(middle)}")
+    screen = ChromeScreen(driver)
+    framed = "frame=css=#outer >> frame=css=#inner >> "
+    try:
+        rows = wait_until(
+            lambda: [row for row in screen.get_interactive_elements(compact=True) if row["loc"] == f"{framed}css=#name"],
+            what="the framed field's row",
+        )
+        bounds = rows[0]["bounds"]
+        assert bounds["x1"] >= 150, f"a framed row is placed right of both iframes: {bounds}"
+        assert bounds["y1"] >= 180, f"a framed row is placed below both iframes: {bounds}"
+        driver.enter_text_element(screen.locate(rows[0]["loc"]), "Ada")
+        assert driver.select_option(screen.locate(f"{framed}Years of experience"), "4-5 years") is True
+        assert driver.get_text_element(screen.locate(f"{framed}css=#years")) == "4-5 years"
+        assert driver.get_text_element(screen.locate(f"{framed}css=#name")) == "Ada"
+        assert driver.get_text_element(screen.locate("css=#name")) == ""
+        html, _ = screen.get_page_source()
+        assert html.index('id="outer"') < html.index("<optics-frame>") < html.index("Years of experience")
+    finally:
+        driver.terminate()
 
 
 def test_trusted_press_on_a_smooth_scrolling_page(bridge, chrome):

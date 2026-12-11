@@ -771,8 +771,9 @@ class Chrome(DriverInterface):
             raise OpticsError(Code.E0303, "Chrome returned an empty screenshot")
         return base64.b64decode(res["base64"])
 
-    def page_source_html(self) -> str:
-        return str(self._page_rpc("page.source", {}).get("html") or "")
+    def page_source(self) -> dict[str, Any]:
+        """The top document's HTML, and each child frame's with where its iframe sits in its parent."""
+        return self._page_rpc("page.source", {})
 
     def interactive_elements(self, filter_config: list[str] | None = None, compact: bool = False) -> list[dict[str, Any]]:
         return list(self._page_rpc("page.interactive", {"filterConfig": filter_config, "compact": compact}).get("elements") or [])
