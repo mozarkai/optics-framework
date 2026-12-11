@@ -118,6 +118,8 @@ READING_UNIT_MAX_CHARS = 10
 READING_MARKS = "0123456789.,:-"
 TEXT_ATTRIBUTES = ("text", "name", "label", "value", "content-desc")
 _QUOTED_LITERAL_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+_SIBLING_PLACE_RE = re.compile(r"\[\s*\d+\s*\]")
+_MATCH_PLACE_RE = re.compile(r"\(//(?P<step>[^/()]+)\)\[\d+\]")
 _EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:\[[^\[\]]*\])*/")
 
 
@@ -149,6 +151,19 @@ def _quotes_shown(node, xpath: str) -> set[str] | None:
     shown = {text for text in _shown(node) if any(c.isalnum() for c in text)}
     quoted = shown | {raw for raw in _shown_raw(node, shown) if any(c.isalnum() for c in raw)}
     return shown if any(utils.xpath_literal(text) in xpath for text in quoted) else None
+
+
+def _by_place(node, xpath: str) -> bool:
+    """True when a phone or TV element's ``xpath`` picks it by its place among elements it shares a locator with."""
+    return not _is_desktop_node(node) and bool(_SIBLING_PLACE_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
+
+
+def _owns(node, xpath: str, by_place: bool, shape: str) -> list[str]:
+    """Steps that name ``node`` itself: each identifier, and for a non-reading picked by place its own step unplaced."""
+    owns = [f"{node.tag}[@{attr}={utils.xpath_literal(node.attrib[attr])}]" for attr in _identifiers(node)]
+    if by_place and not shape and (unplaced := _MATCH_PLACE_RE.fullmatch(xpath)):
+        owns.append(unplaced["step"])
+    return owns
 
 
 def _reading_unit(text: str) -> str | None:
@@ -267,10 +282,26 @@ def _first_labelled_candidate(
     return None
 
 
-def _label_xpath(node, index: "XPathUniquenessIndex", shown: set[str], shape: str) -> tuple[str, bool] | None:
-    """``(candidate, numbered)`` from a static label beside ``node``; prefers an unnumbered path."""
+def _crosses_like_siblings(ancestor, node, index: "XPathUniquenessIndex") -> bool:
+    """True when an element between ``node`` and ``ancestor`` has siblings of its tag, such as list rows: a path
+    through it is unique only while no row like it is added."""
+    between = itertools.takewhile(lambda e: e is not ancestor, node.iterancestors())
+    return any(index.sibling_position(e) is not None for e in between)
+
+
+def _ancestors_within(node, index: "XPathUniquenessIndex", steady: bool, limit: int | None = None) -> Iterator[Any]:
+    """``node``'s ancestors, nearest first; with ``steady``, only those inside the row ``node`` belongs to."""
+    ancestors = itertools.islice(node.iterancestors(), limit)
+    return itertools.takewhile(lambda a: not steady or not _crosses_like_siblings(a, node, index), ancestors)
+
+
+def _label_xpath(
+    node, index: "XPathUniquenessIndex", shown: set[str], shape: str, *, steady: bool = False,
+) -> tuple[str, bool] | None:
+    """``(candidate, numbered)`` from a static label beside ``node``; prefers an unnumbered path. With ``steady``,
+    only from a label inside the row ``node`` belongs to."""
     fallback: str | None = None
-    for ancestor in itertools.islice(node.iterancestors(), LABEL_MAX_LEVELS):
+    for ancestor in _ancestors_within(node, index, steady, LABEL_MAX_LEVELS):
         found = _ancestor_path(ancestor, node, index, shape)
         if found is None or (found[1] and fallback is not None):
             continue
@@ -1511,28 +1542,46 @@ class UIHelper:
         return semi_unique
 
     def _value_free_locators(self, node: etree.Element, index: XPathUniquenessIndex, xpath: str) -> list[str]:
-        """When ``xpath`` quotes what a phone or TV element shows, the locators that find it once that text changes (a
-        speed, a clock, a price). One that still names this element without sibling position (its shared id under a
-        named container, or an unnumbered path from a nearby label plus the reading's shape) goes before ``xpath``; a
-        path by structure, which an item added above can move to another element, goes after it."""
-        shown = _quotes_shown(node, xpath)
-        if not shown:
+        """Locators that still find a phone or TV element after the text it shows changes (a speed, a price) or after
+        a like element is added beside it (a list row). One that needs no sibling position goes before ``xpath``: the
+        element under the nearest ancestor that names itself apart, or a path from a label beside it; for a row that
+        ``xpath`` picks by place, only from within that row. A path by structure goes after ``xpath``."""
+        quoted = _quotes_shown(node, xpath)
+        by_place = _by_place(node, xpath)
+        if not quoted and not by_place:
             return []
-        if scoped := self._scoped_id_xpath(node, index, shown):
-            return [scoped, xpath]
-        shape = _reading_shape(node, shown, xpath)
-        labelled = _label_xpath(node, index, shown, shape)
-        if labelled and shape and not labelled[1]:
-            return [labelled[0], xpath]
+        shown = quoted or _shown(node)
+        shape = _reading_shape(node, shown, xpath) if quoted else ""
+        first, labelled = self._named_first(node, index, xpath, shown, shape, by_place)
+        if first:
+            return [first, xpath]
+        return self._after_xpath(node, index, xpath, shown, labelled) if quoted else []
+
+    def _named_first(
+        self, node: etree.Element, index: XPathUniquenessIndex, xpath: str, shown: set[str], shape: str, by_place: bool,
+    ) -> tuple[str | None, tuple[str, bool] | None]:
+        """A locator to put before ``xpath``, if any, and the label path found on the way."""
+        if scoped := self._scoped_xpath(node, index, _owns(node, xpath, by_place, shape), shown, steady=by_place):
+            return scoped, None
+        labelled = _label_xpath(node, index, shown, shape, steady=by_place)
+        if labelled and not labelled[1] and (by_place or shape):
+            return labelled[0], labelled
+        return None, labelled
+
+    def _after_xpath(
+        self, node: etree.Element, index: XPathUniquenessIndex, xpath: str, shown: set[str],
+        labelled: tuple[str, bool] | None,
+    ) -> list[str]:
         fallback = (labelled[0] if labelled else None) or self._positional_xpath(node, index, shown)
         return [xpath, fallback] if fallback else []
 
-    def _scoped_id_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> str | None:
-        """An id that several elements share, under the nearest ancestor that names itself apart."""
-        tag = node.tag or "*"
-        for attr in _identifiers(node):
-            own = f"{tag}[@{attr}={utils.xpath_literal(node.attrib[attr])}]"
-            for ancestor in node.iterancestors():
+    def _scoped_xpath(
+        self, node: etree.Element, index: XPathUniquenessIndex, owns: list[str], shown: set[str], *, steady: bool,
+    ) -> str | None:
+        """One of ``owns`` under the nearest ancestor that names itself apart; with ``steady``, an ancestor inside
+        the row ``node`` belongs to."""
+        for own in owns:
+            for ancestor in _ancestors_within(node, index, steady):
                 anchor = self._anchor(ancestor, index, shown)
                 if anchor and _finds_only(node, f"{anchor}//{own}"):
                     return f"{anchor}//{own}"
