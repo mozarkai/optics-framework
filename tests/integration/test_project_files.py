@@ -1,4 +1,5 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
+import logging
 import xml.etree.ElementTree as ET  # nosec B405
 
 import pytest
@@ -220,3 +221,67 @@ def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, step
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
+
+
+TIMED_API_FILE = """api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        login:
+          name: Sign in
+          endpoint: /login
+          request:
+            method: GET
+            timeout: 5
+          expected_result:
+            max_ms: 5000
+        discover:
+          name: Discover
+          endpoint: /discover
+          request:
+            method: GET
+          expected_result:
+            max_ms: 30000
+        search:
+          name: Search
+          endpoint: /search
+          request:
+            method: GET
+            timeout: 5
+          expected_result:
+            max_ms: 4999
+        status:
+          name: Status
+          endpoint: /status
+          request:
+            method: GET
+"""
+
+
+def test_a_max_ms_not_below_the_request_timeout_is_warned_once_and_the_step_passes(project, dry_run, caplog):
+    steps = (
+        "Press Seven,Invoke API,shop.login",
+        "Press Seven,Invoke API,shop.login",
+        "Press Seven,Invoke API,shop.discover",
+        "Press Seven,Invoke API,shop.search",
+    )
+    with caplog.at_level(logging.WARNING, logger="optics.execution"):
+        result, failures = _dry_run_api_steps(project, dry_run, steps, TIMED_API_FILE)
+    assert result.returncode == 0, result.stderr
+    assert failures == []
+    assert [r.getMessage() for r in caplog.records if r.name == "optics.execution" and r.levelno == logging.WARNING] == [
+        "API 'shop.login': expected_result.max_ms of 5000 ms is not below its request.timeout of 5 s,"
+        " so a response that stalls that long fails with E0401 before max_ms is checked.",
+        "API 'shop.discover': expected_result.max_ms of 30000 ms is not below its default request timeout of 30 s,"
+        " so a response that stalls that long fails with E0401 before max_ms is checked.",
+    ]
+
+
+def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, dry_run, caplog):
+    with caplog.at_level(logging.WARNING, logger="optics.execution"):
+        result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.status",), TIMED_API_FILE)
+    assert result.returncode == 0, result.stderr
+    assert failures == []
+    assert [r.getMessage() for r in caplog.records if r.name == "optics.execution" and r.levelno == logging.WARNING] == []

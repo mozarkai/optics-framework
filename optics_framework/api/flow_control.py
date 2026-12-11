@@ -36,6 +36,7 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 ENV_MAX_LOOP_ITERATIONS = "OPTICS_MAX_LOOP_ITERATIONS"
 DEFAULT_MAX_LOOP_ITERATIONS = 1000
+DEFAULT_API_TIMEOUT_S = 30
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
 _SENSITIVE_API_HEADERS = frozenset({
@@ -211,6 +212,7 @@ class FlowControl:
         self.config_handler: ConfigHandler = self.session.config_handler
         self._loop_depth = 0
         self._loop_iterations = 0
+        self._max_ms_warned: set[str] = set()
 
     def _check_cancelled(self) -> None:
         cancel = getattr(self.session, "cancel_event", None)
@@ -1211,10 +1213,30 @@ class FlowControl:
     def _api_extracts(self, identifier: str | None) -> list[str]:
         """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which."""
         if identifier is not None:
-            return self._api_named(identifier)[1].extract_names
+            api_def = self._api_named(identifier)[1]
+            self._warn_max_ms_not_below_timeout(identifier, api_def)
+            return api_def.extract_names
         apis = getattr(self.session, "apis", None)
         collections = apis.collections.values() if isinstance(apis, ApiData) else ()
         return [name for collection in collections for api in collection.apis.values() for name in api.extract_names]
+
+    def _warn_max_ms_not_below_timeout(self, identifier: str, api_def: ApiDefinition) -> None:
+        """Warn once per API when its ``max_ms`` is not below its request timeout.
+
+        The timeout limits each wait for the server, not the whole response, so a response that stalls that long
+        fails with E0401 before ``max_ms`` is checked; one that keeps sending past it can still fail on ``max_ms``.
+        """
+        max_ms = api_def.expected_result.max_ms if api_def.expected_result is not None else None
+        timeout = api_def.request.timeout or DEFAULT_API_TIMEOUT_S
+        if max_ms is None or max_ms < timeout * 1000 or identifier in self._max_ms_warned:
+            return
+        self._max_ms_warned.add(identifier)
+        source = "request.timeout" if api_def.request.timeout else "default request timeout"
+        execution_logger.warning(
+            "API '%s': expected_result.max_ms of %d ms is not below its %s of %d s,"
+            " so a response that stalls that long fails with E0401 before max_ms is checked.",
+            identifier, max_ms, source, timeout,
+        )
 
     @checked_in_dry_run("api_identifier", _api_extracts)
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
@@ -1344,7 +1366,7 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             response = _send_api_request(
-                config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
+                config_handler.config, method, url, headers, body, DEFAULT_API_TIMEOUT_S if timeout is None else timeout
             )
             time_taken = _answer_ms(response)
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
