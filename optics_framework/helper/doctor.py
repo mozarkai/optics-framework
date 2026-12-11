@@ -896,7 +896,8 @@ def _split_host_port(url: object) -> tuple[str, int] | None:
     try:
         # "//" (not http://) lets urlparse read a bare host:port as a netloc.
         parsed = urlparse(url if "://" in url else f"//{url}")
-        return parsed.hostname or "127.0.0.1", parsed.port or 4723
+        # A URL with a scheme and no port goes to the port of the scheme, as the session does; a bare host is Appium's 4723.
+        return parsed.hostname or "127.0.0.1", parsed.port or {"http": 80, "https": 443}.get(parsed.scheme, 4723)
     except ValueError:
         return None
 
