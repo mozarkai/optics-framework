@@ -39,6 +39,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.engines.drivers._webdriver_errors import HttpStatusErrorHandler
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -212,6 +213,7 @@ class SeleniumDriver(DriverInterface):
                 command_executor=command_executor,
                 options=options
             )
+            self.driver.error_handler = HttpStatusErrorHandler()
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
