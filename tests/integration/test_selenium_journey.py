@@ -172,6 +172,32 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
     assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
+def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_them_clips(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    # What Assert Visibility shows on pinned.html; the element list marks the rest off-screen.
+    shown = {
+        "Fixed banner": True,
+        "Escaped menu": True,
+        "Clipped menu": False,
+        "Clipped by transform": False,
+        "Clipped by content visibility": False,
+        "Clipped by will change contain": False,
+    }
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    try:
+        optics.launch_app((FIXTURE / "pinned.html").as_uri())
+        rows = {row["text"]: row for row in optics.get_interactive_elements()}
+    finally:
+        optics.quit()
+    assert {label: not rows[label].get("offscreen") for label in shown} == shown
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",

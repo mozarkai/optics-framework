@@ -91,17 +91,19 @@ NODE_AT_JS = r"""
 
 # Approximates Playwright's bounding_box() "not visible" -> null contract, which page JavaScript cannot reach.
 BOUNDS_JS = r"""
-(xpaths) => {""" + NODE_AT_JS + r"""
+(xpaths) => {""" + NODE_AT_JS + utils.CONTAINING_BLOCK_JS + r"""
     const vv = window.visualViewport;
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    // [left, top, right, bottom] of the part inside every clipping ancestor and the viewport, or null.
-    const shownPart = (el, rect) => {
+    // [left, top, right, bottom] of the part inside every ancestor that clips it and the viewport, or null.
+    const shownPart = (el, rect, position) => {
         let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
+        const canClip = clipWalk(position);
         // A slotted node is laid out inside its slot, so the clip walk starts there.
         for (let node = el.assignedSlot || up(el); node; node = node.assignedSlot || up(node)) {
-            if (window.getComputedStyle(node).overflow === 'visible') continue;
+            const style = window.getComputedStyle(node);
+            if (!canClip(style) || style.overflow === 'visible') continue;
             const clip = node.getBoundingClientRect();
             [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
             [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
@@ -133,7 +135,7 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
-            const part = shownPart(el, rect);
+            const part = shownPart(el, rect, style.position);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                 offscreen: !part,

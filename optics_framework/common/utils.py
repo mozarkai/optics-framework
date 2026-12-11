@@ -34,6 +34,22 @@ ID_PREFIX = "id:"
 TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
+# The containing-block rule of the ancestor clip walks in VISIBLE_RECTS_JS and BOUNDS_JS: an absolute or fixed box
+# escapes the overflow of every ancestor below the box it is positioned in. clipWalk(position) starts a walk up from
+# an element with that computed position; given each ancestor's computed style in turn, it says whether that
+# ancestor's overflow can clip the element.
+CONTAINING_BLOCK_JS = r"""
+    const establishes = (s, position) => (position === 'absolute' && s.position !== 'static')
+        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
+            .some((value) => value && value !== 'none')
+        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
+        || /(?:^|[,\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\s])/.test(s.willChange);
+    const clipWalk = (position) => (s) => {
+        if ((position === 'absolute' || position === 'fixed') && !establishes(s, position)) return false;
+        position = s.position;
+        return true;
+    };
+"""
 # Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
 # Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
 VISIBLE_RECTS_JS = """
@@ -44,20 +60,11 @@ VISIBLE_RECTS_JS = """
     if (style.visibility === 'hidden') return null;
     let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
     if (!onScreen) return [left, top, right, bottom];
-    if (style.opacity === '0') return null;
-    // An absolute or fixed box escapes the overflow of every ancestor below the box it is positioned in.
-    const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
-        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
-            .some((value) => value && value !== 'none')
-        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
-        || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
-    let position = style.position;
+    if (style.opacity === '0') return null;""" + CONTAINING_BLOCK_JS + """    const canClip = clipWalk(style.position);
     for (let node = el.parentElement; node; node = node.parentElement) {
         const nodeStyle = window.getComputedStyle(node);
         if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
-        if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
-        position = nodeStyle.position;
-        if (nodeStyle.overflow === 'visible') continue;
+        if (!canClip(nodeStyle) || nodeStyle.overflow === 'visible') continue;
         const clip = node.getBoundingClientRect();
         [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
         [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
