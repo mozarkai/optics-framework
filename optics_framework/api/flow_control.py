@@ -211,9 +211,10 @@ def _max_loop_iterations() -> int:
     return int(raw)
 
 
-def _query_text(value: Any) -> str:
-    """A value as text inside the quotes of a Read Data query."""
-    return utils.stored_text(value).replace("\\", "\\\\").replace("'", "\\'")
+def _query_text(value: Any, quote: str = "'") -> str:
+    """A value as text inside ``quote`` in a Read Data query, escaped so the literal reads back as that text."""
+    text = utils.stored_text(value).replace("\\", "\\\\").replace(quote, "\\" + quote)
+    return text.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 
 
 class FlowControl:
@@ -881,12 +882,12 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
-            quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
+            before, after = q[ref.start - 1:ref.start], q[ref.end:ref.end + 1]
+            quote = before if before in ("'", '"') and before == after else ""
             # A column holds text, so each value is compared as its text; a list outside quotes stays a list for ``in``.
-            if isinstance(value, list) and not quoted:
+            if isinstance(value, list) and not quote:
                 return "[" + ", ".join(f"'{_query_text(item)}'" for item in value) + "]"
-            text = _query_text(value)
-            return text if quoted else f"'{text}'"
+            return _query_text(value, quote) if quote else f"'{_query_text(value)}'"
         return utils.substitute_vars(q, replacer)
 
     def _apply_filter(self, df, filter_expr, query):
