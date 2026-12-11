@@ -1,7 +1,8 @@
+import itertools
 import re
 import threading
 from contextlib import contextmanager
-from typing import Any, List, Dict, Tuple, Optional, cast
+from typing import Any, Iterator, List, Dict, Tuple, Optional, cast
 from fuzzywuzzy import fuzz
 from lxml import etree
 from optics_framework.common.logging_config import internal_logger
@@ -100,6 +101,70 @@ def _identifiers(node) -> list[str]:
         a for a in XPATH_UNIQUE_ATTRIBUTES
         if (value := node.attrib.get(a)) and value.strip() not in shown and not (a == "resource-id" and _obfuscated_id(value))
     ]
+
+
+LABEL_LEVELS = 3
+LABEL_LENGTH = 40
+READING_WORD = 10
+# What a reading is written with besides its digits; the rest of its text (a unit, AM) must stay the same.
+READING_MARKS = "0123456789.,:-"
+TEXT_ATTRIBUTES = ("text", "name", "label", "value", "content-desc")
+
+
+def _finds_only(node, xpath: str) -> bool:
+    return node.getroottree().xpath(xpath) == [node]
+
+
+def _text_attribute(node, shown: set[str]) -> Optional[str]:
+    return next((a for a in TEXT_ATTRIBUTES if (node.attrib.get(a) or "").strip() in shown), None)
+
+
+def _reading_shape(node, shown: set[str]) -> str:
+    """A predicate for any text of the same shape as ``node``'s reading: it holds a digit and keeps its other text.
+    Empty when the text is not a reading: no digit, or more than one word besides the number."""
+    attr = _text_attribute(node, shown)
+    text = (node.attrib.get(attr) or "").strip() if attr else ""
+    words = "".join(" " if c in READING_MARKS else c for c in text).split()
+    if not attr or not any(c.isdigit() for c in text) or len(words) > 1 or len("".join(words)) > READING_WORD:
+        return ""
+    rest = "".join(words)
+    kept = f"translate(@{attr},'{READING_MARKS} ','')"
+    return f"[translate(@{attr},'0123456789','')!=@{attr} and {kept}={utils.xpath_literal(rest)}]"
+
+
+def _relative_paths(ancestor, node, shown: set[str]) -> Iterator[str]:
+    """The steps from ``ancestor`` down to ``node``: by tag alone first, then with each step's place among its kind."""
+    chain = [node, *itertools.takewhile(lambda e: e is not ancestor, node.iterancestors())][::-1]
+    shape = _reading_shape(node, shown)
+    for numbered in (False, True):
+        steps = []
+        for element in chain:
+            same = [c for c in element.getparent() if c.tag == element.tag]
+            place = f"[{same.index(element) + 1}]" if numbered and len(same) > 1 else ""
+            steps.append(f"{element.tag}{shape if element is node else ''}{place}")
+        yield "/".join(steps)
+
+
+def _labels(ancestor, node, shown: set[str]) -> Iterator[Tuple[str, int]]:
+    """Unique short one-line texts with no digit, at most ``LABEL_LEVELS`` inside ``ancestor`` and not inside
+    ``node``, each with its levels up to ``ancestor``."""
+    own = set(node.iter())
+    for element in ancestor.iter():
+        levels = sum(1 for _ in itertools.takewhile(lambda e: e is not ancestor, element.iterancestors())) + 1
+        if element in own or element is ancestor or levels > LABEL_LEVELS:
+            continue
+        for text in _shown(element) - shown:
+            attr = _text_attribute(element, {text})
+            probe = f"//*[@{attr}={utils.xpath_literal(text)}]"
+            if attr and _static_label(text) and _finds_only(element, probe):
+                yield probe, levels
+
+
+def _static_label(text: str) -> bool:
+    return (
+        2 < len(text) <= LABEL_LENGTH and "\n" not in text
+        and any(c.isalpha() for c in text) and not any(c.isdigit() for c in text)
+    )
 
 
 def _is_dom_node(node) -> bool:
@@ -1144,10 +1209,11 @@ class UIHelper:
 
             xpath = self.get_xpath(node, index)
             extra = self._build_extra_metadata(node.attrib, used_key, node.tag)
-
-            results.append(
-                {"text": text, "bounds": bounds, "xpath": xpath, "extra": extra}
-            )
+            row = {"text": text, "bounds": bounds, "xpath": xpath, "extra": extra}
+            locators = self._value_free_locators(node, index, xpath)
+            if locators:
+                row["locators"] = locators
+            results.append(row)
 
         return results
 
@@ -1339,6 +1405,68 @@ class UIHelper:
             if semi_unique is None and xpath:
                 semi_unique = xpath
         return semi_unique
+
+    def _value_free_locators(self, node: etree.Element, index: XPathUniquenessIndex, xpath: str) -> List[str]:
+        """When ``xpath`` quotes what a phone or TV element shows, the locators that find it once that text changes (a
+        speed, a clock, a price). One that still names this element (its shared id under a container, or a nearby
+        label plus the reading's shape) goes before ``xpath``; a path by structure, which an item added above can move
+        to another element, goes after it."""
+        shown = {text for text in _shown(node) if any(c.isalnum() for c in text)}
+        if _is_desktop_node(node) or not any(utils.xpath_literal(text) in xpath for text in shown):
+            return []
+        scoped = self._scoped_id_xpath(node, index, shown)
+        if scoped:
+            return [scoped, xpath]
+        labelled = self._label_xpath(node, shown)
+        if labelled and _reading_shape(node, shown):
+            return [labelled, xpath]
+        fallback = labelled or self._positional_xpath(node, index, shown)
+        return [xpath, fallback] if fallback else []
+
+    def _scoped_id_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
+        """An id that several elements share, under the nearest ancestor that names itself apart."""
+        tag = node.tag or "*"
+        for attr in _identifiers(node):
+            own = f"{tag}[@{attr}={utils.xpath_literal(node.attrib[attr])}]"
+            for ancestor in node.iterancestors():
+                anchor = self._anchor(ancestor, index, shown)
+                if anchor and _finds_only(node, f"{anchor}//{own}"):
+                    return f"{anchor}//{own}"
+        return None
+
+    def _label_xpath(self, node: etree.Element, shown: set[str]) -> Optional[str]:
+        """``node`` reached from a static label beside it: a unique text with no digit, at most ``LABEL_LEVELS`` up."""
+        ancestor = node
+        for _ in range(LABEL_LEVELS):
+            ancestor = ancestor.getparent()
+            if ancestor is None:
+                return None
+            for label_xpath, levels in _labels(ancestor, node, shown):
+                for path in _relative_paths(ancestor, node, shown):
+                    candidate = f"{label_xpath}/ancestor::*[{levels}]/{path}"
+                    if _finds_only(node, candidate):
+                        return candidate
+        return None
+
+    def _positional_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
+        steps = ""
+        for child, ancestor in zip((node, *node.iterancestors()), node.iterancestors()):
+            position = index.sibling_position(child)
+            steps = (f"/{child.tag}" if position is None else f"/{child.tag}[{position}]") + steps
+            anchor = self._anchor(ancestor, index, shown)
+            if anchor:
+                return anchor + steps
+        return None
+
+    def _anchor(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
+        """A unique XPath for ``node`` from one of its attributes, none of which may hold any of ``shown``."""
+        tag = node.tag or "*"
+        for attr in dict.fromkeys((*_identifiers(node), *NAME_ATTRIBUTES, *SHOWN_ATTRIBUTES)):
+            probe = self._xpath_from_single_attr(node, attr, tag)
+            if probe and not any(text in probe[1][0][1] for text in shown) and len(index.matches(tag, probe[1])) == 1:
+                return probe[0]
+        xpath, unique = self._xpath_try_node_name(node, index)
+        return xpath if unique else None
 
     def _xpath_build_hierarchical(
         self, node: etree.Element, index: XPathUniquenessIndex
