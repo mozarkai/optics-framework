@@ -211,6 +211,12 @@ def _max_loop_iterations() -> int:
     return int(raw)
 
 
+def _query_text(value: Any, quote: str = "'") -> str:
+    """A value as text inside ``quote`` in a Read Data query, escaped so the literal reads back as that text."""
+    text = utils.stored_text(value).replace("\\", "\\\\").replace(quote, "\\" + quote)
+    return text.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
 class FlowControl:
     """Manages control flow operations (loops, conditions, data) for a session."""
 
@@ -270,11 +276,11 @@ class FlowControl:
         if self.session is None:
             raise OpticsError(Code.E0501, message="FlowControl.session is not set. Please assign a valid session instance before using FlowControl.")
 
-    def _resolve_param(self, param: str) -> str:
+    def _resolve_param(self, param: str, as_text: Callable[[Any], str] = str) -> str:
         """Resolve ${variable} references from session.elements, always returning a scalar (first value if list)."""
         if self.session is None:
             raise OpticsError(Code.E0702, message="Session is None in resolve_param.")
-        return resolve_scalar_param(self.session, param)
+        return resolve_scalar_param(self.session, param, as_text)
 
     def _get_validated_module_def(self, module_name: str) -> List[Tuple[str, List]]:
         """Validate session and modules, return the module definition or raise."""
@@ -556,18 +562,20 @@ class FlowControl:
         """
         internal_logger.debug(f"[_EVALUATE_CONDITIONS] pairs={pairs}, else_target={else_target}")
         for idx, (cond, target) in enumerate(pairs):
+            if not isinstance(cond, str):
+                # A whole ${name} that holds a value, not text, is true or false as that value is, and names no module.
+                if cond:
+                    return self.execute_module(target)
+                continue
             cond_str = cond.strip()
             execution_logger.info(f"Evaluating condition: '{cond_str}'")
             if not cond_str:
                 continue
-            if self._is_module_condition(cond_str):
-                result = self._handle_module_condition(cond_str, target)
-                if result is not None:
-                    return result
-            else:
-                result = self._handle_expression_condition(cond_str, target)
-                if result is not None:
-                    return result
+            handle = (self._handle_module_condition if self._is_module_condition(cond_str)
+                      else self._handle_expression_condition)
+            result = handle(cond_str, target)
+            if result is not None:
+                return result
         if else_target is not None:
             internal_logger.debug(f"[_EVALUATE_CONDITIONS] No condition met. Executing ELSE block module '{else_target}'.")
             return self.execute_module(else_target)
@@ -874,11 +882,12 @@ class FlowControl:
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
                 raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
-            if not isinstance(value, str):
-                return str(value)
-            text = value.replace("\\", "\\\\").replace("'", "\\'")
-            quoted = q[ref.start - 1:ref.start] == "'" and q[ref.end:ref.end + 1] == "'"
-            return text if quoted else f"'{text}'"
+            before, after = q[ref.start - 1:ref.start], q[ref.end:ref.end + 1]
+            quote = before if before in ("'", '"') and before == after else ""
+            # A column holds text, so each value is compared as its text; a list outside quotes stays a list for ``in``.
+            if isinstance(value, list) and not quote:
+                return "[" + ", ".join(f"'{_query_text(item)}'" for item in value) + "]"
+            return _query_text(value, quote) if quote else f"'{_query_text(value)}'"
         return utils.substitute_vars(q, replacer)
 
     def _apply_filter(self, df, filter_expr, query):
@@ -1089,6 +1098,7 @@ class FlowControl:
         :param param1: Variable name to store the result under, e.g. ``${result}``.
         :param param2: Expression to evaluate; ``${var}`` refs are substituted first,
             then run through a restricted eval (arithmetic, comparisons, ternary).
+            A whole ``${var}`` that holds a value that is not text is the result as it is.
         :return: The evaluated result (also stored as a string in session.elements).
         """
         self._ensure_session()
@@ -1096,7 +1106,7 @@ class FlowControl:
             raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         var_name = self._extract_variable_name(param1)
         runner_elements = self._get_or_create_session_elements()
-        result = self._compute_expression(param2)
+        result = self._compute_expression(param2) if isinstance(param2, str) else param2
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
@@ -1333,8 +1343,8 @@ class FlowControl:
         return data
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
-        """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
-        value = self._resolve_param(f"${{{ref.name}}}")
+        """The value of ``${name}``, a list or an object as JSON, masked from now on when ``name`` reads as a secret, whatever field it fills."""
+        value = self._resolve_param(f"${{{ref.name}}}", utils.stored_text)
         if is_secret_name(ref.name):
             self._remember_secrets({value}, MIN_SECRET_LENGTH)
         return value
