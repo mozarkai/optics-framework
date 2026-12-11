@@ -1,9 +1,7 @@
 """How a ``frame=`` value splits into the iframe locator and the rest."""
 import pytest
 
-pytest.importorskip("playwright")
-
-from optics_framework.engines.drivers import playwright_locator  # noqa: E402
+from optics_framework.common import utils
 
 
 @pytest.mark.parametrize(("element", "step"), [
@@ -22,4 +20,4 @@ from optics_framework.engines.drivers import playwright_locator  # noqa: E402
     "backslash_outside_quotes", "parenthesized_xpath", "absolute_xpath", "nested_step", "no_separator", "no_prefix",
 ])
 def test_a_frame_step_splits_at_the_first_separator_outside_quotes(element, step):
-    assert playwright_locator._frame_step(element) == step
+    assert utils.frame_step(element) == step

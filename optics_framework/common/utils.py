@@ -1027,6 +1027,34 @@ def unquote(value: str) -> str | None:
     return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
+# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
+FRAME_PREFIX = "frame="
+FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
+
+
+def frame_step(element: str) -> tuple[str, str] | None:
+    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
+
+    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
+    escapes only inside quotes.
+    """
+    rest = strip_prefix(element, FRAME_PREFIX)
+    quote, escaped = None, False
+    for i, ch in enumerate(rest or ""):
+        if escaped:
+            escaped = False
+        elif quote:
+            escaped = ch == "\\"
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif rest.startswith(">>", i):
+            frame = rest[:i].strip()
+            # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+            return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), rest[i + 2:].strip()
+    return None
+
+
 def require_driver(driver: Any, source: str) -> Any:
     """``driver``, or E0101 when the element ``source`` was built without one."""
     if driver is None:
