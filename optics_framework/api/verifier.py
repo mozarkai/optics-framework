@@ -530,6 +530,8 @@ class Verifier:
         }
         if el.get("loc"):
             entry["loc"] = el["loc"]
+        if el.get("locators"):
+            entry["locators"] = el["locators"]
         if el.get("offscreen"):
             entry["offscreen"] = True
         return entry

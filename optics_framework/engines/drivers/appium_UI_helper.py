@@ -1,8 +1,9 @@
 import itertools
 import re
 import threading
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator, List, Dict, Tuple, Optional, cast
+from typing import Any, List, Dict, Tuple, Optional, cast
 from fuzzywuzzy import fuzz
 from lxml import etree
 from optics_framework.common.logging_config import internal_logger
@@ -93,76 +94,198 @@ def _shown(node) -> set[str]:
     return shown or {text for text in [(node.attrib.get("content-desc") or "").strip()] if text}
 
 
+def _shown_raw(node, shown: set[str]) -> set[str]:
+    """Raw attribute values carrying ``shown``, matching ``get_xpath``'s unstripped quotes."""
+    return {raw for a in TEXT_ATTRIBUTES if (raw := node.attrib.get(a)) and raw.strip() in shown}
+
+
 def _identifiers(node) -> list[str]:
     """The attributes that name ``node`` apart from what it shows. A desktop name stays one: a Linux id is a path the
     session makes up, so it is no better than the text."""
     shown = set() if _is_desktop_node(node) else _shown(node)
     return [
         a for a in XPATH_UNIQUE_ATTRIBUTES
-        if (value := node.attrib.get(a)) and value.strip() not in shown and not (a == "resource-id" and _obfuscated_id(value))
+        if (value := node.attrib.get(a))
+        and not (a in NAME_ATTRIBUTES and value.strip() in shown)
+        and not (a == "resource-id" and _obfuscated_id(value))
     ]
 
 
-LABEL_LEVELS = 3
-LABEL_LENGTH = 40
-READING_WORD = 10
+LABEL_MAX_LEVELS = 3
+LABEL_MAX_CHARS = 40
+READING_UNIT_MAX_CHARS = 10
 # What a reading is written with besides its digits; the rest of its text (a unit, AM) must stay the same.
 READING_MARKS = "0123456789.,:-"
 TEXT_ATTRIBUTES = ("text", "name", "label", "value", "content-desc")
+_QUOTED_LITERAL_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
+_EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:\[[^\[\]]*\])*/")
+
+
+def _is_exact_only_xpath(xpath: str) -> bool:
+    """True for relational/anchored/function-predicate XPaths that must miss rather than fuzzy-match an anchor."""
+    return bool(_EXACT_ONLY_XPATH_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
 
 
 def _finds_only(node, xpath: str) -> bool:
-    return node.getroottree().xpath(xpath) == [node]
+    try:
+        return node.getroottree().xpath(xpath) == [node]
+    except etree.XPathError:
+        return False
 
 
-def _text_attribute(node, shown: set[str]) -> Optional[str]:
-    return next((a for a in TEXT_ATTRIBUTES if (node.attrib.get(a) or "").strip() in shown), None)
+def _reading_attribute(node, shown: set[str], xpath: str) -> str | None:
+    """Shown attribute holding a digit, preferring one quoted in ``xpath``."""
+    candidates = [
+        a for a in TEXT_ATTRIBUTES
+        if (raw := node.attrib.get(a)) and raw.strip() in shown and any(c.isdigit() for c in raw)
+    ]
+    return next((a for a in candidates if f"@{a}=" in xpath), candidates[0] if candidates else None)
 
 
-def _reading_shape(node, shown: set[str]) -> str:
-    """A predicate for any text of the same shape as ``node``'s reading: it holds a digit and keeps its other text.
-    Empty when the text is not a reading: no digit, or more than one word besides the number."""
-    attr = _text_attribute(node, shown)
-    text = (node.attrib.get(attr) or "").strip() if attr else ""
+def _quotes_shown(node, xpath: str) -> set[str] | None:
+    """Alphanumeric texts ``node`` shows when ``xpath`` quotes one of them on a phone or TV, else None."""
+    if _is_desktop_node(node):
+        return None
+    shown = {text for text in _shown(node) if any(c.isalnum() for c in text)}
+    quoted = shown | {raw for raw in _shown_raw(node, shown) if any(c.isalnum() for c in raw)}
+    return shown if any(utils.xpath_literal(text) in xpath for text in quoted) else None
+
+
+def _reading_unit(text: str) -> str | None:
+    """The single non-numeric unit word of a reading ("" for a bare number), or None when not a reading."""
+    if "\n" in text or "\r" in text:
+        return None
     words = "".join(" " if c in READING_MARKS else c for c in text).split()
-    if not attr or not any(c.isdigit() for c in text) or len(words) > 1 or len("".join(words)) > READING_WORD:
+    unit = "".join(words)
+    return unit if len(words) <= 1 and len(unit) <= READING_UNIT_MAX_CHARS else None
+
+
+def _reading_shape(node, shown: set[str], xpath: str) -> str:
+    """A predicate for any text of the same shape as ``node``'s reading: it holds a digit and keeps its other text.
+    Empty when the text is not a reading: no digit, multiline, or more than one word besides the number."""
+    attr = _reading_attribute(node, shown, xpath)
+    if not attr:
         return ""
-    rest = "".join(words)
-    kept = f"translate(@{attr},'{READING_MARKS} ','')"
-    return f"[translate(@{attr},'0123456789','')!=@{attr} and {kept}={utils.xpath_literal(rest)}]"
+    raw = node.attrib.get(attr, "")
+    unit = _reading_unit(raw.strip())
+    if unit is None:
+        return ""
+    spaces = " " + "".join(dict.fromkeys(c for c in raw if c.isspace() and c != " "))
+    kept = f"translate(@{attr},'{READING_MARKS}{spaces}','')"
+    return f"[translate(@{attr},'0123456789','')!=@{attr} and {kept}={utils.xpath_literal(unit)}]"
 
 
-def _relative_paths(ancestor, node, shown: set[str]) -> Iterator[str]:
-    """The steps from ``ancestor`` down to ``node``: by tag alone first, then with each step's place among its kind."""
-    chain = [node, *itertools.takewhile(lambda e: e is not ancestor, node.iterancestors())][::-1]
-    shape = _reading_shape(node, shown)
-    for numbered in (False, True):
-        steps = []
-        for element in chain:
-            same = [c for c in element.getparent() if c.tag == element.tag]
-            place = f"[{same.index(element) + 1}]" if numbered and len(same) > 1 else ""
-            steps.append(f"{element.tag}{shape if element is node else ''}{place}")
-        yield "/".join(steps)
-
-
-def _labels(ancestor, node, shown: set[str]) -> Iterator[Tuple[str, int]]:
-    """Unique short one-line texts with no digit, at most ``LABEL_LEVELS`` inside ``ancestor`` and not inside
-    ``node``, each with its levels up to ``ancestor``."""
-    own = set(node.iter())
-    for element in ancestor.iter():
-        levels = sum(1 for _ in itertools.takewhile(lambda e: e is not ancestor, element.iterancestors())) + 1
-        if element in own or element is ancestor or levels > LABEL_LEVELS:
+def _singleton_text_attrs(root) -> dict[tuple[str, str], Any]:
+    """``(attr, raw) -> node`` for values occurring on exactly one node in ``root``, else None."""
+    owner: dict[tuple[str, str], Any] = {}
+    for element in root.iter():
+        if not isinstance(element.tag, str) or "{" in element.tag:
             continue
-        for text in _shown(element) - shown:
-            attr = _text_attribute(element, {text})
-            probe = f"//*[@{attr}={utils.xpath_literal(text)}]"
-            if attr and _static_label(text) and _finds_only(element, probe):
-                yield probe, levels
+        for attr in TEXT_ATTRIBUTES:
+            raw = element.attrib.get(attr)
+            if raw:
+                key = (attr, raw)
+                owner[key] = None if key in owner else element
+    return owner
+
+
+def _unique_static_labels(root) -> dict[Any, list[tuple[str, str]]]:
+    """Per element, its unique ``(attr, raw)`` static labels (one attribute per shown text, built once per tree)."""
+    by_node: dict[Any, list[tuple[str, str]]] = {}
+    seen_text: dict[Any, set[str]] = {}
+    for (attr, raw), element in _singleton_text_attrs(root).items():
+        if element is None:
+            continue
+        text = raw.strip()
+        if not _static_label(text) or text not in _shown(element):
+            continue
+        if text not in seen_text.setdefault(element, set()):
+            seen_text[element].add(text)
+            by_node.setdefault(element, []).append((attr, raw))
+    return by_node
+
+
+def _descendants_within(ancestor, excluded, max_depth: int) -> Iterator[tuple[Any, int]]:
+    """Descendants of ``ancestor`` up to ``max_depth`` hops down, skipping ``excluded`` and its subtree."""
+    stack: list[tuple[Any, int]] = [(child, 1) for child in reversed(list(ancestor))]
+    while stack:
+        element, depth = stack.pop()
+        if element is excluded:
+            continue
+        yield element, depth
+        if depth < max_depth:
+            stack.extend((child, depth + 1) for child in reversed(list(element)))
+
+
+def _labels(ancestor, node, index: "XPathUniquenessIndex", shown: set[str]) -> Iterator[tuple[str, int]]:
+    """Unique short one-line texts with no digit, at most ``LABEL_MAX_LEVELS`` inside ``ancestor`` and not inside
+    ``node``, each with its levels up to ``ancestor``."""
+    if index.unique_labels is None:
+        index.unique_labels = _unique_static_labels(node.getroottree().getroot())
+    for element, levels in _descendants_within(ancestor, node, LABEL_MAX_LEVELS):
+        for attr, raw in index.unique_labels.get(element, ()):
+            if raw.strip() not in shown:
+                yield f"//*[@{attr}={utils.xpath_literal(raw)}]", levels
+
+
+def _indexed_step(node: etree.Element, index: "XPathUniquenessIndex") -> str:
+    """``/tag`` or ``/tag[n]`` for ``node`` among its same-tag siblings."""
+    position = index.sibling_position(node)
+    return f"/{node.tag}" if position is None else f"/{node.tag}[{position}]"
+
+
+def _relative_path(ancestor, node, index: "XPathUniquenessIndex", shape: str, numbered: bool) -> str:
+    """Steps from ``ancestor`` down to ``node``; with ``numbered``, each step carries its 1-based place before ``shape``."""
+    chain = [node, *itertools.takewhile(lambda e: e is not ancestor, node.iterancestors())][::-1]
+    steps = []
+    for element in chain:
+        pos = index.sibling_position(element) if numbered else None
+        place = f"[{pos}]" if pos is not None else ""
+        steps.append(f"{element.tag}{place}{shape if element is node else ''}")
+    return "/".join(steps)
+
+
+def _ancestor_path(ancestor, node, index: "XPathUniquenessIndex", shape: str) -> tuple[str, bool] | None:
+    """Shortest path from ``ancestor`` to ``node`` alone: unnumbered first, else numbered."""
+    for numbered in (False, True):
+        path = _relative_path(ancestor, node, index, shape, numbered)
+        try:
+            if ancestor.xpath(path) == [node]:
+                return path, numbered
+        except etree.XPathError:
+            return None
+    return None
+
+
+def _first_labelled_candidate(
+    ancestor, node, index: "XPathUniquenessIndex", shown: set[str], path: str,
+) -> str | None:
+    for label_xpath, levels in _labels(ancestor, node, index, shown):
+        candidate = f"{label_xpath}/ancestor::*[{levels}]/{path}"
+        if _finds_only(node, candidate):
+            return candidate
+    return None
+
+
+def _label_xpath(node, index: "XPathUniquenessIndex", shown: set[str], shape: str) -> tuple[str, bool] | None:
+    """``(candidate, numbered)`` from a static label beside ``node``; prefers an unnumbered path."""
+    fallback: str | None = None
+    for ancestor in itertools.islice(node.iterancestors(), LABEL_MAX_LEVELS):
+        found = _ancestor_path(ancestor, node, index, shape)
+        if found is None or (found[1] and fallback is not None):
+            continue
+        candidate = _first_labelled_candidate(ancestor, node, index, shown, found[0])
+        if not candidate:
+            continue
+        if not found[1]:
+            return candidate, False
+        fallback = candidate
+    return (fallback, True) if fallback else None
 
 
 def _static_label(text: str) -> bool:
     return (
-        2 < len(text) <= LABEL_LENGTH and "\n" not in text
+        2 < len(text) <= LABEL_MAX_CHARS and "\n" not in text
         and any(c.isalpha() for c in text) and not any(c.isdigit() for c in text)
     )
 
@@ -220,10 +343,11 @@ def _suffix_match(strategy: str, value: str, element: str) -> bool:
 class XPathUniquenessIndex(XPathIndex):
     """The shared XPath index over the attributes ``get_xpath`` probes."""
 
-    __slots__ = ()
+    __slots__ = ("unique_labels",)
 
     def __init__(self, root: Any):
         super().__init__(root, XPATH_INDEXED_ATTRIBUTES)
+        self.unique_labels: dict[Any, list[tuple[str, str]]] | None = None
 
 
 _LOCATOR_ATTRIBUTES = ("resource-id", "text", "content-desc", "name", "value", "label", "hint")
@@ -349,6 +473,26 @@ class UIHelper:
             return xpath
         return None
 
+    def _xpath_match_steps(self, xpath: str, strict: bool) -> list[tuple[str, Callable[[str], str | None]]]:
+        steps = [("exact", self.find_exact)]
+        if _is_exact_only_xpath(xpath):
+            return steps
+        steps.append(("relative", self.find_relative))
+        if not strict:
+            steps.extend([("partial", self.find_partial), ("attribute", self.find_attribute_match)])
+        return steps
+
+    @staticmethod
+    def _try_xpath_match(name: str, matcher: Callable[[str], str | None], xpath: str) -> str | None:
+        try:
+            found = matcher(xpath)
+            if found:
+                internal_logger.debug(f"Xpath found using {name} match")
+                return found
+        except Exception as e:
+            internal_logger.debug(f"Error in {name} match for XPath '{xpath}': {e}")
+        return None
+
     def find_xpath(self, xpath, strict: bool = False):
         """
         Process the given XPath and return the exact path from the UI tree after applying various matching strategies.
@@ -358,54 +502,10 @@ class UIHelper:
             self.get_page_source()
         )  # Fetch UI tree when processing the XPath
         try:
-            # 1. Exact Match
-            try:
-                # internal_logger.debug(f'Finding Xpath using exact match')
-                found_xpath = self.find_exact(xpath)
-
+            for name, matcher in self._xpath_match_steps(xpath, strict):
+                found_xpath = self._try_xpath_match(name, matcher, xpath)
                 if found_xpath:
-                    internal_logger.debug("Xpath found using exact match")
                     return found_xpath, time_stamp
-            except Exception as e:
-                internal_logger.debug(
-                    f"Error in exact match for XPath '{xpath}': {str(e)}"
-                )
-
-            # 2. Relative Match
-            try:
-                found_xpath = self.find_relative(xpath)
-                if found_xpath:
-                    internal_logger.debug("Xpath found using relative match")
-                    return found_xpath, time_stamp
-            except Exception as e:
-                internal_logger.debug(
-                    f"Error in relative match for XPath '{xpath}': {str(e)}"
-                )
-
-            if not strict:
-                # 3. Partial Match
-                try:
-                    found_xpath = self.find_partial(xpath)
-                    if found_xpath:
-                        internal_logger.debug("Xpath found using partial match")
-                        return found_xpath, time_stamp
-                except Exception as e:
-                    internal_logger.debug(
-                        f"Error in partial match for XPath '{xpath}': {str(e)}"
-                    )
-
-                # 4. Attribute Match with Fuzzy Prefix and Suffix Handling
-                try:
-                    found_xpath = self.find_attribute_match(xpath)
-                    if found_xpath:
-                        internal_logger.debug("Xpath found using attribute match")
-                        return found_xpath, time_stamp
-                except Exception as e:
-                    internal_logger.debug(
-                        f"Error in attribute match for XPath '{xpath}': {str(e)}"
-                    )
-
-            # If no match is found
             internal_logger.debug(
                 f"No match found for XPath '{xpath}' after applying all strategies."
             )
@@ -1153,14 +1253,18 @@ class UIHelper:
             return self._compact_entry(node, label, [], bounds)
         return None
 
-    def _extract_compact_interactives(self, root: etree.Element) -> List[Dict]:
+    def _extract_compact_interactives(self, root: etree.Element) -> list[dict]:
         # Actionable elements (folded labels) + standalone visible text; drops the rest.
         index = XPathUniquenessIndex(root)
         entries = []
         for node in root.iter():
             entry = self._compact_entry_for(node)
             if entry is not None:
-                entry["loc"] = self.get_xpath(node, index)
+                loc = self.get_xpath(node, index)
+                entry["loc"] = loc
+                locators = self._value_free_locators(node, index, loc)
+                if locators:
+                    entry["locators"] = locators
                 entries.append(entry)
         return entries
 
@@ -1383,7 +1487,7 @@ class UIHelper:
     ) -> List[Tuple[str, str]]:
         return [(v1, v2) for i, v1 in enumerate(attributes) for v2 in attributes[i + 1 :]]
 
-    def _xpath_cases(self, node: etree.Element) -> List[Any]:
+    def _xpath_cases(self, node: etree.Element) -> list[Any]:
         """The attribute groups to probe in order: identifiers, a name that is the element's text, pairs, the rest."""
         identifiers = _identifiers(node)
         shown_names = [a for a in NAME_ATTRIBUTES if node.attrib.get(a) and a not in identifiers]
@@ -1393,8 +1497,8 @@ class UIHelper:
 
     def _xpath_try_cases_for_unique(
         self, node: etree.Element, index: XPathUniquenessIndex
-    ) -> Optional[str]:
-        semi_unique: Optional[str] = None
+    ) -> str | None:
+        semi_unique: str | None = None
         for attrs in self._xpath_cases(node):
             if len(attrs) == 0:
                 xpath, is_unique = self._xpath_try_node_name(node, index)
@@ -1406,24 +1510,24 @@ class UIHelper:
                 semi_unique = xpath
         return semi_unique
 
-    def _value_free_locators(self, node: etree.Element, index: XPathUniquenessIndex, xpath: str) -> List[str]:
+    def _value_free_locators(self, node: etree.Element, index: XPathUniquenessIndex, xpath: str) -> list[str]:
         """When ``xpath`` quotes what a phone or TV element shows, the locators that find it once that text changes (a
-        speed, a clock, a price). One that still names this element (its shared id under a container, or a nearby
-        label plus the reading's shape) goes before ``xpath``; a path by structure, which an item added above can move
-        to another element, goes after it."""
-        shown = {text for text in _shown(node) if any(c.isalnum() for c in text)}
-        if _is_desktop_node(node) or not any(utils.xpath_literal(text) in xpath for text in shown):
+        speed, a clock, a price). One that still names this element without sibling position (its shared id under a
+        named container, or an unnumbered path from a nearby label plus the reading's shape) goes before ``xpath``; a
+        path by structure, which an item added above can move to another element, goes after it."""
+        shown = _quotes_shown(node, xpath)
+        if not shown:
             return []
-        scoped = self._scoped_id_xpath(node, index, shown)
-        if scoped:
+        if scoped := self._scoped_id_xpath(node, index, shown):
             return [scoped, xpath]
-        labelled = self._label_xpath(node, shown)
-        if labelled and _reading_shape(node, shown):
-            return [labelled, xpath]
-        fallback = labelled or self._positional_xpath(node, index, shown)
+        shape = _reading_shape(node, shown, xpath)
+        labelled = _label_xpath(node, index, shown, shape)
+        if labelled and shape and not labelled[1]:
+            return [labelled[0], xpath]
+        fallback = (labelled[0] if labelled else None) or self._positional_xpath(node, index, shown)
         return [xpath, fallback] if fallback else []
 
-    def _scoped_id_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
+    def _scoped_id_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> str | None:
         """An id that several elements share, under the nearest ancestor that names itself apart."""
         tag = node.tag or "*"
         for attr in _identifiers(node):
@@ -1434,49 +1538,41 @@ class UIHelper:
                     return f"{anchor}//{own}"
         return None
 
-    def _label_xpath(self, node: etree.Element, shown: set[str]) -> Optional[str]:
-        """``node`` reached from a static label beside it: a unique text with no digit, at most ``LABEL_LEVELS`` up."""
-        ancestor = node
-        for _ in range(LABEL_LEVELS):
-            ancestor = ancestor.getparent()
-            if ancestor is None:
-                return None
-            for label_xpath, levels in _labels(ancestor, node, shown):
-                for path in _relative_paths(ancestor, node, shown):
-                    candidate = f"{label_xpath}/ancestor::*[{levels}]/{path}"
-                    if _finds_only(node, candidate):
-                        return candidate
-        return None
-
-    def _positional_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
+    def _positional_xpath(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> str | None:
         steps = ""
         for child, ancestor in zip((node, *node.iterancestors()), node.iterancestors()):
-            position = index.sibling_position(child)
-            steps = (f"/{child.tag}" if position is None else f"/{child.tag}[{position}]") + steps
-            anchor = self._anchor(ancestor, index, shown)
-            if anchor:
+            steps = _indexed_step(child, index) + steps
+            anchor = self._anchor(ancestor, index, shown, allow_tag=True)
+            if anchor and _finds_only(node, anchor + steps):
                 return anchor + steps
         return None
 
-    def _anchor(self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str]) -> Optional[str]:
-        """A unique XPath for ``node`` from one of its attributes, none of which may hold any of ``shown``."""
+    def _anchor(
+        self, node: etree.Element, index: XPathUniquenessIndex, shown: set[str], *, allow_tag: bool = False,
+    ) -> str | None:
+        """A unique XPath for ``node`` from one of its attributes (none holding any of ``shown``), or its unique tag
+        when ``allow_tag`` is true."""
         tag = node.tag or "*"
         for attr in dict.fromkeys((*_identifiers(node), *NAME_ATTRIBUTES, *SHOWN_ATTRIBUTES)):
             probe = self._xpath_from_single_attr(node, attr, tag)
-            if probe and not any(text in probe[1][0][1] for text in shown) and len(index.matches(tag, probe[1])) == 1:
-                return probe[0]
+            if not probe:
+                continue
+            xpath, conditions = probe
+            (_, value), = conditions
+            if not any(text in value for text in shown) and len(index.matches(tag, conditions)) == 1:
+                return xpath
+        if not allow_tag:
+            return None
         xpath, unique = self._xpath_try_node_name(node, index)
         return xpath if unique else None
 
     def _xpath_build_hierarchical(
         self, node: etree.Element, index: XPathUniquenessIndex
     ) -> str:
-        tag = node.tag
-        if not tag:
+        if not node.tag:
             return ""
         parent = node.getparent()
-        position = index.sibling_position(node)
-        segment = f"/{tag}" if position is None else f"/{tag}[{position}]"
+        segment = _indexed_step(node, index)
         if parent is not None and hasattr(parent, "tag"):
             return f"{self.get_xpath(parent, index)}{segment}"
         return segment
