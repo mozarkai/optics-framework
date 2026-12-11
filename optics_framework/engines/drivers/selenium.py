@@ -348,15 +348,15 @@ class SeleniumDriver(DriverInterface):
         if element.tag_name.lower() != "select":
             return False
         timestamp = self.event_sdk.get_current_time_for_events()
-        # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same.
+        # An option shows its label, which is its text unless a label attribute replaces it; Playwright matches the same, trimmed.
         # The matched option itself is clicked, so a page that adds or removes options meanwhile cannot shift the choice.
         match = self.require_webdriver().execute_script(
-            "return Array.from(arguments[0].options).find(o => o.label === arguments[1]);", element, option,
+            "return Array.from(arguments[0].options).find(o => o.label.trim() === arguments[1].trim());", element, option,
         )
         if match is None:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown")
         if not match.is_enabled():  # a disabled option, or any option of a disabled dropdown
-            raise OpticsError(Code.E0201, f"Could not select option {option!r}: it is disabled")
+            raise OpticsError(Code.E0201, f"Could not select option {option!r}: the option or its dropdown is disabled")
         if not match.is_selected():
             match.click()
         if event_name:

@@ -34,7 +34,7 @@ class WebDriver:
     """Answers the option lookup, then the page inserts "Medium" first, as a script might before the click."""
 
     def execute_script(self, script, dropdown, label):
-        match = next((o for o in dropdown.options if o.label == label), None)
+        match = next((o for o in dropdown.options if o.label.strip() == label.strip()), None)
         dropdown.options.insert(0, Option("Medium"))
         return match
 
@@ -46,3 +46,12 @@ def test_the_matched_option_is_selected_after_the_page_inserts_one_before_it():
     assert driver.select_option(dropdown, "Extra large") is True
 
     assert [o.label for o in dropdown.options if o.clicked] == ["Extra large"]
+
+def test_the_label_matches_with_surrounding_whitespace_on_either_side():
+    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=Events())
+    driver.driver = WebDriver()
+    dropdown = Dropdown(" Small ", "Large")
+
+    assert driver.select_option(dropdown, "Small") is True
+
+    assert [o.label for o in dropdown.options if o.clicked] == [" Small "]
