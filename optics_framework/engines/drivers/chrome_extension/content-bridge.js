@@ -879,8 +879,13 @@
   }
 
   function selectOptionTarget(target, optionText) {
-    const el = resolveTargetElement(target);
-    if (el.localName !== 'select') return { handled: false };
+    const found = resolveTargetElement(target);
+    // A label leads to its select unless the page hides it; a transparent one over a styled box still opens the native list.
+    const labelled = found.closest?.('label')?.control;
+    const box = labelled?.getBoundingClientRect();
+    const shown = box?.width > 0 && box.height > 0 && getComputedStyle(labelled).visibility !== 'hidden';
+    const el = [found, shown ? labelled : null].find((field) => field?.localName === 'select');
+    if (!el) return { handled: false };
     if (!isEnabled(el)) throw bridgeError('not_actionable', `Select ${shortDescription(el)} is disabled`, { reason: 'disabled' });
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     return { handled: true, ...selectOptionValue(el, optionText) };
