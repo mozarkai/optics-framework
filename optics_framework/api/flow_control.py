@@ -680,8 +680,9 @@ class FlowControl:
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style), or ``"raw"`` with an ``ENV:`` source to keep the environment value verbatim without
-            JSON/CSV parsing. Any ``${varname}`` in the query is resolved from `session.elements` before
-            evaluation. Default ``""``.
+            JSON/CSV parsing. A ``;`` inside a quoted value is part of it, as in
+            ``site == 'North; HQ';select=account``. Any ``${varname}`` in the query is resolved from
+            `session.elements` before evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
         """
@@ -854,12 +855,11 @@ class FlowControl:
         filter_expr = None
         if query:
             internal_logger.debug(f"[READ_DATA] Parsing query: {query}")
-            parts = [p.strip() for p in query.split(';') if p.strip()]
-            for part in parts:
+            for part in expression.query_clauses(query):
                 resolved_part = self._resolve_query_vars(part)
                 internal_logger.debug(f"[READ_DATA] Resolved query part: {resolved_part}")
-                if resolved_part.startswith('select='):
-                    select_cols = [c.strip() for c in resolved_part[7:].split(',') if c.strip()]
+                if resolved_part.startswith(expression.SELECT):
+                    select_cols = [c.strip() for c in resolved_part[len(expression.SELECT):].split(',') if c.strip()]
                     internal_logger.debug(f"[READ_DATA] Selected columns: {select_cols}")
                 else:
                     filter_expr = resolved_part if filter_expr is None else f"{filter_expr} and {resolved_part}"

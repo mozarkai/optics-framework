@@ -4,12 +4,13 @@ import itertools
 import operator
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pandas as pd
 from jsonpath_ng import parse as jsonpath_parse
 
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError, plain
 
 MAX_CHARS = 100_000
@@ -49,6 +50,8 @@ _SEQUENCES = (str, bytes, list, tuple)
 _VALUE = "value"
 # pandas ``query`` reads these as and/or/not before parsing, so they bind looser than comparisons.
 _QUERY_BOOLEANS = {"&": " and ", "|": " or ", "~": "not "}
+SELECT = "select="
+_SELECT_CLAUSE = re.compile(rf"\s*{SELECT}")
 _CONDITION_FUNCTIONS: dict[str, Callable[..., Any]] = {"len": len, "str": str, "int": int, "float": float, "bool": bool}
 
 
@@ -325,32 +328,35 @@ def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     # Python reads names in NFKC form, so an alias must not equal any word of the normalized text.
     taken = set(re.findall(r"\w+", unicodedata.normalize("NFKC", text)))
     names = (name for name in (f"_column_{n}" for n in itertools.count()) if name not in taken)
-    quote, escaped, at = "", False, 0
+    at = 0
     while at < len(text):
         char = text[at]
-        if escaped:
-            escaped = False
-        elif quote:
-            escaped = char == "\\"
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "`":
-            at, char = _alias(text, at, aliases, names)
-        elif char in swaps:
-            char = swaps[char]
-        out.append(char)
-        at += 1
+        if char not in "'\"`":
+            out.append(swaps.get(char, char))
+            at += 1
+            continue
+        end = _closing(text, at)
+        if char == "`":
+            if end is None:
+                raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
+            alias = next(names)
+            aliases[alias] = text[at + 1:end - 1]
+            out.append(alias)
+        else:
+            end = end or len(text)
+            out.append(text[at:end])
+        at = end
     return "".join(out), aliases
 
 
-def _alias(text: str, at: int, aliases: dict[str, str], names: Iterator[str]) -> tuple[int, str]:
-    close = text.find("`", at + 1)
-    if close < 0:
-        raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
-    alias = next(names)
-    aliases[alias] = text[at + 1:close]
-    return close, alias
+def _closing(text: str, start: int) -> int | None:
+    """The end of the literal or backtick-quoted name opened at ``start``, or ``None`` when nothing closes it."""
+    quote, at = text[start], start + 1
+    while at < len(text):
+        if text[at] == quote:
+            return at + 1
+        at += 2 if text[at] == "\\" and quote != "`" else 1
+    return None
 
 
 def filter_rows(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
@@ -359,3 +365,42 @@ def filter_rows(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
     if not isinstance(mask, pd.Series) or mask.dtype != bool:
         raise OpticsError(Code.E0403, message=f"Invalid query expression: {expression}. A filter must compare a column, e.g. status == 'active'.")
     return frame[mask]
+
+
+def query_clauses(query: str) -> list[str]:
+    """The ``;``-separated clauses of a Read Data query.
+
+    A ``;`` inside a quoted value, a backtick-quoted name or a ``${name}`` belongs to it; a ``${`` inside a quoted
+    value opens nothing. A ``select=`` clause names columns as written, so a quote in it opens nothing.
+    """
+    if len(query) > MAX_CHARS:
+        raise _refuse(query, f"it is longer than {MAX_CHARS} characters")
+    last_brace = query.rfind("}")
+    clauses, start = [], 0
+    while start <= len(query):
+        end = _clause_end(query, start, last_brace)
+        if clause := query[start:end].strip():
+            clauses.append(clause)
+        start = end + 1
+    return clauses
+
+
+def _clause_end(text: str, start: int, last_brace: int) -> int:
+    """The ``;`` that ends the clause starting at ``start``, or the end of ``text``."""
+    quotes = "" if _SELECT_CLAUSE.match(text, start) else "'\"`"
+    at = start
+    while at < len(text) and text[at] != ";":
+        if text[at] in quotes:
+            at = _closing(text, at) or len(text)
+        else:
+            at = _reference_end(text, at, last_brace) or at + 1
+    return at
+
+
+def _reference_end(text: str, at: int, last_brace: int) -> int | None:
+    """The end of the ``${name}`` that starts at ``at``, or ``None`` when none does; ``last_brace`` keeps the scan linear."""
+    if not text.startswith("${", at) or last_brace <= at + 2:
+        return None
+    close = text.find("}", at + 2)
+    ref = next(utils.var_refs(text[at:close + 1]), None)
+    return at + ref.end if ref is not None and ref.start == 0 else None
