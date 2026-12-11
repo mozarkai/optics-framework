@@ -79,6 +79,7 @@ def _check_snapshot(path: Path, root: Path, expected: str | None) -> None:
 
 
 def _roll_back_file(path: Path, root: Path, written: str, previous: str | None) -> bool:
+    """Restore only a matching snapshot. An edit between the read and mutation can race with rollback."""
     try:
         current = snapshot(path, root)
         if current is None and previous is None:
@@ -99,8 +100,9 @@ def write_files(
 ) -> None:
     """Write files in order, restoring each unchanged write if a later write fails.
 
-    Snapshot checks detect conflicting edits visible at the time of the read.
-    Each file is replaced atomically; the batch itself is not atomic.
+    Saving and rollback compare snapshots before changing a file. An external edit
+    after the check can still race with replacement or deletion. Individual file
+    replacements are atomic, and rollback across the batch is best effort.
     """
     root_path = Path(root)
     targets: dict[Path, tuple[str, str, str | None]] = {}

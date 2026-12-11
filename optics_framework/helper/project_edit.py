@@ -55,6 +55,7 @@ class Step:
     params: Mapping[str, str] = field(default_factory=dict)
     secrets: Mapping[str, str] = field(default_factory=dict)
     store_as: str | None = None
+    recorded_args: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -293,6 +294,11 @@ def _refuse_secret_marks(change: Change) -> None:
     values: list[str] = []
     if isinstance(change, AddSteps):
         values = [value for step in change.steps for value in step.params.values()]
+        for step in change.steps:
+            if step.recorded_args is not None:
+                positional, named = split_params_by_signature(keyword_function(step.keyword), list(step.recorded_args))
+                values.extend(positional)
+                values.extend(named.values())
     elif isinstance(change, AddElement):
         values = list(change.locators)
     if any(str(value).startswith(SENSITIVE_PREFIX) for value in values):
@@ -371,11 +377,19 @@ def _module_names(project: Project, changes: Sequence[Change]) -> set[str]:
 
 
 def _tokens_of(step: Step, project: Project, changes: Sequence[Change]) -> list[str]:
-    """A step's params as the runner's params of one step: positional while unambiguous, then by name."""
+    """A step's tokens in the same form the runner reads from disk."""
     if step.keyword in _module_names(project, changes):
-        if step.params:
+        if step.params or step.recorded_args is not None:
             raise refuse(f"The module {step.keyword!r} takes no params")
         return []
+    tokens = _named_step_tokens(step) if step.recorded_args is None else list(step.recorded_args)
+    if step.store_as is not None:
+        require_store_name(step.store_as)
+        tokens.append(f"store_as={step.store_as}")
+    return tokens
+
+
+def _named_step_tokens(step: Step) -> list[str]:
     function = keyword_function(step.keyword)
     params = keyword_params(function)
     known = {param.name for param in params}
@@ -385,11 +399,7 @@ def _tokens_of(step: Step, project: Project, changes: Sequence[Change]) -> list[
     missing = [param.name for param in params if param.default is inspect.Parameter.empty and param.name not in step.params]
     if missing:
         raise refuse(f"{step.keyword} requires {', '.join(missing)}", hint=f"Run 'optics list {step.keyword}' to see its params.")
-    tokens = runner_params(function, dict(step.params))
-    if step.store_as is not None:
-        require_store_name(step.store_as)
-        tokens.append(f"store_as={step.store_as}")
-    return tokens
+    return runner_params(function, dict(step.params))
 
 
 def keyword_function(keyword: str) -> Callable[..., Any]:

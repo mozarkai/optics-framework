@@ -7,6 +7,7 @@ import pytest
 from optics_framework.common import safe_fs
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import ElementData
+from optics_framework.helper import project_edit
 from optics_framework.helper.live import LiveController, SaveConflictError
 
 
@@ -123,3 +124,22 @@ def test_save_adds_a_missing_module_section_to_a_yaml_suite(c, tmp_path):
 
     assert suite.read_bytes() == original + b"Modules:\n  Open:\n    - Launch App\nTest Cases:\n  Smoke:\n    - Open\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["suite.yaml"]
+
+
+@pytest.mark.parametrize("project_format", ["csv", "yaml"])
+def test_saved_variadic_steps_keep_all_arguments_in_order(c, tmp_path, project_format):
+    if project_format == "yaml":
+        (tmp_path / "suite.yaml").write_text("Modules:\n  Check:\n    - Launch App\n", encoding="utf-8")
+    c.recorded = [
+        ("run_loop", ["Check", "${user}", "alice|bob", "${city}", "London|Paris"]),
+        ("condition", ["1 == 1", "Check", "Else Check", "store_as=result"]),
+    ]
+
+    result = c.save("Smoke", "Loop")
+
+    modules = Path(result.modules_path)
+    saved = project_edit.read_project({modules.name: modules.read_text(encoding="utf-8")})
+    assert saved.modules["Loop"] == [
+        ("Run Loop", ["Check", "${user}", "alice|bob", "${city}", "London|Paris"]),
+        ("Condition", ["1 == 1", "Check", "Else Check", "store_as=result"]),
+    ]

@@ -966,6 +966,8 @@ class LiveController:
         title = keyword_to_title(name)
         function = project_edit.keyword_function(title)
         call, store_as = utils.split_store_as(tokens)
+        if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in inspect.signature(function).parameters.values()):
+            return project_edit.Step(title, store_as=store_as, recorded_args=tuple(call))
         positional, named = split_params_by_signature(function, call)
         params = dict(zip((p.name for p in keyword_params(function)), positional, strict=False))
         return project_edit.Step(title, params | named, store_as=store_as)
