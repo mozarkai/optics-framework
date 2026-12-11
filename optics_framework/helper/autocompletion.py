@@ -5,7 +5,7 @@ from typing import Optional
 
 from rich.prompt import Confirm
 
-from optics_framework.helper.initialize import available_templates
+from optics_framework.helper.template_catalog import available_templates
 
 # Raw string: the `\` line-continuations below must reach the generated script
 # verbatim. A normal string would let Python collapse each `\`+newline, emitting
@@ -301,7 +301,7 @@ complete -F _optics_completions optics
 
 def _render(content: str) -> str:
     """Fill the sample-template placeholders from the single source of truth in
-    ``initialize.available_templates()`` so the completion candidates never drift
+    ``template_catalog.available_templates()`` so the completion candidates never drift
     from the templates that actually ship."""
     templates = available_templates()
     zsh_arr = " ".join(f'"{t}"' for t in templates)

@@ -9,32 +9,9 @@ from optics_framework.helper.environment import shell_join
 from optics_framework.helper.onboarding import blank_line, print_next_steps
 from optics_framework.engines.vision_models.ocr_models import preferred_local_engine
 from optics_framework.helper.project_config import ocr_entry, write_project_config
-
-
-# Files/directories that must never be copied out of a sample template.
-_SKIP_NAMES = {"__pycache__"}
-
-
-def _is_junk(name: str) -> bool:
-    """True for hidden files (e.g. .DS_Store) and build cruft."""
-    return name.startswith(".") or name in _SKIP_NAMES
-
-
-def _samples_dir() -> pathlib.Path:
-    return pathlib.Path(__file__).parent.parent / "samples"
-
-
-def available_templates() -> list[str]:
-    """Sample project names shippable via ``optics init --template``, discovered
-    from the packaged ``samples/`` directory. Single source of truth for the
-    ``--template`` help text and the shell-completion candidate lists."""
-    samples = _samples_dir()
-    if not samples.is_dir():
-        return []
-    return sorted(
-        p.name for p in samples.iterdir()
-        if p.is_dir() and not _is_junk(p.name)
-    )
+from optics_framework.helper.template_catalog import (
+    TEMPLATE_SKIP_NAMES, available_templates, is_template_junk, samples_dir,
+)
 
 
 def _template_choices() -> list[tuple[str, str]]:
@@ -46,7 +23,7 @@ def _template_choices() -> list[tuple[str, str]]:
     so a user can opt out of a template interactively. Falls back to folder names
     if the metadata file is missing or malformed."""
     choices: list[tuple[str, str]] = [("(Blank project)", "")]
-    metadata_path = _samples_dir() / "metadata.json"
+    metadata_path = samples_dir() / "metadata.json"
     try:
         with open(metadata_path, "r", encoding="utf-8") as f:
             metadata = json.load(f)
@@ -245,14 +222,14 @@ def _scaffold_project(project_path: str) -> None:
 
 def _copy_template(project_path: str, template: str) -> bool:
     """Copy a sample template into the project. Returns True on success."""
-    template_path = _samples_dir() / template
+    template_path = samples_dir() / template
     if not os.path.exists(template_path):
         available = available_templates()
         print(f"Template '{template}' not found. Available templates: {', '.join(available)}")
         return False
 
     for item in os.listdir(template_path):
-        if _is_junk(item):
+        if is_template_junk(item):
             continue
         if item == "config.yaml":
             write_project_config(project_path, (template_path / item).read_text(encoding="utf-8"))
@@ -262,7 +239,7 @@ def _copy_template(project_path: str, template: str) -> bool:
         if os.path.isdir(src_item):
             shutil.copytree(
                 src_item, dest_item,
-                ignore=shutil.ignore_patterns(*_SKIP_NAMES, ".*"),
+                ignore=shutil.ignore_patterns(*TEMPLATE_SKIP_NAMES, ".*"),
             )
         else:
             shutil.copy2(src_item, dest_item)
