@@ -799,6 +799,33 @@ def test_filtered_list_reads_a_shadow_buttons_text_from_its_own_tree(tmp_path):
     assert "Save draft" in [el["text"] for el in buttons]
 
 
+# Each control on svg.html and what the page says once it is pressed.
+SVG_CONTROLS = {
+    "Close map": "Map closed", "Zoom in": "Zoomed in", "Reset zoom": "Zoom reset", "Legend": "Legend open",
+    "Drop pin": "Pin dropped", "Clip map": "Map clipped",
+}
+
+
+def test_screen_elements_list_svg_controls_by_xpaths_that_reach_them(tmp_path):
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
+        "elements_sources": [{"playwright_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    said = {}
+    try:
+        optics.launch_app((FIXTURE / "svg.html").as_uri())
+        listed = {el["text"]: el for el in optics.get_interactive_elements()}
+        for label in SVG_CONTROLS.keys() & listed.keys():
+            optics.press_element(listed[label]["xpath"])
+            said[label] = optics.get_text("//p[@id='result']")
+    finally:
+        optics.quit()
+    # An svg element, and the HTML a foreignObject holds, is outside the HTML namespace a plain xpath name matches.
+    assert said == SVG_CONTROLS
+
+
 async def _core_session(client, page, **capabilities):
     started = await client.call_tool(
         "start_session",

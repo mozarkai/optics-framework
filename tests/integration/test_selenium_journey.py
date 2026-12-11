@@ -238,3 +238,30 @@ def test_a_press_at_a_point_reaches_an_svg_icon(tmp_path, server_url):
         "Assert Presence,Saved,2",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+# Each control on svg.html and what the page says once it is pressed; WebDriver's page source has no shadow roots,
+# so the controls in them are left out.
+SVG_CONTROLS = {"Close map": "Map closed", "Zoom in": "Zoomed in", "Legend": "Legend open", "Clip map": "Map clipped"}
+
+
+def test_screen_elements_list_svg_controls_by_xpaths_that_reach_them(tmp_path, server_url):
+    from optics_framework.optics import Optics
+
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_find_element": {"enabled": True}}, {"selenium_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    said = {}
+    try:
+        optics.launch_app((FIXTURE / "svg.html").as_uri())
+        listed = {el["text"]: el for el in optics.get_interactive_elements()}
+        for label in SVG_CONTROLS.keys() & listed.keys():
+            optics.press_element(listed[label]["xpath"])
+            said[label] = optics.get_text("//p[@id='result']")
+    finally:
+        optics.quit()
+    # An svg element, and the HTML a foreignObject holds, is outside the HTML namespace a plain xpath name matches.
+    assert said == SVG_CONTROLS

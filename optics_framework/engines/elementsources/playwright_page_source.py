@@ -79,7 +79,8 @@ NODE_AT_JS = r"""
         }
         let node = document;
         for (const step of xp.split('/').slice(1)) {
-            const [, tag, nth] = step.match(/^([^[\]]+)(?:\[(\d+)\])?$/) || [];
+            const [, local, plain, nth] = step.match(/^(?:\*\[local-name\(\)='([^']+)'\]|([^[\]]+))(?:\[(\d+)\])?$/) || [];
+            const tag = (local || plain || '').toLowerCase();
             if (!tag || !node) return null;
             const kids = [...(node.shadowRoot ? [node.shadowRoot] : []), ...node.children];
             const named = (kid) => (kid instanceof ShadowRoot ? 'template' : kid.localName.toLowerCase()) === tag;
@@ -430,6 +431,42 @@ def _is_xpath_name(tag: Any) -> bool:
     return isinstance(tag, str) and tag.replace("-", "_").replace(".", "_").isidentifier()
 
 
+# The SVG element names that have capitals, which the HTML parser keeps and lxml lowercases.
+_SVG_NAMES = {name.lower(): name for name in (
+    "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform", "clipPath",
+    "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting",
+    "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR",
+    "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight",
+    "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "foreignObject", "glyphRef", "linearGradient",
+    "radialGradient", "textPath",
+)}
+
+
+def _local_name(node: etree.Element) -> str:
+    """``node``'s local name in the browser: an SVG element's gets back the capitals lxml dropped, while the HTML a
+    foreignObject holds keeps the lowercase name the HTML parser gave it, even one an SVG element also has."""
+    for parent in node.iterancestors():
+        if parent.tag == "foreignobject":
+            return node.tag
+        if parent.tag in ("svg", "math"):
+            break
+    return _SVG_NAMES.get(node.tag, node.tag)
+
+
+def _name_test(node: etree.Element) -> str:
+    """The xpath step that names ``node``'s tag in the browser.
+
+    A plain name matches HTML elements only, so an element in an svg or math element (SVG, MathML, or the HTML a
+    foreignObject holds) is named by its local name, which matches it in any namespace. A shadow root keeps its
+    ``template`` step, by which ``NODE_AT_JS`` knows to walk the path.
+    """
+    if _is_shadow_root(node):
+        return node.tag
+    if node.tag in ("svg", "math") or any(parent.tag in ("svg", "math") for parent in node.iterancestors()):
+        return f"*[local-name()='{_local_name(node)}']"
+    return node.tag
+
+
 def _class_tokens(node: etree.Element) -> List[str]:
     return [token for token in _XML_SPACE.split(node.get("class") or "") if token]
 
@@ -575,7 +612,8 @@ class WebDomInspector:
         path = index.xpath_cache[current] if current is not None else ""
         for item in reversed(chain):
             position = index.sibling_position(item)
-            path += f"/{item.tag}" if position is None else f"/{item.tag}[{position}]"
+            step = _name_test(item)
+            path += f"/{step}" if position is None else f"/{step}[{position}]"
             index.xpath_cache[item] = path
         return path
 
@@ -589,7 +627,7 @@ class WebDomInspector:
         for attr in _SIMPLE_XPATH_ATTRIBUTES:
             value = node.attrib.get(attr)
             if value and len(index.matches(node.tag, ((attr, value),))) == 1:
-                return f"//{node.tag}[@{attr}={utils.xpath_literal(value)}]"
+                return f"//{_name_test(node)}[@{attr}={utils.xpath_literal(value)}]"
         return self._build_hierarchical_xpath(node)
 
     def _try_text_content(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
@@ -1109,7 +1147,7 @@ class WebDomInspector:
 
     def _attribute_xpath(self, node: etree.Element, attr: str) -> Optional[str]:
         value = node.attrib.get(attr)
-        tag = node.tag
+        tag, name = node.tag, _name_test(node)
         if not value:
             return None
         if attr == "class":
@@ -1118,9 +1156,9 @@ class WebDomInspector:
                 return None
             token = tokens[0]
             literal = utils.xpath_literal(f" {token} ")
-            xpath = f"//{tag}[contains(concat(' ', normalize-space(@class), ' '), {literal})]"
+            xpath = f"//{name}[contains(concat(' ', normalize-space(@class), ' '), {literal})]"
             return self._probe(node, xpath, lambda index: index.derived_matches(tag, "class", token, _class_tokens))
-        xpath = f"//{tag}[@{attr}={utils.xpath_literal(value)}]"
+        xpath = f"//{name}[@{attr}={utils.xpath_literal(value)}]"
         return self._probe(node, xpath, lambda index: index.matches(tag, ((attr, value),)))
 
     def _attribute_pair_xpath(self, node: etree.Element, a1: str, a2: str) -> Optional[str]:
@@ -1128,7 +1166,7 @@ class WebDomInspector:
         if not v1 or not v2:
             return None
         tag = node.tag
-        xpath = f"//{tag}[@{a1}={utils.xpath_literal(v1)} and @{a2}={utils.xpath_literal(v2)}]"
+        xpath = f"//{_name_test(node)}[@{a1}={utils.xpath_literal(v1)} and @{a2}={utils.xpath_literal(v2)}]"
         return self._probe(node, xpath, lambda index: index.matches(tag, ((a1, v1), (a2, v2))))
 
     def _text_xpath(self, node: etree.Element) -> Optional[str]:
@@ -1138,7 +1176,7 @@ class WebDomInspector:
             return None
         (text,) = _normalized_text(node)
         tag = node.tag
-        xpath = f"//{tag}[normalize-space(.)={utils.xpath_literal(text)}]"
+        xpath = f"//{_name_test(node)}[normalize-space(.)={utils.xpath_literal(text)}]"
         return self._probe(node, xpath, lambda index: index.derived_matches(tag, "text", text, _normalized_text))
 
     def get_xpath(self, node: etree.Element) -> str:
