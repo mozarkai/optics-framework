@@ -6,6 +6,7 @@ import requests
 from optics_framework.common.caller_policy import post_remote_endpoint
 from optics_framework.common.error import OpticsError
 from optics_framework.common.image_interface import ImageInterface
+from optics_framework.common.image_match import ImageHit, pick_copy
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.engines.vision_models.base_methods import load_template, save_match_annotation
@@ -94,7 +95,7 @@ class RemoteImageDetection(ImageInterface):
         Parameters:
         - input_data (str | np.ndarray): Base64 encoded source image string, or the frame itself
         - image (str): Template image path or identifier
-        - index (int): The index of the match to retrieve (default: None, returns first match)
+        - index (int): Which copy of the template, in reading order (default: None, the best match)
 
         Returns:
         - Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
@@ -120,26 +121,19 @@ class RemoteImageDetection(ImageInterface):
             internal_logger.error(f"Remote detection failed: {str(e)}")
             raise RuntimeError(f"Remote detection failed: {str(e)}")
 
-        matching_elements = []
+        hits = []
         for detection in detected_images:
-            center = detection["center"]
             bbox = detection["bbox"]
             if len(bbox) >= 2:
-                top_left = (int(bbox[0][0]), int(bbox[0][1]))
-                bottom_right = (int(bbox[1][0]), int(bbox[1][1]))
-                matching_elements.append((True, center, (top_left, bottom_right)))
+                x0, y0, x1, y1 = int(bbox[0][0]), int(bbox[0][1]), int(bbox[1][0]), int(bbox[1][1])
+                hits.append(ImageHit(x0, y0, x1 - x0, y1 - y0, float(detection["confidence"])))
 
-        # Determine the result
-        result = None
-        if not matching_elements:
+        hit = pick_copy(hits, index)
+        result = hit.match if isinstance(hit, ImageHit) else None
+        if not hits:
             internal_logger.debug("Template image not found in the source image")
-        elif index is not None:
-            if 0 <= index < len(matching_elements):
-                result = matching_elements[index]
-            else:
-                internal_logger.debug(f"Index {index} out of bounds for {len(matching_elements)} matches")
-        else:
-            result = matching_elements[0]
+        elif result is None:
+            internal_logger.debug(f"Index {index} selects none of {len(hits)} matches")
 
         if result is not None:
             save_match_annotation(input_data, [result[1:]], "detected_template", self.execution_output_dir)
