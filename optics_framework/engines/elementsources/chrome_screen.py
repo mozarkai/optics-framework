@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, NamedTuple
+
+from lxml import etree  # type: ignore
 
 from optics_framework.common import poll_wait, utils
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
@@ -11,9 +14,36 @@ from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement
+from optics_framework.engines.elementsources.playwright_page_source import html_with_frames
 
 _POLL_INTERVAL_S = 0.2
 _RULES = {"any": any, "all": all}
+_TOP = SimpleNamespace(main_frame=0)
+
+
+class _Frame(NamedTuple):
+    """A child frame of the bridge's page source, in the shape ``html_with_frames`` nests."""
+
+    frame: int
+    parent: int
+    index: int
+    count: int
+    attrs: dict
+
+
+def _nested(source: dict) -> str:
+    """The top document's HTML with each frame's body in an ``<optics-frame>`` right after the iframe that shows it."""
+    html = str(source.get("html") or "")
+    frames = [frame for frame in source.get("frames") or [] if frame.get("html")]
+    if not frames:
+        return html
+    iframes = {0: source.get("iframes") or []} | {frame["frameId"]: frame.get("iframes") or [] for frame in frames}
+    shown = []
+    for frame in frames:
+        siblings = iframes.get(frame["parentId"], [])
+        attrs = siblings[frame["index"]] if 0 <= frame["index"] < len(siblings) else {}
+        shown.append((_Frame(frame["frameId"], frame["parentId"], frame["index"], len(siblings), attrs), etree.HTML(frame["html"])))
+    return html_with_frames(_TOP, etree.HTML(html), shown)
 
 
 class ChromeScreen(EncodedScreenshotSource):
@@ -33,8 +63,7 @@ class ChromeScreen(EncodedScreenshotSource):
         return self._require_driver().capture_png()
 
     def get_page_source(self) -> tuple[str, str]:
-        html = self._require_driver().page_source_html()
-        _, safe_html = masked_page(html)
+        _, safe_html = masked_page(_nested(self._require_driver().page_source()))
         return safe_html, str(utils.get_timestamp())
 
     def get_interactive_elements(

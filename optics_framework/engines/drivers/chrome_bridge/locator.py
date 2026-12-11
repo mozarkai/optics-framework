@@ -108,7 +108,16 @@ def _match_explicit_prefix(raw: str, *, exact: bool, visible_only: bool) -> dict
 
 
 def parse_locator(element: str, *, exact: bool = False, visible_only: bool = False) -> dict[str, Any]:
-    """Translate an Optics locator string into a ``page.locate`` query dict."""
+    """Translate an Optics locator string into a ``page.locate`` query dict; ``frame=`` steps become its ``frames``."""
+    frames = []
+    while step := utils.frame_step(element.strip()):
+        frame, element = step
+        frames.append(_parse_one(frame, exact=exact, visible_only=False))
+    query = _parse_one(element, exact=exact, visible_only=visible_only)
+    return query | {"frames": frames} if frames else query
+
+
+def _parse_one(element: str, *, exact: bool, visible_only: bool) -> dict[str, Any]:
     raw = _normalize_alias(element.strip())
     explicit = _match_explicit_prefix(raw, exact=exact, visible_only=visible_only)
     if explicit is not None:

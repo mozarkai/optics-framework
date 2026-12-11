@@ -978,8 +978,9 @@ async function frameTree(tabId) {
 
 // Content scripts measure in their own frame's viewport; CDP input and the
 // screenshot use the top frame's, so add each ancestor <iframe>'s content box.
+// The prefix is the frame= steps that name the frame from the top document.
 function frameOffsetResolver(tabId, parents) {
-  const offsets = new Map([[0, { x: 0, y: 0 }]]);
+  const offsets = new Map([[0, { x: 0, y: 0, prefix: '' }]]);
   const childBox = async (parentId, frameId) => {
     const index = await executeContent(tabId, frameId, 'frameIndex');
     return executeContent(tabId, parentId, 'childFrameBox', [index]);
@@ -989,7 +990,9 @@ function frameOffsetResolver(tabId, parents) {
     const parentId = parents.get(frameId);
     const parentOffset = parentId === undefined || parentId < 0 ? null : await offsetOf(parentId);
     const box = parentOffset && await childBox(parentId, frameId);
-    const offset = box ? { x: parentOffset.x + box.x, y: parentOffset.y + box.y } : null;
+    const offset = box
+      ? { x: parentOffset.x + box.x, y: parentOffset.y + box.y, prefix: `${parentOffset.prefix}frame=css=${box.css} >> ` }
+      : null;
     offsets.set(frameId, offset);
     return offset;
   };
@@ -1012,9 +1015,38 @@ async function pointInTopFrame(tabId, frameId, point) {
   return at;
 }
 
+async function childAt(tabId, parents, frameId, index) {
+  for (const [id, parentId] of parents) {
+    if (parentId !== frameId) continue;
+    // A child that cannot run scripts, such as an error page, is not the frame a step names.
+    if (await executeContent(tabId, id, 'frameIndex').catch(() => -1) === index) return id;
+  }
+  return null;
+}
+
+// The frame that frame= steps name, one iframe at a time from the top document, or null.
+async function namedFrame(tabId, steps) {
+  const parents = await frameTree(tabId);
+  let frameId = 0;
+  for (const step of steps) {
+    const index = await executeContent(tabId, frameId, 'childFrameIndex', [step]);
+    frameId = index < 0 ? null : await childAt(tabId, parents, frameId, index);
+    if (frameId === null) return null;
+  }
+  return frameId;
+}
+
+async function locateIn(tabId, query) {
+  const { frames: steps = [], ...inFrame } = query;
+  if (!steps.length) return executeContentAllFrames(tabId, 'locateElements', [inFrame]);
+  const frameId = await namedFrame(tabId, steps);
+  if (frameId === null) return [];
+  return [{ frameId, result: await executeContent(tabId, frameId, 'locateElements', [inFrame]) }];
+}
+
 async function pageLocate(params) {
   const tab = await scriptableTab(params);
-  const frames = await executeContentAllFrames(tab.id, 'locateElements', [params.query || {}]);
+  const frames = await locateIn(tab.id, params.query || {});
   const offsetOf = frames.some((frame) => frame.frameId !== 0)
     ? frameOffsetResolver(tab.id, await frameTree(tab.id))
     : async () => ({ x: 0, y: 0 });
@@ -1029,17 +1061,47 @@ async function pageLocate(params) {
   return { total, elements };
 }
 
+// Each child frame's document, with where its iframe sits among its parent's, for the caller to nest.
 async function pageSource(params) {
   const tab = await scriptableTab(params);
-  return executeContent(tab.id, 0, 'getPageSource');
+  const frames = await executeContentAllFrames(tab.id, 'getPageSource');
+  const top = frames.find((frame) => frame.frameId === 0)?.result || { html: '' };
+  if (frames.length === 1) return top;
+  const parents = await frameTree(tab.id);
+  const children = [];
+  for (const frame of frames) {
+    const parentId = parents.get(frame.frameId);
+    if (frame.frameId === 0 || parentId === undefined || parentId < 0) continue;
+    const index = await executeContent(tab.id, frame.frameId, 'frameIndex');
+    children.push({ frameId: frame.frameId, parentId, index, html: frame.result?.html || '', iframes: frame.result?.iframes || [] });
+  }
+  return { ...top, frames: children };
+}
+
+function placedRow(row, offset, viewport) {
+  const b = row.bounds;
+  const bounds = { x1: b.x1 + Math.round(offset.x), y1: b.y1 + Math.round(offset.y), x2: b.x2 + Math.round(offset.x), y2: b.y2 + Math.round(offset.y) };
+  const placed = { ...row, bounds, loc: offset.prefix + row.loc, xpath: offset.prefix + row.xpath };
+  if (bounds.x2 < 0 || bounds.y2 < 0 || bounds.x1 > viewport.width || bounds.y1 > viewport.height) placed.offscreen = true;
+  return placed;
 }
 
 async function pageInteractive(params) {
   const tab = await scriptableTab(params);
-  return executeContent(tab.id, 0, 'getInteractiveElements', [{
+  const frames = await executeContentAllFrames(tab.id, 'getInteractiveElements', [{
     filterConfig: params.filterConfig || null,
     compact: Boolean(params.compact),
   }]);
+  const top = frames.find((frame) => frame.frameId === 0)?.result || { elements: [], viewport: { width: Infinity, height: Infinity } };
+  if (frames.length === 1) return top;
+  const offsetOf = frameOffsetResolver(tab.id, await frameTree(tab.id));
+  const elements = [...top.elements];
+  for (const frame of frames) {
+    const offset = frame.frameId === 0 ? null : await offsetOf(frame.frameId);
+    if (!offset) continue;
+    for (const row of frame.result?.elements || []) elements.push(placedRow(row, offset, top.viewport));
+  }
+  return { ...top, elements: elements.slice(0, 400) };
 }
 
 function repeatOf(params, name = 'repeat') {
