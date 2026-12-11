@@ -182,7 +182,7 @@ _optics_has_project() {
     word=${COMP_WORDS[i]}
     [[ $positional == 1 ]] && return 0
     case $word in
-      --) positional=1 ;;
+      --) positional=1; selection=0 ;;
       --runner|--framework|--output|--repeat)
         ((i++))
         [[ ${COMP_WORDS[i]} == = ]] && ((i++))

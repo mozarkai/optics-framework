@@ -55,6 +55,7 @@ def bash():
     (["execute", "--on", "pixel", "--repeat", "3", "demo"], ["demo-project"]),
     (["execute", "--on", "pixel", "demo"], []),
     (["execute", "--include", "Case A", "demo"], []),
+    (["execute", "--include", "Case A", "--", "demo"], ["demo-project"]),
     (["execute", "--on", "=", "pixel", "demo-project", ""],
      ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude",
       "--on", "--split", "--repeat", "-h", "--help"]),
