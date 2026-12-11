@@ -5,6 +5,7 @@ import operator
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -59,16 +60,29 @@ def _refuse(expression: str, reason: str) -> OpticsError:
     return OpticsError(Code.E0406, message=f"Expression '{expression[:200]}' refused: {reason}.")
 
 
+@dataclass
+class _Budget:
+    """What an expression has used of the limits; the filters of one Read Data query share one, as one expression did."""
+
+    whole: str = "it"
+    chars: int = 0
+    nodes: int = 0
+    built: int = 0
+
+
 class _Evaluator:
     allowed = _STRUCTURE | set(_BINARY) | set(_UNARY) | set(_COMPARE)
 
-    def __init__(self, expression: str, names: Any, functions: Mapping[str, Callable[..., Any]], source: str | None = None) -> None:
+    def __init__(
+        self, expression: str, names: Any, functions: Mapping[str, Callable[..., Any]], source: str | None = None,
+        budget: _Budget | None = None,
+    ) -> None:
         self.expression = expression
         self.source = expression if source is None else source
         self.names = names
         self.functions = functions
         self.sizes: dict[int, tuple[Any, int]] = {}
-        self.built = 0
+        self.budget = _Budget() if budget is None else budget
         self.handlers: dict[type, Callable[[Any], Any]] = {
             ast.Constant: lambda node: node.value,
             ast.Name: lambda node: self.name(node.id),
@@ -102,17 +116,19 @@ class _Evaluator:
             raise OpticsError(Code.E0403, message=f"Error evaluating expression '{self.expression}': {plain(e)}", cause=e) from e
 
     def _parse(self) -> ast.Expression:
-        if len(self.source) > MAX_CHARS:
-            raise _refuse(self.expression, f"it is longer than {MAX_CHARS} characters")
+        self.budget.chars += len(self.source)
+        if self.budget.chars > MAX_CHARS:
+            raise _refuse(self.expression, f"{self.budget.whole} is longer than {MAX_CHARS} characters")
         try:
             tree = ast.parse(self.source, mode="eval")
         except (MemoryError, RecursionError) as e:
             raise _refuse(self.expression, "it is nested too deeply") from e
         except (SyntaxError, ValueError) as e:
             raise OpticsError(Code.E0403, message=f"Invalid expression '{self.expression}': {plain(e)}", cause=e) from e
-        for count, node in enumerate(ast.walk(tree)):
-            if count >= MAX_NODES:
-                raise _refuse(self.expression, f"it has more than {MAX_NODES} parts")
+        for node in ast.walk(tree):
+            self.budget.nodes += 1
+            if self.budget.nodes > MAX_NODES:
+                raise _refuse(self.expression, f"{self.budget.whole} has more than {MAX_NODES} parts")
             self._check_node(node)
         return tree
 
@@ -193,9 +209,9 @@ class _Evaluator:
         if self._size(value) > MAX_SIZE:
             raise _refuse(self.expression, f"a value grows past {MAX_SIZE} items")
         # The size memo holds every value it measured, so intermediates count against one budget.
-        self.built += len(value)
-        if self.built > MAX_BUILT:
-            raise _refuse(self.expression, f"it builds more than {MAX_BUILT} items in total")
+        self.budget.built += len(value)
+        if self.budget.built > MAX_BUILT:
+            raise _refuse(self.expression, f"{self.budget.whole} builds more than {MAX_BUILT} items in total")
         return value
 
     def _size(self, value: Any) -> int:
@@ -217,9 +233,9 @@ class _RowFilter(_Evaluator):
 
     allowed = _Evaluator.allowed - {ast.Call}
 
-    def __init__(self, expression: str, frame: pd.DataFrame) -> None:
+    def __init__(self, expression: str, frame: pd.DataFrame, budget: _Budget | None = None) -> None:
         source, self.columns = _rewrite(expression, _QUERY_BOOLEANS)
-        super().__init__(expression, frame, {}, source)
+        super().__init__(expression, frame, {}, source, budget)
 
     def name(self, name: str) -> Any:
         column = self.columns.get(name, name)
@@ -359,12 +375,32 @@ def _closing(text: str, start: int) -> int | None:
     return None
 
 
-def filter_rows(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
-    """The rows of ``frame`` a pandas-style ``query`` filter keeps, without pandas' Python evaluation."""
-    mask = _RowFilter(expression, frame).run()
-    if not isinstance(mask, pd.Series) or mask.dtype != bool:
-        raise OpticsError(Code.E0403, message=f"Invalid query expression: {expression}. A filter must compare a column, e.g. status == 'active'.")
-    return frame[mask]
+def filter_rows(frame: pd.DataFrame, filters: list[str]) -> pd.DataFrame:
+    """The rows of ``frame`` that every pandas-style ``query`` filter keeps, without pandas' Python evaluation.
+
+    Each filter is read on its own, so an ``or`` in one never reaches into the next, and all of them share one
+    expression's limits. A filter that names no column (a toggle such as ``'on' == 'on'``) keeps every row or
+    none, as long as another filter compares a column.
+    """
+    keep = pd.Series(True, index=frame.index)
+    budget = _Budget("the query")
+    compared = False
+    for text in filters:
+        mask = _RowFilter(text, frame, budget).run()
+        if pd.api.types.is_bool(mask):
+            keep &= bool(mask)
+            continue
+        if not isinstance(mask, pd.Series) or mask.dtype != bool:
+            raise _not_a_filter(text)
+        compared = True
+        keep &= mask
+    if filters and not compared:
+        raise _not_a_filter("; ".join(filters))
+    return frame[keep]
+
+
+def _not_a_filter(text: str) -> OpticsError:
+    return OpticsError(Code.E0403, message=f"Invalid query expression: {text}. A filter must compare a column, e.g. status == 'active'.")
 
 
 def query_clauses(query: str) -> list[str]:

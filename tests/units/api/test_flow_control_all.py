@@ -94,6 +94,9 @@ class TestReadData:
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
     @pytest.mark.parametrize("query, elements", [
+        pytest.param("region == 'east' or region == 'west';status == 'active';select=account", {}, id="or-first"),
+        pytest.param("status == 'active';region == 'east' or region == 'west';select=account", {}, id="or-last"),
+        pytest.param("region == 'west';${flag} == 'on';status == 'active';select=account", {"flag": "on"}, id="toggle"),
         pytest.param("site == 'North; HQ';select=account", {}, id="semicolon-in-value"),
         pytest.param('site == "North; HQ";select=account', {}, id="semicolon-in-double-quoted-value"),
         pytest.param("site == 'North; HQ' or region == 'east';status == 'active';select=account", {},
@@ -121,6 +124,10 @@ class TestReadData:
 
     @pytest.mark.parametrize("query, elements, code, words", [
         pytest.param("region == 'west';" * (MAX_CHARS // 17 + 1), {}, Code.E0406, "longer than", id="too-long"),
+        pytest.param("site == '${big}';site == '${big}'", {"big": "N" * (MAX_CHARS // 2)}, Code.E0406, "longer than",
+                     id="too-long-once-filled-in"),
+        pytest.param("region == 'west';" * 400, {}, Code.E0406, "more than 2000 parts", id="too-many-parts"),
+        pytest.param("region == 'west';region", {}, Code.E0403, "Invalid query expression: region.", id="names-the-filter"),
     ])
     def test_a_query_the_evaluator_cannot_take_is_refused(self, flow_control, query, elements, code, words):
         accounts = [["account", "region", "site"], ["west-active", "west", "North; HQ"]]

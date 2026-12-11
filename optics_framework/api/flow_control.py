@@ -680,8 +680,9 @@ class FlowControl:
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style), or ``"raw"`` with an ``ENV:`` source to keep the environment value verbatim without
-            JSON/CSV parsing. A ``;`` inside a quoted value is part of it, as in
-            ``site == 'North; HQ';select=account``. Any ``${varname}`` in the query is resolved from
+            JSON/CSV parsing. A row must pass every filter, and a ``;`` inside a quoted value is part of it:
+            ``region == 'east' or region == 'west';site == 'North; HQ';select=account`` keeps the accounts
+            in either region whose site is ``North; HQ``. Any ``${varname}`` in the query is resolved from
             `session.elements` before evaluation. Default ``""``.
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
@@ -706,8 +707,8 @@ class FlowControl:
             return [direct_env_value]
 
         df = self._ensure_df_string(df)
-        select_cols, filter_expr = self._parse_query_string(query)
-        df = self._apply_filter(df, filter_expr, query)
+        select_cols, filters = self._parse_query_string(query)
+        df = self._apply_filter(df, filters, query)
         df = self._apply_column_selection(df, select_cols)
         result = self._format_result(df)
         store_value = self._store_result(elem_name, result)
@@ -852,7 +853,7 @@ class FlowControl:
 
     def _parse_query_string(self, query):
         select_cols = None
-        filter_expr = None
+        filters = []
         if query:
             internal_logger.debug(f"[READ_DATA] Parsing query: {query}")
             for part in expression.query_clauses(query):
@@ -862,9 +863,8 @@ class FlowControl:
                     select_cols = [c.strip() for c in resolved_part[len(expression.SELECT):].split(',') if c.strip()]
                     internal_logger.debug(f"[READ_DATA] Selected columns: {select_cols}")
                 else:
-                    filter_expr = resolved_part if filter_expr is None else f"{filter_expr} and {resolved_part}"
-                    internal_logger.debug(f"[READ_DATA] Filter expression: {filter_expr}")
-        return select_cols, filter_expr
+                    filters.append(resolved_part)
+        return select_cols, filters
 
     def _resolve_query_vars(self, q):
         runner_elements = self._get_or_create_session_elements()
@@ -881,10 +881,10 @@ class FlowControl:
             return text if quoted else f"'{text}'"
         return utils.substitute_vars(q, replacer)
 
-    def _apply_filter(self, df, filter_expr, query):
-        if filter_expr:
-            df = expression.filter_rows(df, filter_expr)
-            internal_logger.debug(f"[READ_DATA] Applied filter expression: {filter_expr}")
+    def _apply_filter(self, df, filters, query):
+        if filters:
+            df = expression.filter_rows(df, filters)
+            internal_logger.debug(f"[READ_DATA] Applied filters: {filters}")
         if df is not None and df.empty and query:
             internal_logger.error(f"[READ_DATA] No data found matching the query/filter: '{query}'")
             raise OpticsError(Code.E0403, message=f"No data found matching the query/filter: '{query}'")
