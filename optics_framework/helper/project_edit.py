@@ -29,7 +29,7 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
-from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
+from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, require_store_name, skip_scan_dir, split_store_as
 from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
@@ -54,6 +54,7 @@ class Step:
     keyword: str
     params: Mapping[str, str] = field(default_factory=dict)
     secrets: Mapping[str, str] = field(default_factory=dict)
+    store_as: str | None = None
 
 
 @dataclass(frozen=True)
@@ -314,7 +315,7 @@ def _written_steps(step: Step, project: Project) -> list[Step]:
             raise refuse(f"The project already has an element named {stored!r}, which the secret would overwrite")
         reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "source": f"ENV:{variable}", "query": "raw"}))
         params[param] = "${" + stored + "}"
-    return [*reads, Step(step.keyword, params)]
+    return [*reads, Step(step.keyword, params, store_as=step.store_as)]
 
 
 def _kind_of(change: Change) -> tuple[str, str]:
@@ -384,7 +385,11 @@ def _tokens_of(step: Step, project: Project, changes: Sequence[Change]) -> list[
     missing = [param.name for param in params if param.default is inspect.Parameter.empty and param.name not in step.params]
     if missing:
         raise refuse(f"{step.keyword} requires {', '.join(missing)}", hint=f"Run 'optics list {step.keyword}' to see its params.")
-    return runner_params(function, dict(step.params))
+    tokens = runner_params(function, dict(step.params))
+    if step.store_as is not None:
+        require_store_name(step.store_as)
+        tokens.append(f"store_as={step.store_as}")
+    return tokens
 
 
 def keyword_function(keyword: str) -> Callable[..., Any]:
@@ -725,7 +730,8 @@ def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, l
         if not step.params:
             continue
         function = keyword_function(step.keyword)
-        positional, named = split_params_by_signature(function, params)
+        call, _ = split_store_as(params)
+        positional, named = split_params_by_signature(function, call)
         bound = {**dict(zip([param.name for param in keyword_params(function)], positional)), **named}
         if bound != dict(step.params):
             raise refuse(f"{step.keyword} in {module!r} would get {bound!r} instead of {dict(step.params)!r}, so nothing was changed")

@@ -724,19 +724,22 @@ async function fileChanged(name, expected) {
   }
 }
 
-async function putBack(planned, name) {
-  const known = state.files.get(name);
-  let current;
+async function rollbackText(name, known) {
   try {
-    current = await readText(known?.handle ?? await fileHandle(name, false));
+    return await readText(known?.handle ?? await fileHandle(name, false));
   } catch (error) {
-    // A new file that is gone has nothing to remove; an existing one that vanished is reported as not rolled back.
-    if (error.name === "NotFoundError" && known === undefined) return;
+    if (error.name === "NotFoundError" && !known) return null;
     throw error;
   }
-  // A new file exists empty from its creation, before its write shows. An editor's text is anything else:
-  // keep it and say so rather than overwrite it.
-  if (current !== planned.files[name] && !(known === undefined && current === "")) {
+}
+
+async function putBack(planned, name, finished) {
+  const known = state.files.get(name);
+  const current = await rollbackText(name, known);
+  if (current === null) return;
+  // Only an unfinished write can leave behind the empty file created by getFileHandle.
+  const unfinished = !known && !finished && current === "";
+  if (current !== planned.files[name] && !unfinished) {
     throw new Error(`${name} changed while the save was rolling back`);
   }
   if (known) return writeText(known.handle, planned.before.get(name));
@@ -759,7 +762,7 @@ async function writeFiles(planned) {
       handles.set(name, handle);
     }, Promise.resolve());
   } catch (error) {
-    const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name))))
+    const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name, handles.has(name)))))
       .flatMap((result, index) => (result.status === "rejected" ? [changed[index]] : []));
     if (!kept.length) throw error;
     throw new Error(`${error.message}. These files were not rolled back: ${kept.join(", ")}; open the project again and check them.`);

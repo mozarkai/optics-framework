@@ -12,12 +12,10 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 
 import os
 import re
-import csv
 import sys
 import time
 import difflib
 import shlex
-import shutil
 import logging
 import tempfile
 import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
@@ -26,12 +24,13 @@ from contextlib import contextmanager
 from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, safe_fs, test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -43,6 +42,7 @@ from optics_framework.common.agent_core import (
     Value,
     bind,
     keyword_line,
+    keyword_params,
     mask_typed_secret,
     runner_params,
     secret_element,
@@ -61,11 +61,9 @@ from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
     DataReader,
-    csv_rows,
-    test_steps,
 )
-from optics_framework.common.runner.step_params import step_arguments, step_candidates
-from optics_framework.common.utils import escape_csv_value, walk_project
+from optics_framework.common.runner.step_params import split_params_by_signature, step_arguments, step_candidates
+from optics_framework.common.utils import walk_project
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
     AgentStep,
@@ -73,6 +71,7 @@ from optics_framework.common.nl_agent import (
 )
 from optics_framework.api import ActionKeyword
 from optics_framework.api.keywords import build_keywords
+from optics_framework.helper import project_edit
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -180,7 +179,7 @@ def keyword_to_title(func_name: str) -> str:
 
 class SaveConflictError(Exception):
     """Raised by :meth:`LiveController.save` when the requested test case or module
-    name already exists in the standard CSVs and the caller has not opted into
+    name already exists in the project and the caller has not opted into
     appending.
 
     ``conflicts`` is a list of ``(kind, name)`` tuples, e.g. ``[("module", "login")]``,
@@ -206,7 +205,7 @@ class SaveResult:
 
     modules_path: str
     test_cases_path: str
-    elements_path: str
+    elements_path: str | None
     artifacts_path: Optional[str]
     test_case: str
     module_name: str
@@ -861,23 +860,7 @@ class LiveController:
         *,
         allow_append: bool = False,
     ) -> SaveResult:
-        """Persist the recorded actions to the project's standard CSV files.
-
-        Appends to three fixed-name files so a session can build up a test suite one
-        module at a time: ``modules/modules.csv`` (the recorded keywords as one module
-        named ``module_name``), ``test_cases/test_cases.csv`` (a ``(test_case,
-        module_name)`` row), and the project's elements CSV. Elements go into an
-        existing elements file when one is tracked anywhere in the project (the
-        scaffolds keep it at ``test_data/elements.csv``) — only names not already
-        present are merged in; with no elements CSV anywhere, a header-only
-        ``elements/elements.csv`` stub is created as before.
-
-        Session artifacts are copied to ``execution_output/<module_name>/``.
-
-        Raises :class:`SaveConflictError` if ``module_name`` or ``test_case`` already
-        exists and ``allow_append`` is ``False``; with ``allow_append=True`` the new
-        rows are merged in. On success the recording buffer is cleared.
-        """
+        """Save the recording into the project, preserving existing CSV and YAML text."""
         if not self.recorded:
             raise OpticsError(Code.E0501, message="Nothing recorded to save")
         tc = self._sanitize_name(test_case)
@@ -887,46 +870,47 @@ class LiveController:
         if not mod:
             raise OpticsError(Code.E0501, message=f"Invalid module name: {module_name!r}")
 
-        modules_dir = os.path.join(self.folder_path, "modules")
-        test_cases_dir = os.path.join(self.folder_path, "test_cases")
-        for directory in (modules_dir, test_cases_dir):
-            os.makedirs(directory, exist_ok=True)
-        modules_path = os.path.join(modules_dir, "modules.csv")
-        test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
-
-        module_exists = mod in self._existing_names(modules_path, "module_name")
-        test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
+        self.ensure_elements_loaded()
+        files = self._project_snapshot()
+        project = project_edit.read_project(files)
+        module_exists = mod in project.modules
+        test_case_exists = tc in project.test_cases
         if not allow_append:
-            conflicts: List[Tuple[str, str]] = []
-            if module_exists:
-                conflicts.append(("module", mod))
-            if test_case_exists:
-                conflicts.append(("test case", tc))
+            conflicts = [(kind, name) for kind, name, exists in (
+                ("module", mod, module_exists), ("test case", tc, test_case_exists),
+            ) if exists]
             if conflicts:
                 raise SaveConflictError(conflicts)
 
+        modules = self._save_target(project, project_edit.MODULES, mod, "modules/modules.csv")
+        cases_default = modules if modules.lower().endswith((".yaml", ".yml")) else "test_cases/test_cases.csv"
+        cases = self._save_target(project, project_edit.TEST_CASES, tc, cases_default)
+        device = self.device or ""
+        changes: list[project_edit.Change] = [
+            project_edit.AddSteps(mod, [self._recorded_step(name, params) for name, params in self.recorded], modules)
+        ]
+        if not any(str(step) == mod and getattr(step, "device", "") == device
+                   for step in project.test_cases.get(tc, [])):
+            changes.append(project_edit.AddTestStep(tc, mod, device, cases))
+        elements = self._plan_elements(project, changes, modules)
+
+        edited, _ = project_edit.edit_project(files, changes)
+        if elements and elements.lower().endswith(".csv") and elements not in files:
+            edited.setdefault(elements, "Element_Name,Element_ID\r\n")
+        order = dict.fromkeys(name for name in (modules, cases, elements) if name in edited)
+        planned = {name: edited[name] for name in order}
+        safe_fs.write_files(self.folder_path, planned, {name: files.get(name) for name in planned})
+
         step_count = len(self.recorded)
-        self._append_module_csv(modules_path, mod)
-        self._append_test_case_csv(test_cases_path, tc, mod)
-        elements_path = self._write_elements()
-
-        artifacts_path: Optional[str] = None
-        if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
-            destination = os.path.join(self.folder_path, "execution_output", mod)
-            if os.path.isdir(destination):
-                shutil.rmtree(destination)
-            shutil.copytree(self._artifacts_dir, destination)
-            artifacts_path = destination
-
-        # One module per /save; clear the buffer for the next one.
         self.recorded = []
         self._unsaved_stores = {}
         self.saved = True
+        root = Path(self.folder_path)
         return SaveResult(
-            modules_path=modules_path,
-            test_cases_path=test_cases_path,
-            elements_path=elements_path,
-            artifacts_path=artifacts_path,
+            modules_path=str(root / modules),
+            test_cases_path=str(root / cases),
+            elements_path=str(root / elements) if elements else None,
+            artifacts_path=self._save_artifacts(mod),
             test_case=tc,
             module_name=mod,
             step_count=step_count,
@@ -939,136 +923,62 @@ class LiveController:
         """Strip anything outside ``[A-Za-z0-9_ -]`` and surrounding whitespace."""
         return re.sub(r"[^A-Za-z0-9_ -]", "", name).strip()
 
-    @staticmethod
-    def _read_rows(path: str) -> List[Dict[str, str]]:
-        """Existing CSV rows as the runner reads them (empty list when the file does not exist)."""
-        if not os.path.isfile(path):
-            return []
-        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            return csv_rows(fh)
-
-    def _existing_names(self, path: str, column: str) -> set[str]:
-        """Distinct stripped values of ``column`` already present in a CSV."""
-        return {
-            (row.get(column) or "").strip()
-            for row in self._read_rows(path)
-            if (row.get(column) or "").strip()
-        }
+    def _project_snapshot(self) -> dict[str, str]:
+        root_path = Path(self.folder_path)
+        files = {}
+        for directory, _, names in walk_project(self.folder_path):
+            for name in sorted(names):
+                path = Path(directory, name)
+                if path.suffix.lower() in project_edit.PROJECT_SUFFIXES:
+                    text = safe_fs.snapshot(path, root_path)
+                    if text is not None:
+                        files[path.relative_to(root_path).as_posix()] = text
+        return files
 
     @staticmethod
-    def _write_rows(path: str, header: List[str], rows: List[Dict[str, str]]) -> None:
-        """Rewrite ``path`` with ``header`` and ``rows``, coercing missing cells to ``""``."""
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=header, extrasaction="ignore")
-            writer.writeheader()
-            for row in rows:
-                writer.writerow({key: (row.get(key) or "") for key in header})
+    def _save_target(project: project_edit.Project, kind: str, name: str, default: str) -> str:
+        candidates = project.owners(kind, name) or project.files_of(kind)
+        if candidates:
+            return default if default in candidates else min(candidates)
+        suite_files = [path for path, kinds in project.kinds.items() if kinds]
+        if suite_files and all(path.lower().endswith((".yaml", ".yml")) for path in suite_files):
+            return min(suite_files)
+        return default
 
-    def _append_module_csv(self, path: str, module_name: str) -> None:
-        """Append the recorded keywords as rows for ``module_name``, keeping the file's columns in their order."""
-        rows = self._read_rows(path)
-        for func_name, params in self.recorded:
-            row: Dict[str, str] = {
-                "module_name": module_name,
-                "module_step": keyword_to_title(func_name),
-            }
-            for index, value in enumerate(params, start=1):
-                row[f"param_{index}"] = escape_csv_value(value)
-            rows.append(row)
-        header = dict.fromkeys(["module_name", "module_step"])
-        for row in rows:
-            header.update(dict.fromkeys(key for key in row if key))
-        self._write_rows(path, list(header), rows)
-
-    def _append_test_case_csv(self, path: str, test_case: str, module_name: str) -> None:
-        """Append the step, for the selected device of a devices block, keeping the file's columns; an exact duplicate is skipped."""
-        rows = [{**row, "test_step": step} for row in self._read_rows(path) for step in test_steps(row)]
-        step = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
-        if not any(all((row.get(column) or "").strip() == cell for column, cell in step.items()) for row in rows):
-            rows.append(step)
-        header = dict.fromkeys(["test_case", "test_step"])
-        for row in rows:
-            header.update(dict.fromkeys(key for key in row if key and not key.startswith("test_step#")))
-        self._write_rows(path, list(header), rows)
+    def _plan_elements(
+        self, project: project_edit.Project, changes: list[project_edit.Change], modules: str,
+    ) -> str | None:
+        tracked = project.files_of(project_edit.ELEMENTS)
+        preferred = "test_data/elements.csv"
+        if tracked:
+            path = preferred if preferred in tracked else min(tracked)
+        else:
+            path = modules if modules.lower().endswith((".yaml", ".yml")) else "elements/elements.csv"
+        present = {name.strip().lower() for name in project.elements}
+        elements: dict[str, list[str]] = {}
+        for name, value in self._elements_to_save(present, None if tracked else self._agent_elements):
+            elements.setdefault(name, []).append(value)
+        changes.extend(project_edit.AddElement(name, values, path) for name, values in elements.items())
+        return path if tracked or elements or path.endswith(".csv") else None
 
     @staticmethod
-    def _ensure_elements_stub(path: str) -> None:
-        """Create a header-only ``elements.csv`` if one does not already exist."""
-        if os.path.isfile(path):
-            return
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            csv.writer(fh).writerow(["Element_Name", "Element_ID"])
+    def _recorded_step(name: str, tokens: list[str]) -> project_edit.Step:
+        title = keyword_to_title(name)
+        function = project_edit.keyword_function(title)
+        call, store_as = utils.split_store_as(tokens)
+        positional, named = split_params_by_signature(function, call)
+        params = dict(zip((p.name for p in keyword_params(function)), positional, strict=False))
+        return project_edit.Step(title, params | named, store_as=store_as)
 
-    def _write_elements(self) -> str:
-        """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
-        self.ensure_elements_loaded()
-        existing = self._find_elements_csv()
-        if existing is not None:
-            self._append_new_elements(existing)
-            return existing
-        elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
-        os.makedirs(os.path.dirname(elements_path), exist_ok=True)
-        self._ensure_elements_stub(elements_path)
-        self._append_new_elements(elements_path, only=self._agent_elements)
-        return elements_path
-
-    def _find_elements_csv(self) -> Optional[str]:
-        """Path of an existing elements CSV under the project, or None.
-
-        Content-header based discovery (an ``element_name``/``element_id``
-        header), mirroring :func:`optics_framework.helper.execute.find_files`.
-        ``test_data/elements.csv`` — the scaffold convention — wins when present,
-        otherwise the lexicographically first match keeps the choice deterministic.
-        """
-        matches: List[str] = []
-        for root, _dirs, files in walk_project(self.folder_path):
-            for fname in files:
-                if not fname.lower().endswith(".csv"):
-                    continue
-                path = os.path.join(root, fname)
-                if "elements" in identify_file_content(path):
-                    matches.append(path)
-        if not matches:
-            return None
-        preferred = os.path.join(self.folder_path, "test_data", "elements.csv")
-        if preferred in matches:
-            return preferred
-        return min(matches)
-
-    def _existing_element_names(self, path: str) -> set[str]:
-        """Element names already tracked in ``path``, lowercased.
-
-        Column matching is case-insensitive too, so files headed
-        ``Element_Name`` (the samples) and ``element_name`` both work.
-        """
-        names: set[str] = set()
-        for row in self._read_rows(path):
-            for key, value in row.items():
-                if key is not None and key.strip().lower() == "element_name":
-                    name = (value or "").strip()
-                    if name:
-                        names.add(name.lower())
-        return names
-
-    def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
-        """Append session element rows missing from ``path`` (never duplicates).
-
-        Dedupe is case-insensitive on element name; rows are appended verbatim
-        so the file's existing content, column layout, and line endings stay
-        intact. A missing trailing newline on the last row is repaired before
-        appending so the first new row doesn't glue onto it.
-        """
-        present = self._existing_element_names(path)
-        rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
-        if not rows:
-            return
-        with open(path, "r", encoding="utf-8", newline="") as fh:
-            raw = fh.read()
-        terminator = "\r\n" if raw.endswith("\r\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="") as fh:
-            if raw and not raw.endswith(("\r", "\n")):
-                fh.write(terminator)
-            csv.writer(fh, lineterminator=terminator).writerows(rows)
+    def _save_artifacts(self, module: str) -> str | None:
+        # Evidence is ancillary. A copy failure after committing the suite must not invite a duplicate save.
+        try:
+            if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
+                destination = os.path.join(self.folder_path, "execution_output", module)
+                return str(safe_fs.replace_tree(self._artifacts_dir, destination, self.folder_path))
+        except (OSError, OpticsError) as exc:
+            internal_logger.warning("Project saved, but could not copy recording artifacts: %s", exc)
+        return None
 
     # -- Devices ------------------------------------------------------------------
 

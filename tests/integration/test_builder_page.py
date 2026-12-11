@@ -415,3 +415,54 @@ def test_a_failed_save_reports_a_written_file_that_vanished(chrome, served):
 
     sync_api.expect(page.locator("#status")).to_contain_text("not rolled back")
     assert not page.errors
+
+
+FAIL_WITH_NEW_FILES = """(scenario) => {
+  const createWritable = FileSystemFileHandle.prototype.createWritable;
+  let first;
+  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+    if (!first) {
+      first = this;
+      return createWritable.apply(this, args);
+    }
+    const root = await navigator.storage.getDirectory();
+    const parent = await root.getDirectoryHandle(first.name === "modules.csv" ? "modules" : "test_cases");
+    if (scenario === "deleted") {
+      await parent.removeEntry(first.name);
+    } else if (scenario !== "untouched") {
+      const writable = await createWritable.call(first);
+      await writable.write(scenario === "emptied" ? "" : "external edit");
+      await writable.close();
+    }
+    throw new Error("disk full");
+  };
+}"""
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("untouched", None), ("deleted", None), ("edited", "external edit"), ("emptied", ""),
+])
+def test_failed_save_rolls_back_new_files_unless_an_editor_changed_them(chrome, served, scenario, expected):
+    site, url = served
+    files = {"config.yaml": CONFIG}
+    page = builder(chrome, url, files)
+    page.fill("#file-modules", "modules/modules.csv")
+    page.fill("#file-test_cases", "test_cases/test_cases.csv")
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.evaluate(FAIL_WITH_NEW_FILES, scenario)
+
+    save(page, "New Module", "New Case")
+
+    status = page.locator("#status")
+    sync_api.expect(status).to_contain_text("disk full")
+    written = page.evaluate(READ_FILES)
+    new_files = {name: content for name, content in written.items() if name not in files}
+    if expected is None:
+        sync_api.expect(status).not_to_contain_text("not rolled back")
+        assert new_files == {}
+    else:
+        assert len(new_files) == 1
+        name, content = next(iter(new_files.items()))
+        sync_api.expect(status).to_contain_text(f"not rolled back: {name}")
+        assert content == expected
+    assert not page.errors

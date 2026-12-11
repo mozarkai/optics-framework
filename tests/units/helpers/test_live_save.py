@@ -1,8 +1,11 @@
 import csv
 import os
+from pathlib import Path
 
 import pytest
 
+from optics_framework.common import safe_fs
+from optics_framework.common.error import OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
@@ -37,7 +40,7 @@ def test_duplicate_test_case_name_raises_conflict(c):
     c.recorded = [("launch_app", [])]
     c.save("Shared TC", "mod_a")
 
-    c.recorded = [("scroll", [])]
+    c.recorded = [("scroll", ["down"])]
     with pytest.raises(SaveConflictError) as exc:
         c.save("Shared TC", "mod_b")
     assert ("test case", "Shared TC") in exc.value.conflicts
@@ -61,7 +64,7 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
     c.recorded = [("launch_app", [])]
     first = c.save("TC", "mod")
 
-    c.recorded = [("scroll", [])]
+    c.recorded = [("scroll", ["down"])]
     second = c.save("TC", "mod", allow_append=True)  # same module -> conflict path opted in
 
     assert second.elements_path == first.elements_path == elements_path
@@ -69,3 +72,54 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize("external_edit", [False, True])
+def test_save_failure_keeps_the_recording_and_rolls_back_only_its_own_writes(c, monkeypatch, external_edit):
+    c.recorded = [("launch_app", [])]
+    first = c.save("Existing", "Open")
+    modules, cases = Path(first.modules_path), Path(first.test_cases_path)
+    old_modules, old_cases = modules.read_bytes(), cases.read_bytes()
+    c.recorded = [("scroll", ["down"])]
+    write = safe_fs.write_text
+
+    def fail_second(path, content, root=None, **options):
+        if path == cases:
+            if external_edit:
+                modules.write_bytes(b"external edit")
+            raise OSError("disk full")
+        return write(path, content, root, **options)
+
+    monkeypatch.setattr(safe_fs, "write_text", fail_second)
+    error, message = (OpticsError, "not rolled back.*modules.csv") if external_edit else (OSError, "disk full")
+    with pytest.raises(error, match=message):
+        c.save("New Case", "Scroll Down")
+    assert modules.read_bytes() == (b"external edit" if external_edit else old_modules)
+    assert cases.read_bytes() == old_cases
+    assert c.recorded == [("scroll", ["down"])]
+
+
+def test_save_adds_a_recorded_step_to_yaml_without_rewriting_the_project(c, tmp_path):
+    suite = tmp_path / "suite.yaml"
+    original = b"\xef\xbb\xbf# Keep this comment\r\nModules:\r\n  Open:\r\n    - Launch App\r\nTest Cases:\r\n  Smoke:\r\n    - Open\r\n"
+    suite.write_bytes(original)
+    c.recorded = [("launch_app", ["store_as=app_state"])]
+
+    result = c.save("Smoke", "Open", allow_append=True)
+
+    assert result.appended_module
+    assert result.appended_test_case
+    assert suite.read_bytes() == original.replace(b"Test Cases:", b"    - Launch App store_as=app_state\r\nTest Cases:")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["suite.yaml"]
+
+
+def test_save_adds_a_missing_module_section_to_a_yaml_suite(c, tmp_path):
+    suite = tmp_path / "suite.yaml"
+    original = b"Elements:\n  Heading: //h1\n"
+    suite.write_bytes(original)
+    c.recorded = [("launch_app", [])]
+
+    c.save("Smoke", "Open")
+
+    assert suite.read_bytes() == original + b"Modules:\n  Open:\n    - Launch App\nTest Cases:\n  Smoke:\n    - Open\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["suite.yaml"]
