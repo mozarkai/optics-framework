@@ -295,7 +295,7 @@ def _own_candidates(target: Target) -> Iterator[Candidate]:
     for token in str(extra.get("class") or "").split():
         yield Candidate(_class_xpath(tag, token), Kind.CLASS)
     yield from _text_candidates(target, tag)
-    for locator in (row.get("loc"), row.get("xpath")):
+    for locator in (row.get("loc"), row.get("xpath"), *(row.get("locators") or ())):
         if isinstance(locator, str) and locator:
             yield Candidate(locator, _kind_of(locator, target.label))
 
