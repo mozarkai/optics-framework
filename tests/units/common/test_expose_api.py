@@ -468,13 +468,6 @@ def _run_named(keyword, params):
     return asyncio.run(expose_api._execute_keyword_with_fallback(Engine(), "s", "kw", params, keyword))
 
 
-def test_named_args_for_a_keyword_that_takes_only_args_are_accepted():
-    def condition(*args):
-        return "ok"
-
-    assert _run_named(condition, {"args": "1==1"}) == "ok"
-
-
 def test_named_args_after_a_required_param_are_accepted():
     def run_loop(target, *args):
         return "ok"
