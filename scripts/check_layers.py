@@ -29,7 +29,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("drivers", (
         "engines.drivers.", "common.driver_interface", "common.session_liveness", "common.popup_screen", "common.page_masking",
-        "common.session_logs", "common.network_capture", "common.idle_devices",
+        "common.session_logs", "common.network_capture", "common.idle_devices", "common.web_frames",
     )),
     ("locator pipeline", (
         "common.strategies", "common.ocr_probe", "common.elementsource_interface", "common.image_interface",
