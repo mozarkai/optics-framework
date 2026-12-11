@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import pytest
+import yaml
 
 from optics_framework.helper import doctor, project_config
 
@@ -16,6 +17,7 @@ IOS_ANSWERS = {
     "log_level": "INFO",
 }
 
+ON = {"enabled": True}
 
 DEVICES_CONFIG = """\
 elements_sources:
@@ -72,3 +74,22 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+    @pytest.mark.parametrize(("config", "row", "problem"), [
+        ({"driver_sources": [{"playwrite": ON}], "elements_sources": [{"playwright_find_element": ON}]}, "config: driver",
+         "E0501: driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
+        ({"driver_sources": [{"playwright": ON}], "elements_sources": [{"playwright_find_elemnt": ON}]}, "config: playwright element source",
+         "E0501: elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
+        ({"devices": {"web": {"driver_sources": [{"playwrite": ON}], "elements_sources": [{"playwright_find_element": ON}]}}}, "config: file",
+         "E0501: devices.web.driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?"),
+        ({"driver_sources": [], "elements_sources": [{"playwright_find_elemnt": ON}]}, "config: element source",
+         "E0501: elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"),
+    ], ids=["driver", "element source", "devices block", "element source with no driver"])
+    def test_an_engine_that_does_not_exist_fails_the_check(self, tmp_path, capsys, config, row, problem):
+        folder = _write_config(tmp_path, raw=yaml.safe_dump(config))
+        exit_code = doctor.run_doctor(folder, check=True)
+        rows = {shown.name: shown for shown in doctor.validate_project(folder)}
+        assert (exit_code, rows[row].status, "config: project" in rows) == (1, "fail", False)
+        assert rows[row].detail.startswith(problem)
+        shown = next(line for line in capsys.readouterr().out.splitlines() if f"❌ {row}" in line)
+        assert "E0501: " in shown

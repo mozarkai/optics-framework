@@ -94,16 +94,20 @@ _RULE = {"name": "Rate Us", "detect": {"text_contains": ["rate us"]}, "action": 
 _SWIPE = {**_RULE, "action": {"type": "swipe", "target": "Later"}}
 
 
-class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
+class TestInvalidSettingsStopTheRunBeforeAnySession:
 
     @pytest.mark.parametrize("config, rules_file, expected", [
         ({"popup_rules": [_SWIPE]}, None, ["popup_rules['Rate Us'].action.type", "'swipe'"]),
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
-    ], ids=["unknown action", "permission name", "rules file"])
+        ({"driver_sources": [{"playwrite": {"enabled": True}}]}, None,
+         ["driver_sources: no driver is named 'playwrite'. Did you mean 'playwright'?", "appium, ble, playwright, selenium, tn3270"]),
+        ({"elements_sources": [{"playwright_find_elemnt": {"enabled": True}}]}, None,
+         ["elements_sources: no element source is named 'playwright_find_elemnt'. Did you mean 'playwright_find_element'?"]),
+    ], ids=["unknown action", "permission name", "rules file", "unknown driver", "unknown element source"])
     def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
-        _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
+        _make_project(tmp_path, yaml.safe_dump({**yaml.safe_load(_APPIUM_CONFIG), **config}))
         if rules_file is not None:
             (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
         folder = str(tmp_path)

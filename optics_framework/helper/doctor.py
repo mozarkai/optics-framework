@@ -37,8 +37,9 @@ from optics_framework.common.config_handler import (
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
+    unknown_engine,
 )
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
 from optics_framework.helper.console import can_encode, safe_console
@@ -66,6 +67,7 @@ _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_CORRECT_NAME = "Correct the name in config.yaml."
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -420,7 +422,7 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+        return {}, [Check(_CONFIG_FILE, "fail", f"{exc.code}: {exc.message}", "Correct this value in config.yaml.")]
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
@@ -449,10 +451,16 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
     rows: list[Check] = []
     drivers = _drivers(stack)
     sources = set(_enabled_entries(stack.get("elements_sources")))
+    unknown = [f"driver_sources: {problem}" for name in sorted(drivers) if (problem := unknown_engine("driver_sources", name))]
+    if unknown:
+        return [Check(_CONFIG_DRIVER, "fail", f"{Code.E0501}: {'; '.join(unknown)}", _CORRECT_NAME)]
     if not drivers:
         rows.append(Check(
             _CONFIG_DRIVER, "fail", "no driver enabled",
             "Set enabled: true under exactly one driver_sources entry."))
+        # With no driver there is no per-driver source row, so a misspelled source is named here.
+        if unknown := _unknown_sources(sources):
+            rows.append(Check("config: element source", "fail", unknown, _CORRECT_NAME))
     elif len(drivers) > 1:
         rows.append(Check(
             _CONFIG_DRIVER, "warn", f"{len(drivers)} drivers enabled "
@@ -500,7 +508,16 @@ def _desktop_problem(caps: dict) -> tuple[list[str], bool] | None:
     return [], False
 
 
+def _unknown_sources(enabled_sources: set[str]) -> str:
+    """E0501 and every enabled element source that no module is named after, or "" when each has one."""
+    unknown = [f"elements_sources: {problem}" for name in sorted(enabled_sources)
+               if (problem := unknown_engine("elements_sources", name))]
+    return f"{Code.E0501}: {'; '.join(unknown)}" if unknown else ""
+
+
 def _source_row(driver: str, enabled_sources: set[str]) -> Check:
+    if unknown := _unknown_sources(enabled_sources):
+        return Check(f"config: {driver} element source", "fail", unknown, _CORRECT_NAME)
     matching = sorted(s for s in enabled_sources
                       if s.startswith(f"{driver}_") or s in _ANY_DRIVER_SOURCES)
     if matching:
