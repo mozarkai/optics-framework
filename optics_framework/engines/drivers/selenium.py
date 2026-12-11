@@ -42,6 +42,48 @@ from optics_framework.common.error import Code, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
+# A swipe turns the wheel the way Playwright's does: down and right scroll the content down and right.
+_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+# The middle of the part of an element that shows: its box cut by the viewport and by the drawn box of each ancestor
+# that clips its overflow. A W3C element origin is the middle of the box cut by the viewport only, which can lie outside the pane the
+# element scrolls in, so the wheel would scroll what is there instead. None when nothing of the element shows.
+_SHOWN_MIDDLE_JS = """
+const box = arguments[0].getBoundingClientRect();
+let [left, top, right, bottom] = [box.left, box.top, box.right, box.bottom];
+const view = document.documentElement;
+// The body's overflow is the viewport's, cut below, unless the root sets its own: then the body clips like any box.
+const rootStyle = getComputedStyle(view);
+const bodyClips = rootStyle.overflowX !== 'visible' || rootStyle.overflowY !== 'visible';
+// An ancestor clips the element only when it holds the element's containing block: a fixed box skips every ancestor
+// up to one that holds fixed boxes, an absolute one every ancestor up to a positioned one or one that holds fixed boxes.
+// Every property CSS names as making a box hold its fixed descendants: transforms, including the individual ones,
+// perspective, filters, layout or paint containment (which content-visibility and size containers imply), and a
+// will-change of any of them.
+const none = (value) => !value || value === 'none';
+const holdsFixed = (style) => !none(style.transform) || !none(style.translate) || !none(style.rotate)
+  || !none(style.scale) || !none(style.perspective) || !none(style.filter) || !none(style.backdropFilter)
+  || /\\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)\\b/.test(style.willChange)
+  || /\\b(layout|paint|strict|content)\\b/.test(style.contain)
+  || /^(auto|hidden)$/.test(style.contentVisibility) || /size/.test(style.containerType);
+let placed = getComputedStyle(arguments[0]).position;
+for (let node = arguments[0].parentElement; node && node !== view; node = node.parentElement) {
+  const style = getComputedStyle(node);
+  const contains = holdsFixed(style);
+  if (placed === 'fixed' ? !contains : placed === 'absolute' && style.position === 'static' && !contains) continue;
+  placed = style.position;
+  if (node === document.body && !bodyClips) continue;
+  const outer = node.getBoundingClientRect();
+  // The rect is drawn, transforms included; client sizes are not, so they are scaled to it.
+  const sx = node.offsetWidth ? outer.width / node.offsetWidth : 1;
+  const sy = node.offsetHeight ? outer.height / node.offsetHeight : 1;
+  const x = outer.left + node.clientLeft * sx, y = outer.top + node.clientTop * sy;
+  if (style.overflowX !== 'visible') { left = Math.max(left, x); right = Math.min(right, x + node.clientWidth * sx); }
+  if (style.overflowY !== 'visible') { top = Math.max(top, y); bottom = Math.min(bottom, y + node.clientHeight * sy); }
+}
+[left, top] = [Math.max(left, 0), Math.max(top, 0)];
+[right, bottom] = [Math.min(right, view.clientWidth), Math.min(bottom, view.clientHeight)];
+return right > left && bottom > top ? [(left + right) / 2, (top + bottom) / 2] : null;
+"""
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -655,13 +697,30 @@ class SeleniumDriver(DriverInterface):
 
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe")
+        """Turn the mouse wheel at a point of the viewport, as Playwright does, so whatever is under it scrolls. The point
+        is rounded because W3C wheel actions take whole CSS pixels."""
+        self._wheel("viewport", round(x_coor), round(y_coor), direction, swipe_length, event_name)
 
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_percentage")
+        width, height = self.require_webdriver().execute_script("return [window.innerWidth, window.innerHeight];")
+        length = int((width if direction in ("left", "right") else height) * swipe_length_percentage / 100)
+        self.swipe(width * x_percentage / 100, height * y_percentage / 100, direction, length, event_name)
 
     def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_element")
+        """Turn the wheel over the part of the element that shows, so the nearest container that can scroll that way
+        scrolls, as Playwright's does. When none of it shows, the wheel turns at the element where WebDriver puts
+        it."""
+        middle = self.require_webdriver().execute_script(_SHOWN_MIDDLE_JS, element)
+        if middle is None:
+            self._wheel(element, 0, 0, direction, swipe_length, event_name)
+        else:
+            self.swipe(middle[0], middle[1], direction, swipe_length, event_name)
+
+    def _wheel(self, origin: Any, x: int, y: int, direction: str, length: int, event_name: str | None) -> None:
+        step_x, step_y = _WHEEL[direction]
+        actions = ActionBuilder(self.require_webdriver())
+        actions.wheel_action.scroll(x=x, y=y, delta_x=length * step_x, delta_y=length * step_y, origin=origin)
+        self._perform(actions, "swipe", event_name)
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:

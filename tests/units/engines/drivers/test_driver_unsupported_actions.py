@@ -21,9 +21,6 @@ class TestSeleniumUnsupportedCapabilities:
         built = phone_keywords(Phone((Node("Card", (60, 80)),)), tmp_path)
         excluded = (
             built.action_keyword.press_keycode,
-            built.action_keyword.swipe,
-            built.action_keyword.swipe_by_percentage,
-            built.action_keyword.swipe_from_element,
             built.app_management.get_app_version,
             built.app_management.get_driver_session_id,
         )
