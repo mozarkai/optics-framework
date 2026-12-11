@@ -3,10 +3,12 @@
 The MCP server reads the same report through ``check`` for an ``observe`` ref.
 """
 import asyncio
+import base64
 import hashlib
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
@@ -103,6 +105,7 @@ def _image_name(manager: Any, target: locator_checks.Target, sharing: list[Sessi
         file.write(png)
     for session in sharing:
         session.inline_templates[name] = os.path.join(folder, name)
+        session.template_payloads[name] = {"data": base64.b64encode(png).decode("ascii")}
     return name
 
 
@@ -127,17 +130,21 @@ async def check_locked(session: Session, body: LocatorCheck, sharing: list[Sessi
         return await asyncio.to_thread(session.on_device, check, session, body, sharing)
 
 
-def router(find: Callable[[str], Session], sharing: Callable[[Session], list[Session]]) -> APIRouter:
-    """The route; ``find`` returns a session a step may run on, or raises the HTTP error for it."""
+def router(
+    find: Callable[[str], AbstractAsyncContextManager[Session]],
+    sharing: Callable[[Session], list[Session]],
+    finish: Callable[[Awaitable[dict[str, Any]]], Awaitable[dict[str, Any]]],
+) -> APIRouter:
+    """The route; ``find`` holds the session and ``finish`` waits for its driver calls before releasing it."""
     routes = APIRouter()
 
     @routes.post("/v1/sessions/{session_id}/locators", responses={400: {}, 404: {}})
     async def check_locators(session_id: str, body: LocatorCheck) -> dict[str, Any]:
         """Every locator of one element, and what each finds on each look; see ``common/locator_checks.py``."""
-        session = find(session_id)
-        try:
-            return await check_locked(session, body, sharing(session))
-        except OpticsError as e:
-            raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        async with find(session_id) as session:
+            try:
+                return await finish(check_locked(session, body, sharing(session)))
+            except OpticsError as e:
+                raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
     return routes

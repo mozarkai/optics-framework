@@ -1,6 +1,7 @@
 import argparse
 import os
 import sys
+from pathlib import Path
 from typing import Literal, NoReturn, Optional
 
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
@@ -22,6 +23,7 @@ try:
     from pydantic import BaseModel
     from optics_framework.helper.initialize import available_templates
     from optics_framework.helper.version import VERSION
+    from optics_framework.common.session_store import ENV_SESSION_STORE, store_from_env
     from optics_framework.common.runner.event_stream import OutputMode
     from optics_framework.helper.autocompletion import update_shell_rc
     from optics_framework.helper.onboarding import welcome, is_first_run, mark_onboarded
@@ -164,6 +166,7 @@ class ServerArgs(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8000
     workers: int = 1
+    session_store: Optional[str] = None
 
 class ServerCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
@@ -177,7 +180,13 @@ class ServerCommand(Command):
             "--port", type=int, default=8000, help="Port to bind the server (default: 8000)"
         )
         parser.add_argument(
-            "--workers", type=int, default=1, help="Number of worker processes (default: 1)"
+            "--workers", type=int, default=1,
+            help="Number of worker processes (default: 1); more than one needs --session-store",
+        )
+        parser.add_argument(
+            "--session-store", metavar="PATH",
+            help="SQLite file that every optics serve process on this host shares its sessions through, "
+                 f"so any of them serves a session and a restart keeps it (default: ${ENV_SESSION_STORE})",
         )
         parser.set_defaults(func=self.execute)
 
@@ -187,8 +196,17 @@ class ServerCommand(Command):
         server_args = ServerArgs(
             host=args.host,
             port=args.port,
-            workers=args.workers
+            workers=args.workers,
+            session_store=args.session_store,
         )
+        if server_args.session_store:
+            # The workers are new processes: they read the store from the environment.
+            os.environ[ENV_SESSION_STORE] = str(Path(server_args.session_store).expanduser().resolve())
+        if store_from_env() is None and server_args.workers > 1:
+            raise SystemExit(
+                "optics serve --workers keeps each worker's sessions to itself, so most requests would not find "
+                "their session: add --session-store PATH to share them."
+            )
         run_uvicorn_server(
             host=server_args.host,
             port=server_args.port,

@@ -23,18 +23,16 @@ except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
     _SeleniumClientConfig = None  # type: ignore[assignment, misc]
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.options import ArgOptions
 from selenium.webdriver.support.ui import Select
-from typing import Any, Dict, Optional
-from urllib.parse import urlsplit
-from optics_framework.common.caller_policy import (
-    refuse_local_resource,
-    refuse_private_driver_url,
-    refuse_private_navigation,
-    remote_webdriver_connection,
-)
-from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
+from typing import Any, ClassVar, Dict, Optional
+from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, redact_url, strip_sensitive_prefix
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.test_context import record_opened_backend
+from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
+from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable, raise_if_session_dead
+from urllib.parse import urlsplit
+from optics_framework.common.caller_policy import refuse_local_resource, refuse_private_driver_url, refuse_private_navigation, remote_webdriver_connection
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
@@ -104,7 +102,19 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
 
 
-class SeleniumDriver(DriverInterface):
+class _AttachedRemote(webdriver.Remote):
+    """A client for a WebDriver session that already runs on the server: it starts no new session."""
+
+    def __init__(self, session_id: str, command_executor: Any, options: Any):
+        self._attach_to = session_id
+        super().__init__(command_executor=command_executor, options=options)
+
+    def start_session(self, capabilities: dict) -> None:
+        self.session_id = self._attach_to
+        self.caps = capabilities
+
+
+class SeleniumDriver(WebDriverSession, DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
@@ -208,10 +218,12 @@ class SeleniumDriver(DriverInterface):
             command_executor = _remote_command_executor(browser_name_val, self.selenium_server_url, addresses)
 
         try:
-            self.driver = webdriver.Remote(
+            self.driver = open_webdriver(
+                webdriver.Remote,
                 command_executor=command_executor,
                 options=options
             )
+            record_opened_backend()
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -796,8 +808,52 @@ class SeleniumDriver(DriverInterface):
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
     def get_driver_session_id(self) -> Optional[str]:
-        """Not applicable for Selenium; report unsupported."""
-        self._unsupported("get_driver_session_id")
+        """The WebDriver session id, or None before the browser starts."""
+        return self.driver.session_id if self.driver is not None else None
+
+    # A WebDriver server (chromedriver, geckodriver, a Grid) keeps the session for any client that names it.
+    supports_session_migration: ClassVar[bool] = True
+    REATTACH_HANDLE = "reattach_handle"
+
+    def session_location(self) -> tuple[str | None, str | None]:
+        return self.selenium_server_url, None
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        session_id = self.get_driver_session_id()
+        if not session_id:
+            raise OpticsError(Code.E0101, message="There is no live Selenium session to hand over.")
+        # The server URL stays in the session's driver config: it can carry a grid's credentials.
+        return {self.REATTACH_HANDLE: session_id}
+
+    def reattach(self, params: dict[str, Any]) -> str:
+        session_id = params.get(self.REATTACH_HANDLE)
+        if not isinstance(session_id, str) or not session_id:
+            raise OpticsError(Code.E0104, message=f"Reattach needs the '{self.REATTACH_HANDLE}' of a live Selenium session.")
+        held = self.get_driver_session_id()
+        if held and held != session_id:
+            raise OpticsError(Code.E0102, message=f"This driver still holds Selenium session {held}; detach it first.")
+        if held != session_id:
+            all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
+            options = ArgOptions()  # Attaching only needs a W3C client, even when launch supplied the browser name.
+            self._set_options_capabilities(options, all_caps)
+            addresses = refuse_private_driver_url(self._session_config(), self.NAME, self.selenium_server_url)
+            command_executor: Any = self.selenium_server_url
+            if self._is_remote_caller():
+                command_executor = _remote_command_executor(all_caps.get("browserName", "chrome"), self.selenium_server_url, addresses)
+            self.driver = open_webdriver(_AttachedRemote, session_id, command_executor, options)
+        self._probe_backend(lambda: self.driver.window_handles,
+                            f"Could not verify Selenium session {session_id} at {redact_url(self.selenium_server_url)}.")
+        internal_logger.info("Reattached to Selenium session %s.", session_id)
+        return session_id
+
+    def detach(self) -> None:
+        """Drop this client and keep the browser on the server, which ends it after its own idle timeout."""
+        if self.driver is None:
+            return
+        internal_logger.info("Detached from Selenium session %s; it stays open on the server.", self.driver.session_id)
+        client, self.driver = self.driver, None
+        close_webdriver_client(client)
+        self.event_sdk.send_all_events()
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """

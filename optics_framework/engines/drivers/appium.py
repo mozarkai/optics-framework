@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
 from appium import webdriver
@@ -35,21 +35,16 @@ from selenium.webdriver.common.actions.pointer_input import PointerInput  # type
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
-from selenium.webdriver.remote.command import Command
-from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
 from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.test_context import record_opened_backend
+from optics_framework.engines.drivers._webdriver_session import WebDriverSession, open_webdriver
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
-from optics_framework.common import test_context, utils
-from optics_framework.common.utils import (
-    DEFAULT_APPIUM_URL,
-    SESSION_ID_CAPS,
-    SpecialKey,
-    promote_appium_options,
-    server_address,
-    session_to_attach,
-)
+from optics_framework.common import utils, test_context
+from optics_framework.common.utils import SpecialKey, redact_url, DEFAULT_APPIUM_URL, SESSION_ID_CAPS, promote_appium_options, server_address, session_to_attach
+from selenium.webdriver.remote.command import Command
+from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
@@ -74,7 +69,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_RC_NAMED,
 )
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_liveness import close_webdriver_client, is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
 
@@ -352,7 +347,7 @@ def largest_part(rect: dict, areas: list[dict]) -> dict | None:
     return max(parts, key=lambda part: part["width"] * part["height"], default=None)
 
 
-class Appium(DriverInterface):
+class Appium(WebDriverSession, DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "appium"
     # appium-xa11y-driver says this when text went out after the field lost keyboard focus.
@@ -606,24 +601,13 @@ class Appium(DriverInterface):
             addresses=addresses,
         )
         try:
-            self.driver = webdriver.Remote(
+            self.driver = open_webdriver(
+                webdriver.Remote,
                 command_executor, options=options, client_config=client_config
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
-            self.driver.error_handler = _HttpStatusErrorHandler()
-            new_session_id = self.driver.session_id
-            internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
-            opened = test_context.driver_session_opened.get()
-            if opened is not None:
-                opened(new_session_id)
-            self.ui_helper = UIHelper(self)
-            if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
-                # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
-                self.driver.switch_to.context(self.NATIVE_CONTEXT)
-            return new_session_id
         except OpticsError:
-            self.driver = None
             raise
         except Exception as e:
             internal_logger.debug(f"Failed to create new Appium session: {e}")
@@ -631,6 +615,18 @@ class Appium(DriverInterface):
             if self._is_remote_caller():
                 raise OpticsError(Code.E0102, message=self._session_error(e)) from None
             raise OpticsError(Code.E0102, message=self._session_error(e), cause=e) from e
+        new_session_id = self.driver.session_id
+        internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
+        self.driver.error_handler = _HttpStatusErrorHandler()
+        record_opened_backend()
+        opened = test_context.driver_session_opened.get()
+        if opened is not None:
+            opened(new_session_id)
+        self.ui_helper = UIHelper(self)
+        if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
+            # A failed context switch leaves the handle available for recovery or explicit stop.
+            self.driver.switch_to.context(self.NATIVE_CONTEXT)
+        return new_session_id
 
     def _session_error(self, error: Exception) -> str:
         missing = _MISSING_DRIVER.search(str(error))
@@ -921,6 +917,7 @@ class Appium(DriverInterface):
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return
+            driver._optics_reported_capabilities = capabilities
             live = {name.removeprefix("appium:") for name in capabilities}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
@@ -970,6 +967,7 @@ class Appium(DriverInterface):
                 target_session_id: str,
                 client_config: Optional[AppiumClientConfig] = None,
             ) -> None:
+                self._optics_reported_capabilities: dict[str, Any] = {}
                 self._target_session_id = target_session_id
                 super().__init__(
                     command_executor=command_executor,
@@ -989,7 +987,8 @@ class Appium(DriverInterface):
 
         try:
             options = self._get_options_for_attach()
-            attached_driver = SessionAttachmentWebDriver(
+            attached_driver = open_webdriver(
+                SessionAttachmentWebDriver,
                 command_executor=command_executor,
                 options=options,
                 target_session_id=session_id,
@@ -2608,6 +2607,55 @@ class Appium(DriverInterface):
         """The UI tree as XML. A TV answers HTML, so its DOM is snapshotted into the same shape instead."""
         driver = self._require_driver()
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
+
+    # the Appium server holds the session, so any process that reaches the same server can attach to it
+    supports_session_migration: ClassVar[bool] = True
+    REATTACH_HANDLE = "reattach_handle"
+
+    def session_location(self) -> tuple[str | None, str | None]:
+        # Attached clients merge config into capabilities for keywords. Only the backend can attest its identity.
+        caps = getattr(self.driver, "_optics_reported_capabilities", None)
+        if caps is None:
+            caps = getattr(self.driver, "capabilities", None) or {}
+        device = caps.get("appium:udid") or caps.get("udid") or caps.get("deviceUDID")
+        return self.appium_server_url, str(device) if device else None
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        session_id = self.get_session_id()
+        if not session_id:
+            raise OpticsError(Code.E0101, message="There is no live Appium session to hand over.")
+        # the server URL stays in the session's driver config: it can carry credentials, and the handle is enough
+        return {self.REATTACH_HANDLE: session_id}
+
+    def reattach(self, params: dict[str, Any]) -> str:
+        session_id = params.get(self.REATTACH_HANDLE)
+        if not isinstance(session_id, str) or not session_id:
+            raise OpticsError(Code.E0104, message=f"Reattach needs the '{self.REATTACH_HANDLE}' of a live Appium session.")
+        held = self.get_session_id()
+        if held and held != session_id:
+            # attaching quits the session this driver holds, which may be the one a test is still running on
+            raise OpticsError(Code.E0102, message=f"This driver still holds Appium session {held}; detach it first.")
+        if held != session_id:
+            self.attach_to_session(session_id, executor_url=self.appium_server_url)
+        # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
+        self._probe_backend(self._require_driver().get_window_size,
+                            f"Could not verify Appium session {session_id} at {redact_url(self.appium_server_url)}.")
+        internal_logger.info("Reattached to Appium session %s.", session_id)
+        return session_id
+
+    def detach(self) -> None:
+        """Drop this client and keep the session on the server; Appium ends it after its ``newCommandTimeout``."""
+        if self.driver is None:
+            return
+        internal_logger.info("Detached from Appium session %s; it stays open on the server.", self.get_session_id())
+        client, self.driver = self.driver, None
+        self.ui_helper = self._tv = None
+        self._attached_tabs.clear()
+        self._known_web_contexts.clear()
+        self._frozen_web_contexts.clear()
+        self._ios_web_context = None
+        close_webdriver_client(client)
+        self.event_sdk.send_all_events()
 
     @supported_on(*MOBILE)
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
