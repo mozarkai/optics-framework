@@ -1,7 +1,7 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import pytest
 
-from optics_framework.common import keyword_outcome, test_context
+from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import Command, CommandType, EventStatus
 from optics_framework.common.ai_self_heal import HealRecord
