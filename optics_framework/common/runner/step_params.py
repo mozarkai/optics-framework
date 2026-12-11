@@ -261,8 +261,9 @@ def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]
 
 
 def checked_in_dry_run(param: str, defines: Callable[[Any, Any], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Register a check that rejects invalid dry-run params or returns the names the step defines.
+    """A dry run calls ``defines(instance, value)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
+    What it raises fails the step; it returns the names the step defines.
     Checks run top to bottom; the first one that raises fails the step and
     prevents later checks from running.
     """
@@ -280,7 +281,7 @@ def dry_run_placeholder(name: str) -> str:
 
 
 def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
-    """Whether value contains a placeholder a dry run stored for a run-time name."""
+    """Whether ``value`` holds the placeholder a dry run stored for a name, so only the run knows it."""
     return any(
         dry_run_placeholder(name) in value and values[:1] == [dry_run_placeholder(name)]
         for name, values in elements.elements.items()
@@ -288,7 +289,7 @@ def holds_dry_run_placeholder(value: str, elements: ElementData) -> bool:
 
 
 def defined_variables(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
-    """The names a step sets whatever its values: store_as and names declared by its keyword."""
+    """The names a step sets whatever its values: its ``store_as`` and the variables its keyword declares with ``defines_variables``."""
     written, store_as = utils.split_store_as(params)
     declared = getattr(method, "_defined_variables", None)
     names = [name for name in declared(written) if name] if declared is not None else []
@@ -301,7 +302,7 @@ def _dry_run_checks(method: Callable[..., Any] | None) -> tuple:
 
 
 def names_a_step_may_define(method: Callable[..., Any] | None, params: list[str]) -> list[str]:
-    """Every name a step may define, including names from checks with unknown values."""
+    """Every name a step may define: ``defined_variables`` and what its ``checked_in_dry_run`` check returns when the value is unknown."""
     unknown = [
         name
         for _, defines in _dry_run_checks(method)
@@ -336,7 +337,12 @@ def dry_run_value(
     elements: ElementData,
     project_names: Counter[str],
 ) -> list[Any]:
-    """Resolve each checked parameter before this step stores its own names."""
+    """The values of each param a keyword checks in a dry run, read before the step defines its own names.
+
+    ``None`` when the keyword checks nothing, or only the run knows the value: it names a variable that
+    another step of the project may define (``project_names`` counts what every step may define), or it
+    holds a dry run's placeholder.
+    """
     return [
         _known_value(method, param, params, elements, project_names)
         for param, _ in _dry_run_checks(method)
@@ -344,7 +350,7 @@ def dry_run_value(
 
 
 def dry_run_names(method: Callable[..., Any] | None, values: list[Any]) -> list[str]:
-    """Run every registered check; a raised error fails the step, returned names are defined."""
+    """The names the checks define once their params pass; what a check raises fails the step."""
     checks = _dry_run_checks(method)
     names: list[str] = []
     for (_, defines), value in zip(checks, values, strict=True):
@@ -353,7 +359,7 @@ def dry_run_names(method: Callable[..., Any] | None, values: list[Any]) -> list[
 
 
 def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
-    """The module a ``runs_module`` step names, when dry run can resolve it."""
+    """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads a checked value; ``None`` when it runs none or only the run knows which."""
     value = _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
     return value if isinstance(value, str) else None
 
