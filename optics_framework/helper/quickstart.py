@@ -71,7 +71,9 @@ def run_quickstart() -> None:
     name = Prompt.ask(
         "Project name", default=_DEFAULT_NAME).strip() or _DEFAULT_NAME
     onboarding.blank_line()
-    base_path = Prompt.ask("Where should the project live?", default=os.getcwd())
+    # No shell sees this answer, so "~" would otherwise name a folder called "~".
+    base_path = os.path.abspath(os.path.expanduser(
+        Prompt.ask("Where should the project live?", default=os.getcwd())))
     project_path = os.path.join(base_path, name)
     while os.path.exists(project_path):
         onboarding.blank_line()
