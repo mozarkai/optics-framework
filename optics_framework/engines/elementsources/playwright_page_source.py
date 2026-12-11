@@ -1353,7 +1353,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         locator = self.driver.run(playwright_locator.on_iframe(shown.frame, _IFRAME_LOCATOR_JS))
         if locator is None:
             return None
-        return f"{prefixes[shown.parent]}{playwright_locator.FRAME_PREFIX}{locator}{playwright_locator.FRAME_SEPARATOR}"
+        return f"{prefixes[shown.parent]}{utils.FRAME_PREFIX}{locator}{utils.FRAME_SEPARATOR}"
 
     # ---------------------------------------------------------
     # Browser side of the shared web inspector

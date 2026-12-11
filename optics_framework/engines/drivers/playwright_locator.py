@@ -15,9 +15,6 @@ from optics_framework.engines.drivers.playwright import Playwright
 
 _HANDLE_TIMEOUT_MS = 1000  # a framed match's handle, taken just after the match was seen
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
-# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
-FRAME_PREFIX = "frame="
-FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
 # Where a frame's viewport starts in its parent's and the part of the iframe that shows there, or null when the
 # iframe does not render. The iframe count and attributes are read in the same call, to tell later whether a parsed
 # iframe node is this one.
@@ -75,32 +72,9 @@ def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
     return None
 
 
-def _frame_step(element: str) -> tuple[str, str] | None:
-    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
-
-    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
-    escapes only inside quotes.
-    """
-    rest = utils.strip_prefix(element, FRAME_PREFIX)
-    quote, escaped = None, False
-    for i, ch in enumerate(rest or ""):
-        if escaped:
-            escaped = False
-        elif quote:
-            escaped = ch == "\\"
-            quote = None if ch == quote else quote
-        elif ch in "\"'":
-            quote = ch
-        elif rest.startswith(">>", i):
-            frame = rest[:i].strip()
-            # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
-            return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), rest[i + 2:].strip()
-    return None
-
-
 def _framed(scope: Any, element: str) -> tuple[Any, str]:
     """The frame the ``frame=`` steps of ``element`` name inside ``scope``, and the locator left after them."""
-    while step := _frame_step(element):
+    while step := utils.frame_step(element):
         frame, element = step
         scope = scope.frame_locator(frame)
     return scope, element
@@ -208,7 +182,7 @@ def _frames(page: Any, element: str, visible_only: bool, run: Callable) -> list[
 
     A visible match must have a rendered iframe, so frames whose iframe is hidden are left out of a visible lookup.
     """
-    if _frame_step(element.strip()):
+    if utils.frame_step(element.strip()):
         return [page]
     # An absent element costs a lookup per frame, so a page full of ad frames polls slower.
     if visible_only:
@@ -221,7 +195,7 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
     seen = 0
-    named = _frame_step(element.strip()) is not None
+    named = utils.frame_step(element.strip()) is not None
     for scope in _frames(page, element, visible_only, run):
         # A frame found here has a rendered iframe; a named one is checked, and on screen any frame is clipped by its iframes.
         framed = named or (on_screen and scope is not page)
