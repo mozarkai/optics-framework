@@ -177,7 +177,8 @@ class TestLookupTimes:
 
         events, printer = _RetryOnce(), _Snapshots()
         runner = _TestRunner(FakeSession({"T": ["M"]}, {"M": [("Press Element", ["btn"])]}, None),
-                             {"press_element": press_element}, printer, events)
+                             {"press_element": press_element}, printer, events,
+                             popup_run=PopupRun(), heals=HealRecord())
         await runner.run_all()
         statuses = [status for status, _ in printer.seen]
         first_fail = statuses.index("FAIL")
