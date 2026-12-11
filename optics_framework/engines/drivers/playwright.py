@@ -371,19 +371,27 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Application launched")
             return "PLAYWRIGHT_SESSION"
 
-        except (asyncio.CancelledError, OpticsError) as e:
+        except (asyncio.CancelledError, Exception) as e:
             if started_browser:
                 await self._cleanup_resources()
-            if browser_lost and isinstance(e, OpticsError) and e.code != Code.E0106:
-                raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=e) from e
-            raise
-        except Exception as e:
-            if started_browser:
-                await self._cleanup_resources()
-            internal_logger.debug("[Playwright] Launch failed", exc_info=True)
-            if browser_lost:
-                raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=e) from e
-            raise OpticsError(Code.E0102, str(e), cause=e)
+            error = self._launch_error(e, browser_lost)
+            if error is e:
+                raise
+            raise error from e
+
+    @staticmethod
+    def _launch_error(error: BaseException, browser_lost: bool) -> BaseException:
+        """What a failed launch raises: the error itself, or the dead-session error when the browser we attached to is gone."""
+        if isinstance(error, asyncio.CancelledError):
+            return error
+        if isinstance(error, OpticsError):
+            if browser_lost and error.code != Code.E0106:
+                return OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=error)
+            return error
+        internal_logger.debug("[Playwright] Launch failed", exc_info=True)
+        if browser_lost:
+            return OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=error)
+        return OpticsError(Code.E0102, str(error), cause=error)
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
