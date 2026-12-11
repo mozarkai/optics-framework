@@ -359,16 +359,21 @@ def configure(folder: str | None = None, edit: bool = False) -> None:
     )
 
     config_path = _project_config_path(target)
-    if os.path.exists(config_path):
-        existing = _load_project_config(target)
-        _warn(existing.warning)
-        devices = existing.refused.get("devices") or existing.config.devices
-        lost = f" with its devices block ({', '.join(map(str, devices))}), which this command does not write" if devices else ""
-        if not Confirm.ask(f"{config_path} already exists{lost}. Overwrite it?", default=False):
-            print("Aborted; existing config left unchanged.")
-            return
+    try:
+        if os.path.exists(config_path):
+            existing = _load_project_config(target)
+            _warn(existing.warning)
+            devices = existing.refused.get("devices") or existing.config.devices
+            lost = f" with its devices block ({', '.join(map(str, devices))}), which this command does not write" if devices else ""
+            if not Confirm.ask(f"{config_path} already exists{lost}. Overwrite it?", default=False):
+                print("Aborted; existing config left unchanged.")
+                return
 
-    answers = prompt_project_config()
+        answers = prompt_project_config()
+    except EOFError:
+        print("Aborted; existing config left unchanged." if os.path.exists(config_path) else "Aborted; no config written.")
+        return
+
     text = render_project_config(answers)
 
     write_project_config(target, text)
