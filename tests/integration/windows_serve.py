@@ -18,10 +18,9 @@ def main():
         stop = Path(os.environ["OPTICS_TEST_SERVE_LOG"]).with_suffix(".stop")
         while not stop.exists():
             time.sleep(0.1)
-        if "--workers" in sys.argv:
-            os.kill(0, signal.CTRL_BREAK_EVENT)
-        else:
-            signal.raise_signal(signal.SIGTERM)
+        # Deliver the native console event to the server and its workers. Raising
+        # SIGTERM in this watcher thread does not signal the Windows console.
+        os.kill(0, signal.CTRL_BREAK_EVENT)
 
     threading.Thread(target=stop_when_requested, daemon=True).start()
     run_cli()

@@ -107,7 +107,12 @@ class Server:
             self.access_log.with_suffix(".stop").touch()
         else:
             self.process.send_signal(signal.SIGTERM)
-        self.process.wait(timeout=30)
+        # Playwright allows 15s for actions plus 30s for its driver to exit.
+        try:
+            self.process.wait(timeout=60)
+        except subprocess.TimeoutExpired as error:
+            error.add_note(self.access_log.read_text(errors="replace")[-4000:])
+            raise
 
     def kill(self) -> None:
         if self.process.poll() is not None:
