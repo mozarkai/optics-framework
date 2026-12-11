@@ -74,6 +74,11 @@ _POINT_IN_VIEWPORT_JS = (
     "const v = window.visualViewport, x = arguments[0], y = arguments[1]; if (!v) return true;"
     " return x >= v.offsetLeft && x <= v.offsetLeft + v.width && y >= v.offsetTop && y <= v.offsetTop + v.height;"
 )
+# Whether the point hits the iframe, and not something over it, in the document that holds the iframe.
+_HITS_IFRAME_JS = (
+    "const e = arguments[0], root = e.getRootNode();"
+    " return (root.elementFromPoint ? root : document).elementFromPoint(arguments[1], arguments[2]) === e;"
+)
 # Raised when a frame or an iframe element goes away while it is read.
 _GONE = (NoSuchFrameException, StaleElementReferenceException)
 
@@ -204,6 +209,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
                 self._await_keyboard(driver, target)
             rect = self._shown_rect(driver, element, target, frame)
             text, reachable, enabled, checked = driver.execute_script(_TEXT_REACH_AND_STATE_JS, target)
+            if reachable and frame.path:
+                reachable = self._reaches_through_frames(driver, target, frame.path)
         return ScreenPoint(
             rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2,
             text=text, covered=not reachable, enabled=enabled, checked=checked,
@@ -313,6 +320,8 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             driver.switch_to.default_content()
             driver.execute_script(_REFRESH_SCROLL_JS)
             self._enter(driver, frame.path)
+            if not self._framed_shown(driver, target, frame.path):
+                raise OpticsError(Code.E0201, message=f"'{element}' is in the page but not displayed.")
         previous, rect = None, self._framed_screen_rect(driver, target, frame.path)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
         while rect != previous and time.monotonic() < deadline:
@@ -322,13 +331,14 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             raise OpticsError(Code.E0201, message=f"'{element}' is in a frame that is hidden or has gone.")
         return rect
 
-    def _framed_page_rect(self, driver: Any, target: Any, path: tuple) -> dict | None:
-        """``target``'s box on the top page, its iframes measured again from the top; the context ends in its frame."""
+    def _framed_page_rect(self, driver: Any, target: Any, path: tuple) -> tuple[FrameView, dict] | None:
+        """The view of ``target``'s frame and its box on the top page, its iframes measured again from the top; the
+        context ends in its frame."""
         view = self._view_of(driver, path)
         if view is None:
             return None
         left, top, width, height, part = driver.execute_script(_FRAMED_RECT_JS, target)
-        return view.place({"x": left, "y": top, "width": width, "height": height, "part": part})
+        return view, view.place({"x": left, "y": top, "width": width, "height": height, "part": part})
 
     def _view_of(self, driver: Any, path: tuple) -> FrameView | None:
         view = FrameView()
@@ -342,9 +352,10 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         return view
 
     def _framed_screen_rect(self, driver: Any, target: Any, path: tuple) -> dict | None:
-        placed = self._framed_page_rect(driver, target, path)
-        if placed is None:
+        framed = self._framed_page_rect(driver, target, path)
+        if framed is None:
             return None
+        _, placed = framed
         driver.switch_to.default_content()
         try:
             return self.driver.web_page_rect_to_screen(
@@ -354,15 +365,37 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             self._enter(driver, path)
 
     def _framed_shown(self, driver: Any, target: Any, path: tuple) -> bool:
-        """Whether ``target``'s centre shows through its iframes and inside the top page's visual viewport."""
-        placed = self._framed_page_rect(driver, target, path)
-        if placed is None or placed["offscreen"]:
+        """Whether ``target``'s centre, where an action lands, shows through its iframes and inside the top page's
+        visual viewport."""
+        framed = self._framed_page_rect(driver, target, path)
+        if framed is None:
+            return False
+        view, placed = framed
+        x, y = placed["x"] + placed["width"] / 2, placed["y"] + placed["height"] / 2
+        if placed["offscreen"] or not view.holds(x, y):
             return False
         driver.switch_to.default_content()
         try:
-            return bool(driver.execute_script(
-                _POINT_IN_VIEWPORT_JS, placed["x"] + placed["width"] / 2, placed["y"] + placed["height"] / 2,
-            ))
+            return bool(driver.execute_script(_POINT_IN_VIEWPORT_JS, x, y))
+        finally:
+            self._enter(driver, path)
+
+    def _reaches_through_frames(self, driver: Any, target: Any, path: tuple) -> bool:
+        """Whether ``target``'s centre hits each iframe around it in that iframe's document, so nothing over a frame
+        covers it; the context ends in its frame."""
+        left, top, width, height, _ = driver.execute_script(_FRAMED_RECT_JS, target)
+        x, y = left + width / 2, top + height / 2
+        try:
+            for depth in range(len(path), 0, -1):
+                iframe = path[depth - 1]
+                self._enter(driver, path[: depth - 1])
+                box = driver.execute_script(_FRAME_BOX, iframe)
+                if box is None:
+                    return False
+                x, y = box["x"] + x * box["sx"], box["y"] + y * box["sy"]
+                if not driver.execute_script(_HITS_IFRAME_JS, iframe, x, y):
+                    return False
+            return True
         finally:
             self._enter(driver, path)
 

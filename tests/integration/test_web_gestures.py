@@ -265,3 +265,42 @@ def test_a_phone_page_lists_and_taps_elements_inside_its_iframes(server_url, lay
             web.locate("frame=#checkout >> css=button")
     finally:
         browser.quit()
+
+
+def test_a_phone_page_refuses_framed_points_it_cannot_show_or_reach(server_url):
+    """A framed element is covered under an overlay of the page around its iframe, and not displayed once its iframe's
+    container clips its centre, even while part of it still shows."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.common.error import ElementNotFound, OpticsError
+    from optics_framework.common.strategies import holding_view
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    pay = "frame=#checkout >> css=button"
+    try:
+        browser.get((FIXTURE / "frames.html").as_uri() + "?overlay")
+        web = AppiumWeb(ChromeOnAPhone(browser))
+        assert web.locate(pay).covered is True
+
+        browser.get((FIXTURE / "frames.html").as_uri() + "?clipped")
+        checkout = browser.find_element("css selector", "#checkout")
+        browser.switch_to.frame(checkout)
+        centre = browser.execute_script(
+            "const r = document.querySelector('button').getBoundingClientRect(); return r.top + r.height / 2;")
+        browser.switch_to.default_content()
+        # The container now ends a few pixels above the button's centre, and clips without scrolling.
+        browser.execute_script(
+            "const box = arguments[0].parentElement; box.style.overflow = 'clip';"
+            " box.style.height = (arguments[0].clientTop + arguments[1] - 3) + 'px';",
+            checkout, centre)
+        assert web.check_elements([pay], visible=True) == [True]
+        with pytest.raises(OpticsError, match="not displayed"):
+            web.locate(pay)
+        with holding_view(), pytest.raises(ElementNotFound):
+            web.locate(pay)
+    finally:
+        browser.quit()

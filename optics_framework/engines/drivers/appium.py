@@ -23,7 +23,9 @@ from selenium.common.exceptions import (
     InvalidElementStateException,
     InvalidSelectorException,
     InvalidSessionIdException,
+    NoSuchFrameException,
     NoSuchWindowException,
+    StaleElementReferenceException,
     TimeoutException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
@@ -173,9 +175,28 @@ def _starts_in_web(caps: dict[str, Any]) -> bool:
 
 def _page_holds(driver: WebDriver, queries: Sequence[tuple[str, str]]) -> bool:
     try:
-        return not queries or any(driver.find_elements(*query) for query in queries)
+        return not queries or _document_holds(driver, queries)
     except InvalidSelectorException:
         return True  # the lookup that follows reports the bad selector
+    finally:
+        driver.switch_to.default_content()
+
+
+def _document_holds(driver: WebDriver, queries: Sequence[tuple[str, str]]) -> bool:
+    """Whether the document in context, or one in an iframe inside it, holds a ``queries`` match."""
+    if any(driver.find_elements(*query) for query in queries):
+        return True
+    for iframe in driver.find_elements(AppiumBy.XPATH, "//iframe | //frame"):
+        try:
+            driver.switch_to.frame(iframe)
+        except (NoSuchFrameException, StaleElementReferenceException):
+            continue  # the iframe went away while the page was read
+        try:
+            if _document_holds(driver, queries):
+                return True
+        finally:
+            driver.switch_to.parent_frame()
+    return False
 
 
 def _ios_page(context: dict[str, Any]) -> tuple[str, str, str]:

@@ -91,6 +91,10 @@ class FrameView:
         left, top, right, bottom = self.on_page(*part)
         return max(left, self.clip[0]) < min(right, self.clip[2]) and max(top, self.clip[1]) < min(bottom, self.clip[3])
 
+    def holds(self, x: float, y: float) -> bool:
+        """Whether the page point ``x``, ``y`` lies in the region the frame shows through."""
+        return self.clip[0] <= x <= self.clip[2] and self.clip[1] <= y <= self.clip[3]
+
     def child(self, box: dict) -> "FrameView":
         """The view of the frame inside an iframe of this one, from what ``FRAME_BOX_JS`` measured on that iframe."""
         seen = self.on_page(*box["visible"]) if box["visible"] else _NOWHERE
