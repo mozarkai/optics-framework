@@ -1017,6 +1017,31 @@ def without_prefix(element: str, prefix: str) -> str:
     return element[len(prefix):] if element.lower().startswith(prefix.lower()) else element
 
 
+def strip_prefix(element: str, prefix: str) -> str | None:
+    """``element`` less a leading ``prefix`` matched in any letter case, or ``None`` when it does not start with it."""
+    return element[len(prefix):] if element[: len(prefix)].lower() == prefix.lower() else None
+
+
+def unquote(value: str) -> str | None:
+    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
+
+
+def require_driver(driver: Any, source: str) -> Any:
+    """``driver``, or E0101 when the element ``source`` was built without one."""
+    if driver is None:
+        raise OpticsError(Code.E0101, message=f"{source} has no driver; enable the driver it reads in config.yaml.")
+    return driver
+
+
+def strict_element_match(driver: Any) -> bool:
+    """Whether the project of ``driver``'s session asks for exact-only matching (Config.strict_element_match)."""
+    try:
+        return bool(driver.event_sdk.config_handler.config.strict_element_match)
+    except AttributeError:
+        return False
+
+
 def save_interactable_elements(elements, output_dir):
     """
     Save interactable elements to JSON file, with the session's secrets masked as in every other artefact.

@@ -45,12 +45,6 @@ _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "place
 _POLL_INTERVAL_S = 0.25
 
 
-def _strip_prefix(element: str, prefix: str) -> str | None:
-    if element[: len(prefix)].lower() == prefix:
-        return element[len(prefix):]
-    return None
-
-
 def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
     # Exact matches of every kind come before partial ones.
     builders = {
@@ -68,22 +62,17 @@ def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
 
 def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
     """The locators a prefixed ``element`` names, or ``None`` when it has no known prefix."""
-    if (value := _strip_prefix(element, "xpath=")) is not None:
+    if (value := utils.strip_prefix(element, "xpath=")) is not None:
         return [page.locator(f"xpath={value}")]
-    if (value := _strip_prefix(element, "css=")) is not None:
+    if (value := utils.strip_prefix(element, "css=")) is not None:
         return [page.locator(value)]
-    if (value := _strip_prefix(element, "loc=href:")) is not None:
+    if (value := utils.strip_prefix(element, "loc=href:")) is not None:
         return [page.locator(f"[href={json.dumps(value, ensure_ascii=False)}]")]
     for prefix, kind in _SEMANTIC_PREFIXES.items():
-        if (value := _strip_prefix(element, prefix)) is not None:
-            inner = _unquote(value)
+        if (value := utils.strip_prefix(element, prefix)) is not None:
+            inner = utils.unquote(value)
             return _semantic(page, value if inner is None else inner, (kind,), exact or inner is not None)
     return None
-
-
-def _unquote(value: str) -> str | None:
-    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
-    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
 
 
 def _frame_step(element: str) -> tuple[str, str] | None:
@@ -92,7 +81,7 @@ def _frame_step(element: str) -> tuple[str, str] | None:
     A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
     escapes only inside quotes.
     """
-    rest = _strip_prefix(element, FRAME_PREFIX)
+    rest = utils.strip_prefix(element, FRAME_PREFIX)
     quote, escaped = None, False
     for i, ch in enumerate(rest or ""):
         if escaped:
@@ -121,7 +110,7 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
     """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
     page, element = _framed(page, element.strip())
     for alias, prefix in _ALIASES.items():
-        if (value := _strip_prefix(element, alias)) is not None:
+        if (value := utils.strip_prefix(element, alias)) is not None:
             element = prefix + value
     if (found := _prefixed(page, element, exact)) is not None:
         return found

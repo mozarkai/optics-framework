@@ -86,6 +86,15 @@ from optics_framework.helper.execute import (
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _EXECUTION_LOGGER_NAME = "optics.execution"
 _NO_DRIVER_LABEL = "no-driver"
+# The capabilities that name what a driver targets, first match wins; tn3270 falls back to its url.
+_TARGET_KEYS: Dict[str, tuple[str, ...]] = {
+    "appium": ("udid", "deviceName", "deviceUDID"),
+    "selenium": ("browserName", "browserURL"),
+    "playwright": ("browser",),
+    "chrome": ("profile", "browser"),
+    "ble": ("serial", "port", "platform"),
+    "tn3270": ("lu_name", "host"),
+}
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -1133,29 +1142,12 @@ class LiveController:
         return drivers[0] if drivers else ""
 
     def _get_target_id_from_config(self) -> Optional[str]:
-        """A driver-appropriate target identifier from the enabled driver's capabilities.
-
-        appium -> device udid/name; selenium -> browser name/URL; playwright -> browser
-        engine; ble -> dongle USB serial / port. Returns ``None`` when nothing identifying
-        is configured.
-        """
+        """A driver-appropriate target identifier from the enabled driver's capabilities, or ``None`` when none is set."""
         caps = self._enabled_driver_caps() or {}
-        if self.driver_type == "appium":
-            for key in ("udid", "deviceName", "deviceUDID"):
-                if caps.get(key):
-                    return str(caps[key])
-        elif self.driver_type == "selenium":
-            return caps.get("browserName") or caps.get("browserURL")
-        elif self.driver_type == "playwright":
-            return caps.get("browser")
-        elif self.driver_type == "ble":
-            return caps.get("serial") or caps.get("port") or caps.get("platform")
-        elif self.driver_type == "tn3270":
-            return caps.get("lu_name") or caps.get("host") or next(
-                (d.url for item in self.config.driver_sources for d in item.values() if d.enabled and d.url),
-                None,
-            )
-        return None
+        found = next((str(caps[key]) for key in _TARGET_KEYS.get(self.driver_type, ()) if caps.get(key)), None)
+        if found or self.driver_type != "tn3270":
+            return found
+        return next((d.url for item in self.config.driver_sources for d in item.values() if d.enabled and d.url), None)
 
     @property
     def has_driver(self) -> bool:

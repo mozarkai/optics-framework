@@ -30,6 +30,9 @@ _DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local",
 
 # The engine a domain installs, when the domain is not itself a `setup` bundle.
 _INSTALL_TOKEN = {"desktop": "appium"}
+# A web platform installs only its own engine; the chrome driver drives an installed browser and needs none.
+_PLATFORM_ENGINE = {"web-playwright": "playwright", "web-selenium": "selenium", "web-chrome": None}
+_PLATFORM_SAMPLE = {"web-chrome": "browser_profile"}
 
 _TEMPLATE_DOMAINS = {
     "android": "mobile",
@@ -57,8 +60,9 @@ def run_quickstart() -> None:
     """Run the full guided journey end to end."""
     onboarding.welcome(first_run=onboarding.is_first_run())
     domain = _ask_domain()
-    _offer_engine_install(domain)
-    template = _choose_start(domain)
+    platform = project_config.ask_platform(domain)
+    _offer_engine_install(_PLATFORM_ENGINE.get(platform, _INSTALL_TOKEN.get(domain, domain)))
+    template = _choose_start(_PLATFORM_SAMPLE.get(platform, _DOMAIN_SAMPLE.get(domain)))
     while template is not None and _TEMPLATE_DOMAINS.get(template, domain) != domain:
         target_domain = _TEMPLATE_DOMAINS[template]
         onboarding.blank_line()
@@ -99,7 +103,7 @@ def run_quickstart() -> None:
         name=name, path=base_path, force=False, template=template, git_init=False),
         show_next_steps=False, pick_template=False)
 
-    _build_config(project_path, template, domain)
+    _build_config(project_path, template, domain, platform)
     diagnosis = doctor.diagnose(project_path)
     doctor.print_diagnosis(diagnosis)
     if diagnosis.ready and _offer_first_run(project_path):
@@ -147,8 +151,8 @@ def _ask_domain() -> str:
         default="mobile")
 
 
-def _offer_engine_install(domain: str) -> None:
-    """Offer to pip-install the engines the chosen domain (or one engine name) needs.
+def _offer_engine_install(token: str | None) -> None:
+    """Offer to pip-install the engines a ``setup`` token (a domain bundle or one engine name) names; None offers nothing.
 
     The domain doubles as a ``setup`` bundle token ("mobile"/"web"), so engine
     resolution keeps a single source of truth in setup.py's bundles — this
@@ -157,7 +161,8 @@ def _offer_engine_install(domain: str) -> None:
     A failed install never aborts the wizard. ``install_extras`` already
     explains an environment that refuses the install and names the command that
     would work there, so this only adds that the wizard is carrying on."""
-    token = _INSTALL_TOKEN.get(domain, domain)
+    if token is None:
+        return
     requests, invalid = resolve_engines([token])
     if invalid or not requests:  # defensive: the domain is a fixed bundle token
         return
@@ -175,12 +180,11 @@ def _offer_engine_install(domain: str) -> None:
             "still created.")
 
 
-def _choose_start(domain: str) -> str | None:
+def _choose_start(sample: str | None) -> str | None:
     """Sample to start from, or None for a blank project.
 
-    Offering the domain's own sample as a yes/no keeps the common path to one
+    Offering the platform's own sample as a yes/no keeps the common path to one
     keystroke; the full list is shown only to whoever declines it."""
-    sample = _DOMAIN_SAMPLE.get(domain)
     if sample and sample in initialize.available_templates():
         onboarding.blank_line()
         if Confirm.ask(f"Start from the '{sample}' example, so you have a test "
@@ -206,7 +210,7 @@ def _choose_template() -> str | None:
     return None if index == 0 else options[index]
 
 
-def _build_config(project_path: str, template: str | None, domain: str) -> None:
+def _build_config(project_path: str, template: str | None, domain: str, platform: str) -> None:
     """Q&A-render-write the project's config.yaml.
 
     The wizard's already-chosen ``domain`` constrains the platform question —
@@ -219,14 +223,16 @@ def _build_config(project_path: str, template: str | None, domain: str) -> None:
     config_path = os.path.join(project_path, "config.yaml")
     if template is not None and os.path.isfile(config_path):
         onboarding.blank_line()
+        # A config of another driver than the platform chosen above would need an engine this run did not install.
+        fits = project_config.enables_platform(config_path, platform)
         # A device or desktop sample pins one machine's app and server, so its
         # config almost always needs replacing; the browser sample runs as shipped.
-        if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or not Confirm.ask(
+        if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or (fits and not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain not in ("web", "mainframe")):
+            "with your own answers?", default=domain not in ("web", "mainframe"))):
             _console.print(f"Keeping the template's config at {config_path}.")
             return
-    answers = project_config.prompt_project_config(domain=domain)
+    answers = project_config.prompt_project_config(domain=domain, platform=platform)
     text = project_config.render_project_config(answers)
     written = project_config.write_project_config(project_path, text)
     _console.print(f"Wrote [bold]{written}[/bold]")

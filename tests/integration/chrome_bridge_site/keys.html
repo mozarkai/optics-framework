@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Keys Page</title></head>
+<body>
+<input id="name" aria-label="Name">
+<input id="filled" aria-label="Filled" value="hello">
+<div id="ed" contenteditable="true" aria-label="Editor">Hello</div>
+<script>
+window.ev = {keydown: 0, keyup: 0, edInput: 0};
+const name = document.getElementById("name");
+name.addEventListener("keydown", () => ev.keydown++);
+name.addEventListener("keyup", () => ev.keyup++);
+document.getElementById("ed").addEventListener("input", () => ev.edInput++);
+</script>
+</body></html>
