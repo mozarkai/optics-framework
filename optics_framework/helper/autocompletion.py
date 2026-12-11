@@ -5,6 +5,7 @@ from typing import Optional
 
 from rich.prompt import Confirm
 
+from optics_framework.engines.drivers.chrome_bridge.browsers import BROWSER_KEYS
 from optics_framework.helper.initialize import available_templates
 
 # Raw string: the `\` line-continuations below must reach the generated script
@@ -23,6 +24,7 @@ local -a _optics_subcommands=(
   'execute: Execute tests'
   'live: Interactive session against a live target'
   'generate: Generate framework code'
+  'chrome: Set up and inspect the Optics Chrome Bridge'
   'setup: Install optional engine backends'
   'serve: Start the optics REST server'
   'mcp: Start the MCP server'
@@ -128,6 +130,16 @@ _optics_completions() {
             '--help[-h]'
           ;;
 
+        chrome)
+          _arguments \
+            '1:action:(setup status default where uninstall)' \
+            '--browser=[Browser to set up]:browser:(__OPTICS_CHROME_BROWSERS__)' \
+            '--no-wait[Print the steps and exit without waiting]' \
+            '--no-open[Do not open the browser]' \
+            '--json[Print status as JSON]' \
+            '--help[-h]'
+          ;;
+
         serve)
           _arguments \
             '--host=[Host address]' \
@@ -188,7 +200,7 @@ _optics_completions() {
   local cur prev words cword
   _init_completion || return
 
-  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate setup serve mcp upgrade completion"
+  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate chrome setup serve mcp upgrade completion"
 
   local template_options="__OPTICS_TEMPLATES_BASH__"
   local runner_options="test_runner pytest"
@@ -285,6 +297,20 @@ _optics_completions() {
       esac
       ;;
 
+    chrome)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        _optics_words "setup status default where uninstall -h --help"
+      elif [[ ${COMP_WORDS[2]} == "setup" && $prev == "--browser" ]]; then
+        _optics_words "__OPTICS_CHROME_BROWSERS__"
+      elif [[ ${COMP_WORDS[2]} == "setup" ]]; then
+        _optics_words "--browser --no-wait --no-open -h --help"
+      elif [[ ${COMP_WORDS[2]} == "status" ]]; then
+        _optics_words "--json -h --help"
+      else
+        _optics_words "-h --help"
+      fi
+      ;;
+
     serve)
       _optics_words "--host --port -h --help"
       ;;
@@ -300,15 +326,15 @@ complete -F _optics_completions optics
 """
 
 def _render(content: str) -> str:
-    """Fill the sample-template placeholders from the single source of truth in
-    ``initialize.available_templates()`` so the completion candidates never drift
-    from the templates that actually ship."""
+    """Fill template and browser placeholders from their single sources of truth."""
     templates = available_templates()
     zsh_arr = " ".join(f'"{t}"' for t in templates)
     bash_list = " ".join(templates)
+    browser_list = " ".join(BROWSER_KEYS)
     return (content
             .replace("__OPTICS_TEMPLATES_ZSH__", zsh_arr)
-            .replace("__OPTICS_TEMPLATES_BASH__", bash_list))
+            .replace("__OPTICS_TEMPLATES_BASH__", bash_list)
+            .replace("__OPTICS_CHROME_BROWSERS__", browser_list))
 
 
 def write_completion_scripts():

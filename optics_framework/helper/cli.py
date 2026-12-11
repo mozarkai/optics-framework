@@ -636,7 +636,7 @@ class LiveCommand(Command):
             default=None,
             help=(
                 "Path to a project folder containing a config.yaml (with one enabled "
-                "driver_sources entry — appium/selenium/playwright/ble/tn3270 — and elements_sources, "
+                "driver_sources entry — appium/selenium/playwright/chrome/ble/tn3270 — and elements_sources, "
                 "or no enabled driver for API/flow-only projects) plus elements. Defaults to the current directory."
             ),
         )
@@ -647,6 +647,48 @@ class LiveCommand(Command):
 
         live_args = LiveArgs(project_folder=args.project_folder)
         live_main(live_args.project_folder)
+
+
+class ChromeCommand(Command):
+    def register(self, subparsers: argparse._SubParsersAction):
+        parser = subparsers.add_parser(
+            "chrome",
+            help="Set up and inspect the Optics Chrome Bridge, which drives your own signed-in Chrome, Brave or Edge",
+        )
+        chrome_sub = parser.add_subparsers(dest="chrome_action")
+
+        setup_p = chrome_sub.add_parser("setup", help="Install the native host and load the Optics extension")
+        setup_p.add_argument("--browser", type=str, default=None, help="Browser to set up (chrome, chrome-beta, chrome-for-testing, chromium, brave, msedge)")
+        setup_p.add_argument("--no-wait", action="store_true", help="Print the steps and exit without waiting")
+        setup_p.add_argument("--no-open", action="store_true", help="Do not open the browser")
+
+        status_p = chrome_sub.add_parser("status", help="List browser profiles, their connection state and the selector for capabilities.profile")
+        status_p.add_argument("--json", action="store_true", dest="as_json", help="Emit status as JSON")
+
+        default_p = chrome_sub.add_parser("default", help="Choose the connected browser that runs use when no profile is set")
+        default_p.add_argument("target", type=str, help="A selector from `optics chrome status`: profile name, label, email or instance id")
+
+        chrome_sub.add_parser("where", help="Print the extension folder, native host manifests and broker socket")
+        chrome_sub.add_parser("uninstall", help="Remove the Optics Chrome Bridge manifests and files")
+        parser.set_defaults(func=self.execute, _parser=parser)
+
+    def execute(self, args):
+        from optics_framework.helper import chrome_cli
+
+        dispatch = {
+            "setup": lambda: chrome_cli.run_setup(browser=args.browser, wait=not args.no_wait, open_browser=not args.no_open),
+            "status": lambda: chrome_cli.run_status(as_json=args.as_json),
+            "default": lambda: chrome_cli.run_set_default(args.target),
+            "where": chrome_cli.run_where,
+            "uninstall": chrome_cli.run_uninstall,
+        }
+        handler = dispatch.get(getattr(args, "chrome_action", None))
+        if handler is None:
+            args._parser.print_help()
+            return
+        code = handler()
+        if code:
+            sys.exit(code)
 
 
 class EngineInstaller(Command):
@@ -720,6 +762,7 @@ def main():
         ExecuteCommand(),
         LiveCommand(),
         GenerateCommand(),
+        ChromeCommand(),
         EngineInstaller(),
         ServerCommand(),
         MCPCommand(),
