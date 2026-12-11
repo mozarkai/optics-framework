@@ -310,6 +310,91 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux can lack a display for a window")
+@pytest.mark.parametrize("says_no_display", [
+    pytest.param(True, id="the-browser-says-no-display"),
+    pytest.param(False, id="the-browser-fails-for-another-reason"),
+])
+def test_a_headed_browser_with_no_display_says_how_to_run(tmp_path, monkeypatch, full_chromium, says_no_display):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if not says_no_display:
+        async def launch_without_a_browser(self, **options):
+            raise playwright_api.Error(
+                "BrowserType.launch: Target page, context or browser has been closed\nBrowser logs:\n"
+                "/ms-playwright/chromium/chrome: error while loading shared libraries: libnss3.so"
+            )
+
+        monkeypatch.setattr(playwright_api.BrowserType, "launch", launch_without_a_browser)
+    project = _project(tmp_path, ["Assert Presence,Sign in"], config=CONFIG.replace("headless: true", "headless: false"))
+
+    assert run_project(project, use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    if says_no_display:
+        assert "Set headless: true under capabilities" in setup.text
+        assert "xvfb-run -a in front of the optics command" in setup.text
+    else:
+        assert "has no display" not in setup.text
+        assert "libnss3.so" in setup.text  # the line that says why stays in the report
+
+
+# Once the browser runs, a failure is not about the display, whatever its text says.
+@pytest.mark.parametrize(("owner", "method", "user_data_dir"), [
+    pytest.param(playwright_api.Page, "goto", False, id="the-page-fails-to-load"),
+    pytest.param(playwright_api.BrowserContext, "new_page", False, id="the-first-tab-fails-to-open"),
+    pytest.param(playwright_api.BrowserContext, "new_page", True, id="the-first-tab-of-a-user-data-dir-fails-to-open"),
+])
+def test_a_failure_after_the_browser_starts_gets_no_display_advice(tmp_path, monkeypatch, owner, method, user_data_dir):
+    async def fails(self, *args, **options):
+        raise playwright_api.Error(f"{method}: Target closed. Browser logs: Missing X server or $DISPLAY")
+
+    monkeypatch.setattr(owner, method, fails)
+    config = CONFIG
+    if user_data_dir:
+        # A browser with a user data directory opens with a tab: take it away, so Optics opens the first one.
+        monkeypatch.setattr(playwright_api.BrowserContext, "pages", property(lambda self: []))
+        config = CONFIG.replace("headless: true", f"headless: true\n        user_data_dir: {tmp_path / 'profile'}")
+    project = _project(tmp_path, ["Assert Presence,Sign in"], config=config)
+
+    assert run_project(project, use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    assert "has no display" not in setup.text
+
+
+def test_a_retry_that_fails_before_the_browser_starts_gets_no_display_advice(tmp_path, monkeypatch):
+    async def no_display(self, **options):
+        raise playwright_api.Error("BrowserType.launch: Target closed\nBrowser logs:\nMissing X server or $DISPLAY")
+
+    async def no_driver(self):
+        raise RuntimeError("Playwright did not start: Missing X server or $DISPLAY")
+
+    monkeypatch.setattr(playwright_api.BrowserType, "launch", no_display)
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": False}}}],
+        "elements_sources": [],
+        "execution_output_path": str(tmp_path),
+    })
+    try:
+        with pytest.raises(OpticsError) as launch:
+            optics.launch_app(STORE_URL)
+        # The next attempt fails before any browser starts: the first attempt's advice must not carry over.
+        monkeypatch.setattr(type(playwright_api.async_playwright()), "start", no_driver)
+        with pytest.raises(OpticsError) as retry:
+            optics.launch_app(STORE_URL)
+    finally:
+        optics.quit()
+
+    assert "xvfb-run -a in front of the optics command" in launch.value.summary + str(launch.value.hint)
+    assert "xvfb-run" not in retry.value.summary + str(retry.value.hint)
+    assert "Playwright did not start" in retry.value.summary
+
+
 @pytest.mark.parametrize(("enabled", "passes", "teardown", "runner"), [
     pytest.param(False, False, True, "test_runner", id="off-test_runner"),
     pytest.param(True, True, True, "test_runner", id="pass-test_runner"),

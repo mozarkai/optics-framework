@@ -33,6 +33,7 @@ from optics_framework.common.caller_policy import (
     resolve_remote_cdp_url,
 )
 from optics_framework.common.config_handler import env_names, expand_env
+from optics_framework.common.display import no_display_hint, shows_no_display
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
@@ -370,6 +371,19 @@ class Playwright(DriverInterface):
             internal_logger.debug("[Playwright] Launch failed", exc_info=True)
             raise OpticsError(Code.E0102, str(e), cause=e)
 
+    @staticmethod
+    async def _start_local(launch):
+        """Await the call that starts a local browser. Only that call's failure can mean the browser found no
+        display; a failure once it runs keeps its own message. An Electron app's start says this itself."""
+        try:
+            return await launch
+        except PlaywrightError as e:
+            if not shows_no_display(str(e)):
+                raise
+            # With the cause named in the hint, the browser's log adds only noise; without one, its later lines
+            # (a missing library, say) are what says why, so the message keeps them.
+            raise OpticsError(Code.E0102, "The app did not launch", cause=e, hint=no_display_hint(electron=False)) from e
+
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
@@ -627,10 +641,10 @@ class Playwright(DriverInterface):
                 *options.get("ignore_default_args", []), "--use-mock-keychain", "--password-store=basic",
             ]
         internal_logger.info("[Playwright] Launching browser with a user data directory")
-        self._context = await browser_type.launch_persistent_context(
+        self._context = await self._start_local(browser_type.launch_persistent_context(
             str(pathlib.Path(user_data).expanduser()), headless=self._setting("headless", False),
             **options, **self._context_options(),
-        )
+        ))
         pages = self._context.pages
         self.page = pages[0] if pages else await self._context.new_page()
 
@@ -644,7 +658,7 @@ class Playwright(DriverInterface):
         user_data = self._setting("user_data_dir", None)
         self._electron = ElectronApp(
             self._project_file(self._setting("app", None)), list(self._setting("args", None) or []),
-            dict(self._setting("env", None) or {}), self._project_file(user_data) if user_data else None,
+            self._setting("env", None), self._project_file(user_data) if user_data else None,
         )
         deadline = time.monotonic() + self._connect_timeout_ms() / 1000
         endpoint = await asyncio.to_thread(self._electron.start, deadline)
@@ -706,7 +720,7 @@ class Playwright(DriverInterface):
         """
         options = await self._attach_network_guard(self._launch_options())
         if not self._headless_chromium():
-            self._browser = await browser_type.launch(headless=self._setting("headless", False), **options)
+            self._browser = await self._start_local(browser_type.launch(headless=self._setting("headless", False), **options))
             return None
         if "channel" not in options:
             try:

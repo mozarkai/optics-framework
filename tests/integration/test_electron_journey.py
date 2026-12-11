@@ -3,10 +3,11 @@
 import pathlib
 import subprocess  # nosec
 import sys
+from xml.etree import ElementTree
 
 import pytest
 
-pytest.importorskip("playwright.async_api")
+playwright_api = pytest.importorskip("playwright.async_api")
 pytest.importorskip("websockets")
 
 from optics_framework.helper.execute import run_project  # noqa: E402
@@ -22,7 +23,7 @@ driver_sources:
       enabled: true
       capabilities:
         app: {app}
-        element_timeout_ms: 5000
+        element_timeout_ms: 5000{env}
 elements_sources:
   - playwright_find_element:
       enabled: true
@@ -102,17 +103,15 @@ JOURNEY = [
 ]
 
 
-def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_running(tmp_path):
-    for name in ("notes.txt", "photo.txt"):
-        (tmp_path / name).write_text(name, encoding="utf-8")
+def _project(tmp_path, journey, app=FIXTURE, env="") -> str:
     modules = [
         "module_name,module_step,param_1,param_2",
         "Open Notes,Launch App",
-        *(f"Journey,{step}" for step in JOURNEY),
+        *(f"Journey,{step}" for step in journey),
         "Close Notes,Close And Terminate App",
     ]
     files = {
-        "config.yaml": CONFIG.format(app=FIXTURE),
+        "config.yaml": CONFIG.format(app=app, env=env),
         "test_cases/test_cases.csv": TEST_CASES,
         "modules/modules.csv": "\n".join(modules) + "\n",
     }
@@ -120,8 +119,14 @@ def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_runnin
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+    return str(tmp_path)
 
-    assert run_project(str(tmp_path), use_printer=False) is True
+
+def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_running(tmp_path):
+    for name in ("notes.txt", "photo.txt"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+
+    assert run_project(_project(tmp_path, JOURNEY), use_printer=False) is True
     exported = (tmp_path / "execution_output" / "downloads" / "field-notes.csv").read_text()
     assert exported == "title,tag,archived\nFlight times,Work,true\n"
     assert _running_fixture() == []
@@ -129,7 +134,7 @@ def test_a_journey_drives_the_windows_and_main_process_and_leaves_nothing_runnin
 
 def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_server):
     sdk = Optics()
-    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    sdk.setup(config=CONFIG.format(app=FIXTURE, env=""), execution_output_path_param=str(tmp_path))
     try:
         sdk.launch_app(mock_api_server)
         sdk.execute_script("fetch('/openapi.json?old').then(r => r.text())")
@@ -139,3 +144,70 @@ def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_ser
         assert sdk.wait_for_response("/openapi.json")["url"].endswith("?new")
     finally:
         sdk.quit()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux can lack a display for a window")
+@pytest.mark.parametrize(("app", "env", "says"), [
+    pytest.param(FIXTURE, "", "Run under a virtual display: put xvfb-run -a in front", id="the-app-says-no-display"),
+    pytest.param(FIXTURE, "\n        env:\n          DISPLAY: ':4999'", "capabilities.env sets DISPLAY=:4999",
+                 id="the-app-env-pins-a-display"),
+    pytest.param(FIXTURE, "\n        args: [--ozone-platform=wayland]", "capabilities.args has --ozone-platform=wayland",
+                 id="the-app-is-forced-onto-wayland"),
+    pytest.param("exits", "", None, id="the-app-fails-for-another-reason"),
+    # an app that reports no display but keeps running fails at the DevTools deadline, with the same fix
+    pytest.param("stays", "\n        connect_timeout_ms: 2000", "Run under a virtual display: put xvfb-run -a in front",
+                 id="the-app-says-no-display-and-hangs"),
+    # the error shows only the log's tail, but the display message before it still counts
+    pytest.param("says-more", "", "Run under a virtual display: put xvfb-run -a in front",
+                 id="the-app-says-no-display-then-writes-a-long-log"),
+])
+def test_an_app_with_no_display_says_to_run_under_a_virtual_one(tmp_path, monkeypatch, app, env, says):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("XDG_SESSION_TYPE", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if app in ("exits", "stays", "says-more"):
+        script = {
+            "exits": "echo 'Error: Cannot find module main.js' >&2\nexit 3",
+            "stays": "echo 'ERROR:ozone_platform_x11.cc Missing X server or $DISPLAY' >&2\nexec sleep 30",
+            "says-more": "echo 'ERROR:ozone_platform_x11.cc Missing X server or $DISPLAY' >&2\n"
+                         "for i in $(seq 100); do echo \"shutting down part $i of the app, cleanly\"; done\nexit 1",
+        }[app]
+        app = tmp_path / "broken-app"
+        app.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        app.chmod(0o755)
+
+    assert run_project(_project(tmp_path, ["Assert Presence,No notes"], app=app, env=env), use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    if says:
+        assert says in setup.text
+        assert "headless" not in setup.text
+    else:
+        assert "has no display" not in setup.text
+        assert "xvfb-run" not in setup.text
+    assert _running_fixture() == []
+
+
+# Once the app reports its DevTools endpoint it has a window to show, so a later failure is not about the display.
+@pytest.mark.parametrize(("owner", "method"), [
+    pytest.param(playwright_api.BrowserType, "connect_over_cdp", id="optics-fails-to-connect"),
+    pytest.param(playwright_api.BrowserContext, "wait_for_event", id="the-first-window-never-comes"),
+])
+def test_a_failure_after_the_app_starts_gets_no_display_advice(tmp_path, monkeypatch, owner, method):
+    async def fails(self, *args, **options):
+        raise playwright_api.Error(f"{method}: Target closed. Browser logs: Missing X server or $DISPLAY")
+
+    monkeypatch.setattr(owner, method, fails)
+    if method == "wait_for_event":
+        # The app has opened its window by the time Optics looks: take it away, so Optics waits for the first one.
+        monkeypatch.setattr(playwright_api.BrowserContext, "pages", property(lambda self: []))
+
+    assert run_project(_project(tmp_path, ["Assert Presence,No notes"]), use_printer=False) is False
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase[@name='Suite Setup']")
+    setup = next(child for child in case if child.tag in ("failure", "error"))
+    assert setup.get("code") == "E0102"
+    assert "has no display" not in setup.text
+    assert f"{method}: Target closed" in setup.text
+    assert _running_fixture() == []

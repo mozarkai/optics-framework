@@ -38,6 +38,7 @@ from optics_framework.common.config_handler import (
     load_project_yaml,
     resolve_config_file,
 )
+from optics_framework.common.display import app_env, electron_env, missing_display, no_display_hint, ozone_platform
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
@@ -62,10 +63,14 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_DISPLAY = "display"
+_ELECTRON = "Electron app"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_CONFIG_YAML = "config.yaml"
+_EDIT_CONFIG = "Edit config.yaml in this project folder."
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -169,8 +174,49 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
     return rows
 
 
-def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+def check_web(playwright_browser: str | None = None, displays: list[Check] | None = None) -> list[Check]:
+    """``displays`` are the rows for the Playwright entries that open a window (``_display_rows``)."""
+    return [_playwright_row(playwright_browser), *(displays or []), _selenium_row()]
+
+
+def _display_check(cfg: dict, folder: str) -> Check | None:
+    """On Linux, whether the window a playwright entry opens can open, read as execute reads the entry.
+
+    Execute passes the driver only ``url`` and ``capabilities``, so ``app`` and ``headless`` count only there. An
+    Electron app gets its own environment (``capabilities.env``) and display flags (``capabilities.args``), so those
+    are the ones checked for it; a malformed env is the settings row's."""
+    if cfg.get("url") or not sys.platform.startswith("linux"):
+        return None
+    caps = _caps(cfg)
+    pinned: dict[str, str] = {}
+    args = caps.get("args") if isinstance(caps.get("args"), list) else []
+    if caps.get("app"):
+        try:
+            pinned = app_env(caps.get("env"))
+        except OpticsError:
+            return None
+        if ozone_platform(args) == "headless":
+            return None
+        window, problem = _ELECTRON, missing_display(electron_env(pinned), electron=True, args=args)
+    elif caps.get("headless"):
+        return None
+    else:
+        window, problem = "browser", missing_display()
+    if problem is None:
+        return Check(_DISPLAY, "ok", f"the {window} can open a window")
+    return Check(_DISPLAY, "warn", f"{problem}, and the {window} opens a window",
+                 no_display_hint(window == _ELECTRON, folder, pinned, args))
+
+
+def _display_rows(stacks: dict[str, dict], folder: str) -> list[Check]:
+    """The display row of each stack whose enabled playwright entry opens a window, under its device's identifier."""
+    rows = []
+    for identifier, stack in stacks.items():
+        cfg = _drivers(stack).get("playwright")
+        row = None if cfg is None else _display_check(cfg, folder)
+        if row is not None:
+            rows.append(_named(identifier, row))
+    return rows
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -367,7 +413,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
     environment references and relative paths. Returns
     ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
     whose constructor would create execution_output/ as a side effect."""
-    path = os.path.join(folder, "config.yaml")
+    path = os.path.join(folder, _CONFIG_YAML)
     recreate = "Re-create the project with `optics quickstart`."
     if not os.path.isfile(path):
         return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
@@ -388,7 +434,7 @@ def _enabled_entries(section: object) -> dict[str, dict]:
     """Map of name → entry for every ``enabled: true`` item in a dependency
     section (a list of single-key mappings)."""
     enabled: dict[str, dict] = {}
-    for entry in section or []:
+    for entry in section if isinstance(section, list) else []:
         if isinstance(entry, dict):
             for name, cfg in entry.items():
                 if isinstance(cfg, dict) and _is_enabled(cfg.get("enabled")):
@@ -398,6 +444,25 @@ def _enabled_entries(section: object) -> dict[str, dict]:
 
 def _drivers(stack: dict) -> dict[str, dict]:
     return _enabled_entries(stack.get("driver_sources"))
+
+
+def _caps(cfg: dict) -> dict:
+    """An entry's ``capabilities``, or ``{}`` when it has none or they are not a mapping (``_shape_rows`` says so)."""
+    caps = cfg.get("capabilities")
+    return caps if isinstance(caps, dict) else {}
+
+
+def _shape_rows(stack: dict) -> list[Check]:
+    """Fail rows for the parts of a config that execute cannot read, which the other checks read as empty."""
+    rows: list[Check] = []
+    for key in ("driver_sources", "elements_sources"):
+        section = stack.get(key)
+        if section is not None and not isinstance(section, list):
+            rows.append(Check(_CONFIG_FILE, "fail", f"{key} is not a list of entries", _EDIT_CONFIG))
+        for name, cfg in _enabled_entries(section).items():
+            if cfg.get("capabilities") is not None and not isinstance(cfg["capabilities"], dict):
+                rows.append(Check(_CONFIG_FILE, "fail", f"{name}: capabilities is not a mapping", _EDIT_CONFIG))
+    return rows
 
 
 def _is_enabled(value: object) -> bool:
@@ -446,7 +511,7 @@ def _named(identifier: str, row: Check) -> Check:
 
 
 def _stack_rows(stack: dict, folder: str) -> list[Check]:
-    rows: list[Check] = []
+    rows: list[Check] = _shape_rows(stack)
     drivers = _drivers(stack)
     sources = set(_enabled_entries(stack.get("elements_sources")))
     if not drivers:
@@ -517,12 +582,12 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
 
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
-    caps = cfg.get("capabilities") or {}
+    caps = _caps(cfg)
     problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
     if driver in ("appium", "selenium") and not cfg.get("url"):
         problems, fatal = ["url is missing", *problems], True
     if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
+        problems = [*_electron_problems(caps["app"], folder), *_app_env_problems(caps.get("env"))]
         fatal = bool(problems)
     elif driver == "playwright" and not caps.get("browser"):
         problems.append("capabilities.browser missing (chromium is the default)")
@@ -534,8 +599,7 @@ def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
         fatal = bool(problems)
     if not problems:
         return Check(name, "ok", "required settings present")
-    return Check(name, "fail" if fatal else "warn", "; ".join(problems),
-                 "Edit config.yaml in this project folder.")
+    return Check(name, "fail" if fatal else "warn", "; ".join(problems), _EDIT_CONFIG)
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -546,6 +610,14 @@ def _electron_problems(app: Any, folder: str) -> list[str]:
     except OpticsError as exc:
         return [exc.message]
     return [] if Path(command[0]).is_file() else [f"no Electron at {command[0]}"]
+
+
+def _app_env_problems(env: Any) -> list[str]:
+    try:
+        app_env(env)
+    except OpticsError as exc:
+        return [exc.message]
+    return []
 
 
 def _tn3270_problems(cfg: dict, folder: str) -> list[str]:
@@ -715,7 +787,7 @@ def check_usb_screen(usb_caps: dict | None, ble_caps: dict | None) -> list[Check
 def _enabled_caps(stack: dict, section: str, name: str) -> dict | None:
     """The capabilities of the enabled ``name`` entry of a stack's ``section``, None when the stack enables none."""
     cfg = _enabled_entries(stack.get(section)).get(name)
-    return None if cfg is None else cfg.get("capabilities") or {}
+    return None if cfg is None else _caps(cfg)
 
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
@@ -753,7 +825,7 @@ _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
 
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
-    "playwright": (_PLAYWRIGHT_BROWSER,),
+    "playwright": (_PLAYWRIGHT_BROWSER, _DISPLAY),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
     "tn3270": (_TN3270_HOST,),
 }
@@ -804,7 +876,7 @@ def _target_rows() -> dict[str, tuple[str, ...]]:
 
 def _appium_platform(stack: dict) -> str:
     """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks."""
-    caps = promote_appium_options(_drivers(stack).get("appium", {}).get("capabilities") or {})
+    caps = promote_appium_options(_caps(_drivers(stack).get("appium", {})))
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
@@ -932,13 +1004,15 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     127.0.0.1:4723), and ``validate_project`` rows are appended.
 
     Without ``folder``, the diagnosed folder is the current directory: when it
-    holds no config.yaml a ⚠️ row says so (a warning, never a --check
-    failure)."""
+    holds a config.yaml it is diagnosed as ``.``, else a ⚠️ row says there is
+    none (a warning, never a --check failure)."""
+    if folder is None and os.path.isfile(_CONFIG_YAML):
+        folder = "."
     stacks = _project(folder)[0] if folder else {}
-    sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
+    sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks, folder)]
     if folder:
         sections.append(("Project", validate_project(folder)))
-    elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
+    else:
         sections.append(("Project", [Check("project", "warn",
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
@@ -951,7 +1025,7 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     return Diagnosis(sections, blocking, any(row.status == "fail" for row in rows))
 
 
-def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
+def _machine_sections(stacks: dict[str, dict], folder: str | None = None) -> list[tuple[str, list[Check]]]:
     """The checks of this machine for what the stacks drive; with no stack, for a local Android device."""
     sessions = _appium_sessions(stacks)
     (host, port), *others = dict.fromkeys(address for address, _ in sessions)
@@ -972,7 +1046,7 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     sections = [
         ("Mobile", check_mobile(host, port) + [_appium_row(*address) for address in others]),
         ("Desktop", list(dict.fromkeys(desktop_rows))),
-        ("Web", check_web(_playwright_browser(stacks))),
+        ("Web", check_web(_playwright_browser(stacks), _display_rows(stacks, folder or "."))),
         ("Bluetooth", bluetooth),
         ("Screen over USB", usb_only),
         ("Mainframe", mainframe),
