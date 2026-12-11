@@ -1214,22 +1214,27 @@ class FlowControl:
         """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which."""
         if identifier is not None:
             api_def = self._api_named(identifier)[1]
-            self._warn_unreachable_max_ms(identifier, api_def)
+            self._warn_max_ms_not_below_timeout(identifier, api_def)
             return api_def.extract_names
         apis = getattr(self.session, "apis", None)
         collections = apis.collections.values() if isinstance(apis, ApiData) else ()
         return [name for collection in collections for api in collection.apis.values() for name in api.extract_names]
 
-    def _warn_unreachable_max_ms(self, identifier: str, api_def: ApiDefinition) -> None:
-        """Warn once per API when its ``max_ms`` is at or above its request timeout: the timeout (E0401) always fires first."""
-        max_ms = api_def.expected_result.max_ms
+    def _warn_max_ms_not_below_timeout(self, identifier: str, api_def: ApiDefinition) -> None:
+        """Warn once per API when its ``max_ms`` is not below its request timeout.
+
+        The timeout limits each wait for the server, not the whole response, so a response that stalls that long
+        fails with E0401 before ``max_ms`` is checked; one that keeps sending past it can still fail on ``max_ms``.
+        """
+        max_ms = api_def.expected_result.max_ms if api_def.expected_result is not None else None
         timeout = api_def.request.timeout or DEFAULT_API_TIMEOUT_S
         if max_ms is None or max_ms < timeout * 1000 or identifier in self._max_ms_warned:
             return
         self._max_ms_warned.add(identifier)
         source = "request.timeout" if api_def.request.timeout else "default request timeout"
         execution_logger.warning(
-            "API '%s': expected_result.max_ms of %d ms can never fail a step, because its %s of %d s ends the request first (E0401).",
+            "API '%s': expected_result.max_ms of %d ms is not below its %s of %d s,"
+            " so a response that stalls that long fails with E0401 before max_ms is checked.",
             identifier, max_ms, source, timeout,
         )
 
