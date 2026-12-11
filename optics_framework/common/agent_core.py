@@ -22,7 +22,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     register_config_secret,
 )
-from optics_framework.common.runner.step_params import split_params_by_signature
+from optics_framework.common.runner.step_params import new_names, public_params, split_params_by_signature
 from optics_framework.common.screen_snapshot import (
     REDACTED,
     REF_RE,
@@ -313,7 +313,7 @@ def runs_on(fn: Callable[..., Any], supports: Callable[[str], bool]) -> bool:
 
 def keyword_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-    return [p for p in inspect.signature(fn).parameters.values() if p.name != "self" and p.kind not in variadic]
+    return [p for p in public_params(fn) if p.name != "self" and p.kind not in variadic]
 
 
 def visible_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
@@ -355,10 +355,18 @@ def _renamed(params: Mapping[str, Any], free: Sequence[inspect.Parameter]) -> Ma
     return {needed[0] if key == unknown[0] else key: value for key, value in params.items()}
 
 
+def _new_names(fn: Callable[..., Any], params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` under the keyword's current names; a param given by both names is a ValueError, as any bad param."""
+    try:
+        return new_names(fn, dict(params))
+    except OpticsError as exc:
+        raise ValueError(exc.message) from exc
+
+
 def _given_by_name(
     fn: Callable[..., Any], params: Mapping[str, Any], free: list[inspect.Parameter],
 ) -> dict[str, Value]:
-    params = _renamed(params, free)
+    params = _renamed(_new_names(fn, params), free)
     unknown = next((key for key in params if key not in {p.name for p in free}), None)
     if unknown is not None:
         raise ValueError(f'{fn.__name__} has no param "{unknown}"')
@@ -370,7 +378,7 @@ def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[ins
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
-        return dict(inspect.Signature(free).bind_partial(*positional, **keywords).arguments)
+        return dict(inspect.Signature(free).bind_partial(*positional, **_new_names(fn, keywords)).arguments)
     except TypeError as exc:
         raise ValueError(f"{fn.__name__}: {exc}") from exc
 
@@ -1074,7 +1082,7 @@ class AgentSession:
         checks = []
         for item in locators:
             remaining = str(max(1, math.ceil(deadline - time.monotonic())))
-            look = {"elements": item, "timeout_str": remaining, "rule": "any", "fail": "False"}
+            look = {"elements": item, "timeout": remaining, "rule": "any", "fail": "False"}
             found, _, _ = await self._run("assert_presence", look, (item,))
             checks.append(Check(item, "present", bool(found)))
         return checks

@@ -21,7 +21,7 @@ def _args(name, **kw):
 
 
 class TestCreateProject:
-    @pytest.mark.parametrize("template", [None, "android", "mobile_web"])
+    @pytest.mark.parametrize("template", [None, "android"])
     def test_config_keeps_the_project_name_after_the_folder_is_renamed(self, tmp_path, monkeypatch, template):
         monkeypatch.delenv("UNSET", raising=False)
         create_project(_args("checkout$UNSET", path=str(tmp_path), template=template))

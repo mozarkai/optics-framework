@@ -19,7 +19,7 @@ from optics_framework.common.error import Code, OpticsError, is_element_not_foun
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.screen_snapshot import (
-    REDACTED, _POSITIONAL_RE, _locator_key, _names_by_text, _names_secret, _text_rung, _unquoted, normalize,
+    REDACTED, _is_positional, _locator_key, _names_by_text, _names_secret, _text_rung, _unquoted, normalize,
 )
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import ImageDetectionStrategy, StrategyManager, TextDetectionStrategy
@@ -248,7 +248,7 @@ def _class_xpath(tag: str, token: str) -> str:
 def _kind_of(locator: str, label: str) -> Kind:
     """The kind of a locator Optics did not build here: a saved one or the source's own."""
     bare = _unquoted(locator)
-    if _POSITIONAL_RE.search(bare):
+    if _is_positional(bare):
         return Kind.POSITION
     if utils.determine_element_type(locator) == "Image":
         return Kind.IMAGE
@@ -295,7 +295,7 @@ def _own_candidates(target: Target) -> Iterator[Candidate]:
     for token in str(extra.get("class") or "").split():
         yield Candidate(_class_xpath(tag, token), Kind.CLASS)
     yield from _text_candidates(target, tag)
-    for locator in (row.get("loc"), row.get("xpath")):
+    for locator in (row.get("loc"), row.get("xpath"), *(row.get("locators") or ())):
         if isinstance(locator, str) and locator:
             yield Candidate(locator, _kind_of(locator, target.label))
 

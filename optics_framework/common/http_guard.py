@@ -18,6 +18,8 @@ ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
 ENV_API_TOKEN = "OPTICS_API_TOKEN"  # nosec B105 - an env var name, not a secret
 ENV_API_TOKENS = "OPTICS_API_TOKENS"  # nosec B105 - an env var name, not a secret
+ENV_MAX_REQUEST_BODY_BYTES = "OPTICS_MAX_REQUEST_BODY_BYTES"
+DEFAULT_MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 # probes and the builder page's own files carry no token
 OPEN_PATHS = frozenset({"/", "/health", "/livez", "/readyz", "/builder", "/builder/builder.css", "/builder/builder.js"})
 _CALLER: ContextVar[Optional[str]] = ContextVar("optics_caller", default=None)
@@ -186,18 +188,102 @@ class TokenGuard:
         return found
 
 
+def max_request_body_bytes() -> int:
+    """Maximum HTTP request body size in bytes, from ``OPTICS_MAX_REQUEST_BODY_BYTES`` (default 10 MiB)."""
+    raw = os.environ.get(ENV_MAX_REQUEST_BODY_BYTES, "").strip()
+    if not raw:
+        return DEFAULT_MAX_REQUEST_BODY_BYTES
+    if not (raw.isascii() and raw.isdigit()) or int(raw) < 1:
+        raise OpticsError(Code.E0501, f"{ENV_MAX_REQUEST_BODY_BYTES} must be a whole number from 1 up, not {raw!r}")
+    return int(raw)
+
+
+class _BodyTooLarge(Exception):
+    """Raised inside a wrapped ASGI receive callable once streamed bytes exceed the limit."""
+
+
+def _too_large_response(limit: int) -> JSONResponse:
+    return JSONResponse(
+        {"detail": f"Request body exceeds the {limit}-byte limit ({ENV_MAX_REQUEST_BODY_BYTES})"},
+        status_code=413,
+    )
+
+
+def _declared_length_exceeds(scope: Any, limit: int) -> bool:
+    return any(
+        val.strip().isascii() and val.strip().isdigit() and int(val.strip()) > limit
+        for val in Headers(scope=scope).getlist("content-length")
+    )
+
+
+class BodySizeGuard:
+    """Refuse HTTP request bodies larger than ``OPTICS_MAX_REQUEST_BODY_BYTES`` before reading or JSON parsing."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        try:
+            limit = max_request_body_bytes()
+        except OpticsError as e:
+            internal_logger.error("Refusing a request: %s", e)
+            await JSONResponse({"detail": "The server's request body limit is misconfigured"}, status_code=500)(
+                scope, receive, send
+            )
+            return
+        if _declared_length_exceeds(scope, limit):
+            await _too_large_response(limit)(scope, receive, send)
+            return
+        await self._call_bounded(scope, receive, send, limit)
+
+    async def _call_bounded(self, scope: Any, receive: Any, send: Any, limit: int) -> None:
+        total = 0
+        exceeded = False
+        response_started = False
+
+        async def limited_receive() -> dict[str, Any]:
+            nonlocal total, exceeded
+            message = await receive()
+            if message.get("type") == "http.request":
+                total += len(message.get("body", b""))
+                if total > limit:
+                    exceeded = True
+                    raise _BodyTooLarge
+            return message
+
+        async def guarded_send(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if exceeded:
+                return
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except _BodyTooLarge:
+            # Handled below so a 413 is sent whether the app let _BodyTooLarge escape or swallowed it.
+            exceeded = True
+        if exceeded and not response_started:
+            await _too_large_response(limit)(scope, receive, send)
+
+
 def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
+    """The Host check, the CORS allowlist, the bearer token and the request body size limit, outermost first."""
     # A bad value stops the server at startup, not at its first request.
     allowed_hosts()
     api_callers()
+    max_request_body_bytes()
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
         expose_headers=expose_headers,
     )] if origins else []
-    # The token runs inside CORS: a preflight is answered without a token and a 401 keeps its CORS headers.
-    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
+    # The token and body limit run inside CORS so preflight stays open and 401/413 keep CORS headers.
+    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths), Middleware(BodySizeGuard)]
 
 
 def add_http_guards(app: Any) -> None:

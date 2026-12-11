@@ -726,6 +726,19 @@ async function fileChanged(name, expected) {
 
 async function putBack(planned, name) {
   const known = state.files.get(name);
+  let current;
+  try {
+    current = await readText(known?.handle ?? await fileHandle(name, false));
+  } catch (error) {
+    // A new file that is gone has nothing to remove; an existing one that vanished is reported as not rolled back.
+    if (error.name === "NotFoundError" && known === undefined) return;
+    throw error;
+  }
+  // A new file exists empty from its creation, before its write shows. An editor's text is anything else:
+  // keep it and say so rather than overwrite it.
+  if (current !== planned.files[name] && !(known === undefined && current === "")) {
+    throw new Error(`${name} changed while the save was rolling back`);
+  }
   if (known) return writeText(known.handle, planned.before.get(name));
   return (await folderOf(name, false)).removeEntry(name.split("/").at(-1));
 }
@@ -749,7 +762,7 @@ async function writeFiles(planned) {
     const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name))))
       .flatMap((result, index) => (result.status === "rejected" ? [changed[index]] : []));
     if (!kept.length) throw error;
-    throw new Error(`${error.message}. These files kept the new lines: ${kept.join(", ")}; open the project again and check them.`);
+    throw new Error(`${error.message}. These files were not rolled back: ${kept.join(", ")}; open the project again and check them.`);
   }
   for (const [name, handle] of handles) state.files.set(name, {handle, text: planned.files[name]});
 }

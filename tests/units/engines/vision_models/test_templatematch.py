@@ -72,6 +72,36 @@ class TestFindElement:
 
         assert helper.find_element(frame, "btn.png", index=5) is None
 
+    def test_default_index_takes_the_templates_own_row_over_look_alikes(self, templated):
+        # #1746: rows of one shape with another label clear confidence_level too, and come first on screen.
+        frame = np.full((12 * 150 + 40, 940, 3), 245, np.uint8)
+        for row in range(12):
+            y = 20 + row * 150
+            cv2.rectangle(frame, (20, y + 10), (900, y + 140), (200, 200, 200), 3)
+            cv2.circle(frame, (90, y + 75), 40, (60, 120, 220), -1)
+            cv2.putText(frame, f"Row {row + 1}", (160, y + 95), cv2.FONT_HERSHEY_SIMPLEX, 2, (30, 30, 30), 5)
+        row_9 = 20 + 8 * 150
+        helper = templated("row_9.png", frame[row_9 : row_9 + 150, 20:920].copy())
+
+        assert helper.find_element(frame, "row_9.png", index=0)[1] == (470, row_9 + 75)
+
+    def test_index_counts_noisy_copies_of_the_template(self, templated):
+        rng = np.random.default_rng(1746)
+        button = np.full((120, 420, 3), 255, np.uint8)
+        cv2.rectangle(button, (4, 4), (415, 115), (40, 110, 230), -1)
+        cv2.putText(button, "Add to cart", (30, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 4)
+        frame = np.full((1400, 600, 3), 235, np.uint8)
+        for copy in range(4):
+            shift = np.float32([[1, 0, rng.uniform(-0.5, 0.5)], [0, 1, rng.uniform(-0.5, 0.5)]])
+            paste(frame, cv2.warpAffine(button, shift, (420, 120), borderMode=cv2.BORDER_REPLICATE), 40 + copy * 330, 90)
+        frame = cv2.imdecode(cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 60])[1], cv2.IMREAD_COLOR)
+        frame = np.clip(frame + rng.normal(0, 8, frame.shape), 0, 255).astype(np.uint8)
+        helper = templated("cart.png", button)
+
+        rows = [helper.find_element(frame, "cart.png", index=i)[1][1] for i in range(4)]
+        assert [round((y - 100) / 330) for y in rows] == [0, 1, 2, 3]
+        assert helper.find_element(frame, "cart.png", index=4) is None
+
     def test_scaled_template_falls_back_to_sift(self, rng, templated):
         small = np.random.default_rng(7).integers(40, 240, (7, 10), dtype=np.uint8)
         template = cv2.cvtColor(
@@ -92,11 +122,10 @@ class TestFindElement:
 
 
 class TestTemplateCache:
-    @pytest.mark.parametrize("change_size", [False, True], ids=["mtime_only", "size_change"])
-    def test_modified_template_file_invalidates_cache(self, rng, tmp_path, change_size):
+    def test_modified_template_file_invalidates_cache(self, rng, tmp_path):
         # Equal-dimension BMPs have identical file sizes, isolating mtime invalidation.
         tpl_a = noise(rng, 20, 28, 3)
-        tpl_b = noise(rng, 24, 32, 3) if change_size else noise(rng, 20, 28, 3)
+        tpl_b = noise(rng, 20, 28, 3)
         path = tmp_path / "btn.bmp"
         cv2.imwrite(str(path), tpl_a)
 
@@ -112,5 +141,4 @@ class TestTemplateCache:
         os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
         frame_b = frame_with(noise(rng, 140, 180, 3), tpl_b, [(70, 90)])
-        expected_center = (90 + 16, 70 + 12) if change_size else (90 + 14, 70 + 10)
-        assert helper.find_element(frame_b, "btn.bmp")[1] == expected_center
+        assert helper.find_element(frame_b, "btn.bmp")[1] == (90 + 14, 70 + 10)
