@@ -530,6 +530,8 @@ class Verifier:
         }
         if el.get("loc"):
             entry["loc"] = el["loc"]
+        if el.get("locators"):
+            entry["locators"] = el["locators"]
         if el.get("offscreen"):
             entry["offscreen"] = True
         return entry
@@ -556,6 +558,8 @@ class Verifier:
             if isinstance(el, dict):
                 if "xpath" in el and el["xpath"] is not None:
                     el["xpath"] = utils.escape_csv_value(str(el["xpath"]))
+                if el.get("locators"):
+                    el["locators"] = [utils.escape_csv_value(str(locator)) for locator in el["locators"]]
                 if "text" in el and el["text"] is not None:
                     el["text"] = utils.escape_csv_value(str(el["text"]))
         # Bounds come from the page source in the driver's window coordinate space;

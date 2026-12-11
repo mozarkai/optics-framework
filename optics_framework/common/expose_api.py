@@ -2074,7 +2074,8 @@ async def export_session(session_id: str, response: Response):
     store = _transfer_store()
     local = session_manager.get_session(session_id)
     if local is not None and (local.group.devices or local is not local.group):
-        raise OpticsError(Code.E0110, message="A session with a devices block stays on its original worker.")
+        exc = OpticsError(Code.E0110, message="A session with a devices block stays on its original worker.")
+        raise HTTPException(status_code=exc.status_code, detail=exc.to_payload(include_status=True)) from exc
     snapshot = await asyncio.to_thread(store.export, session_id)
     binding = snapshot.state.driver
     if binding and (binding.endpoint or "").startswith(LOCAL_ENDPOINT_PREFIX):
