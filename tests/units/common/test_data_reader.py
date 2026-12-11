@@ -5,6 +5,8 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     parse_module_step,
 )
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, Node, Phone, RecordingEvents, phone_keywords
@@ -38,7 +40,7 @@ class TestAnEmptyParamCell:
         modules = CSVDataReader().read_modules(_write(tmp_path, "m.csv", "module_name,module_step,param_1,param_2\n" + rows))
         events = RecordingEvents()
         keyword_map = phone_keywords(phone, tmp_path, modules=modules).keyword_map
-        await _TestRunner(FakeSession({"T": ["M"]}, modules), keyword_map, NullResultPrinter(), events).run_all()
+        await _TestRunner(FakeSession({"T": ["M"]}, modules), keyword_map, NullResultPrinter(), events, popup_run=PopupRun(), heals=HealRecord()).run_all()
         got = {"taps": phone.taps, "typed": phone.typed, "named": phone.named, "swipes": phone.swipes,
                "message": events.records()[-1]["message"]}
         return {name: value for name, value in got.items() if value}

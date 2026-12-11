@@ -44,6 +44,7 @@ from optics_framework.common.caller_policy import (
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
+from optics_framework.common.runner.step_params import declared_signature, new_names, public_params
 from optics_framework.common import utils
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
 from optics_framework.api import Verifier
@@ -533,10 +534,11 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
         raise ValueError(str(e)) from e
 
 
-def _get_keyword_parameters(sig: inspect.Signature) -> List[KeywordParameter]:
+def _get_keyword_parameters(meth: Callable[..., Any]) -> List[KeywordParameter]:
     """Extract parameter info from a method signature."""
     params = []
-    for pname, param in sig.parameters.items():
+    for param in public_params(meth):
+        pname = param.name
         if pname == "self":
             continue
         param_type = (
@@ -565,7 +567,7 @@ def _extract_keywords_from_class(cls) -> List[KeywordInfo]:
         if meth_name.startswith(("_", "test")):
             continue
         sig = inspect.signature(meth)
-        params = _get_keyword_parameters(sig)
+        params = _get_keyword_parameters(meth)
         doc = inspect.getdoc(meth) or ""
         keywords.append(
             KeywordInfo(
@@ -1031,7 +1033,8 @@ def _build_named_param_context(
     method: Callable[..., Any], params: Dict[str, str | List[str]]
 ) -> _NamedParamsContext:
     """Normalize named params and build context for fallback combos."""
-    sig = inspect.signature(method)
+    params = new_names(method, params)
+    sig = declared_signature(method) or inspect.signature(method)
     all_param_names = [
         p.name
         for p in sig.parameters.values()
@@ -1124,10 +1127,10 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
     if keyword_slug != "read_data":
         return
     if isinstance(params, dict):
-        file_path = params.get("file_path")
+        sources = [params.get("source"), params.get("file_path")]
     else:
-        file_path = params[1] if len(params) > 1 else None
-    candidates = file_path if isinstance(file_path, list) else [file_path]
+        sources = [params[1] if len(params) > 1 else None]
+    candidates = [item for source in sources for item in (source if isinstance(source, list) else [source])]
     if any(reads_environment(item) for item in candidates):
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
 

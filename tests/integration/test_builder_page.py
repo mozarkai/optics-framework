@@ -235,7 +235,7 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
     add_step(page, "enter_text", run=True, text=PASSWORD)
     pick(page, "Log in")
     add_step(page, "press_element", run=True)
-    add_step(page, "assert_presence", run=True, elements="${welcome}", timeout_str="10")
+    add_step(page, "assert_presence", run=True, elements="${welcome}", timeout="10")
     assert PASSWORD not in page.locator("#steps").inner_text()
 
     save(page, "Sign In", "Smoke")
@@ -347,3 +347,71 @@ def test_an_element_is_picked_on_the_screenshot_after_a_frame_that_came_without_
     add_step(page, "execute_module", run=True, module_name="Open Shop")
     pick(page, "Password")
     assert missed == [True, True]
+
+
+FAIL_A_WRITE_AFTER_AN_EDIT = """() => {
+  const original = FileSystemFileHandle.prototype.createWritable;
+  const written = [];
+  let armed = true;
+  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+    if (armed && written.length === 1) {
+      armed = false;
+      const writable = await original.call(written[0]);
+      await writable.write("edited while the save was half done");
+      await writable.close();
+      throw new Error("disk full");
+    }
+    written.push(this);
+    return original.apply(this, args);
+  };
+}"""
+
+
+def test_a_failed_save_keeps_an_edit_made_after_it_wrote_a_file(chrome, served):
+    """A later write fails after an editor changed the first file: the rollback must not overwrite that edit."""
+    site, url = served
+    page = builder(chrome, url, project(site))
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.evaluate(FAIL_A_WRITE_AFTER_AN_EDIT)
+
+    save(page, "Rollback", "Case")
+
+    sync_api.expect(page.locator("#status")).to_contain_text("not rolled back")
+    texts = list(page.evaluate(READ_FILES).values())
+    assert texts.count("edited while the save was half done") == 1
+    assert not page.errors
+
+
+DELETE_A_WRITTEN_FILE_THEN_FAIL = """() => {
+  const original = FileSystemFileHandle.prototype.createWritable;
+  const written = [];
+  let armed = true;
+  const remove = async (folder, name) => {
+    for await (const [entry, handle] of folder.entries()) {
+      if (handle.kind === "directory") await remove(handle, name);
+      else if (entry === name) await folder.removeEntry(name);
+    }
+  };
+  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+    if (armed && written.length === 1) {
+      armed = false;
+      await remove(await navigator.storage.getDirectory(), written[0].name);
+      throw new Error("disk full");
+    }
+    written.push(this);
+    return original.apply(this, args);
+  };
+}"""
+
+
+def test_a_failed_save_reports_a_written_file_that_vanished(chrome, served):
+    """An editor deletes a file the save wrote: the rollback cannot restore it, so the error names it."""
+    site, url = served
+    page = builder(chrome, url, project(site))
+    add_step(page, "launch_app", app_identifier=f"{site}/shop.html")
+    page.evaluate(DELETE_A_WRITTEN_FILE_THEN_FAIL)
+
+    save(page, "Gone", "Case")
+
+    sync_api.expect(page.locator("#status")).to_contain_text("not rolled back")
+    assert not page.errors
