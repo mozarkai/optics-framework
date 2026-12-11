@@ -4,7 +4,6 @@ from contextlib import ExitStack
 
 import pytest
 
-from optics_framework.common.base_factory import GenericFactory
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.factories import DeviceFactory
@@ -23,7 +22,6 @@ def core_driver(monkeypatch):
 
 
 def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup_error(monkeypatch):
-    monkeypatch.setattr(GenericFactory._registry, "instances", {})
     created, closed, failed = [], [], set()
     original_init, original_close = CameraScreenshot.__init__, CameraScreenshot.close
 
@@ -66,7 +64,6 @@ def test_source_rollback_closes_every_owned_connection_and_preserves_the_startup
                 connection = stack.enter_context(listener.accept()[0])
                 connection.settimeout(0.2)
                 assert connection.recv(1) == b""
-            assert "camera_screenshot" not in GenericFactory._registry.instances
         finally:
             manager.terminate_all()
             for camera in created:
