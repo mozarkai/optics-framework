@@ -47,6 +47,7 @@ from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import declared_signature, new_names, public_params
 from optics_framework.common import utils
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
@@ -382,8 +383,8 @@ def _refuse_remote_media_or_browser(name: str, url: str | None, capabilities: di
         # The server would start a program of its own disk, with arguments and environment the caller picks.
         raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
     if name == "playwright" and "profile" in capabilities:
-        # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
-        raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server", hint=_RUN_LOCALLY_HINT)
+        # The chrome driver that replaced it drives the server owner's signed-in browser, so it is local only too.
+        raise OpticsError(Code.E0501, PROFILE_MOVED, hint=_RUN_LOCALLY_HINT)
 
 
 def _refuse_remote_host_access(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool) -> None:

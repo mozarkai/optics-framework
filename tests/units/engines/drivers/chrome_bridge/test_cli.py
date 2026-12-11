@@ -14,6 +14,7 @@ from optics_framework.common import expose_api
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge import protocol
+from optics_framework.engines.drivers.playwright import Playwright
 from optics_framework.helper import doctor, mcp_server, project_config, quickstart
 
 from .conftest import EXTENSION_ENTRY, FakeExtensionHost, default_id, seed_profiles, start_broker, stop_process
@@ -180,18 +181,34 @@ def test_quickstart_asks_the_web_platform_before_installing(monkeypatch, cli, ty
     assert enabled == [engine]
 
 
-def test_remote_chrome_refused(monkeypatch):
+def test_legacy_playwright_profile_refused_at_start(tmp_path):
+    with pytest.raises(OpticsError, match="chrome") as refused:
+        Playwright({"enabled": True, "capabilities": {"profile": "Default"}})
+    assert refused.value.code == Code.E0501
+    assert "Wait For Response" in (refused.value.hint or "")
+    (tmp_path / "config.yaml").write_text(
+        "driver_sources:\n  - playwright:\n      enabled: true\n      capabilities:\n        profile: Default\n"
+        "elements_sources:\n  - playwright_find_element:\n      enabled: true\n",
+        encoding="utf-8",
+    )
+    rows = {r.name: r for r in doctor.validate_project(str(tmp_path))}
+    assert rows["config: playwright settings"].status == "fail"
+    assert "chrome" in rows["config: playwright settings"].detail
+
+
+@pytest.mark.parametrize(("source", "stale"), [
+    ({"chrome": {"enabled": True, "capabilities": {}}}, "Correct config.yaml"),
+    ({"playwright": {"enabled": True, "capabilities": {"profile": "Default"}}}, "stdio MCP server"),
+])
+def test_remote_chrome_refused(monkeypatch, source, stale):
     monkeypatch.setattr(expose_api, "server_reads_allowed", False)
     with TestClient(expose_api.app) as remote:
-        response = remote.post(
-            "/v1/sessions/start",
-            json={"driver_sources": [{"chrome": {"enabled": True, "capabilities": {}}}], "elements_sources": []},
-        )
+        response = remote.post("/v1/sessions/start", json={"driver_sources": [source], "elements_sources": []})
     detail = response.json()["detail"]
     assert response.status_code == 400
     assert detail["code"] == str(Code.E0501)
     assert "chrome" in detail["message"]
-    assert "Correct config.yaml" not in f"{detail['message']} {detail['hint']}"
+    assert stale not in f"{detail['message']} {detail['hint']}"
 
 
 def test_mcp_instructions_keep_consent_rule():

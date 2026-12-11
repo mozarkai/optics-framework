@@ -44,8 +44,8 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
-from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 
 
@@ -186,7 +186,7 @@ class Playwright(DriverInterface):
 
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
-        "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile",
+        "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until",
         "protocol", "settle_timeout_ms", "storage_state", "trace_on_failure", "user_data_dir", "viewport",
     })
 
@@ -226,13 +226,14 @@ class Playwright(DriverInterface):
         self.event_sdk = event_sdk
         if not isinstance(self._setting("trace_on_failure", False), bool):
             raise OpticsError(Code.E0501, message="trace_on_failure must be true or false.")
+        if self._setting("profile", None):
+            raise OpticsError(Code.E0501, message=PROFILE_MOVED, hint=PROFILE_MIGRATION_HINT)
 
         self._pw = None
         self._browser = None
         self._context = None
         self.page: Optional[Page] = None
         self._touch = False
-        self._profile_copy: pathlib.Path | None = None
         self._electron: ElectronApp | None = None
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
@@ -377,16 +378,16 @@ class Playwright(DriverInterface):
         if unknown:
             internal_logger.warning("[Playwright] Ignoring capabilities it does not use: %s", ", ".join(unknown))
         remote = self._remote()
-        local_only = next((key for key in ("profile", "user_data_dir") if self._setting(key, None)), None)
-        if remote and local_only:
-            raise OpticsError(Code.E0501, f"{local_only} applies to a browser Optics launches, not to a remote one in url")
+        user_data = self._setting("user_data_dir", None)
+        if remote and user_data:
+            raise OpticsError(Code.E0501, "user_data_dir applies to a browser Optics launches, not to a remote one in url")
         self._pw = await async_playwright().start()
         browser_type = getattr(self._pw, self._setting("browser", "chromium"))
         if self._setting("app", None):
             await self._open_electron(browser_type)
         elif remote:
             await self._open_remote(browser_type, remote)
-        elif local_only:
+        elif user_data:
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
@@ -595,8 +596,8 @@ class Playwright(DriverInterface):
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
 
-    def _launch_options(self, channel: str | None = None) -> dict:
-        channel = channel or self._setting("channel", None)
+    def _launch_options(self) -> dict:
+        channel = self._setting("channel", None)
         # Playwright's own launch timeout (180 s) outlasts the launch budget, so a stuck start would never fail here.
         options = {"timeout": self._connect_timeout_ms(), **({"channel": channel} if channel else {})}
         if self._setting("browser", "chromium") != "chromium":
@@ -607,25 +608,11 @@ class Playwright(DriverInterface):
         }
 
     async def _open_persistent(self, browser_type):
-        """Launch with a user data directory: ``user_data_dir`` as is, or a copy of the local ``profile``."""
+        """Launch with an explicit ``user_data_dir`` directory."""
         if self._setting("storage_state", None):
-            raise OpticsError(Code.E0501, "storage_state applies to a new context; a profile or user_data_dir has its own")
+            raise OpticsError(Code.E0501, "storage_state applies to a new context; user_data_dir has its own")
         options = self._launch_options()
         user_data = self._setting("user_data_dir", None)
-        choice = self._setting("profile", None)
-        if choice:
-            if user_data:
-                raise OpticsError(Code.E0501, "Set profile or user_data_dir, not both")
-            profile = playwright_profiles.find_profile(str(choice), self._setting("channel", ""))
-            self._profile_copy = pathlib.Path(tempfile.mkdtemp(prefix="optics-profile-"))
-            playwright_profiles.copy_sign_in_state(profile, self._profile_copy)
-            user_data = self._profile_copy
-            options = self._launch_options(profile.channel)
-            options["args"] = [*options.get("args", []), f"--profile-directory={profile.directory}"]
-            # Playwright's mock keychain cannot decrypt the copied cookies; the OS keychain can.
-            options["ignore_default_args"] = [
-                *options.get("ignore_default_args", []), "--use-mock-keychain", "--password-store=basic",
-            ]
         internal_logger.info("[Playwright] Launching browser with a user data directory")
         self._context = await browser_type.launch_persistent_context(
             str(pathlib.Path(user_data).expanduser()), headless=self._setting("headless", False),
@@ -636,7 +623,7 @@ class Playwright(DriverInterface):
 
     async def _open_electron(self, browser_type):
         """Start the Electron app in ``app`` and drive its windows over CDP."""
-        clash = next((k for k in ("url", "profile", "device", "storage_state", "channel") if self._setting(k, None)), None)
+        clash = next((k for k in ("url", "device", "storage_state", "channel") if self._setting(k, None)), None)
         if clash:
             raise OpticsError(Code.E0501, f"{clash} applies to a browser, not to the Electron app in app")
         if self._setting("browser", "chromium") != "chromium":
@@ -1876,9 +1863,9 @@ class Playwright(DriverInterface):
             await self._release_resources()
 
     async def _release_resources(self):
-        browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
+        browser, pw, electron = self._browser or self._context, self._pw, self._electron
         guard, self._network_guard = self._network_guard, None
-        self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
+        self.page = self._context = self._browser = self._pw = self._electron = None
         self._blocked_navigation = None
         self._downloads = []
         self._network.clear()
@@ -1890,8 +1877,6 @@ class Playwright(DriverInterface):
         finally:
             if guard is not None:
                 await guard.stop()
-            if copy is not None:
-                shutil.rmtree(copy, ignore_errors=True)
             if electron is not None:
                 # Closing the CDP connection leaves the app running.
                 try:
