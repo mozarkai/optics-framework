@@ -26,10 +26,10 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
+    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step, yaml_section_name,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
-from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
+from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, require_store_name, skip_scan_dir, split_store_as
 from optics_framework.helper.execute import identify_file_content, load_elements, load_modules, load_test_cases
 
 PROJECT_SUFFIXES = (".csv", ".yml", ".yaml")
@@ -54,6 +54,8 @@ class Step:
     keyword: str
     params: Mapping[str, str] = field(default_factory=dict)
     secrets: Mapping[str, str] = field(default_factory=dict)
+    store_as: str | None = None
+    recorded_args: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +294,11 @@ def _refuse_secret_marks(change: Change) -> None:
     values: list[str] = []
     if isinstance(change, AddSteps):
         values = [value for step in change.steps for value in step.params.values()]
+        for step in change.steps:
+            if step.recorded_args is not None:
+                positional, named = split_params_by_signature(keyword_function(step.keyword), list(step.recorded_args))
+                values.extend(positional)
+                values.extend(named.values())
     elif isinstance(change, AddElement):
         values = list(change.locators)
     if any(str(value).startswith(SENSITIVE_PREFIX) for value in values):
@@ -314,7 +321,7 @@ def _written_steps(step: Step, project: Project) -> list[Step]:
             raise refuse(f"The project already has an element named {stored!r}, which the secret would overwrite")
         reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "source": f"ENV:{variable}", "query": "raw"}))
         params[param] = "${" + stored + "}"
-    return [*reads, Step(step.keyword, params)]
+    return [*reads, Step(step.keyword, params, store_as=step.store_as)]
 
 
 def _kind_of(change: Change) -> tuple[str, str]:
@@ -370,11 +377,19 @@ def _module_names(project: Project, changes: Sequence[Change]) -> set[str]:
 
 
 def _tokens_of(step: Step, project: Project, changes: Sequence[Change]) -> list[str]:
-    """A step's params as the runner's params of one step: positional while unambiguous, then by name."""
+    """A step's tokens in the same form the runner reads from disk."""
     if step.keyword in _module_names(project, changes):
-        if step.params:
+        if step.params or step.recorded_args is not None:
             raise refuse(f"The module {step.keyword!r} takes no params")
         return []
+    tokens = _named_step_tokens(step) if step.recorded_args is None else list(step.recorded_args)
+    if step.store_as is not None:
+        require_store_name(step.store_as)
+        tokens.append(f"store_as={step.store_as}")
+    return tokens
+
+
+def _named_step_tokens(step: Step) -> list[str]:
     function = keyword_function(step.keyword)
     params = keyword_params(function)
     known = {param.name for param in params}
@@ -524,7 +539,7 @@ class _YamlEdit:
 
     def _section(self, kind: str) -> tuple[yaml.Node | None, yaml.Node | None]:
         for key, value in self.root.value if self.root is not None else []:
-            if isinstance(key, yaml.ScalarNode) and key.value == YAML_SECTIONS[kind]:
+            if isinstance(key, yaml.ScalarNode) and yaml_section_name(key.value) == kind:
                 return key, value
         return None, None
 
@@ -725,7 +740,8 @@ def _same_values(module: str, steps: Sequence[Step], read: Sequence[tuple[str, l
         if not step.params:
             continue
         function = keyword_function(step.keyword)
-        positional, named = split_params_by_signature(function, params)
+        call, _ = split_store_as(params)
+        positional, named = split_params_by_signature(function, call)
         bound = {**dict(zip([param.name for param in keyword_params(function)], positional)), **named}
         if bound != dict(step.params):
             raise refuse(f"{step.keyword} in {module!r} would get {bound!r} instead of {dict(step.params)!r}, so nothing was changed")
