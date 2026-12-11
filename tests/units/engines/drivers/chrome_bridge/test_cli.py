@@ -1,17 +1,20 @@
-"""What users see from ``optics chrome``, ``optics doctor``, ``optics quickstart`` and project config."""
+"""What users and remote callers see: ``optics chrome``, ``optics doctor``, ``optics serve``, the MCP server and project files."""
 from __future__ import annotations
 
 import contextlib
 import json
 import pathlib
+import re
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
+from optics_framework.common import expose_api
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge import protocol
-from optics_framework.helper import doctor, project_config, quickstart
+from optics_framework.helper import doctor, mcp_server, project_config, quickstart
 
 from .conftest import EXTENSION_ENTRY, FakeExtensionHost, default_id, seed_profiles, start_broker, stop_process
 
@@ -175,3 +178,24 @@ def test_quickstart_asks_the_web_platform_before_installing(monkeypatch, cli, ty
     config = yaml.safe_load((tmp_path / "proj" / "config.yaml").read_text(encoding="utf-8"))
     enabled = [name for entry in config["driver_sources"] for name, dep in entry.items() if dep.get("enabled")]
     assert enabled == [engine]
+
+
+def test_remote_chrome_refused(monkeypatch):
+    monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    with TestClient(expose_api.app) as remote:
+        response = remote.post(
+            "/v1/sessions/start",
+            json={"driver_sources": [{"chrome": {"enabled": True, "capabilities": {}}}], "elements_sources": []},
+        )
+    detail = response.json()["detail"]
+    assert response.status_code == 400
+    assert detail["code"] == str(Code.E0501)
+    assert "chrome" in detail["message"]
+    assert "Correct config.yaml" not in f"{detail['message']} {detail['hint']}"
+
+
+def test_mcp_instructions_keep_consent_rule():
+    instructions = mcp_server.build_server("core").instructions
+    assert "Never pick a profile or enter a credential they did not give you." in instructions
+    sentences = re.split(r"(?<=[.!?])\s+", instructions)
+    assert any("ask" in s.lower() and "attach" in s.lower() for s in sentences), "no rule to ask before attaching to an open tab"

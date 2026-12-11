@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess  # nosec B404
@@ -26,7 +27,7 @@ import pytest
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import PopupDetect
 from optics_framework.engines.drivers.chrome import Chrome
-from optics_framework.engines.drivers.chrome_bridge import install, protocol
+from optics_framework.engines.drivers.chrome_bridge import browsers, install, protocol
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeClient, BridgeError
 from optics_framework.engines.elementsources.chrome_screen import ChromeScreen
 from optics_framework.helper.execute import run_project
@@ -425,6 +426,29 @@ def test_screen_reads_after_terminate_do_not_touch_the_user_tab(bridge, chrome, 
     other = Chrome({"capabilities": {**CAPS, "tab": "active"}})
     other.launch_app()
     other.terminate()
+
+
+async def test_mcp_session_leaves_the_user_tab_alone(bridge, chromium_binary, user_tab, monkeypatch):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper import mcp_server
+
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)
+    pages_before = bridge.devtools.pages()
+    url, _ = bridge.url("form.html")
+    async with fastmcp.Client(mcp_server.build_server("core")) as mcp:
+        started = await mcp.call_tool("start_session", {"driver": "chrome", "app": url, "capabilities": CAPS})
+        screen = started.content[0].text
+        assert 'button "Submit" [tap]' in screen
+        box = re.search(r'(e\d+) input "Email me updates" \[tap,toggle\] \(unchecked\)', screen)
+        ticked = await mcp.call_tool("tap", {"target": box[1]})
+        assert "(checked)" in ticked.content[0].text
+        await mcp.call_tool("terminate_session", {})
+        assert [p["url"] for p in bridge.devtools.pages()] == [p["url"] for p in pages_before]
+        profiles = json.loads((await mcp.read_resource("optics://browser-profiles"))[0].text)
+    assert profiles["connected_count"] == 1
+    connected = [row["browser"] for row in profiles["browsers"] if row["status"] == "connected"]
+    assert connected == [browsers.detect_parent_browser(chromium_binary)[0]]
 
 
 def test_attach_and_teardown_keep_the_user_tab(bridge, user_tab):
