@@ -491,9 +491,12 @@ class SeleniumDriver(DriverInterface):
             raise
 
 
-    # Placeholder implementations for remaining abstract methods
     def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
+        """The version of the browser the session drives, as the WebDriver server reports it."""
+        version = self.require_webdriver().capabilities.get("browserVersion")
+        if not version:
+            raise OpticsError(Code.E0105, "This WebDriver server did not report the browser's version (browserVersion)")
+        return str(version)
 
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""

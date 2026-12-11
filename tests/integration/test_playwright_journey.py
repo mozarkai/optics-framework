@@ -6,11 +6,13 @@ import functools
 import csv
 import gzip
 import http.server
+import importlib.metadata
 import io
 import itertools
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -1295,6 +1297,52 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
     assert all(r["level"] in ("warning", "error") for r in resource)
+
+
+async def test_mcp_get_app_version_reports_the_browsers_version():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            ran = await client.call_tool("run_keyword", {"keyword": "get_app_version", "params": {}})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert re.search(r"^result: \d+(\.\d+)+$", ran.content[0].text, re.MULTILINE), ran.content[0].text
+
+
+# Before 1.53 a persistent context has no browser on any Playwright, so only the refusal row runs there.
+_CONTEXT_NAMES_ITS_BROWSER = tuple(int(part) for part in importlib.metadata.version("playwright").split(".")[:2]) >= (1, 53)
+
+
+@pytest.mark.parametrize("context_names_browser", [
+    pytest.param(True, id="playwright 1.53+", marks=pytest.mark.skipif(
+        not _CONTEXT_NAMES_ITS_BROWSER, reason="before Playwright 1.53 a persistent context names no browser")),
+    pytest.param(False, id="before playwright 1.53"),
+])
+def test_get_app_version_with_a_user_data_dir(tmp_path, monkeypatch, context_names_browser):
+    if not context_names_browser:
+        # Before 1.53 a persistent context belongs to the browser type, so its browser is None.
+        monkeypatch.setattr(playwright_api.BrowserContext, "browser", property(lambda _: None))
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+            "headless": True, "user_data_dir": str(tmp_path / "profile"),
+        }}}],
+        "elements_sources": [{"playwright_find_element": {"enabled": True}}],
+        "execution_output_path": str(tmp_path / "out"),
+    })
+    try:
+        optics.launch_app(STORE_URL)
+        if context_names_browser:
+            assert re.fullmatch(r"\d+(\.\d+)+", optics.get_app_version())
+        else:
+            with pytest.raises(OpticsError) as refused:
+                optics.get_app_version()
+            assert refused.value.code == Code.E0105
+    finally:
+        optics.quit()
 
 
 def _scroll_page(tmp_path, container):
