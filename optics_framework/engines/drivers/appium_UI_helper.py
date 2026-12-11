@@ -13,9 +13,13 @@ from optics_framework.common.xpath_index import XPathIndex
 
 
 # XPath attribute sets for get_xpath (mobile-centric with web-friendly aliases)
+# A resource id goes first: an accessibility description can hold a reading, an id never does.
 XPATH_UNIQUE_ATTRIBUTES = [
-    "name", "content-desc", "id", "resource-id", "accessibility-id",
+    "resource-id", "accessibility-id", "name", "id", "content-desc",
 ]
+# What an element shows; an iOS name or Android description equal to one of these is that text, not an identifier.
+SHOWN_ATTRIBUTES = ("text", "label", "value")
+NAME_ATTRIBUTES = ("name", "content-desc")
 XPATH_MAYBE_UNIQUE_ATTRIBUTES = ["label", "text", "value"]
 # An input's text/value is what was typed into it, so its locator names it by its hint instead.
 XPATH_INPUT_MAYBE_UNIQUE_ATTRIBUTES = ["label", "hint", "placeholderValue"]
@@ -80,6 +84,22 @@ def _is_desktop_node(node) -> bool:
 
 def _obfuscated_id(rid: str) -> bool:
     return bool(_OBFUSCATED_ID_RE.fullmatch(rid.rsplit(":id/", 1)[-1]))
+
+
+def _shown(node) -> set[str]:
+    """What ``node`` shows; with no text of its own, its description is that text, as a screen reader reads it."""
+    shown = {text for a in SHOWN_ATTRIBUTES if (text := (node.attrib.get(a) or "").strip())}
+    return shown or {text for text in [(node.attrib.get("content-desc") or "").strip()] if text}
+
+
+def _identifiers(node) -> list[str]:
+    """The attributes that name ``node`` apart from what it shows. A desktop name stays one: a Linux id is a path the
+    session makes up, so it is no better than the text."""
+    shown = set() if _is_desktop_node(node) else _shown(node)
+    return [
+        a for a in XPATH_UNIQUE_ATTRIBUTES
+        if (value := node.attrib.get(a)) and value.strip() not in shown and not (a == "resource-id" and _obfuscated_id(value))
+    ]
 
 
 def _is_dom_node(node) -> bool:
@@ -1297,22 +1317,19 @@ class UIHelper:
     ) -> List[Tuple[str, str]]:
         return [(v1, v2) for i, v1 in enumerate(attributes) for v2 in attributes[i + 1 :]]
 
+    def _xpath_cases(self, node: etree.Element) -> List[Any]:
+        """The attribute groups to probe in order: identifiers, a name that is the element's text, pairs, the rest."""
+        identifiers = _identifiers(node)
+        shown_names = [a for a in NAME_ATTRIBUTES if node.attrib.get(a) and a not in identifiers]
+        maybe = XPATH_INPUT_MAYBE_UNIQUE_ATTRIBUTES if "input" in self._element_actions(node) else XPATH_MAYBE_UNIQUE_ATTRIBUTES
+        pairs = self._xpath_attribute_pairs_permutations([*identifiers, *shown_names, *maybe])
+        return [*(attrs for attrs in (identifiers, shown_names, pairs, maybe) if attrs), []]
+
     def _xpath_try_cases_for_unique(
         self, node: etree.Element, index: XPathUniquenessIndex
     ) -> Optional[str]:
-        unique = (
-            [a for a in XPATH_UNIQUE_ATTRIBUTES if a != "resource-id"]
-            if _obfuscated_id(node.attrib.get("resource-id") or "") else XPATH_UNIQUE_ATTRIBUTES
-        )
-        maybe = XPATH_INPUT_MAYBE_UNIQUE_ATTRIBUTES if "input" in self._element_actions(node) else XPATH_MAYBE_UNIQUE_ATTRIBUTES
-        cases: List[Any] = [
-            unique,
-            self._xpath_attribute_pairs_permutations([*unique, *maybe]),
-            maybe,
-            [],
-        ]
         semi_unique: Optional[str] = None
-        for attrs in cases:
+        for attrs in self._xpath_cases(node):
             if len(attrs) == 0:
                 xpath, is_unique = self._xpath_try_node_name(node, index)
             else:
