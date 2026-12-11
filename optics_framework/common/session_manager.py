@@ -5,20 +5,22 @@ import os
 import tempfile
 import uuid
 import asyncio
+import importlib.util
+import threading
+from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, Callable, Dict, NamedTuple, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional, Sequence
 from pathlib import Path
 from weakref import WeakValueDictionary
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
-from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.optics_builder import OpticsBuilder
-from optics_framework.common.models import (
-    TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions,
-)
+from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
+from optics_framework.common.factories import DeviceFactory
+from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
@@ -26,6 +28,17 @@ from optics_framework.common.session_liveness import BackendSessionGone
 from optics_framework.common.test_context import DriverLease, driver_lease
 from optics_framework.common.session_store import SessionStore, StoredSession, Take
 from optics_framework.common.session_transfer import DriverBinding, MoveSession, Release, SessionState, TransferError
+
+
+def _check_driver_names(enabled_driver_configs: list[dict[str, Any]]) -> None:
+    """Confirm each enabled driver module exists without importing its optional client SDK (used by dry_run)."""
+    for item in enabled_driver_configs:
+        for name in item:
+            if importlib.util.find_spec(f"{DeviceFactory.DEFAULT_PACKAGE}.{name}") is None:
+                raise OpticsError(
+                    Code.E0601,
+                    message=f"Module '{name}' not found in package '{DeviceFactory.DEFAULT_PACKAGE}'.",
+                )
 
 
 def _to_dict_list(configs: list) -> list:
@@ -76,6 +89,49 @@ def _release(session_id: str, session_dir: Optional[str]) -> None:
     get_event_manager_registry().remove_session(session_id)
 
 
+def _device_session(group: "Session", identifier: str, config: Config, shared: tuple) -> "Session":
+    """The session of one device of a run: it reads the run's store through its own values and sends no report."""
+    modules, store, *rest = shared
+    own = store.for_device(identifier, {device: entry.values for device, entry in config.devices.items()})
+    try:
+        device = Session(f"{group.session_id}-{identifier}", config.for_device(identifier), None, modules, own, *rest, reports=False)
+    except OpticsError as error:
+        raise OpticsError(error.code, message=f"Device {identifier} did not start", cause=error) from error
+    device.group, device.device = group, identifier
+    return device
+
+
+def _end(session: "Session") -> None:
+    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.cancel_event.set()
+    # Every fallback driver, not just the first that answers: a later one may have a browser open.
+    for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
+        try:
+            driver.terminate()
+        except Exception as e:
+            internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+    try:
+        session.optics.close_element_sources()
+    except Exception as e:
+        internal_logger.warning("Failed to close the element sources: %s", e)
+    try:
+        session.event_sdk.send_all_events()
+    except Exception as e:
+        internal_logger.warning("Failed to flush session events: %s", e)
+    session.inline_templates.clear()
+    session.optics.drop_engines()
+    _release(session.session_id, session._session_dir)
+
+
+def _end_group(group: "Session") -> None:
+    parts = [*group.devices.values(), group]
+    for part in parts:
+        part.cancel_event.set()
+    group.idle.stop()
+    for part in parts:
+        _end(part)
+
+
 class SessionHandler(ABC):
     """Abstract interface for session management."""
     @abstractmethod
@@ -85,7 +141,10 @@ class SessionHandler(ABC):
                        elements: Optional[ElementData],
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
-                       error_definitions: Optional[ErrorDefinitions] = None) -> str:
+                       error_definitions: Optional[ErrorDefinitions] = None,
+                       open_devices: bool = True,
+                       devices: Sequence[str] = (),
+                       left_after_s: float = 0) -> str:
         pass
 
     @abstractmethod
@@ -131,14 +190,67 @@ class Session:
                  elements: Optional[ElementData],
                  apis: Optional[ApiData],
                  templates: Optional[TemplateData] = None,
-                 error_definitions: Optional[ErrorDefinitions] = None):
+                 error_definitions: Optional[ErrorDefinitions] = None,
+                 open_devices: bool = True,
+                 reports: bool = True):
         self.session_id = session_id
+        self.persisted = False
+        self.devices: Dict[str, "Session"] = {}
+        self.group: "Session" = self
+        # A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
+        self.meeting: Optional[Callable[[str, Optional[str], float], Dict[str, Optional[str]]]] = None
+        self.device: Optional[str] = None
+        self.idle = IdleDevices()
+        self.cancel_event = threading.Event()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
-            self._open(config, test_cases, modules, elements, apis, templates, error_definitions)
+            self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
         except BaseException:
             _release(session_id, self._session_dir)
             raise
+
+    def on_device(self, call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """``call(*args, **kwargs)``, with no keep-alive command sent to this session's device beside it."""
+        with self.group.idle.busy(self.device):
+            return call(*args, **kwargs)
+
+    def connect(self, connected: Callable[[], None] = lambda: None) -> None:
+        """Start the session of each device of the run, one after the other; the first that cannot start stops the rest.
+
+        ``connected`` is called after each device, when no session is in the middle of its start."""
+        got: Dict[tuple[str, str], str] = {}
+        for identifier, device in self.devices.items():
+            try:
+                # As a step does: the first driver of the device that connects is the one in use.
+                with self.idle.busy(identifier):
+                    thing = device.driver.connect() if device.driver else None
+                if thing is not None and got.setdefault(thing, identifier) != identifier:
+                    raise OpticsError(Code.E0501, message=(
+                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+            except Exception as error:
+                code = error.code if isinstance(error, OpticsError) else Code.E0102
+                raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
+            connected()
+
+    async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        output_dir = self.config.execution_output_path
+        if self.config.remote_caller or not output_dir or self.driver is None:
+            return
+        for driver in self.driver.instances:
+            if isinstance(driver, DriverInterface):
+                finish = await asyncio.to_thread(driver.start_run_artifacts, output_dir)
+                if finish is not None:
+                    finalizers.append(finish)
+
+    @staticmethod
+    async def finish_run_artifacts(finalizers: list[Callable[[bool], list[Path]]], failed: bool) -> list[Path]:
+        paths = []
+        for finish in finalizers:
+            try:
+                paths.extend(await asyncio.to_thread(finish, failed))
+            except Exception as exc:
+                internal_logger.warning("Could not finalize run artifacts: %s", exc)
+        return paths
 
     def _open(self, config: Config,
               test_cases: Optional[TestCaseNode],
@@ -146,11 +258,18 @@ class Session:
               elements: Optional[ElementData],
               apis: Optional[ApiData],
               templates: Optional[TemplateData],
-              error_definitions: Optional[ErrorDefinitions]) -> None:
+              error_definitions: Optional[ErrorDefinitions],
+              open_devices: bool,
+              reports: bool) -> None:
         if config.remote_caller:
             # A remote caller must not choose where the server writes, so its outputs die with the session.
             config.execution_output_path = os.path.join(self._session_dir, "output")
             os.makedirs(config.execution_output_path)
+        if config.devices:
+            raise OpticsError(
+                Code.E0501,
+                message=f"A session drives one device, and this config names {', '.join(config.devices)} in its devices block.",
+            )
         self.config_handler = ConfigHandler(config)
         self.config = self.config_handler.config
         self.test_cases = test_cases
@@ -179,14 +298,18 @@ class Session:
             enabled_image_configs, self.config.project_path or "", self._template_resolver
         )
         self.optics.add_llm(enabled_llm_configs)
-        _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
+        if reports:
+            _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
-        self.driver = self.optics.get_driver() if enabled_driver_configs else None
+        if enabled_driver_configs and not open_devices:
+            _check_driver_names(enabled_driver_configs)
+        self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
         self.event_queue: asyncio.Queue = asyncio.Queue()
         self.workspace_hash: str | None = None
         self.incarnation: str | None = None
         self.keyword_lock = asyncio.Lock()
         self.template_lock = asyncio.Lock()
+        self.request_lock = asyncio.Lock()
 
 
 class SessionParts(NamedTuple):
@@ -253,7 +376,7 @@ def _state(session: Session, server_id: str, store: SessionStore) -> dict[str, A
         popup_rules=session.config.popup_rules,
         templates=session.template_payloads.copy(),
         driver=binding,
-        pinned_to=server_id if session.driver and not binding else None,
+        pinned_to=server_id if session.devices or (session.driver and not binding) else None,
         workspace_hash=session.workspace_hash,
         incarnation=session.incarnation,
     ).model_dump(mode="json", exclude={"pending_events"})
@@ -288,7 +411,7 @@ def _reattach(session: Session, binding: DriverBinding, store: SessionStore, own
         if driver.NAME != binding.name:
             continue
         if not driver.supports_session_migration:
-            raise OpticsError(Code.E0108, message="The configured driver does not support reattachment.")
+            raise OpticsError(Code.E0110, message="The configured driver does not support reattachment.")
         endpoint, _ = driver.session_location()
         store.verify_endpoint(session.session_id, owner, binding.endpoint, endpoint)
         if _held_handle(driver) != binding.params:
@@ -296,10 +419,18 @@ def _reattach(session: Session, binding: DriverBinding, store: SessionStore, own
         driver.reattach(binding.params)
         _, device_id = driver.session_location()
         if binding.device_id is not None and binding.device_id != device_id:
-            raise OpticsError(Code.E0108, message="The backend did not confirm the original device ID.")
+            raise OpticsError(Code.E0110, message="The backend did not confirm the original device ID.")
         session.driver.current_instance = driver
         return
     raise OpticsError(Code.E0102, message=f"The session's {binding.name} driver is no longer in its driver_sources.")
+
+
+class SessionLimitReached(Exception):
+    """A new session would pass ``SessionManager.limit``."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"the limit of {limit} sessions is reached")
+        self.limit = limit
 
 
 class SessionManager(SessionHandler):
@@ -311,8 +442,13 @@ class SessionManager(SessionHandler):
 
     WAIT_S = 10.0
 
-    def __init__(self):
+    def __init__(self, limit: int = 0):
         self.sessions: Dict[str, Session] = {}
+        self._leaving = threading.Lock()
+        self.limit = limit  # 0 is no limit
+        self._opening = 0
+        self._ended = 0  # terminate_all calls, so a session that opened across one is ended too
+        self._count_lock = threading.Lock()
         self.shared: Optional[Shared] = None
         self.server_id = uuid.uuid4().hex
         self._holds: Dict[str, int] = {}
@@ -332,12 +468,49 @@ class SessionManager(SessionHandler):
                        apis: Optional[ApiData],
                        templates: Optional[TemplateData] = None,
                        error_definitions: Optional[ErrorDefinitions] = None,
+                       open_devices: bool = True,
+                       devices: Sequence[str] = (),
+                       left_after_s: float = 0,
                        recipe: Optional[dict[str, Any]] = None,
                        start_slot: str | None = None) -> str:
-        """Creates a new session with a unique ID; with a store, ``recipe`` is the request that other servers rebuild it from."""
+        """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers.
+
+        With ``left_after_s``, a device that waits is not kept open while the caller sent no call for that long.
+        Raises ``SessionLimitReached`` when ``limit`` sessions are open."""
+        with self._count_lock:
+            # sessions still opening hold their place, since building one takes seconds and starts run in threads
+            if self.limit and len(self.sessions) + self._opening >= self.limit:
+                raise SessionLimitReached(self.limit)
+            self._opening += 1
+            ended = self._ended
         session_id = str(uuid.uuid4())
-        session = Session(session_id, config, test_cases, modules, elements, apis, templates, error_definitions)
-        self.sessions[session_id] = session
+        store = ElementData() if devices and elements is None else elements
+        shared = (modules, store, apis, templates, error_definitions, open_devices)
+        own_config = config.model_copy(update={"devices": {}}) if devices else config
+        session: Optional[Session] = None
+        try:
+            session = Session(session_id, own_config, test_cases, *shared)
+            for identifier in devices:
+                session.devices[identifier] = _device_session(session, identifier, config, shared)
+            session.idle.watch({
+                identifier: device.driver.instances if device.driver else () for identifier, device in session.devices.items()
+            }, left_after_s)
+        except BaseException:
+            with self._count_lock:
+                self._opening -= 1
+            if session is not None:
+                _end_group(session)
+            raise
+        # publish and release in one step, so a concurrent start never counts this session twice; only a whole
+        # session is published, so terminate_all never ends half of one that is still being built
+        with self._leaving, self._count_lock:
+            self.sessions[session_id] = session
+            self._opening -= 1
+            outlived_shutdown = self._ended != ended
+        if outlived_shutdown:
+            # a shutdown cancelled the start but not this thread, so nobody else would release the device
+            self.terminate_session(session_id)
+            raise RuntimeError(f"session {session_id} finished opening after the server shut its sessions down")
         if self.shared is not None and recipe is not None:
             try:
                 state = _state(session, self.server_id, self.shared.store)
@@ -345,35 +518,55 @@ class SessionManager(SessionHandler):
             except BaseException:
                 self._close_runtime(session_id, detach=False)
                 raise
+            session.persisted = True
             self._versions[session_id] = 1
             self._saved[session_id] = json.dumps(state, sort_keys=True)
         return session_id
 
+    def in_use(self) -> int:
+        """Open sessions plus those still opening: the count the limit, readiness and a drain go by."""
+        with self._count_lock:
+            return len(self.sessions) + self._opening
+
     def get_session(self, session_id: str) -> Optional[Session]:
-        """Retrieves a session by ID, or None if not found."""
-        return self.sessions.get(session_id)
+        """The session with this ID: one that ``create_session`` made, or the session of one of its devices."""
+        found = self.sessions.get(session_id)
+        if found is not None:
+            return found
+        # Copies: a session starts or ends in another thread while this one looks.
+        devices = (device for group in list(self.sessions.values()) for device in list(group.devices.values()))  # NOSONAR
+        return next((device for device in devices if device.session_id == session_id), None)
+
+    def is_local(self, session_id: str) -> bool:
+        """Whether this runtime was created without a shared checkpoint."""
+        session = self.get_session(session_id)
+        return session is not None and (not session.persisted or bool(session.group.devices))
 
     def is_open(self, session_id: str) -> bool:
         """Whether the session still exists here or, with a store, on any server."""
+        session = self.get_session(session_id)
+        if session is not None and not session.persisted:
+            return True
         if self.shared is not None:
             return self.shared.store.exists(session_id)
         return session_id in self.sessions
 
     async def publish_event(self, session: Session, event: dict) -> None:
-        if self.shared is None:
+        if self.shared is None or self.is_local(session.session_id):
             await session.event_queue.put(event)
         else:
             try:
                 await asyncio.to_thread(self.shared.store.append_event, session.session_id, self.server_id, event)
             except Exception as exc:
-                if isinstance(exc, OpticsError) and exc.code == Code.E0107:
+                if isinstance(exc, OpticsError) and exc.code == Code.E0109:
                     raise
                 internal_logger.warning("Could not publish %s event for session %s: %s", event.get("status"), session.session_id, exc)
 
     @contextmanager
     def driver_commands(self, sid: str):
         lease = None
-        if self.shared:
+        session = self.get_session(sid)
+        if self.shared and not (session is not None and not session.persisted):
             store = self.shared.store
             lease = DriverLease(partial(store.require_owner, sid, self.server_id),
                                 partial(store.dispatch, sid, self.server_id), partial(self._record_backend, sid))
@@ -396,8 +589,9 @@ class SessionManager(SessionHandler):
         built here when another server started it, and brought up to date when another server served it since.
         """
         shared = self.shared
-        if shared is None:
-            return self.get_session(session_id)
+        local = self.get_session(session_id)
+        if shared is None or self.is_local(session_id):
+            return local
         async with self._gates.setdefault(session_id, asyncio.Lock()):
             if self._holds.get(session_id):
                 if verify_driver:
@@ -405,7 +599,7 @@ class SessionManager(SessionHandler):
                 if session_id not in self.sessions:
                     return None
                 if not await asyncio.to_thread(shared.store.renew, session_id, self.server_id):
-                    raise OpticsError(Code.E0107, message="The session lease has been lost.")
+                    raise OpticsError(Code.E0109, message="The session lease has been lost.")
                 session: Optional[Session] = self.sessions[session_id]
             else:
                 session = await self._take_up(shared, session_id, verify_driver)
@@ -415,7 +609,7 @@ class SessionManager(SessionHandler):
 
     async def give_back(self, session_id: str) -> None:
         """End this request's hold; the last one saves what the requests changed and lets go of the lease."""
-        if self.shared is None:
+        if self.shared is None or session_id not in self._holds:
             return
         store = self.shared.store
         async with self._gates.setdefault(session_id, asyncio.Lock()):
@@ -439,7 +633,7 @@ class SessionManager(SessionHandler):
             changed = state if text != self._saved.get(sid) else None
             version = await asyncio.to_thread(store.give_back, sid, self.server_id, changed)
             if version is None:
-                raise OpticsError(Code.E0107, message="The session lease was lost before the request could be saved.")
+                raise OpticsError(Code.E0109, message="The session lease was lost before the request could be saved.")
         except BaseException:
             self._versions.pop(sid, None)
             await asyncio.to_thread(store.give_back, sid, self.server_id, None)
@@ -458,11 +652,11 @@ class SessionManager(SessionHandler):
                 return None
             pinned = stored.state.get("pinned_to")
             if pinned and pinned != self.server_id:
-                raise OpticsError(Code.E0108, message=f"Session {session_id} runs in the server that started it.")
+                raise OpticsError(Code.E0110, message=f"Session {session_id} runs in the server that started it.")
             if taken is Take.TAKEN:
                 return stored
             if not wait or loop.time() >= deadline:
-                raise OpticsError(Code.E0107, message=f"Session {session_id} is busy on another server.")
+                raise OpticsError(Code.E0109, message=f"Session {session_id} is busy on another server.")
             await asyncio.sleep(0.2)
 
     async def _take_up(self, shared: Shared, session_id: str, verify_driver: bool) -> Optional[Session]:
@@ -497,6 +691,7 @@ class SessionManager(SessionHandler):
     def _rebuild(self, shared: Shared, stored: StoredSession) -> Session:
         parts = shared.rebuild(stored.recipe)
         session = Session(stored.session_id, parts.config, None, parts.modules, parts.elements, parts.apis, parts.templates)
+        session.persisted = True
         self.sessions[stored.session_id] = session
         self._restore(session, stored, shared.store)
         internal_logger.info("Took up session %s, which another server served before.", stored.session_id)
@@ -546,12 +741,12 @@ class SessionManager(SessionHandler):
         self._saved.pop(session_id, None)
         if session is None:
             return
+        if not detach:
+            _end_group(session)
+            return
         for driver in _drivers(session):
             try:
-                if detach:
-                    driver.detach()
-                else:
-                    driver.terminate()
+                driver.detach()
             except Exception as e:
                 internal_logger.warning("Failed to release driver %s: %s", driver, e)
         try:
@@ -559,17 +754,48 @@ class SessionManager(SessionHandler):
         except Exception as e:
             internal_logger.warning("Failed to close the element sources: %s", e)
         session.inline_templates.clear()
+        session.optics.drop_engines()
         _release(session_id, session._session_dir)
 
     def _remove_and_close(self, sid: str, idle_version: int | None, incarnation: str | None) -> None:
         removed = self.shared is None or self.shared.store.remove(sid, self.server_id, idle_version, incarnation)
         self._close_runtime(sid, detach=not removed)
         if not removed:
-            raise OpticsError(Code.E0107, message="The session changed ownership before termination.")
+            raise OpticsError(Code.E0109, message="The session changed ownership before termination.")
+
+    def _terminate_local(self, session_id: str) -> None:
+        """Ends a session and what it holds. The ID of one device ends that device, and the last device ends the rest."""
+        # One call at a time takes a session out: two calls for the devices of one start call cannot each see the other still there.
+        with self._leaving:
+            session = self.get_session(session_id)
+            if session is None:
+                _release(session_id, None)
+                return
+            group = session.group
+            whole = session is group or len(group.devices) == 1
+            if whole:
+                if self.shared is not None and group.persisted:
+                    removed = self.shared.store.remove(group.session_id, self.server_id,
+                                                       self._versions.get(group.session_id), group.incarnation)
+                    if not removed:
+                        raise OpticsError(Code.E0109, message="The session changed ownership before termination.")
+                    self._versions.pop(group.session_id, None)
+                    self._saved.pop(group.session_id, None)
+                del self.sessions[group.session_id]
+            else:
+                del group.devices[session.device]
+        if not whole:
+            group.idle.forget(session.device)
+            _end(session)
+            return
+        _end_group(group)
 
     def terminate_session(self, session_id: str) -> None:
         """Only the worker that removed the live row may quit its backend."""
-        session = self.sessions.get(session_id)
+        session = self.get_session(session_id)
+        if session is not None and (self.shared is None or self.is_local(session_id)):
+            self._terminate_local(session_id)
+            return
         if session is not None:
             idle_version = None if self._holds.get(session_id) else self._versions.get(session_id)
             self._remove_and_close(session_id, idle_version, session.incarnation)
@@ -607,14 +833,15 @@ class SessionManager(SessionHandler):
     async def stop(self, sid: str, *, wait: bool = True) -> bool:
         """Claim the row before closing the driver. An explicit stop can discard a dead backend."""
         shared = self.shared
-        if shared is None:
-            if sid not in self.sessions:
+        session = self.get_session(sid)
+        if shared is None or self.is_local(sid):
+            if session is None:
                 return False
             await asyncio.to_thread(self.terminate_session, sid)
             return True
         async with self._gates.setdefault(sid, asyncio.Lock()):
             if self._holds.get(sid):
-                raise OpticsError(Code.E0107, message="A request is using this session. Retry termination.")
+                raise OpticsError(Code.E0109, message="A request is using this session. Retry termination.")
             stored = await self._claim(shared.store, sid, wait=wait)
             if stored is None:
                 return False
@@ -632,10 +859,12 @@ class SessionManager(SessionHandler):
         With a shared store, a session whose driver session outlives this server is left running for the
         server that takes it up next; only the sessions pinned to this server end.
         """
+        with self._count_lock:
+            self._ended += 1
         for session_id in list(self.sessions):
             try:
                 session = self.sessions[session_id]
-                if self.shared and self.shared.store.durable and (session.driver is None or resolve_driver_binding(session, self.shared.store)):
+                if session.persisted and self.shared and self.shared.store.durable and not session.devices and (session.driver is None or resolve_driver_binding(session, self.shared.store)):
                     self._close_runtime(session_id, detach=True)
                 else:
                     self.terminate_session(session_id)

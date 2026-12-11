@@ -3,6 +3,8 @@ import json
 import cv2
 import numpy as np
 import requests
+from optics_framework.common.caller_policy import post_remote_endpoint
+from optics_framework.common.error import OpticsError
 from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger
@@ -23,6 +25,7 @@ class RemoteImageDetection(ImageInterface):
         self.templates = config.get("templates", None)
         self.execution_output_dir = config.get("execution_output_path")
         self.detection_url: str = config.get("url", "http://127.0.0.1:8080")
+        self._remote_caller: bool = bool(config.get("remote_caller", False))
         self.capabilities: Dict[str, Any] = config.get("capabilities", {})
         self.timeout: int = self.capabilities.get("timeout", 30)
         self.method: str = self.capabilities.get("method", "template_matching")
@@ -49,10 +52,12 @@ class RemoteImageDetection(ImageInterface):
                 "image": image_base64,
                 "template": template_base64
             }
-            response = requests.post(
+            response = post_remote_endpoint(
+                self._remote_caller,
+                self.NAME,
                 f"{self.detection_url}/detect-image",
-                json=payload,
-                timeout=self.timeout
+                payload=payload,
+                timeout=self.timeout,
             )
             response.raise_for_status()
             result = response.json()
@@ -70,6 +75,8 @@ class RemoteImageDetection(ImageInterface):
                 f"Successfully detected {len(formatted_results)} image instances")
             return formatted_results
 
+        except OpticsError:
+            raise
         except requests.exceptions.RequestException as e:
             internal_logger.error(f"Failed to detect image via API: {str(e)}")
             raise RuntimeError(
@@ -107,6 +114,8 @@ class RemoteImageDetection(ImageInterface):
         try:
             frame_base64 = input_data if isinstance(input_data, str) else utils.encode_numpy_to_base64(input_data)
             detected_images = self.detect_images(frame_base64, template_base64, self.method)
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Remote detection failed: {str(e)}")
             raise RuntimeError(f"Remote detection failed: {str(e)}")
@@ -222,6 +231,8 @@ class RemoteImageDetection(ImageInterface):
 
         try:
             detections = self.detect_images(frame_base64, encoded_template, self.method)
+        except OpticsError:
+            raise
         except Exception as e:
             internal_logger.error(f"Detection failed for '{template_name}': {e}")
             return False

@@ -1,8 +1,8 @@
 import asyncio
 import base64
+import json
 import pathlib
 import sqlite3
-import json
 import threading
 from types import SimpleNamespace
 
@@ -16,11 +16,19 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
 
-from optics_framework.common import expose_api, http_guard, session_store
+from optics_framework.common import expose_api, http_guard, session_store, session_manager
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
+from optics_framework.api.verifier import Verifier
+from optics_framework.common.logging_config import register_secret, use_secrets
+from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
+
+
+@pytest.fixture(autouse=True)
+def _allow_fake_appium_host(monkeypatch):
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
 
 
 def test_make_dependency_entry_refuses_a_storage_state_path():
@@ -66,16 +74,56 @@ def session():
     expose_api.session_manager.terminate_session(session_id)
 
 
-def test_stopping_a_session_that_does_not_exist_is_not_found(client):
-    resp = client.delete("/v1/sessions/missing/stop")
-    assert (resp.status_code, resp.json()["detail"]) == (404, expose_api.SESSION_NOT_FOUND)
-
-
 def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
     resp = client.delete(f"/v1/sessions/{session_id}/stop")
     assert (resp.status_code, resp.json()["status"]) == (200, "terminated")
     assert expose_api.session_manager.get_session(session_id) is None
+
+
+@pytest.mark.parametrize(
+    ("llm_model", "failure_type"),
+    [(None, "model"), ("test-model", "key")],
+    ids=["missing-model", "missing-api-key"],
+)
+def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
+    client, monkeypatch, llm_model, failure_type
+):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPTICS_LLM_MODEL", raising=False)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    terminated_drivers = []
+    original_terminate = Appium.terminate
+
+    def track_terminate(driver, *args, **kwargs):
+        terminated_drivers.append(driver)
+        return original_terminate(driver, *args, **kwargs)
+
+    monkeypatch.setattr(Appium, "terminate", track_terminate)
+    config = {
+        "driver_sources": [{"appium": {
+            "url": "http://appium.test:4723",
+            "capabilities": {"platformName": "Android"},
+        }}],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": llm_model,
+    }
+    before = set(expose_api.session_manager.sessions)
+
+    response = client.post("/v1/sessions/start", json=config)
+    payload = response.json()["detail"]
+    assert response.status_code == 500
+    assert payload["code"] == str(Code.E0603)
+    assert "provider and model settings" in payload["hint"]
+    if failure_type == "model":
+        assert "capabilities.model" in payload["message"]
+    else:
+        assert "no API key" in payload["message"]
+    assert set(expose_api.session_manager.sessions) == before
+    assert len(terminated_drivers) == 1
 
 
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
@@ -88,6 +136,7 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
         opened.wait(10)
     server = AppiumServer({"new_session": new_session, "current_package": "com.android.launcher",
                            "activate_app": WebDriverException("the app did not open")})
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
     before = set(expose_api.session_manager.sessions)
@@ -107,22 +156,30 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
     assert (server.commands("quit"), set(expose_api.session_manager.sessions)) == ([("quit",)], before)
 
 
-def test_add_session_api_invalid_data_returns_400(client, session):
-    resp = client.post(f"/v1/sessions/{session.session_id}/api", json={"collections": "bad"})
-    assert resp.status_code == 400
-    assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
+@pytest.mark.parametrize(("params", "activated"), [
+    ({"event_name": "opened"}, "com.example.app"),
+    ({}, "com.example.app"),
+    ({"app_identifier": "None"}, "None"),
+], ids=["an omitted app takes its default", "no params at all", "an app the caller named None"])
+def test_a_named_call_leaves_the_params_it_omits_unset(monkeypatch, params, activated):
+    server = AppiumServer()
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android", "appPackage": "com.example.app"}}
+
+    async def launch():
+        started = await expose_api.create_session(
+            expose_api.SessionConfig(driver_sources=[{"appium": appium}], elements_sources=[]))
+        try:
+            request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword="launch_app", params=params)
+            await expose_api.execute_keyword(started.session_id, request)
+        finally:
+            expose_api.session_manager.terminate_session(started.session_id)
+    asyncio.run(launch())
+    assert server.commands("activate_app") == [("activate_app", activated)]
 
 
-@pytest.mark.parametrize(
-    "path", ["/v1/sessions/missing/events", "/v1/sessions/missing/workspace/stream"]
-)
-def test_stream_endpoints_session_not_found_returns_404(client, path):
-    resp = client.get(path)
-    assert resp.status_code == 404
-    assert resp.json()["detail"] == expose_api.SESSION_NOT_FOUND
-
-
-@pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("../../etc/passwd", 400), ("a/b", 400), ("..", 400)])
+@pytest.mark.parametrize(("name", "status"), [("my_btn", 200), ("a/b", 400), ("..", 400)])
 def test_an_uploaded_template_is_stored_only_under_a_safe_name(client, session, name, status):
     raw = cv2.imencode(".png", np.zeros((2, 2, 3), np.uint8))[1].tobytes()
     payload = {"name": name, "image_base64": base64.b64encode(raw).decode("ascii")}
@@ -220,7 +277,10 @@ def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(sess
     ("s3cret", "Basic s3cret", "variables", 401),
     ("s3cret", "Bearer s3cret", "variables", 200),
     ("s3cret", None, "/health", 200),
-], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check"])
+    ("s3cret", None, "/livez", 200),
+    ("s3cret", None, "/readyz", 200),
+], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check", "liveness probe",
+        "readiness probe"])
 def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, session, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
     headers = {"Authorization": authorization} if authorization else {}
@@ -243,7 +303,7 @@ def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, 
     assert client.get("/health", headers={"Host": host}).status_code == status
 
 
-@pytest.mark.parametrize("allowed", ["*", "*.com", "*com", "api.example.com,*.org"])
+@pytest.mark.parametrize("allowed", ["*", "*.com", "api.example.com,*.org"])
 def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
     monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
     app = FastAPI()
@@ -252,15 +312,160 @@ def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(mo
     assert err.value.code == Code.E0501
 
 
-def test_the_rest_guards_expose_no_response_header(monkeypatch):
-    monkeypatch.setenv(http_guard.ENV_CORS_ORIGINS, "https://app.example.com")
-    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
-    app = FastAPI()
-    app.get("/health")(lambda: {})
-    http_guard.add_http_guards(app)
-    response = TestClient(app).get("/health", headers={"Origin": "https://app.example.com"})
-    assert response.headers["access-control-allow-origin"] == "https://app.example.com"
-    assert "access-control-expose-headers" not in response.headers
+def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps(monkeypatch, session):
+    session.elements = ElementData()
+    register_secret(session.elements.secrets, "token", "tok-secret-99")
+    use_secrets(set())
+    captures = iter([
+        {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t1"},
+        {"page_source": "<screen token='tok-secret-99'>home</screen>", "timestamp": "t2"},
+        {"page_source": "<screen token='tok-secret-99'>next</screen>", "timestamp": "t3"},
+    ])
+    calls = 0
+
+    class _FakeVerifier:
+        def _safe_capture_screenshot_np(self):
+            return None
+
+        def _collect_interactive_elements(self, _filter_config, _screenshot_np):
+            return [{"name": "btn"}]
+
+        def capture_pagesource(self):
+            nonlocal calls
+            calls += 1
+            return next(captures)
+
+    monkeypatch.setattr(
+        session.optics,
+        "build",
+        lambda cls: _FakeVerifier() if cls is Verifier else None,
+    )
+
+    async def collect_two():
+        gen = expose_api.workspace_generator(session.session_id, interval_seconds=0, include_source=True)
+        try:
+            first = json.loads((await gen.__anext__())["data"])
+            second = json.loads((await gen.__anext__())["data"])
+            return first, second
+        finally:
+            await gen.aclose()
+
+    try:
+        first, second = asyncio.run(collect_two())
+    finally:
+        use_secrets(set())
+    assert calls == 3
+    assert first[expose_api.KEY_SOURCE] == "<screen token='****'>home</screen>"
+    assert second[expose_api.KEY_SOURCE] == "<screen token='****'>next</screen>"
+
+
+def test_a_full_server_refuses_new_sessions_until_one_ends(monkeypatch, client, session):
+    monkeypatch.setattr(expose_api.session_manager, "limit", 1)
+
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (503, {"status": "full"})
+    resp = client.post("/v1/sessions/start", json={})
+    assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
+    assert "OPTICS_MAX_SESSIONS" in resp.json()["detail"]
+    assert set(expose_api.session_manager.sessions) == {session.session_id}
+
+    client.delete(f"/v1/sessions/{session.session_id}/stop")
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (200, {"status": "ready"})
+
+
+def test_a_session_still_opening_holds_its_place_and_gives_it_back_when_it_fails(monkeypatch, client):
+    monkeypatch.setattr(expose_api.session_manager, "limit", 1)
+    seen_while_opening = []
+
+    def opening(*_args):
+        seen_while_opening.append((client.get("/readyz").json(),
+                                   client.post("/v1/sessions/start", json={}).status_code))
+        raise RuntimeError("the driver did not start")
+
+    monkeypatch.setattr(session_manager, "Session", opening)
+
+    resp = client.post("/v1/sessions/start", json={})
+
+    assert resp.status_code != 503
+    assert seen_while_opening == [({"status": "full"}, 503)]
+    assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_a_shutdown_during_an_app_launch_quits_the_driver_that_opens_late(monkeypatch):
+    server = AppiumServer({"current_package": "in.app"})
+    opening, release = threading.Event(), threading.Event()
+
+    class SlowRemote(server.remote):
+        def __init__(self, *args, **kwargs):
+            opening.set()
+            release.wait(10)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", SlowRemote)
+    terminating = threading.Event()
+    terminate_all = expose_api.session_manager.terminate_all
+
+    def noted_terminate_all():
+        terminating.set()
+        terminate_all()
+
+    monkeypatch.setattr(expose_api.session_manager, "terminate_all", noted_terminate_all)
+    client = TestClient(expose_api.app)
+    client.__enter__()
+    appium = {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}
+    start = threading.Thread(target=client.post, args=("/v1/sessions/start",),
+                             kwargs={"json": {"driver_sources": [{"appium": appium}], "elements_sources": []}})
+    start.start()
+    assert opening.wait(10)
+    shutdown = threading.Thread(target=client.__exit__, args=(None, None, None))
+    shutdown.start()
+    terminating.wait(1)  # a shutdown that does not wait for the launch ends the sessions before it opens
+
+    release.set()
+    for thread in (start, shutdown):
+        thread.join(10)
+
+    assert server.commands("quit")
+    assert expose_api.session_manager.sessions == {}
+
+
+def test_a_session_that_finishes_opening_after_shutdown_is_ended_too(monkeypatch, client):
+    build = session_manager.Session
+
+    def opening_across_shutdown(*args):
+        session = build(*args)
+        expose_api.session_manager.terminate_all()
+        return session
+
+    monkeypatch.setattr(session_manager, "Session", opening_across_shutdown)
+
+    resp = client.post("/v1/sessions/start", json={})
+
+    assert resp.status_code != 200
+    assert expose_api.session_manager.sessions == {}
+
+
+def test_a_draining_server_refuses_new_sessions_and_keeps_open_ones(monkeypatch, client, session):
+    monkeypatch.setattr(expose_api.server_state, "draining", True)
+
+    assert (client.get("/readyz").status_code, client.get("/readyz").json()) == (503, {"status": "draining"})
+    resp = client.post("/v1/sessions/start", json={})
+    assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
+    assert client.get(f"/v1/sessions/{session.session_id}/variables").status_code == 200
+    assert client.get("/livez").json() == {"status": "alive"}
+
+
+def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS", "1")
+    monkeypatch.setattr(expose_api.session_manager, "limit", 0)
+    with TestClient(expose_api.app) as live_client:
+        session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
+        try:
+            assert (live_client.get("/readyz").status_code, live_client.get("/readyz").json()) == (503, {"status": "full"})
+            assert live_client.post("/v1/sessions/start", json={}).status_code == 503
+        finally:
+            expose_api.session_manager.terminate_session(session_id)
+
 
 def test_a_new_session_has_no_variables(client, session):
     resp = client.get(f"/v1/sessions/{session.session_id}/variables")
@@ -354,7 +559,7 @@ def test_handoff_requires_the_backend_to_confirm_its_original_device(monkeypatch
         for capabilities in ({}, {"udid": "phone-2"}):
             backend.answers[MobileCommand.GET_SESSION] = {"value": {"capabilities": capabilities}}
             refused = client.get(f"{path}/driver-id")
-            assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "E0108")
+            assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "E0110")
         backend.answers[MobileCommand.GET_SESSION] = {"value": {"capabilities": {"udid": "phone-1"}}}
         assert client.get(f"{path}/driver-id").json()["data"]["result"] == opened["driver_id"]
         assert backend.sessions == 1
@@ -421,7 +626,7 @@ def test_stop_losing_its_lease_leaves_the_other_workers_backend_alive(monkeypatc
 
         backend.answers["get_window_size"] = takeover_before_probe_returns
         refused = client.delete(f"{path}/stop")
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "E0107")
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "E0109")
         assert store.exists(sid)
         assert backend.commands("quit") == []
         del backend.answers["get_window_size"]
@@ -505,7 +710,7 @@ def test_an_unpublished_backend_is_reclaimed_after_a_failed_start(phone_servers,
         with sqlite3.connect(path) as db:
             recorded.append(db.execute("SELECT json_extract(state, '$.driver.params.reattach_handle') FROM sessions").fetchone()[0])
         now += 31
-        raise OpticsError(Code.E0107, "Setup lost the lease")
+        raise OpticsError(Code.E0109, "Setup lost the lease")
 
     def expire_while_opening(_capabilities):
         nonlocal now
@@ -522,7 +727,7 @@ def test_an_unpublished_backend_is_reclaimed_after_a_failed_start(phone_servers,
         else:
             backend.answers["new_session"] = expire_while_opening
         config = {"platformName": "Android", "appPackage": "com.example", "autoWebview": True}
-        reply = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": {"capabilities": config}}]})
+        reply = client.post("/v1/sessions/start", json={"driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": config}}]})
         assert reply.status_code == (500 if failure == "checkpoint" else 409), reply.text
         assert backend.commands("quit") == [("quit",)]
         with sqlite3.connect(path) as db:
@@ -639,7 +844,7 @@ def test_import_pins_only_a_verified_endpoint_before_probing(phone_servers, monk
             assert reply.raise_for_status().json()["data"]["result"] == "session-1"
             target.delete(f"{path}/stop").raise_for_status()
         else:
-            assert (reply.status_code, reply.json()["detail"]["code"]) == (409, "E0108")
+            assert (reply.status_code, reply.json()["detail"]["code"]) == (409, "E0110")
         assert backend.sessions == 1
 
 

@@ -29,7 +29,7 @@ class WebDriverSession:
             probe()
         except Exception as exc:
             self.detach()
-            if isinstance(exc, OpticsError) and exc.code == Code.E0107:
+            if isinstance(exc, OpticsError) and exc.code == Code.E0109:
                 raise
             error = BackendSessionGone if isinstance(exc, InvalidSessionIdException) else OpticsError
             raise error(Code.E0102, message=message, cause=exc) from exc

@@ -226,7 +226,7 @@ class SessionStore:
     def _require_owner(db: sqlite3.Connection, sid: str, owner: str) -> None:
         if not db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
                           (sid, owner, time.time())).fetchone():
-            raise OpticsError(Code.E0107, message="The session lease has been lost.")
+            raise OpticsError(Code.E0109, message="The session lease has been lost.")
 
     def require_owner(self, sid: str, owner: str) -> None:
         with self._connect() as db:
@@ -279,14 +279,14 @@ class SessionStore:
                 "WHERE id = ? AND owner = ? AND lease_until >= ?", (json.dumps(binding), sid, owner, time.time()),
             ).rowcount
             if not updated:
-                raise OpticsError(Code.E0107, message="The lease was lost while opening the backend.")
+                raise OpticsError(Code.E0109, message="The lease was lost while opening the backend.")
 
     def verify_endpoint(self, sid: str, owner: str, expected: str | None, endpoint: str | None) -> None:
         if not expected:
             return
         local = expected.startswith(LOCAL_ENDPOINT_PREFIX)
         if expected != self.fingerprint(endpoint, local=local):
-            raise OpticsError(Code.E0108, message="The destination resolves a different driver endpoint.")
+            raise OpticsError(Code.E0110, message="The destination resolves a different driver endpoint.")
         if not local:
             # The imported fingerprint uses the deployment key. Pin its verified local equivalent
             # before any network probe so a retry also works after key rotation.
@@ -298,7 +298,7 @@ class SessionStore:
                     (self.fingerprint(endpoint, local=True), self.transfer_key_id(), sid, owner, time.time(), expected),
                 ).rowcount
                 if not updated:
-                    raise OpticsError(Code.E0107, message="The session changed while verifying its endpoint.")
+                    raise OpticsError(Code.E0109, message="The session changed while verifying its endpoint.")
 
     def renew(self, session_id: str, owner: str) -> bool:
         with self._transaction() as db:
@@ -344,7 +344,7 @@ class SessionStore:
         with self._transaction() as db:
             if not db.execute("SELECT 1 FROM sessions WHERE id = ? AND owner = ? AND lease_until >= ?",
                               (sid, owner, time.time())).fetchone():
-                raise OpticsError(Code.E0107, message="The session lease was lost before the event could be saved.")
+                raise OpticsError(Code.E0109, message="The session lease was lost before the event could be saved.")
             seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM pending_events WHERE sid = ?", (sid,)).fetchone()[0]
             db.execute("INSERT INTO pending_events VALUES (?, ?, ?)", (sid, seq, json.dumps(event)))
             db.execute("DELETE FROM pending_events WHERE sid = ? AND seq <= ? AND seq NOT IN "

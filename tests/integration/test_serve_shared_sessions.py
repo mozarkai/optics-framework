@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx2 as httpx
 import pytest
 
-from tests.integration.test_selenium_journey import FIXTURE, server_url  # noqa: F401  (the chromedriver fixture)
+from tests.integration.test_selenium_journey import FIXTURE
 
 pytestmark = pytest.mark.black_box
 
@@ -45,7 +45,8 @@ class Server:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
-        env = {**os.environ, "OPTICS_SESSION_LEASE_S": str(LEASE_S)}
+        env = {**os.environ, "OPTICS_SESSION_LEASE_S": str(LEASE_S),
+               "OPTICS_DRIVER_ALLOWED_HOSTS": "127.0.0.1", "OPTICS_BROWSER_ALLOWED_HOSTS": "127.0.0.1"}
         env.pop("OPTICS_API_TOKEN", None)
         env.pop("OPTICS_API_TOKENS", None)
         env.pop("OPTICS_MAX_SESSIONS_PER_CALLER", None)
@@ -179,7 +180,7 @@ def _browser_session_alive(chromedriver: str, webdriver_id: str) -> bool:
     return httpx.get(f"{chromedriver}/session/{webdriver_id}/url", timeout=10).status_code == 200
 
 
-def test_a_session_moves_between_servers_and_survives_a_restart_and_a_crash(servers, server_url, site):  # noqa: F811
+def test_a_session_moves_between_servers_and_survives_a_restart_and_a_crash(servers, server_url, site):
     a, b = servers(), servers()
     session = a.start(server_url, f"{site}/fields.html")
     assert a.run(session, "Enter Text", "css=input[aria-label^='First']", "Ada").status_code == 200
@@ -208,7 +209,7 @@ def test_a_session_moves_between_servers_and_survives_a_restart_and_a_crash(serv
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="pausing a process needs SIGSTOP")
-def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, server_url, site):  # noqa: F811
+def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, server_url, site):
     a, b = servers(), servers()
     session = a.start(server_url, f"{site}/fields.html")
     browser = a.run(session, "Get Driver Session Id").json()["data"]["result"]
@@ -238,7 +239,7 @@ def test_a_server_that_wakes_up_after_losing_its_lease_changes_nothing(servers, 
     assert b.http.delete(f"/v1/sessions/{session}/stop").status_code == 200
 
 
-def test_every_worker_serves_every_session(servers, server_url, site):  # noqa: F811
+def test_every_worker_serves_every_session(servers, server_url, site):
     server = servers("--workers", "2")
     # A kept-alive connection stays with one worker; a client behind a proxy reaches any of them.
     server.http.headers["Connection"] = "close"
@@ -290,14 +291,14 @@ def test_a_session_whose_browser_lives_in_its_server_stays_with_that_server(serv
     session = started.json()["session_id"]
 
     moved = b.run(session, "Evaluate", "${n}", "1 + 1")
-    assert (moved.status_code, moved.json()["detail"]["code"]) == (409, "E0108")
+    assert (moved.status_code, moved.json()["detail"]["code"]) == (409, "E0110")
     assert a.run(session, "Evaluate", "${n}", "1 + 1").status_code == 200
 
     a.stop()
     assert b.http.get(f"/v1/sessions/{session}/variables").status_code == 404, "its server ends it on the way out"
 
 
-def test_a_named_session_keeps_its_owner_and_limit_across_workers_and_stores(servers, server_url, site):  # noqa: F811
+def test_a_named_session_keeps_its_owner_and_limit_across_workers_and_stores(servers, server_url, site):
     callers = {name: secrets.token_hex() for name in ("alice", "bob")}
     bob = {"Authorization": f"Bearer {callers['bob']}"}
     a, b = (servers(transfers=True, callers=callers) for _ in range(2))
@@ -339,7 +340,7 @@ def test_a_named_session_keeps_its_owner_and_limit_across_workers_and_stores(ser
     restarted.http.delete(f"{path}/stop").raise_for_status()
 
 
-def test_an_idle_browser_moves_between_independent_stores_once(servers, server_url, site):  # noqa: F811
+def test_an_idle_browser_moves_between_independent_stores_once(servers, server_url, site):
     source = servers(transfers=True)
     target = servers(store="destination.db", transfers=True)
     destination = target.http.get("/v1/sessions/store").json()["store_id"]

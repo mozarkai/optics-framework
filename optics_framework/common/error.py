@@ -37,6 +37,8 @@ class Code(StrEnum):
     E0106 = "E0106"
     E0107 = "E0107"
     E0108 = "E0108"
+    E0109 = "E0109"
+    E0110 = "E0110"
     W0104 = "W0104"
 
     # Element location issue
@@ -66,6 +68,7 @@ class Code(StrEnum):
     E0407 = "E0407"
     E0408 = "E0408"
     E0409 = "E0409"
+    E0410 = "E0410"
 
     # Config/File issues
     E0501 = "E0501"
@@ -126,10 +129,14 @@ _SPECS = (
      "Use a different keyword on this platform."),
     (Code.E0106, Category.DRIVER, 500, "The driver session ended",
      "The device or the driver server stopped the session. Examine the device, then run again."),
-    (Code.E0107, Category.DRIVER, 409, "Another server is running a step of this session",
+    (Code.E0107, Category.DRIVER, 503, "No device of the provider was free in time",
+     "Other runs use the plan's parallel sessions. Raise lease.wait_s in config.yaml, or run when they are free."),
+    (Code.E0108, Category.DRIVER, 400, "The provider has no device that the entry asks for",
+     "Widen the device selector of the entry in config.yaml to devices the provider lists."),
+    (Code.E0109, Category.DRIVER, 409, "Another server is running a step of this session",
      "Send the request again when that step ends. A server that stopped mid-step lets go of the session "
      "when its lease runs out (OPTICS_SESSION_LEASE_S)."),
-    (Code.E0108, Category.DRIVER, 409, "This session cannot move to another server",
+    (Code.E0110, Category.DRIVER, 409, "This session cannot move to another server",
      "Use the original worker for a process-local driver. For Appium or remote Selenium, "
      "check that the destination resolves the original driver URL and the backend reports the same device ID."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
@@ -165,6 +172,8 @@ _SPECS = (
     (Code.E0407, Category.KEYWORD, 409, "Popup keeps coming back", None),
     (Code.E0408, Category.KEYWORD, 409, "Popup stopped the step", None),
     (Code.E0409, Category.KEYWORD, 409, "Popup dismissed, the step looks for its element again", None),
+    (Code.E0410, Category.KEYWORD, 422, "The API response does not match its definition",
+     "Read the response in api_details.log in the execution output, then correct the API definition or the backend."),
     (Code.E0501, Category.CONFIG, 400, "A required setting or file is missing",
      "Correct config.yaml, or add the missing file."),
     (Code.X0502, Category.CONFIG, 500, "Could not read a file", None),
@@ -498,6 +507,13 @@ class ElementNotFound(OpticsError):
         if not errors or not all(isinstance(e, ElementNotFound) and e.specific is None for e in errors):
             return None
         return ElementNotFound.describe(tuple(locator for e in errors for locator in e.locators))
+
+
+class NotActed(OpticsError):
+    """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
+
+    def __init__(self, message: str, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0201, message=message, cause=cause)
 
 
 def undefined_element(name: str) -> OpticsError:

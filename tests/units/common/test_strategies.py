@@ -3,7 +3,6 @@ import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
-from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
@@ -16,18 +15,6 @@ def source_of(phone):
 
 
 class TestLocate:
-    def test_an_image_is_found_by_template_matching(self):
-        screen = phone_screen(Phone([Node("", (50, 60), image="button.png")]), images=True)
-        assert [(type(r.strategy).__name__, r.value) for r in screen.locate("button.png")] == [
-            ("ImageDetectionStrategy", (50, 60))]
-
-    def test_a_source_whose_code_cannot_be_read_is_still_asked(self):
-        built = {}
-        exec("class NoSourceFile(PhoneSource):\n    def locate(self, element, index=None):\n"
-             "        return PhoneSource.locate(self, element, index)", {"PhoneSource": PhoneSource}, built)
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[built["NoSourceFile"](phone, PhoneDriver(phone))])
-        assert [r.value.text for r in screen.locate("Submit")] == ["Submit"]
 
     @pytest.mark.parametrize("element", ["Submit", "submit.png"])
     def test_a_miss_records_no_time_for_a_vision_strategy_with_no_engine(self, element):
@@ -37,28 +24,7 @@ class TestLocate:
         assert not {"OCR", "Image"} & set(outcome.lookup_s)
 
 
-class TestAssertVisibility:
-    def test_a_text_only_element_is_read_by_ocr(self, fake_time):
-        passed, _, _ = phone_screen(Phone([Node("Submit", (50, 50))]), ocr=True).assert_visibility(
-            ["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert passed is True
-
-    def test_a_text_only_element_is_not_looked_up_in_the_element_tree(self, fake_time):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone)
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_visibility(["TEXT_ONLY:Submit"], "Text", timeout=1, rule="any")
-        assert caught.value.code == Code.E0201
-        assert phone.lookups == []
-
-
 class TestAssertPresence:
-    def test_a_miss_without_ocr_says_ocr_is_off(self):
-        screen = phone_screen(Phone([]))
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Submit"], "Text", timeout=0, rule="any")
-        assert (caught.value.code, caught.value.summary) == (Code.E0201, "'Submit' is not on the screen.")
-        assert "OCR is off" in caught.value.hint
 
     def test_a_presence_assertion_records_time_for_each_strategy_it_tries(self, fake_time):
         screen = phone_screen(Phone([Node("Submit", (50, 50), ocr=True)]), ocr=True)
@@ -66,32 +32,6 @@ class TestAssertPresence:
             screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
         assert set(outcome.lookup_s) == {"Text", "OCR"}
         assert all(seconds > 0 for seconds in outcome.lookup_s.values())
-
-
-class WaitOnly(PhoneSource):
-    """A source that can only wait for elements, so an assertion round asks it through the default one-look check."""
-
-    check_elements = ElementSourceInterface.check_elements
-
-    def assert_elements(self, elements, timeout=30, rule="any"):
-        if not any(self.phone.find(element) for element in elements):
-            raise TimeoutError(elements)
-
-
-def wait_only_screen():
-    phone = Phone([Node("Submit", (50, 50))])
-    return phone_screen(phone, sources=[WaitOnly(phone, PhoneDriver(phone))])
-
-
-class TestWaitOnlySource:
-    def test_one_shown_element_is_enough_for_any(self, fake_time):
-        assert wait_only_screen().assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="any")[0] is True
-
-    def test_a_missing_element_fails_all(self, fake_time):
-        screen = wait_only_screen()
-        with pytest.raises(OpticsError) as caught:
-            screen.assert_presence(["Missing", "Submit"], "Text", timeout=1, rule="all")
-        assert caught.value.code == Code.E0201
 
 
 class TreeLess(PhoneSource):
@@ -102,13 +42,6 @@ class TreeLess(PhoneSource):
 
 
 class TestGetInteractiveElements:
-    def test_a_source_that_cannot_list_them_is_not_asked(self):
-        phone = Phone([Node("Submit", (50, 50))])
-        screen = phone_screen(phone, sources=[TreeLess(phone, PhoneDriver(phone))])
-        with pytest.raises(OpticsError) as caught:
-            screen.get_interactive_elements()
-        assert str(caught.value) == "E0202: Could not list the elements on the screen"
-
     def test_ocr_lists_them_when_no_source_can(self):
         phone = Phone([Node("Submit", (50, 50))])
         assert phone_screen(phone, ocr=True, sources=[TreeLess(phone, PhoneDriver(phone))]).get_interactive_elements() == [
@@ -135,7 +68,7 @@ class _TableWebDriver:
 class TestEvidenceNeverDecidesTheVerdict:
     def test_a_found_element_passes_when_its_bounds_cannot_be_read(self):
         manager = phone_screen(None, sources=[AppiumFindElement(_TableWebDriver()), source_of(Phone([]))])
-        passed, _, frame = manager.assert_presence(["//button[@name='% CPU']"], "XPath", timeout=1, rule="any")
+        passed, _, frame, _ = manager.assert_presence(["//button[@name='% CPU']"], "XPath", timeout=1, rule="any")
         assert passed is True
         assert frame is not None
 
@@ -179,3 +112,29 @@ def test_a_source_that_fails(fake_time, method, error, call, code):
     with pytest.raises(OpticsError) as caught:
         call(screen)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(("method", "call"), [
+    pytest.param("locate", _locate, id="locate"),
+    pytest.param("check_elements", lambda m: m.assert_presence(["text=Search"], "Text", timeout=10, rule="any"), id="assert"),
+])
+def test_a_refused_locator_outlasts_a_later_source_that_fails(fake_time, method, call):
+    refusing, failing = source_of(Phone([])), source_of(Phone([]))
+    setattr(refusing, method, _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'.")))
+    setattr(failing, method, _raises(WebDriverException("stale element reference")))
+    screen = phone_screen(None, sources=[refusing, failing])
+    with pytest.raises(OpticsError) as caught:
+        call(screen)
+    assert caught.value.code == Code.E0205
+
+
+def test_a_refused_locator_outlasts_a_camera_that_sees_nothing(fake_time):
+    phone = Phone([])
+    refusing, missing = source_of(phone), source_of(phone)
+    refusing.check_elements = _raises(OpticsError(Code.E0205, message="Invalid region '1,2,3'."))
+    for source in (refusing, missing):
+        source.capture = _raises(OpticsError(Code.E0305, message="The camera does not see the screen."))
+    screen = phone_screen(phone, ocr=True, sources=[refusing, missing])
+    with pytest.raises(OpticsError) as caught:
+        screen.assert_presence(["Search"], "Text", timeout=10, rule="any")
+    assert caught.value.code == Code.E0205

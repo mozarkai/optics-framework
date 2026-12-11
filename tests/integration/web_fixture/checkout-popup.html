@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout</title>
+</head>
+<body>
+  <button>Only necessary cookies</button>
+  <div id="consent-wrapper">
+    <dialog id="consent" aria-labelledby="consent-title">
+      <h1 id="consent-title"><span hidden>Archived heading</span>Checkout notice <span style="display: contents">Cookie preferences<span hidden>Archived notice</span></span></h1>
+      <button id="dismiss">Only necessary cookies</button>
+    </dialog>
+  </div>
+  <script>
+    const consent = document.querySelector('#consent');
+    const wrapper = document.querySelector('#consent-wrapper');
+    const query = new URLSearchParams(location.search);
+    const collapse = query.has('collapse');
+    const fade = query.get('fade');
+    const fixed = query.has('fixed');
+    const popover = query.has('popover');
+    if (fixed) {
+      wrapper.style.cssText = 'height:0;overflow:hidden';
+      consent.style.cssText = 'position:fixed;top:200px';
+    }
+    if (popover) {
+      wrapper.style.cssText = 'opacity:0;overflow:hidden;height:0';
+      consent.setAttribute('role', 'dialog');
+      consent.setAttribute('popover', '');
+      consent.showPopover();
+    } else if (collapse || fade || fixed) consent.show();
+    else consent.showModal();
+    document.querySelector('#dismiss').onclick = () => {
+      if (popover) consent.hidePopover();
+      else if (collapse) consent.style.cssText = 'width:0;height:0;padding:0;border:0;overflow:hidden';
+      else if (fade) (fade === 'ancestor' ? wrapper : consent).style.opacity = '0';
+      else consent.close();
+      const pay = document.createElement('button');
+      pay.id = 'pay';
+      pay.textContent = 'Pay';
+      pay.onclick = () => {
+        const paid = document.createElement('p');
+        paid.id = 'paid';
+        paid.textContent = 'Paid';
+        document.body.append(paid);
+      };
+      document.body.append(pay);
+    };
+  </script>
+</body>
+</html>
