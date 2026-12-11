@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
 from appium import webdriver
@@ -25,6 +25,7 @@ from selenium.common.exceptions import (
     InvalidSessionIdException,
     NoSuchWindowException,
     TimeoutException,
+    UnknownMethodException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
 from appium.options.android.uiautomator2.base import UiAutomator2Options
@@ -47,6 +48,7 @@ from optics_framework.common.utils import (
     SESSION_ID_CAPS,
     SpecialKey,
     promote_appium_options,
+    redact_url,
     server_address,
     session_to_attach,
 )
@@ -2647,3 +2649,62 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    # the Appium server holds the session, so any process that reaches the same server can attach to it
+    supports_session_migration: ClassVar[bool] = True
+    REATTACH_HANDLE = "reattach_handle"
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        session_id = self.get_session_id()
+        if not session_id:
+            raise OpticsError(Code.E0101, message="There is no live Appium session to hand over.")
+        # the server URL stays in the session's driver config: it can carry credentials, and the handle is enough
+        return {self.REATTACH_HANDLE: session_id}
+
+    def reattach(self, params: dict[str, Any]) -> str:
+        session_id = params.get(self.REATTACH_HANDLE)
+        if not isinstance(session_id, str) or not session_id:
+            raise OpticsError(Code.E0104, message=f"Reattach needs the '{self.REATTACH_HANDLE}' of a live Appium session.")
+        held = self.get_session_id()
+        if held and held != session_id:
+            # attaching quits the session this driver holds, which may be the one a test is still running on
+            raise OpticsError(Code.E0102, message=f"This driver still holds Appium session {held}; detach it first.")
+        if held != session_id:
+            self.attach_to_session(session_id, executor_url=self.appium_server_url)
+        # neither attaching nor a held id asks the server, and a held session may have hit its newCommandTimeout
+        try:
+            self.driver.get_window_size()
+        except OpticsError:
+            self.driver = None
+            raise
+        except InvalidSessionIdException as e:
+            self.driver = None
+            # a remote caller gets no word of the server's reply, as when its session starts
+            cause = None if self._is_remote_caller() else e
+            raise OpticsError(
+                Code.E0102,
+                message=f"Appium session {session_id} is gone from {redact_url(self.appium_server_url)}; "
+                        "no new session was started in its place.",
+                cause=cause,
+            ) from cause
+        except (NoSuchWindowException, UnknownMethodException):
+            pass  # the server answered for this session: it has it, with no window open or without this command
+        except Exception as e:  # nothing else proves the session still runs or is gone: keep it for the next request
+            self.driver = None
+            cause = None if self._is_remote_caller() else e
+            raise OpticsError(
+                Code.E0101,
+                message=f"Could not ask {redact_url(self.appium_server_url)} whether Appium session {session_id} "
+                        "still runs; send the request again.",
+                cause=cause,
+            ) from cause
+        internal_logger.info("Reattached to Appium session %s.", session_id)
+        return session_id
+
+    def detach(self) -> None:
+        """Drop this client and keep the session on the server; Appium ends it after its ``newCommandTimeout``."""
+        if self.driver is None:
+            return
+        internal_logger.info("Detached from Appium session %s; it stays open on the server.", self.get_session_id())
+        self.driver = None
+        self.event_sdk.send_all_events()

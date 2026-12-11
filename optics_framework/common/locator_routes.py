@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import time
+from contextlib import AbstractAsyncContextManager
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -127,17 +128,17 @@ async def check_locked(session: Session, body: LocatorCheck, sharing: list[Sessi
         return await asyncio.to_thread(session.on_device, check, session, body, sharing)
 
 
-def router(find: Callable[[str], Session], sharing: Callable[[Session], list[Session]]) -> APIRouter:
-    """The route; ``find`` returns a session a step may run on, or raises the HTTP error for it."""
+def router(find: Callable[[str], AbstractAsyncContextManager[Session]], sharing: Callable[[Session], list[Session]]) -> APIRouter:
+    """The route; ``find`` holds a session a step may run on for the request, or raises the HTTP error for it."""
     routes = APIRouter()
 
     @routes.post("/v1/sessions/{session_id}/locators", responses={400: {}, 404: {}})
     async def check_locators(session_id: str, body: LocatorCheck) -> dict[str, Any]:
         """Every locator of one element, and what each finds on each look; see ``common/locator_checks.py``."""
-        session = find(session_id)
-        try:
-            return await check_locked(session, body, sharing(session))
-        except OpticsError as e:
-            raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        async with find(session_id) as session:
+            try:
+                return await check_locked(session, body, sharing(session))
+            except OpticsError as e:
+                raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
     return routes

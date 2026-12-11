@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn, Optional
+from typing import Any, ClassVar, NamedTuple, NoReturn, Optional
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
@@ -461,3 +461,24 @@ class DriverInterface(ABC):
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         """The app's or browser's log lines this session has seen, oldest first; with ``since_last_call``, only those after the last such read."""
         self._unsupported("read_logs")
+
+    # session migration (#351): a driver opts in only when its backend keeps the session and a new client can attach
+    supports_session_migration: ClassVar[bool] = False
+
+    def get_reattach_params(self) -> dict[str, Any]:
+        """What another process needs to ``reattach`` to this live backend session; holds no server URL or secret."""
+        self._unsupported("get_reattach_params")
+
+    def reattach(self, params: dict[str, Any]) -> str:
+        """Attach to the live backend session ``params`` names and return its id.
+
+        Strict: when that session is gone it raises, and never starts a new one in its place.
+        """
+        self._unsupported("reattach")
+
+    def detach(self) -> None:
+        """Let go of the backend session without ending it, so ``reattach`` can pick it up.
+
+        A driver that cannot keep its session alive without this process ends it instead.
+        """
+        self.terminate()
