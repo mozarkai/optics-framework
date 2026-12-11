@@ -65,6 +65,7 @@ GALAXY_S22 = [detection(text, *box) for text, box in [
                  [match((130, 10), (0, 0), (260, 50))], id="text wrapped onto the next line"),
     pytest.param([detection("1,234", 0, 0, 100, 20)], "1", True, [], id="strict, a digit of a number with a group mark"),
     pytest.param([detection("$1.99", 0, 0, 100, 20)], "1", True, [], id="strict, a digit of a price"),
+    pytest.param([detection("๑,๒๓๔", 0, 0, 100, 20)], "๒", True, [], id="strict, a digit of a number in Thai digits"),
     pytest.param([detection("$1.99", 0, 0, 100, 20)], "1.99", True,
                  [match((60, 10), (20, 0), (100, 20))], id="a price as a whole word"),
     pytest.param([detection("$1.99", 0, 0, 100, 20), detection("1", 0, 100, 20, 120)], "1", False,
