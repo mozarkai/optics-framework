@@ -62,6 +62,17 @@ class TestAnEmptyParamCell:
     async def test_cells_with_no_param_of_their_own_close_up_as_before(self, tmp_path, rows, seen):
         assert await self.seen(tmp_path, rows) == seen
 
+    @pytest.mark.parametrize(("rows", "seen"), [
+        ("M,Condition,1 == 1,,Tap\n", {}),
+        ("M,Condition,1 == 2,,Tap\n", {"taps": [(10, 10)]}),
+        ("M,Condition,1 == 2,,1 == 1,,Tap\n", {}),
+        ("M,Condition,1 == 2,Tap,,,Tap\n", {"taps": [(10, 10)]}),
+        ("M,Condition,,Tap,1 == 1,Tap\n", {"taps": [(10, 10)]}),
+        ("M,Condition,1 == 2,Tap,Miss,,store_as=result\nMiss,Press Element,Gone\n", {"message": "Miss › Press Element: 'Gone' is not on the screen."}),
+    ])
+    async def test_a_condition_keeps_each_branch_in_its_place(self, tmp_path, rows, seen):
+        assert await self.seen(tmp_path, rows + "Tap,Press Element,Card\n") == seen
+
 
 class TestYAMLDataReader:
     reader = YAMLDataReader()

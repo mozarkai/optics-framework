@@ -316,6 +316,12 @@ def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Call
     return decorator
 
 
+def keeps_empty_cells(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Each ``*args`` cell keeps its place, an empty one as ``""``: the keyword reads its args by position in pairs."""
+    func._keeps_empty_cells = True  # pylint: disable=protected-access  # type: ignore[attr-defined]
+    return func
+
+
 def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """The step always runs the module ``param`` names, so a dry run checks that module's steps in its place."""
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:

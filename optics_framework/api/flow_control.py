@@ -26,7 +26,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
+    bind_params, checked_in_dry_run, defines_variables, keeps_empty_cells, renamed_params, resolve_scalar_param, runs_module,
+    step_arguments,
     step_candidates,
 )
 import time
@@ -510,12 +511,14 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
     @substitutes_own_vars
+    @keeps_empty_cells
     def condition(self, *args: str) -> Optional[List[Any]]:
         """Evaluates conditions and executes corresponding targets.
 
         :param args: Condition-target pairs, optionally ending with an else target:
             ``"cond1", "target1", "cond2", "target2", [else_target]``. A condition is a
-            module name (prefix ``!`` to invert) or an expression.
+            module name (prefix ``!`` to invert) or an expression. An empty target runs
+            nothing when its condition holds, and no later branch runs.
         :return: Result of the matched target module, or None if nothing matched.
         """
         internal_logger.debug(f"[CONDITION] Called with args={args}")
@@ -590,12 +593,15 @@ class FlowControl:
             internal_logger.debug(f"[_EVALUATE_CONDITIONS] Condition '{cond_str}' is not met. Skipping target '{target}'.")
             return None
         try:
-            return self.execute_module(target)
+            return self._run_target(target)
         except StepFailed:
             raise
         except Exception as e:
             execution_logger.warning(f"[_EVALUATE_CONDITIONS] Target module '{target}' raised error: {e}.")
             raise StepFailed((target,), e) from e
+
+    def _run_target(self, target: str) -> List[Any]:
+        return self.execute_module(target) if target.strip() else []
 
     def _module_passes(self, module: str) -> bool:
         try:
@@ -609,7 +615,7 @@ class FlowControl:
         """Handles evaluation and execution for expression-based conditions."""
         if self._is_condition_true(cond_str):
             internal_logger.debug(f"[_EVALUATE_CONDITIONS] Expression condition '{cond_str}' is True. Executing target '{target}'.")
-            return self.execute_module(target)
+            return self._run_target(target)
         internal_logger.debug(f"[_EVALUATE_CONDITIONS] Expression condition '{cond_str}' is False.")
         return None
 

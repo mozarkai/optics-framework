@@ -421,15 +421,18 @@ def _params_of_cells(step: str, cells: List[str]) -> List[str]:
     alone would move each of them one param to the left. Where a cell has no param of its own to
     name, the empty cells are only dropped, as they always were: before the first value, in a step
     that is not a keyword, and in a row with a cell past the keyword's last named param (``*args``).
+    A keyword marked ``keeps_empty_cells`` gets every cell up to its last value in place, an empty
+    one as ``""``.
     """
     filled = [cell for cell in cells if cell]
-    cells = cells[cells.index(filled[0]):] if filled else []
-    if cells[: len(filled)] == filled:
-        return filled
-    method = _keyword_method(step)
-    if method is None:
-        return filled
+    method = _keyword_method(step) if len(filled) < len(cells) else None
     store_as = [cell for cell in cells if STORE_AS_PATTERN.match(cell)]
+    if method is not None and getattr(method.func, "_keeps_empty_cells", False):
+        values = [cell for cell in cells if cell not in store_as]
+        return values[: max((i for i, cell in enumerate(values) if cell), default=-1) + 1] + store_as
+    cells = cells[cells.index(filled[0]):] if filled else []
+    if cells[: len(filled)] == filled or method is None:
+        return filled
     positional, named = split_params_by_signature(method, [cell for cell in cells if cell not in store_as])
     names = [p.name for p in inspect.signature(method).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
     params = _place_cells(positional, names, named)
