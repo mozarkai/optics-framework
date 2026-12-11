@@ -39,6 +39,7 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.engines.drivers._selenium_config import require_capabilities
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -142,10 +143,11 @@ class SeleniumDriver(DriverInterface):
             raise ValueError("Selenium driver not enabled in config")
 
         self.selenium_server_url: str = config.get("url", "http://localhost:4444/wd/hub")
-        self.capabilities = config.get("capabilities", {})
-        if not self.capabilities:
+        try:
+            self.capabilities = require_capabilities(config)
+        except ValueError:
             internal_logger.error("No capabilities found in config")
-            raise ValueError("Selenium capabilities not found in config")
+            raise
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
