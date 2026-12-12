@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import ANY_KEY, ScalarRule, ScalarRules, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -573,6 +573,24 @@ def _test_case_step(step: Any, where: str) -> str:
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
+def _api_rules(rule: ScalarRule, *paths: tuple[str, ...]) -> ScalarRules:
+    """``paths`` in an API file, with and without its top-level ``api`` key, each typed by ``rule``."""
+    return {prefix + path: rule for prefix in ((), ("api",)) for path in paths}
+
+
+_API_SCALARS = {
+    **_api_rules("text", ("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers")),
+    **_api_rules("json", ("collections", ANY_KEY, "apis", ANY_KEY, "request", "body")),
+}
+
+
+def load_api_yaml(path: str) -> Any:
+    """An API file's content. A header is text, so its headers keep the text written where YAML would read a number,
+    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1. A body is sent as JSON, so its unquoted values, a
+    whole scalar body included, are read by JSON's grammar: ``zip: 0123`` goes as "0123", not 83, and ``qty: 2`` as 2."""
+    return load_project_yaml(path, _API_SCALARS)
+
+
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
@@ -698,7 +716,11 @@ class YAMLDataReader(DataReader):
         :return: An ApiData object representing the merged API definitions.
         :rtype: ApiData
         """
-        data = self.read_file(file_path)
+        try:
+            data = load_api_yaml(file_path) or {}
+        except yaml.YAMLError as e:
+            internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
+            data = {}
         api_data_content = data.get("api", data)
         try:
             new_api_data = ApiData(**api_data_content)
