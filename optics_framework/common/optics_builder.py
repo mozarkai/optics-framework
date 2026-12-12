@@ -205,6 +205,6 @@ class OpticsBuilder:
         return self._instances.get("llm", None)
 
     def build(self, cls: Type[T]) -> T:
-        """Build an instance of the specified class using the stored configurations."""
+        """Build an instance of the specified class using the stored configurations; raises ``OpticsError`` if required configurations are missing."""
         instance: T = cls(self)  # type: ignore
         return instance

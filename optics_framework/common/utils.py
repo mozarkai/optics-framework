@@ -515,7 +515,7 @@ def get_timestamp():
         return None
 
 def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
-    """Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes."""
+    """Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes; raises ``ValueError`` if ``image`` is not a valid, non-empty array."""
     if image is None or not isinstance(image, np.ndarray):
         raise ValueError("Input image must be a valid NumPy array")
 
@@ -527,7 +527,7 @@ def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
 
 
 def encode_numpy_to_base64(image: np.ndarray) -> str:
-    """Encodes a NumPy image (OpenCV format) to a base64 string."""
+    """Encodes a NumPy image (OpenCV BGR format) to a base64 string."""
     return base64.b64encode(encode_numpy_to_png_bytes(image)).decode('utf-8')
 
 
@@ -542,6 +542,8 @@ BASE64_SCREENSHOT_RETRY_BACKOFF_S = 0.5
 def capture_base64_screenshot_bytes(get_base64: Callable[[], str], backend_name: str) -> bytes:
     """Fetch a base64-encoded screenshot via ``get_base64`` and decode it to PNG bytes,
     retrying on transient driver/decode failures.
+
+    ``backend_name`` is used in log and error messages; raises ``RuntimeError`` if every attempt fails.
     """
     import binascii
     from selenium.common.exceptions import WebDriverException  # local: optional runtime dep
@@ -1028,7 +1030,12 @@ def parse_special_key(text: str) -> Optional[SpecialKey]:
 
 
 def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
-    """Calculate pixel bounds for Area of Interest (AOI) from percentage coordinates."""
+    """Calculate pixel bounds ``(x1, y1, x2, y2)`` for Area of Interest (AOI) from percentage coordinates.
+
+    ``screenshot_shape`` is ``(height, width, ...)``; ``aoi_x``/``aoi_y`` (top-left corner) and
+    ``aoi_width``/``aoi_height`` are percentages in 0-100. Raises ``ValueError`` if AOI
+    parameters are invalid or exceed bounds.
+    """
     if not all(isinstance(param, (int, float)) for param in [aoi_x, aoi_y, aoi_width, aoi_height]):
         raise ValueError("All AOI parameters must be numeric")
 
@@ -1062,7 +1069,12 @@ def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """Crop screenshot to the specified Area of Interest (AOI)."""
+    """Crop a NumPy screenshot to the specified Area of Interest (AOI).
+
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
+    Returns ``(cropped_screenshot, (x1, y1, x2, y2))`` with pixel bounds; raises ``ValueError``
+    if the screenshot or AOI parameters are invalid.
+    """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         raise ValueError("Screenshot must be a valid NumPy array")
 
@@ -1081,7 +1093,11 @@ def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
-    """Adjust coordinates found in cropped AOI back to full screenshot coordinates."""
+    """Adjust ``(x, y)`` coordinates found in a cropped AOI back to full screenshot ``(x, y)`` coordinates.
+
+    ``aoi_bounds`` is the ``(x1, y1, x2, y2)`` pixel tuple from ``crop_screenshot_to_aoi``.
+    Raises ``ValueError`` if ``coordinates`` or ``aoi_bounds`` are invalid.
+    """
     if coordinates is None or not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2:
         raise ValueError("Coordinates must be a tuple or list of (x, y)")
 
@@ -1102,7 +1118,10 @@ def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
 
 
 def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """Annotate screenshot with AOI region rectangle for visual debugging."""
+    """Annotate a NumPy screenshot with an AOI region rectangle for visual debugging.
+
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
+    """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         return screenshot
 
@@ -1140,7 +1159,7 @@ def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def _is_list_type(param_type: Any) -> bool:
-    """Check if a parameter type annotation indicates it's a list type."""
+    """Check if a parameter type annotation indicates a list type (including ``Optional[List[...]]`` and union wrappers)."""
     def _is_list_like(t: Any) -> bool:
         origin = get_origin(t)
         return origin is list or (hasattr(t, '__origin__') and t.__origin__ is list)
@@ -1162,7 +1181,7 @@ def _is_list_type(param_type: Any) -> bool:
 
 
 def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """Parse bounding box from Appium element get_attribute results.
+    """Parse bounding box from Appium element get_attribute results, returning ``((x1, y1), (x2, y2))`` or ``None`` if unavailable.
     Android: get_attribute("bounds") returns "[x1,y1][x2,y2]".
     iOS (XCUITest): get_attribute("rect") returns a dict or JSON string with x, y, width, height.
     """
@@ -1202,7 +1221,7 @@ def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[in
 
 
 def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """Return bounding box for a single WebElement-like object with .rect or .location/.size.
+    """Return ``((x1, y1), (x2, y2))`` bounding box (or ``None`` if unavailable) for a single WebElement-like object with .rect or .location/.size.
 
     Works for both Android (UIAutomator2) and iOS (XCUITest); both expose W3C-compatible
     location, size, and rect on the WebElement. ``rect`` comes first because it is one request.
@@ -1234,7 +1253,7 @@ def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple
 
 
 def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
-    """Best-effort fetch of the driver's reported window size from an element source.
+    """Best-effort fetch of the driver's reported window size ``(width, height)`` from an element source.
 
     The window size defines the coordinate space that element bounding boxes are
     expressed in. On some platforms this differs from the screenshot's resolution
@@ -1279,8 +1298,9 @@ def _pixel_scale_for_source(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> Optional[Tuple[float, float, float, float]]:
-    """Compute the transform that maps the driver's window coordinate space onto the
-    screenshot's pixel space, or ``None`` when it should not be applied.
+    """Compute the ``(scale_x, scale_y, offset_x, offset_y)`` transform that maps the
+    driver's window coordinate space onto the screenshot's pixel space, or ``None`` when
+    it should not be applied. ``element_source`` may be an ``InstanceFallback`` wrapper.
 
     * Gated to **Appium** sources, including a camera source given an Appium driver
       (its deskewed frame stands in for the screenshot). Their page-source/WebElement coordinates and the
@@ -1357,8 +1377,8 @@ def scale_bboxes_for_screenshot(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """Scale element bounding boxes into the screenshot's pixel space before
-    annotation, using the element source's driver window size.
+    """Scale ``((x1, y1), (x2, y2))`` element bounding boxes into the screenshot's pixel
+    space before annotation, using the element source's driver window size.
 
     Bounding boxes obtained from a driver's element handles are expressed in the
     driver's window coordinate space. When that space differs in resolution from
@@ -1400,7 +1420,8 @@ def scale_interactive_element_bounds(
     the screenshot's pixels, so API/workspace consumers need no scaling of their own.
 
     Shares ``_pixel_scale_for_source`` with ``scale_bboxes_for_screenshot`` — the same
-    Appium gate and window-size logic — so the two paths can never disagree. No-op on
+    Appium gate and window-size logic — so the two paths can never disagree (``element_source``
+    may be an ``InstanceFallback`` wrapper). No-op on
     Android (window == screenshot), on non-Appium sources, or when no screenshot /
     window size is available. (Dicts are mutable, so this mutates in place; the tuple
     variant returns a new list because its bboxes are immutable.)
@@ -1452,7 +1473,11 @@ def bboxes_from_webelements(
     locate_fn: Callable[[str], Any],
     elements: List[str],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """Return bounding boxes for each element using located objects' location and size."""
+    """Return ``((x1, y1), (x2, y2))`` bounding boxes (or ``None`` if unavailable) for each element using located objects' ``rect`` or ``location``/``size``.
+
+    ``locate_fn`` takes an element id and returns a WebElement-like object or ``None``; if it raises,
+    that element is treated as ``None`` and processing continues for the rest.
+    """
     result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
     for element in elements:
         try:

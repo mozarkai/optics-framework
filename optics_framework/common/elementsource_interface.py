@@ -58,7 +58,12 @@ class ElementSourceInterface(ABC):
 
     @abstractmethod
     def locate(self, element: Any, index: int | None = None) -> tuple:
-        """Locate an element within the current screen state."""
+        """Locate an element within the current screen state.
+
+        Returns an ``(x, y)`` center tuple (or driver element handle), or ``None`` if not found.
+        Coordinates must be in the driver's window space (``get_window_size``), which AOI
+        filtering compares against.
+        """
         pass
 
     def can_locate(self, element: str) -> bool:
@@ -71,7 +76,7 @@ class ElementSourceInterface(ABC):
 
     @abstractmethod
     def assert_elements(self, elements: Any, timeout: int = 30, rule: str = 'any') -> None:
-        """Assert the presence of elements on the screen."""
+        """Assert the presence of elements on the screen, waiting up to ``timeout`` seconds until ``rule`` (``'any'`` for at least one, ``'all'`` for all) is met."""
         pass
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
@@ -90,17 +95,17 @@ class ElementSourceInterface(ABC):
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return bounding boxes for each element in pixel coordinates."""
+        """Return ``((x1, y1), (x2, y2))`` bounding boxes in pixel coordinates for each element identifier, or ``None`` if not available."""
         return [None] * len(elements)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return bounding box for an already-located element in screenshot coordinates."""
+        """Return ``((x1, y1), (x2, y2))`` bounding box for an already-located element in screenshot coordinates, or ``None`` if not available."""
         return None
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Get the page source and timestamp of the current screen.
+        """Get the page source and timestamp of the current screen as ``(page_source, timestamp)``.
         Optional: raise NotImplementedError if this element source does not support it.
         """
         raise NotImplementedError(
@@ -114,6 +119,9 @@ class ElementSourceInterface(ABC):
         Optional: raise NotImplementedError if this element source cannot distinguish
         visibility from presence (e.g. vision-based sources, where anything found is
         inherently on-screen already).
+
+        Waits up to ``timeout`` seconds until ``rule`` (``'any'`` for at least one,
+        ``'all'`` for all) is met; raises ``TimeoutError`` if the rule is not satisfied.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} does not support assert_elements_visible"
@@ -121,7 +129,14 @@ class ElementSourceInterface(ABC):
 
     @abstractmethod
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
-        """Retrieve a list of interactive elements on the current screen."""
+        """Retrieve a list of interactive elements on the current screen.
+
+        ``filter_config`` filters by element type (e.g., ``["buttons", "inputs"]``).
+        When ``compact`` is True, return only actionable elements (folded labels) plus
+        standalone visible text; callers forward ``compact`` only to implementations
+        that declare it, so sources on the legacy two-argument signature still work
+        and return their full list.
+        """
         pass
 
 

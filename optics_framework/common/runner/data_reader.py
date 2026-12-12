@@ -260,6 +260,9 @@ class DataReader(ABC):
     ) -> dict:
         """Read a file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
+
+        ``module_names`` is every module name in the project, for readers that must tell
+        a module reference from a keyword when a suite is split across files.
         """
         pass
 
@@ -457,6 +460,9 @@ class CSVDataReader(DataReader):
     ) -> dict:
         """Read a CSV file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
+
+        ``module_names`` is unused because a CSV keeps each param in its own column, so
+        the keyword name never has to be told from a module reference.
         """
         return modules_from_rows(self.read_file(file_path))
 
@@ -555,6 +561,11 @@ class YAMLDataReader(DataReader):
     ) -> Dict[str, List[Tuple[str, List[str]]]]:
         """Read a YAML file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
+
+        ``module_names`` should hold every module name in the project; without it only
+        this file's own names are known, and a step referencing a keyword-shaped module
+        defined in another file (e.g., ``Sleep Well``) would be read as the keyword
+        ``Sleep``.
         """
         entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
@@ -661,7 +672,7 @@ class YAMLDataReader(DataReader):
 
 
 def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
-    """Merge two dictionaries, logging warnings for duplicate keys."""
+    """Merge two dictionaries, logging warnings tagged with ``data_type`` (e.g., ``'test_cases'``, ``'modules'``, ``'elements'``) for duplicate keys."""
     merged = dict1.copy()
     for key, value in dict2.items():
         if key in merged:
