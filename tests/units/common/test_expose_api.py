@@ -72,6 +72,14 @@ def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     assert expose_api.session_manager.get_session(session_id) is None
 
 
+def test_a_helper_module_of_a_driver_is_not_a_driver(client):
+    before = set(expose_api.session_manager.sessions)
+    start = {"driver_sources": [{"playwright_locator": {"capabilities": {"app": "/bin/sh"}}}]}
+    response = client.post("/v1/sessions/start", json=start)
+    assert (response.status_code, response.json()["detail"]["code"]) == (500, str(Code.E0603))
+    assert set(expose_api.session_manager.sessions) == before
+
+
 @pytest.mark.parametrize(
     ("llm_model", "failure_type"),
     [(None, "model"), ("test-model", "key")],

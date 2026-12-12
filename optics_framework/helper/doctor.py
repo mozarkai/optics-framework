@@ -42,6 +42,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -65,6 +66,7 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_CHROME_BRIDGE = "chrome bridge"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
@@ -174,7 +176,7 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
 
 
 def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+    return [_playwright_row(playwright_browser), _chrome_bridge_row(), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -399,6 +401,30 @@ def _playwright_chromium_downloaded() -> bool:
     return False
 
 
+def _chrome_bridge_row() -> Check:
+    from optics_framework.engines.drivers.chrome_bridge.install import discover_browsers, native_host_problems
+
+    browsers = discover_browsers()["browsers"]
+    connected = [b for b in browsers if b["status"] == "connected"]
+    if connected:
+        names = ", ".join(_browser_row_name(b) for b in connected)
+        return Check(_CHROME_BRIDGE, "ok", f"{len(connected)} browser(s) connected: {names}")
+    if not browsers:
+        return Check(_CHROME_BRIDGE, "warn", "no Chromium browser detected", "Install Chrome, Brave or Edge, then run: optics chrome setup")
+    problems = native_host_problems()
+    repairs = f"; `optics chrome setup` or the next run repairs: {'; '.join(problems)}" if problems else ""
+    installed = list(dict.fromkeys(b["browser_name"] for b in browsers if b["status"] == "installed"))
+    if installed:
+        return Check(_CHROME_BRIDGE, "ok", f"extension installed in {', '.join(installed)} (browser closed, auto-launch on run){repairs}")
+    detected = ", ".join(dict.fromkeys(b["browser_name"] for b in browsers))
+    return Check(_CHROME_BRIDGE, "warn", f"extension not loaded yet ({detected} detected){repairs}", "optics chrome setup")
+
+
+def _browser_row_name(row: dict[str, Any]) -> str:
+    who = row["label"] or row["profile_name"] or row["email"]
+    return f"{row['browser_name']} ({who})" if who else row["browser_name"]
+
+
 def _selenium_row() -> Check:
     try:
         version("selenium")
@@ -571,27 +597,57 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
                  "Enable at least one matching entry under elements_sources.")
 
 
+def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], bool]:
+    if caps.get("app"):
+        problems = _electron_problems(caps["app"], folder)
+        return problems, bool(problems)
+    if not caps.get("browser"):
+        return ["capabilities.browser missing (chromium is the default)"], False
+    return [], False
+
+
+def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
+    match driver:
+        case "appium" | "selenium":
+            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
+        case "playwright":
+            return _playwright_settings_problems(caps, folder)
+        case "chrome":
+            problems = _chrome_problems(caps)
+        case "ble":
+            problems = _ble_problems(caps)
+        case "tn3270":
+            problems = _tn3270_problems(cfg, folder)
+        case _:
+            return [], False
+    return problems, bool(problems)
+
+
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
-    problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
-    if driver in ("appium", "selenium") and not cfg.get("url"):
-        problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
-        fatal = bool(problems)
-    elif driver == "playwright" and not caps.get("browser"):
-        problems.append("capabilities.browser missing (chromium is the default)")
-    if driver == "ble":
-        problems.extend(_ble_problems(caps))
-        fatal = bool(problems)
-    if driver == "tn3270":
-        problems.extend(_tn3270_problems(cfg, folder))
-        fatal = bool(problems)
+    if driver == "playwright" and caps.get("profile"):
+        return Check(name, "fail", PROFILE_MOVED, PROFILE_MIGRATION_HINT)
+    problems, fatal = _driver_settings_problems(driver, cfg, caps, folder)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _chrome_problems(caps: Any) -> list[str]:
+    from pydantic import ValidationError
+    from optics_framework.common.models import invalid_fields
+    from optics_framework.engines.drivers.chrome_bridge.connect import ChromeCapabilities
+
+    if not isinstance(caps, dict):
+        return ["capabilities must be a mapping"]
+    try:
+        ChromeCapabilities.model_validate(caps)
+    except ValidationError as exc:
+        return [invalid_fields(exc, caps, "capabilities")]
+    return []
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -810,6 +866,7 @@ _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
     "playwright": (_PLAYWRIGHT_BROWSER,),
+    "chrome": (_CHROME_BRIDGE,),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
     "tn3270": (_TN3270_HOST,),
 }

@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Popup Opener</title></head>
+<body>
+<button id="open" onclick="window.opens = (window.opens || 0) + 1; window.open('popup-child.html', 'child')">Open popup</button>
+<button id="flash" onclick="window.open('popup-child.html', 'flash').close()">Flash popup</button>
+<div id="status">opener alive</div>
+</body></html>

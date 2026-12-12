@@ -9,7 +9,7 @@ import numpy as np
 
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
-from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.error import ElementNotFound
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.engines.drivers.tn3270_model import Element3270, Field3270, PFKey
 
@@ -24,15 +24,7 @@ class Tn3270Screen(EncodedScreenshotSource):
         self.driver = driver
 
     def _require_driver(self) -> Any:
-        if self.driver is None:
-            raise OpticsError(Code.E0101, message="Tn3270 driver is not initialized for Tn3270Screen.")
-        return self.driver
-
-    def _strict_element_match(self) -> bool:
-        try:
-            return bool(self.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
+        return utils.require_driver(self.driver, "Tn3270Screen")
 
     def capture_screenshot_bytes(self) -> bytes:
         return self._require_driver().render_png()
@@ -64,7 +56,7 @@ class Tn3270Screen(EncodedScreenshotSource):
 
     def _find_matches(self, element: str) -> list[Element3270]:
         screen = self._require_driver().snapshot(drain=True)
-        return screen.locate(element, strict=self._strict_element_match())
+        return screen.locate(element, strict=utils.strict_element_match(self.driver))
 
     def locate(self, element: Any, index: int | None = None) -> Optional[Element3270]:
         if not self.can_locate(str(element)):
@@ -85,7 +77,7 @@ class Tn3270Screen(EncodedScreenshotSource):
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:  # noqa: ARG002
         screen = self._require_driver().snapshot(drain=True)
-        strict = self._strict_element_match()
+        strict = utils.strict_element_match(self.driver)
         return [
             self.can_locate(el) and bool(screen.locate(el, strict=strict))
             for el in elements
@@ -123,7 +115,7 @@ class Tn3270Screen(EncodedScreenshotSource):
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
         screen = self._require_driver().snapshot(drain=False)
-        strict = self._strict_element_match()
+        strict = utils.strict_element_match(self.driver)
         boxes: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
         for el in elements:
             if not self.can_locate(str(el)):

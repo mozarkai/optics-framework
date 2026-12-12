@@ -7,7 +7,7 @@ the explanatory comments of the ``_STARTER_CONFIG`` template in
 serialised from a model with ``yaml.dump``.
 
 Answers schema (normalised):
-  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-selenium" | "bluetooth" | "mainframe"
+  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-chrome" | "web-selenium" | "bluetooth" | "mainframe"
   mainframe:      tn3270_url, tn3270_model, tn3270_codepage, tn3270_lu_name
   android:        device_name, platform_name, app_package, app_activity,
                   appium_url
@@ -15,6 +15,7 @@ Answers schema (normalised):
   desktop:        platform_name (Mac | Linux | Windows), app, appium_url
   web-selenium:   selenium_url
   web-playwright: browser, headless (bool)
+  web-chrome:     chrome_profile (a selector from `optics chrome status`; blank for the default browser)
   bluetooth:      ble_platform, ble_serial, width, height, ble_screen (camera | usb | none),
                   camera_url
   common:         ocr (bool), log_level (str, default "INFO")
@@ -39,6 +40,7 @@ _DRIVER_BY_PLATFORM = {
     "desktop": "appium",
     "web-selenium": "selenium",
     "web-playwright": "playwright",
+    "web-chrome": "chrome",
     "bluetooth": "ble",
     "mainframe": "tn3270",
 }
@@ -47,6 +49,7 @@ _ELEMENTS_SOURCES_BY_DRIVER = {
     "appium": ["appium_find_element", "appium_page_source", "appium_web", "appium_screenshot"],
     "selenium": ["selenium_find_element", "selenium_page_source", "selenium_screenshot"],
     "playwright": ["playwright_find_element", "playwright_page_source", "playwright_screenshot"],
+    "chrome": ["chrome_screen"],
     "ble": ["camera_screenshot", "usb_screenshot"],
     "tn3270": ["tn3270_screen"],
 }
@@ -55,6 +58,7 @@ _SOURCE_GROUP_TITLES = {
     "appium": "Appium locators / page source / web pages / screenshots:",
     "selenium": "Selenium locators / page source / screenshots:",
     "playwright": "Playwright locators / page source / screenshots:",
+    "chrome": "Your own browser through the Optics Chrome Bridge (locators, page source, screenshots):",
     "ble": "A camera over the screen, or USB screenshots of a phone (work with any driver):",
     "tn3270": "Mainframe 3270 terminal screen (XML, fields, PF keys, CRT capture):",
 }
@@ -64,7 +68,7 @@ _BLE_PLATFORMS = ["ios", "android", "macos", "windows", "linux"]
 
 _PLATFORMS_BY_DOMAIN = {
     "mobile": (["android", "ios"], "android"),
-    "web": (["web-playwright", "web-selenium"], "web-playwright"),
+    "web": (["web-playwright", "web-chrome", "web-selenium"], "web-playwright"),
     "desktop": (["desktop"], "desktop"),
     "bluetooth": (["bluetooth"], "bluetooth"),
     "mainframe": (["mainframe"], "mainframe"),
@@ -139,7 +143,13 @@ def _ask_bluetooth(answers: dict) -> None:
         answers["camera_url"] = _ask("Camera screenshot URL").strip()
 
 
-def prompt_project_config(domain: str | None = None) -> dict:
+def ask_platform(domain: str | None = None) -> str:
+    """The platform to configure, offered only from ``domain`` when one is given."""
+    choices, default = _PLATFORMS_BY_DOMAIN.get(domain or "", (list(_DRIVER_BY_PLATFORM), "android"))
+    return choices[0] if len(choices) == 1 else _ask("What are you automating?", choices=choices, default=default)
+
+
+def prompt_project_config(domain: str | None = None, platform: str | None = None) -> dict:
     """Ask the beginner about their target, one platform at a time.
 
     When ``domain`` is given (quickstart already knows whether the user picked
@@ -147,14 +157,10 @@ def prompt_project_config(domain: str | None = None) -> dict:
     so a mobile user can never pick an engine they didn't install.
     ``domain=None`` (standalone ``optics configure``) offers all platforms.
 
-    Question order (stable — callers' tests rely on it): platform, then only
-    that platform's fields, then the shared OCR / log-level questions."""
-    choices, default = _PLATFORMS_BY_DOMAIN.get(domain or "", (list(_DRIVER_BY_PLATFORM), "android"))
-    platform = choices[0] if len(choices) == 1 else _ask(
-        "What are you automating?",
-        choices=choices,
-        default=default,
-    )
+    Question order (stable — callers' tests rely on it): platform (unless
+    ``platform`` is given), then only that platform's fields, then the shared
+    OCR / log-level questions."""
+    platform = platform or ask_platform(domain)
     answers: dict = {"platform": platform}
     if platform == "desktop":
         answers.update(_desktop_answers())
@@ -184,6 +190,9 @@ def prompt_project_config(domain: str | None = None) -> dict:
     elif platform == "web-selenium":
         answers["selenium_url"] = _ask(
             "Selenium/WebDriver server URL", default="http://127.0.0.1:4444/wd/hub")
+    elif platform == "web-chrome":
+        answers["chrome_profile"] = _ask(
+            "Profile: a selector from `optics chrome status` (blank for the default browser)", default="")
     elif platform == "bluetooth":
         _ask_bluetooth(answers)
     elif platform == "mainframe":
@@ -214,7 +223,9 @@ def _desktop_answers() -> dict:
     }
 
 
-def _header(platform: str) -> list[str]:
+def _header(platform: str, driver: str) -> list[str]:
+    setup = ["#   2. Connect your browser once:", "#      optics chrome setup"] if driver == "chrome" else [
+        "#   2. Install its packages if you haven't:", f"#      optics setup --install {driver}"]
     return [
         "# Optics Framework project configuration.",
         f"# Generated for the {platform} platform by optics.",
@@ -222,8 +233,7 @@ def _header(platform: str) -> list[str]:
         "# Getting started:",
         "#   1. Your driver is already enabled below; replace anything that",
         "#      still shows an example value.",
-        "#   2. Install its packages if you haven't, e.g.",
-        "#      optics setup --install appium",
+        *setup,
         "#   3. Validate everything with  optics doctor <this-folder>",
         "#",
         "# Full reference: https://optics-framework.org/docs/reference/config?ref=config",
@@ -320,6 +330,18 @@ def _tn3270_block(answers: dict, enabled: bool) -> list[str]:
     ]
 
 
+def _chrome_block(answers: dict, enabled: bool) -> list[str]:
+    profile = answers.get("chrome_profile")
+    # A label can hold a "$", which the config would read as an environment reference.
+    caps = [_CAPABILITIES_KEY, f"        profile: {_quote(profile.replace('$', '$$'))}"] if profile else ["      capabilities: {}"]
+    return [
+        "  # Your own signed-in Chrome, Brave or Edge through the Optics Chrome Bridge.  Setup:  optics chrome setup",
+        "  - chrome:",
+        f"      enabled: {_enabled(enabled)}",
+        *caps,
+    ]
+
+
 def _driver_sources_section(answers: dict, driver: str) -> list[str]:
     lines = [
         "driver_sources:",
@@ -336,6 +358,7 @@ def _driver_sources_section(answers: dict, driver: str) -> list[str]:
         _CAPABILITIES_KEY,
         f"        browser: {answers.get('browser') or 'chromium'}",
         f"        headless: {_enabled(bool(answers.get('headless', False)))}",
+        *_chrome_block(answers, enabled=driver == "chrome"),
         *_ble_block(answers, enabled=driver == "ble"),
         *_tn3270_block(answers, enabled=driver == "tn3270"),
         "",
@@ -411,7 +434,7 @@ def render_project_config(answers: dict) -> str:
     driver = _DRIVER_BY_PLATFORM[platform]
 
     sections: list[str] = [
-        *_header(platform),
+        *_header(platform, driver),
         *_driver_sources_section(answers, driver),
         *_elements_sources_section(driver, answers),
         *_vision_sections(answers),
@@ -420,6 +443,13 @@ def render_project_config(answers: dict) -> str:
         "file_log: true",
     ]
     return "\n".join(sections) + "\n"
+
+
+def enables_platform(config_path: str, platform: str) -> bool:
+    """Whether the config.yaml at ``config_path`` enables the driver of ``platform`` at its top level."""
+    driver = _DRIVER_BY_PLATFORM[platform]
+    sources = load_project_yaml(config_path).get("driver_sources") or []
+    return any((details or {}).get("enabled") for source in sources for name, details in source.items() if name == driver)
 
 
 def write_project_config(folder: str, text: str) -> str:

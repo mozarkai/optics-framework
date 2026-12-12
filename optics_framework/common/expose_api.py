@@ -48,6 +48,7 @@ from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import declared_signature, new_names, public_params
 from optics_framework.common import utils
 from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
 from optics_framework.api.flow_control import reads_environment
@@ -364,6 +365,37 @@ def _refuse_unknown_dongle(capabilities: dict[str, Any], enabled: bool) -> None:
         raise OpticsError(Code.E0501, f"ble: a remote session names a board by a USB serial the server lists in {ENV_BLE_SERIALS}")
 
 
+_LOCAL_ONLY_DRIVER_ERRORS: dict[str, str] = {
+    "usb_screenshot": "usb_screenshot: a remote session cannot read a device attached to the server",
+    "chrome": "chrome: a remote session cannot drive the browser signed in on the server",
+}
+_RUN_LOCALLY_HINT = "Run this locally: optics execute, or optics mcp, on the machine with the browser or device."
+
+
+def _refuse_remote_media_or_browser(name: str, url: str | None, capabilities: dict[str, Any]) -> None:
+    if name == "camera_screenshot" and (url or capabilities.get("url") or "camera_index" in capabilities):
+        # The server would fetch any address, or open any of its own cameras, that the caller names.
+        raise OpticsError(
+            Code.E0501,
+            f"{name}: a remote session reads the camera the server sets in WEBCAM_SCREENSHOT_URL",
+            hint="Leave out camera_index and url to use the server's camera, or use a stdio MCP server on the machine the camera is plugged into.",
+        )
+    if name == "playwright" and {"app", "args", "env"} & capabilities.keys():
+        # The server would start a program of its own disk, with arguments and environment the caller picks.
+        raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
+    if name == "playwright" and "profile" in capabilities:
+        # The chrome driver that replaced it drives the server owner's signed-in browser, so it is local only too.
+        raise OpticsError(Code.E0501, PROFILE_MOVED, hint=_RUN_LOCALLY_HINT)
+
+
+def _refuse_remote_host_access(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool) -> None:
+    if name == "ble":
+        _refuse_unknown_dongle(capabilities, enabled)
+    if enabled and name in _LOCAL_ONLY_DRIVER_ERRORS:
+        raise OpticsError(Code.E0501, _LOCAL_ONLY_DRIVER_ERRORS[name], hint=_RUN_LOCALLY_HINT)
+    _refuse_remote_media_or_browser(name, url, capabilities)
+
+
 def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str, Any], enabled: bool = True) -> None:
     """Refuse caller values that would make the server read its own environment or files."""
     _refuse_env_references(name, url, capabilities)
@@ -377,23 +409,7 @@ def _refuse_server_side_reads(name: str, url: str | None, capabilities: dict[str
         raise OpticsError(Code.E0501, f"{name}: credentials_path is read only from a project's config.yaml")
     if server_reads_allowed:
         return
-    if name == "ble":
-        _refuse_unknown_dongle(capabilities, enabled)
-    if name == "usb_screenshot" and enabled:
-        raise OpticsError(Code.E0501, f"{name}: a remote session cannot read a device attached to the server; use a stdio MCP server")
-    if name == "camera_screenshot" and (url or capabilities.get("url") or "camera_index" in capabilities):
-        # The server would fetch any address, or open any of its own cameras, that the caller names.
-        raise OpticsError(
-            Code.E0501,
-            f"{name}: a remote session reads the camera the server sets in WEBCAM_SCREENSHOT_URL",
-            hint="Leave out camera_index and url to use the server's camera, or use a stdio MCP server on the machine the camera is plugged into.",
-        )
-    if name == "playwright" and {"app", "args", "env"} & capabilities.keys():
-        # The server would start a program of its own disk, with arguments and environment the caller picks.
-        raise OpticsError(Code.E0501, f"{name}: an Electron app works only through a local stdio MCP server or a project's config.yaml")
-    if "profile" in capabilities:
-        # A host profile carries the server owner's sign-ins, so only a local stdio client may use one.
-        raise OpticsError(Code.E0501, f"{name}: a browser profile works only through a local stdio MCP server")
+    _refuse_remote_host_access(name, url, capabilities, enabled)
     _refuse_tn3270_remote(name, url, capabilities, enabled)
     _refuse_remote_endpoint(name, url, enabled)
     refuse_local_capabilities(name, capabilities)
