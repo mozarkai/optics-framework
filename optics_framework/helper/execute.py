@@ -26,8 +26,9 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
-    yaml_section_name,
+    yaml_section_kinds,
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
@@ -336,45 +337,17 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
     return "element_name" in headers and any(h != "element_name" and h.startswith("element_") for h in headers)
 
 
-def _identify_yaml_content(data: Dict) -> Set[str]:
-    """
-    Identify content types based on YAML keys.
-
-    :param data: Dictionary loaded from YAML file.
-    :return: Set of content types ('test_cases', 'modules', 'elements', 'api').
-    """
-    keys = _normalize_yaml_keys(data)
-    # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
-    content_types = {section for key in keys if (section := yaml_section_name(key))}
-    if any(k in keys for k in ("api", "apis")):
-        content_types.add("api")
-
-    return content_types
-
-
-def _normalize_yaml_keys(data: Dict) -> Set[str]:
-    """
-    Return a set of normalized (lowercased and stripped) keys from a YAML mapping.
-
-    This centralizes the normalization logic so other functions can reuse it and
-    improves readability.
-    """
-    if not isinstance(data, dict):
-        return set()
-    return {str(k).strip().lower() for k in data.keys()}
-
-
 def identify_file_content(file_path: str) -> Set[str]:
     """
     Identify the content type of a file based on its headers (CSV) or keys (YAML).
 
     :param file_path: Path to the file.
-    :return: Set of content types ('test_cases', 'modules', 'elements').
+    :return: Set of content types ('test_cases', 'modules', 'elements', 'api', 'error_definitions').
     """
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
-        return _identify_yaml_content(load_project_yaml(file_path) or {})
+        return yaml_section_kinds(load_project_yaml(file_path))
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()
@@ -575,18 +548,6 @@ def populate_module_nodes(
                 # Create a new KeywordNode for the current test case's module
                 keyword_node = KeywordNode(name=keyword_name, params=keyword_params)
                 module_node.add_keyword(keyword_node)
-
-
-def load_api_data(file_path: str) -> ApiData:
-    """Loads API data from a YAML file and validates it."""
-    if not os.path.exists(file_path):
-        raise OpticsError(Code.E0501, message=f"API specification file not found: {file_path}")
-    try:
-        return ApiData(**load_project_yaml(file_path))
-    except yaml.YAMLError as e:
-        raise OpticsError(Code.E0503, message=f"Error parsing YAML file: {e}", details={"exception": str(e)})
-    except Exception as e:
-        raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
 
 
 def _tag_case_owners(cases: list[tuple[str, Any, CaseKind]]) -> list[tuple[tuple[str, Any, CaseKind], str]]:
@@ -983,7 +944,6 @@ class BaseRunner:
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()
-        self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
         try:
@@ -998,10 +958,10 @@ class BaseRunner:
         self.elements_data: ElementData = load_elements(element_files)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        try:
+            self.api_data: ApiData = read_api_files(api_files, self.folder_path)
+        except OpticsError as e:
+            abort_with_panel([e.message, "", "Fix those API files, then re-run."], e.code.value)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()

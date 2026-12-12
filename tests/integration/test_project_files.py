@@ -32,19 +32,97 @@ def project(tmp_path):
     return tmp_path
 
 
-def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n")
+def _shop(api: str = "login", base_url: str = "http://127.0.0.1:9", header: str = "X-Tenant: eu", key: str = "api") -> str:
+    return f"""{key}:
+  collections:
+    shop:
+      name: Shop
+      base_url: {base_url}
+      global_headers:
+        {header}
+      apis:
+        {api}:
+          name: {api}
+          endpoint: /{api}
+          request:
+            method: GET
+"""
+
+
+def _top_level(text: str) -> str:
+    """An API file's definitions moved out from under its first key, to the top level."""
+    return "".join(line[2:] + "\n" for line in text.splitlines()[1:])
+
+
+_HEADER_IN_TWO_CASES = "X-Tenant: eu\n        x-tenant: us"
+
+
+# A conflict names the two API files in path order.
+@pytest.mark.parametrize(("files", "problems"), [
+    pytest.param(
+        {"elements.csv": "Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n"}, ("Element_ID",),
+        id="elements_without_a_locator_column",
+    ),
+    pytest.param({"api.yaml": "api:\n"}, ("Invalid API data structure",), id="api_key_with_no_definitions"),
+    pytest.param(
+        {"b_shop.yaml": _shop(), "a_shop.yaml": _shop()},
+        ("Cannot start: E0503", "API 'shop.login' is defined in a_shop.yaml and b_shop.yaml."),
+        id="an_api_defined_in_two_files",
+    ),
+    pytest.param(
+        {"b_shop.yaml": _shop("checkout", base_url="http://127.0.0.1:10"), "a_shop.yaml": _shop()},
+        ("Cannot start: E0503", "API collection 'shop' has a different base_url in a_shop.yaml and b_shop.yaml."),
+        id="a_collection_with_another_base_url_in_another_file",
+    ),
+    pytest.param(
+        {"b_shop.yaml": _shop("checkout", header="X-Tenant: us"), "a_shop.yaml": _shop()},
+        ("Cannot start: E0503", "API collection 'shop' sets global header 'X-Tenant' to different values in a_shop.yaml and b_shop.yaml."),
+        id="a_global_header_with_another_value_in_another_file",
+    ),
+    pytest.param(
+        {"b_shop.yaml": _shop("checkout", header="x-tenant: us"), "a_shop.yaml": _shop()},
+        ("Cannot start: E0503", "API collection 'shop' sets global header 'x-tenant' to different values in a_shop.yaml and b_shop.yaml."),
+        id="a_global_header_spelled_in_another_case_with_another_value",
+    ),
+    pytest.param(
+        {"api.yaml": _shop() + _shop("checkout", base_url="http://127.0.0.1:10", key="apis")},
+        ("api.yaml: API collection 'shop' has a different base_url in 'api:' and 'apis:'.",),
+        id="a_collection_with_another_base_url_under_another_api_key",
+    ),
+    pytest.param(
+        {"api.yaml": _top_level(_shop()) + _shop("checkout", base_url="http://127.0.0.1:10")},
+        ("api.yaml: API collection 'shop' has a different base_url in the top level and 'api:'.",),
+        id="a_collection_with_another_base_url_at_the_top_level_and_under_api",
+    ),
+    pytest.param(
+        {"api.yaml": _shop(header=_HEADER_IN_TWO_CASES)},
+        ("api.yaml: API collection 'shop' sets global header 'x-tenant' to different values twice in 'api:'.",),
+        id="a_global_header_in_two_cases_under_one_api_key",
+    ),
+    pytest.param(
+        {"api.yaml": "apis: [users]\n" + _top_level(_shop(header=_HEADER_IN_TWO_CASES))},
+        ("api.yaml: API collection 'shop' sets global header 'x-tenant' to different values twice in the top level.",),
+        id="a_global_header_in_two_cases_in_a_file_read_whole",
+    ),
+])
+def test_a_project_file_the_run_cannot_read_as_written_stops_it(project, dry_run, monkeypatch, files, problems):
+    # A wider terminal keeps the error panel from wrapping the message this test looks for.
+    monkeypatch.setenv("COLUMNS", "400")
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    for name, content in files.items():
+        (project / name).write_text(content)
     result = dry_run(project)
     assert result.returncode != 0
-    assert "elements.csv" in result.stderr
-    assert "Element_ID" in result.stderr
+    missing = [text for text in (*files, *problems) if text not in result.stderr]
+    assert not missing, result.stderr
     assert not (project / "execution_output" / "junit_output.xml").exists()
 
 
 @pytest.mark.parametrize(("name", "content"), [
     ("products.csv", b"element_name,price\nmilk,2\n"),
     ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["data_file_with_element_name", "binary_csv"])
+    ("periodic.yaml", b"elements: [Hydrogen, Helium]\napis: [users, orders]\n"),
+], ids=["data_file_with_element_name", "binary_csv", "yaml_data_file_with_section_words"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     (project / name).write_bytes(content)
@@ -142,6 +220,7 @@ API_FILE = """api:
               next_api: $.next
               session_token: $.token
 """
+_API_FILES = {"api.yaml": API_FILE}
 # A run gives next_api and api their values; projects keep a row with a placeholder for them.
 ELEMENTS = (
     "Element_Name,Element_ID\n"
@@ -158,9 +237,9 @@ ELEMENTS = (
 )
 
 
-def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str = API_FILE):
-    if api_file:
-        (project / "api.yaml").write_text(api_file)
+def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_files: dict[str, str] = _API_FILES):
+    for name, content in api_files.items():
+        (project / name).write_text(content)
     (project / "elements.csv").write_text(ELEMENTS)
     (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
     result = dry_run(project)
@@ -196,27 +275,81 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     assert failures == []
 
 
-@pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
-    pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
-    pytest.param(("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
+_TOP_LEVEL_API_FILE = _top_level(API_FILE)
+_MORE_APIS = """apis:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        checkout:
+          name: Checkout
+          endpoint: /checkout
+          request:
+            method: GET
+    orders:
+      name: Orders
+      base_url: http://127.0.0.1:9
+      apis:
+        list:
+          name: List
+          endpoint: /orders
+          request:
+            method: GET
+"""
+
+
+@pytest.mark.parametrize(("api_files", "steps"), [
+    pytest.param({"api.yaml": "apis: [users]\n" + _TOP_LEVEL_API_FILE}, ("Press Seven,Invoke API,shop.login",), id="a_list_under_apis_beside_top_level_collections"),
     pytest.param(
-        ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        {"api.yaml": "apis:\n  login:\n    name: Sign in\n    endpoint: /login\n" + _TOP_LEVEL_API_FILE},
+        ("Press Seven,Invoke API,shop.login",),
+        id="api_names_under_apis_beside_top_level_collections",
+    ),
+    pytest.param(
+        {"api.yaml": "apis:\n  global_defaults:\n    timeout: 5\n" + _TOP_LEVEL_API_FILE},
+        ("Press Seven,Invoke API,shop.login",),
+        id="global_defaults_under_apis_beside_top_level_collections",
+    ),
+    pytest.param({"api.yaml": "apis: {}\n" + API_FILE}, ("Press Seven,Invoke API,shop.login",), id="an_empty_apis_before_api"),
+    pytest.param({"api.yaml": "api:\n" + _TOP_LEVEL_API_FILE}, ("Press Seven,Invoke API,shop.login",), id="no_value_under_api_beside_top_level_collections"),
+    pytest.param(
+        {"api.yaml": API_FILE + _MORE_APIS},
+        ("Press Seven,Invoke API,shop.login", "Press Seven,Invoke API,shop.checkout", "Press Seven,Invoke API,orders.list"),
+        id="definitions_split_across_api_and_apis",
+    ),
+    pytest.param(
+        {"a_shop.yaml": _shop(), "b_shop.yaml": _shop("checkout")},
+        ("Press Seven,Invoke API,shop.login", "Press Seven,Invoke API,shop.checkout"),
+        id="a_collection_split_across_two_files_that_agree",
+    ),
+])
+def test_an_api_file_is_read_wherever_it_holds_definitions(project, dry_run, api_files, steps):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_files)
+    assert (result.returncode, failures) == (0, []), result.stderr
+
+
+@pytest.mark.parametrize(("steps", "api_files", "code", "message"), [
+    pytest.param(("Press Seven,Invoke API,shop.logn",), _API_FILES, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
+    pytest.param(("Press Seven,Invoke API,${indirect_typo}",), _API_FILES, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
+    pytest.param(
+        ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), _API_FILES, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
         id="stored_into_the_variable_it_reads",
     ),
     pytest.param(
         ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${typo_id}"),
-        API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
+        _API_FILES, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
         id="a_variable_no_step_defines_beside_a_nested_api_call",
     ),
-    pytest.param(("Press Seven,Invoke API,shopp.login",), API_FILE, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", id="unknown_collection"),
+    pytest.param(("Press Seven,Invoke API,shopp.login",), _API_FILES, "E0601", "API collection 'shopp' not found. Did you mean 'shop'?", id="unknown_collection"),
     pytest.param(
-        ("Press Seven,Invoke API,shop.login",), "", "E0601", "API collection 'shop' not found. The project defines no API collections.",
+        ("Press Seven,Invoke API,shop.login",), {}, "E0601", "API collection 'shop' not found. The project defines no API collections.",
         id="no_api_file",
     ),
-    pytest.param(("Press Seven,Invoke API,shop",), API_FILE, "E0403", "Invalid API identifier format: 'shop'", id="no_dot"),
+    pytest.param(("Press Seven,Invoke API,shop",), _API_FILES, "E0403", "Invalid API identifier format: 'shop'", id="no_dot"),
 ])
-def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_file, code, message):
-    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file)
+def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, steps, api_files, code, message):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_files)
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
