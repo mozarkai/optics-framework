@@ -277,6 +277,8 @@ The same keywords work from each of these:
 | HTTP API | `optics serve` ([OpenAPI](https://optics-framework.org/openapi.json)) |
 | MCP server | `optics mcp`, or `optics mcp install` for Claude Code |
 
+In Robot Framework, the Optics library has an `Evaluate` and a `Sleep`, and so does Robot's `BuiltIn`. Once the library is imported, Robot runs the Optics keywords of those names and prints a warning about the clash. Write `BuiltIn.Evaluate` and `BuiltIn.Sleep` for Robot's own, as the suites from `optics generate` do.
+
 <details>
 <summary><b>Python example</b></summary>
 
