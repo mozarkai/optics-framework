@@ -404,11 +404,16 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         await asyncio.sleep(driver._launch_budget_s() + 0.5)
         return await stop(tracing, **options)
 
+    # The tight timeouts keep the old deadline short, so the export can outlast it cheaply. Nothing else may
+    # race them: a slow CI runner can need more than 3 s to start Chromium, or over 1 s to start tracing.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 30.0)
     try:
-        driver.launch_app()
-        finish = driver.start_run_artifacts(str(tmp_path))
-        browser = driver._browser
-        driver.run(driver.page.close())
+        with monkeypatch.context() as patch:
+            patch.setattr(driver, "_action_timeout_s", lambda: 30.0)
+            driver.launch_app()
+            finish = driver.start_run_artifacts(str(tmp_path))
+            browser = driver._browser
+            driver.run(driver.page.close())
         tracing_type = type(driver._context.tracing)
         stop = tracing_type.stop
         with monkeypatch.context() as patch:
