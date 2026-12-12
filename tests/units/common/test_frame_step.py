@@ -2,6 +2,7 @@
 import pytest
 
 from optics_framework.common import utils
+from optics_framework.common.error import Code, OpticsError
 
 
 @pytest.mark.parametrize(("element", "step"), [
@@ -21,3 +22,10 @@ from optics_framework.common import utils
 ])
 def test_a_frame_step_splits_at_the_first_separator_outside_quotes(element, step):
     assert utils.frame_step(element) == step
+
+
+@pytest.mark.parametrize("element", ["frame=#checkout >> ", "frame= >> Pay now"], ids=["no_element", "no_iframe"])
+def test_a_frame_step_with_an_empty_side_is_refused(element):
+    with pytest.raises(OpticsError) as refused:
+        utils.frame_step(element)
+    assert refused.value.code == Code.E0205
