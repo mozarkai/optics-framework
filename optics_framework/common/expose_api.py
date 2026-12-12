@@ -17,10 +17,10 @@ from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_api_data, parse_popup_rules
 from optics_framework.common.execution import (
     ExecutionEngine,
     ExecutionParams,
@@ -32,7 +32,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import api_schema, fallback, locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -86,10 +86,10 @@ SESSION_NOT_FOUND = "Session not found"
 MSG_ONLY_KEYWORD_MODE_SUPPORTED = "Only keyword mode with a keyword is supported"
 MSG_INVALID_KEYWORD_REQUEST = "Invalid mode, missing keyword, or invalid template image"
 MSG_KEYWORD_FAILED = "Keyword execution failed"
-MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
+API_DATA_HINT = "Correct the field the message names in this request's api_data, then send it again."
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
@@ -541,13 +541,31 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     callers must pass the parsed API definition to avoid path traversal from
     user-controlled input.
     """
-    if not isinstance(api_data, dict):
-        raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
+    apis = parse_api_data(api_data.get(KEY_API, api_data), "api_data", hint=API_DATA_HINT)
+    if not server_reads_allowed:
+        _refuse_regex_schemas(apis)
+    return apis
+
+
+def _refuse_regex_schemas(apis: ApiData) -> None:
+    """A regex cannot be stopped once it runs, so a remote caller's json_schema may not hold one."""
+    for collection_id, collection in apis.collections.items():
+        for api_id, api in collection.apis.items():
+            schema = api.expected_result.json_schema if api.expected_result else None
+            if schema is not None and api_schema.uses_regex(schema):
+                raise OpticsError(
+                    Code.E0406,
+                    message=f"api_data: collections.{collection_id}.apis.{api_id}.expected_result.json_schema holds"
+                    f" {' or '.join(api_schema.REGEX_KEYWORDS)}, and a regex cannot be stopped once it runs",
+                    hint="Leave pattern and patternProperties out of json_schema in a remote session; a project run with optics execute keeps them.",
+                )
+
+
+def _session_api_data(api_data: Dict[str, Any]) -> ApiData:
     try:
-        return ApiData(**content)
-    except ValidationError as e:
-        raise ValueError(str(e)) from e
+        return _parse_api_data_to_model(api_data)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
 def _get_keyword_parameters(meth: Callable[..., Any]) -> List[KeywordParameter]:
@@ -675,10 +693,7 @@ def _warn_on_start(config: SessionConfig) -> None:
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:
     if config.api_data is None:
         return None
-    try:
-        return _parse_api_data_to_model(config.api_data)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
+    return _session_api_data(config.api_data)
 
 
 ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS_PER_CALLER"
@@ -1507,13 +1522,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     session = _caller_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    try:
-        api_data = _parse_api_data_to_model(body)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{MSG_INVALID_API_DATA} {e}",
-        ) from e
+    api_data = _session_api_data(body)
     for sharing in _sharing(session):
         sharing.apis = api_data
 

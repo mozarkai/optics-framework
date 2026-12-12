@@ -46,6 +46,7 @@ from optics_framework.common.models import (
     ErrorDefinitions,
     PopupRule,
     merge_popup_rules,
+    parse_api_data,
     parse_popup_rules,
 )
 
@@ -503,6 +504,7 @@ class Optics:
         """Replace the API definitions of the session, and of each of its devices."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
+        source = "api_data"
         if isinstance(api_data, str):
             if not os.path.isabs(api_data):
                 project_path = getattr(self.config, "project_path", None)
@@ -515,11 +517,12 @@ class Optics:
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
             api_data_content = data.get("api", data)
+            source = api_data
         elif isinstance(api_data, dict):
             api_data_content = api_data.get("api", api_data)
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        apis = ApiData(**api_data_content)
+        apis = parse_api_data(api_data_content, source)
         for session in self._sessions():
             session.apis = apis
 
