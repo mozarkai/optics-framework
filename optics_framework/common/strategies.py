@@ -1,8 +1,10 @@
 from abc import ABC, abstractmethod
+import ast
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
+import textwrap
 import time
 from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Optional, Any
 import cv2
@@ -156,35 +158,17 @@ class LocatorStrategy(ABC):
 
     @staticmethod
     def _is_method_implemented(element_source: ElementSourceInterface, method_name: str) -> bool:
-        """Checks if the method is implemented and not a stub."""
+        """Whether the source has ``method_name`` and no statement of it raises NotImplementedError."""
         if not hasattr(element_source, method_name):
-            # The method is not implemented at all
             return False
         method = getattr(element_source, method_name)
         if inspect.isabstract(method):
             return False
         try:
-            source = inspect.getsource(method)
-            # Check if the method is just a stub (entire method body is just raise NotImplementedError)
-            lines = [line.strip() for line in source.split('\n') if line.strip() and not line.strip().startswith('#')]
-            # Filter out docstrings and function definition
-            body_lines = []
-            in_docstring = False
-            for line in lines:
-                if line.startswith('def '):
-                    continue
-                if '"""' in line or "'''" in line:
-                    in_docstring = not in_docstring
-                    continue
-                if not in_docstring and not line.startswith('"""') and not line.startswith("'''"):
-                    body_lines.append(line)
-
-            # If any body line raises NotImplementedError, it's not implemented
-            if any("raise NotImplementedError" in line for line in body_lines):
-                return False
+            tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
+        except (OSError, TypeError, SyntaxError):
             return True
-        except (OSError, TypeError):
-            return True
+        return not any(isinstance(node, ast.Raise) and ast.unparse(node).startswith("raise NotImplementedError") for node in ast.walk(tree))
 
     def _annotated_screen(self, elements: list[str]) -> np.ndarray | None:
         """The current screen with ``elements`` boxed, when captures are saved and a screenshot can be taken."""
