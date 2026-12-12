@@ -121,11 +121,9 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 
 def discover_templates(project_path: str) -> TemplateData:
-    """Discover all image templates in the project directory."""
     template_data = TemplateData()
     project_dir = Path(project_path)
 
-    # Common image extensions
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif'}
 
     for image_file in project_dir.rglob('*'):
@@ -137,12 +135,7 @@ def discover_templates(project_path: str) -> TemplateData:
 
 
 def find_files(folder_path: str) -> tuple[list[Any], list[Any], list[Any], list[Any], list[Any], Config | None]:
-    """
-    Recursively search for CSV and YAML files under `folder_path` and categorize them by content.
-
-    Returns lists of discovered test case, module, element, api and error_definitions files
-    and an optional Config object (if a suitable YAML config is found).
-    """
+    """Recursively discover CSV and YAML project files and an optional Config."""
     *collections, config_obj, _config_path = _find_files_with_config_path(folder_path)
     return (*collections, config_obj)
 
@@ -159,7 +152,6 @@ def _find_files_with_config_path(
             file_path = os.path.join(root, fname)
             lname = fname.lower()
 
-            # Only consider common file extensions
             if lname.endswith((".yml", ".yaml")):
                 loaded = _process_yaml_file(file_path, file_collections, config_obj, folder_path)
                 if loaded is not config_obj:
@@ -199,7 +191,6 @@ def merge_project_popup_rules(rules: List[PopupRule], folder_path: str) -> List[
 
 
 def _initialize_file_collections():
-    """Initialize collections for different file types."""
     return {
         'test_case': [],
         'module': [],
@@ -212,14 +203,12 @@ def _initialize_file_collections():
 def _process_yaml_file(
     file_path: str, file_collections: dict, current_config: Config | None, folder_path: str
 ) -> Config | None:
-    """Process a YAML file for config detection and content categorization."""
     config_obj = _try_load_config_from_yaml(file_path, current_config, folder_path)
     _categorize_file_by_content(file_path, file_collections)
     return config_obj
 
 
 def _try_load_config_from_yaml(file_path: str, current_config: Config | None, folder_path: str) -> Config | None:
-    """Attempt to load configuration from YAML file."""
     try:
         yaml_data = load_project_yaml(file_path) or {}
 
@@ -239,7 +228,6 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
 
 
 def _is_config_file(yaml_data: dict) -> bool:
-    """Check if YAML data represents a configuration file."""
     if not isinstance(yaml_data, dict):
         return False
     if is_devices_block(yaml_data.get("devices")):
@@ -276,7 +264,6 @@ def _malformed_devices_block(folder_path: str, config_path: str | None = None) -
 
 
 def _process_csv_file(file_path: str, file_collections: dict):
-    """Process a CSV file and categorize by content."""
     try:
         _categorize_file_by_content(file_path, file_collections)
     except OpticsError as e:
@@ -284,7 +271,6 @@ def _process_csv_file(file_path: str, file_collections: dict):
 
 
 def _categorize_file_by_content(file_path: str, file_collections: dict):
-    """Categorize a file based on its content type."""
     content_type = identify_file_content(file_path)
 
     if "test_cases" in content_type:
@@ -300,7 +286,6 @@ def _categorize_file_by_content(file_path: str, file_collections: dict):
 
 
 def _identify_csv_content(headers: Optional[Set[str]]) -> Set[str]:
-    """Identify content types based on CSV headers."""
     content_types = set()
     if headers:
         if {"test_case", "test_step"}.issubset(headers):
@@ -324,7 +309,6 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
 
 
 def _identify_yaml_content(data: Dict) -> Set[str]:
-    """Identify content types based on YAML keys."""
     keys = _normalize_yaml_keys(data)
     # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
     content_types = {section for key in keys if (section := yaml_section_name(key))}
@@ -335,19 +319,12 @@ def _identify_yaml_content(data: Dict) -> Set[str]:
 
 
 def _normalize_yaml_keys(data: Dict) -> Set[str]:
-    """
-    Return a set of normalized (lowercased and stripped) keys from a YAML mapping.
-
-    This centralizes the normalization logic so other functions can reuse it and
-    improves readability.
-    """
     if not isinstance(data, dict):
         return set()
     return {str(k).strip().lower() for k in data.keys()}
 
 
 def identify_file_content(file_path: str) -> Set[str]:
-    """Identify the content type of a file based on its headers (CSV) or keys (YAML)."""
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
@@ -358,7 +335,6 @@ def identify_file_content(file_path: str) -> Set[str]:
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """Read and return the headers of a CSV file as a set."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
@@ -391,12 +367,7 @@ def filter_test_cases(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
 ) -> Dict[str, Any]:
-    """Narrow test cases to the include/exclude selection (see ``case_selection``).
-
-    Setup/teardown cases are the ones ``categorize_test_cases`` wires around
-    every test, so they always run; a name that merely contains "setup" but
-    runs as a regular test is filtered like any other.
-    """
+    """Filter regular test cases via include/exclude; wrapper setup/teardown cases always run."""
     *_, regular_test_cases = categorize_test_cases(test_cases_dict)
     return select_test_cases(
         test_cases_dict, include, exclude, selectable=regular_test_cases.keys()
@@ -477,7 +448,6 @@ def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]
 
 
 def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[TestCaseNode]:
-    """Create a linked list of TestCaseNode objects from the execution queue."""
     head = None
     for name, _, kind in reversed(queue):
         head = TestCaseNode(name=name, kind=kind, next=head)
@@ -510,18 +480,14 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
-    """Populate a TestCaseNode with its ModuleNodes and their KeywordNodes."""
     for module_name in modules:
         module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
         tc_node.add_module(module_node)
 
-        # Get the module definition (list of keywords) from ModuleData
         module_definition = modules_data.get_module_definition(module_name)
 
-        if module_definition:  # Check if the module definition exists
-            # Iterate through the keyword definitions in the list
+        if module_definition:
             for keyword_name, keyword_params in module_definition:
-                # Create a new KeywordNode for the current test case's module
                 keyword_node = KeywordNode(name=keyword_name, params=keyword_params)
                 module_node.add_keyword(keyword_node)
 
@@ -564,14 +530,12 @@ def _repeat_queue(
 def build_linked_list(
     test_cases_data: Dict[str, Any], modules_data: ModuleData, *, repeat: int = 1,
 ) -> TestCaseNode:
-    """Build a nested linked list structure representing the test execution flow."""
     try:
         queue = get_execution_queue(test_cases_data)
         aliases = {}
         if repeat > 1:
             queue, aliases = _repeat_queue(queue, repeat)
 
-        # Create TestCaseNode linked list
         head = create_test_case_nodes(queue)
         if head is None:
             raise OpticsError(Code.E0702, message="No test cases found to build execution linked list.")
@@ -596,13 +560,7 @@ _SELENIUM_DEFAULT_URL = "http://127.0.0.1:4444/wd/hub"
 
 def _probe_tcp(url: str | None, default_port: int,
                timeout: float = _PREFLIGHT_SOCKET_TIMEOUT_S) -> bool:
-    """Check whether something is listening at ``url`` with a short TCP probe.
-
-    Deliberately a plain socket attempt (no HTTP round-trip, no retries): it
-    only answers "is a server reachable there?" within ``timeout`` seconds.
-    Missing or unparseable URLs count as unreachable so callers can report the
-    real fix instead of an opaque driver error minutes into the run.
-    """
+    """Run a plain TCP connect check (no HTTP/retries) so unreachable servers fail fast before driver startup."""
     if not url or not url.strip():
         return False
     try:
@@ -621,12 +579,7 @@ def _probe_tcp(url: str | None, default_port: int,
 
 
 def _adb_device_count() -> int | None:
-    """Count attached Android devices/emulators via ``adb devices``.
-
-    Counts only entries in the ``device`` state (offline/unauthorized entries
-    cannot be driven) and only after the "List of devices attached" header, so
-    daemon banners or error text are never mistaken for devices.
-    """
+    """Count ``device``-state entries after the ``adb devices`` header (ignoring offline entries and banners)."""
     adb = shutil.which("adb")
     if adb is None:
         return None
@@ -661,26 +614,9 @@ class StartProblem(BaseModel):
 
 
 def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
-    """Beginner-facing environment gate for ``optics execute``, run before any
-    test executes so failures surface as guidance instead of a fake
-    "Launch App | PASS".
+    """Environment gate run before execution so driver/server errors surface as guidance instead of a fake PASS.
 
-    Checks enabled drivers in order until one can proceed:
-
-    - playwright: self-contained, skipped silently.
-    - selenium: probes the configured WebDriver URL (~2s).
-    - appium: probes the configured Appium server URL (~2s); when capabilities
-      say Android, additionally requires adb on PATH and one attached device.
-      iOS projects get the server probe only.
-
-    When every enabled driver is blocked, return the first startup problem so
-    the caller can explain why the run stopped. Dry runs never invoke this gate.
-    With no Config, there is nothing to check. ``BaseRunner._setup_session``
-    handles projects without an enabled driver.
-
-    Set the environment variable ``OPTICS_SKIP_PREFLIGHT`` to ``1`` or
-    ``true`` to skip the entire preflight (e.g. for CI images where servers
-    are known-good or intentionally absent).
+    Skipped on dry runs or when ``OPTICS_SKIP_PREFLIGHT`` is ``1``/``true``.
     """
     if os.environ.get(_PREFLIGHT_SKIP_ENV, "").strip().lower() in {"1", "true"}:
         return None
@@ -790,7 +726,6 @@ def _preflight_appium(details: DependencyConfig, folder_path: str, leased: bool 
 
 
 def _preflight_selenium(details: DependencyConfig, folder_path: str) -> StartProblem | None:
-    """Probe the configured Selenium/WebDriver URL."""
     url = details.url or _SELENIUM_DEFAULT_URL
     if not _probe_tcp(url, default_port=4444):
         return StartProblem(lines=[
@@ -820,7 +755,6 @@ class RunnerArgs(BaseModel):
     @field_validator("folder_path")
     @classmethod
     def folder_path_must_exist(cls, v: str) -> str:
-        """Ensure folder_path is an existing directory."""
         abs_path = os.path.abspath(v)
         if not os.path.isdir(abs_path):
             raise OpticsError(Code.E0501, message=f"Invalid project folder: {abs_path}")
@@ -829,7 +763,6 @@ class RunnerArgs(BaseModel):
     @field_validator("runner")
     @classmethod
     def strip_runner(cls, v: str) -> str:
-        """Strip whitespace from runner."""
         return v.strip()
 
 
@@ -869,7 +802,6 @@ class BaseRunner:
         if not self.test_cases_data:
             internal_logger.debug(f"No test cases found in {test_case_files}")
 
-        # Set self.config from config.yaml (or default if missing)
         if config_obj is not None:
             self.config = config_obj
             self.config.project_path = self.folder_path
@@ -886,10 +818,8 @@ class BaseRunner:
             self._run_on(args.device)
         self._load_popup_rules()
 
-        # Load templates after config is set
         self._load_templates()
 
-        # Ensure logging is configured before any test execution
         initialize_handlers(self.config)
 
         self._ignore_devices_without_a_block()
@@ -916,7 +846,7 @@ class BaseRunner:
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
         for file_path in api_files:
-            reader = self.yaml_reader  # API files are expected to be YAML
+            reader = self.yaml_reader
             self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
 
     def _load_error_definitions(self, error_definition_files):
@@ -934,12 +864,9 @@ class BaseRunner:
             abort_with_panel([e.message, "", "Fix that popup_rules.json, then re-run."], e.code.value)
 
     def _load_templates(self):
-        """Load template data by discovering image files in the project directory."""
         self.templates_data: TemplateData = TemplateData()
         if hasattr(self.config, 'project_path') and self.config.project_path:
             self.templates_data = discover_templates(self.config.project_path)
-
-
 
     def _filter_and_build_execution_queue(self):
         if not self.test_cases_data:
@@ -972,10 +899,7 @@ class BaseRunner:
         self.test_cases_data = {case: [str(step) for step in steps] for case, steps in self.test_cases_data.items()}
 
     def _run_on(self, device: str) -> None:
-        """Run as a devices run of ``device`` alone: every step on it, and its outputs in a folder of its own.
-
-        The block keeps its other devices: only a named device gets a session, and a device's shared element sources
-        leave out those of a driver that only another device enables."""
+        """Scope every step and output path to ``device``, keeping other devices in the block so shared element sources filter out other drivers."""
         output = self.config.execution_output_path or os.path.join(self.folder_path, "execution_output")
         self.config.execution_output_path = os.path.join(output, device)
         # A failure's screenshot is saved into it before any report creates it.
@@ -998,7 +922,6 @@ class BaseRunner:
             abort_with_panel(problems, Code.E0503.value)
 
     def _exit_no_test_cases(self) -> None:
-        """Exit with actionable guidance when the project has no test cases."""
         message = (
             f"No test cases to run in {self.folder_path}.\n"
             "Your test_cases file has no rows yet — a freshly created project "
@@ -1085,7 +1008,6 @@ class BaseRunner:
         return False
 
     async def run(self, mode: str):
-        """Run the specified mode using ExecutionEngine."""
         token = test_context.repeat_recorder.set(self.repeat_recorder)
         try:
             params = ExecutionParams(
@@ -1118,8 +1040,7 @@ class BaseRunner:
         return nullcontext()
 
     def report_no_start(self, problem: StartProblem | None = None) -> None:
-        """Report every queued test case of a run that ends before its first step: as an error when the run could not
-        start, and as not run when a stop ended it."""
+        """Report queued cases for an unstarted run (as error on startup failure, or not-run on stop)."""
         handler = get_junit_handler_registry().get_handler(self.session_id)
         if handler is not None:
             handler.plan_run(
@@ -1128,7 +1049,6 @@ class BaseRunner:
             )
 
     def cleanup(self):
-        """Clean up session resources."""
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
@@ -1137,7 +1057,6 @@ class BaseRunner:
 
 class ExecuteRunner(BaseRunner):
     async def execute(self):
-        """Execute test cases."""
         return await self.run("batch")
 
 
@@ -1145,7 +1064,6 @@ class DryRunRunner(BaseRunner):
     opens_devices = False
 
     async def execute(self):
-        """Perform dry run of test cases."""
         return await self.run("dry_run")
 
 
@@ -1173,7 +1091,6 @@ def execute_main(
     *,
     repeat: int = 1,
 ):
-    """Entry point for execute command."""
     output = _output_for_process(output, use_printer)
     try:
         passed = run_project(folder_path, runner, use_printer, include, exclude, output, repeat=repeat)
@@ -1195,14 +1112,7 @@ def run_project(
     *,
     repeat: int = 1,
 ) -> bool:
-    """Execute a project; True when nothing failed.
-
-    ``include``/``exclude`` replace the selection in config.yaml when either
-    is given. ``output`` picks how progress is shown; without it ``use_printer``
-    picks ``auto`` or ``none``. A run that cannot start shows why, writes its
-    report and returns False. Split out of ``execute_main`` so an in-process
-    caller can read the outcome instead of catching the ``SystemExit`` the CLI
-    reports failure with."""
+    """Execute a project and return True when nothing failed (split from ``execute_main`` so in-process callers avoid ``SystemExit``)."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,
         output=output, include=include, exclude=exclude, repeat=repeat,
@@ -1268,17 +1178,13 @@ def stops(handler):
 
 
 def run_until_stopped(coroutine):
-    """Run ``coroutine``; Ctrl-C, SIGTERM and Ctrl-Break raise in it at once, so the cleanup that writes the JUnit report and ends
-    the sessions runs."""
+    """Run ``coroutine`` with stop signals raising immediately so JUnit/session cleanup runs."""
     with stops(_stop_run):
         return asyncio.run(coroutine)
 
 
 def ignore_stops() -> None:
-    """Ignore every stop from now on, in the main thread: a run that ends as stopped would only be cut short by one.
-
-    For the cleanup of a stopped run, and for a command whose process ends with its stop. An in-process caller of
-    ``run_project`` gets its own handlers back from ``stops``."""
+    """Ignore stop signals in the main thread so shutdown cleanup is not interrupted."""
     if threading.current_thread() is threading.main_thread():
         for stop in _STOP_SIGNALS:
             signal.signal(stop, signal.SIG_IGN)
@@ -1300,7 +1206,6 @@ def dryrun_main(
     exclude: list[str] | None = None,
     output: OutputMode | None = None,
 ):
-    """Entry point for dry run command."""
     output = _output_for_process(output, use_printer)
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer,

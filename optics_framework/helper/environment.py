@@ -1,13 +1,6 @@
-"""Where an engine install is allowed to write.
+"""Classify interpreter ownership and plan safe engine installs/upgrades.
 
-*Can* we write here and *may* we are independent questions: uv tool and pipx
-environments ship no pip, lock-managed project venvs undo anything installed
-behind their manager's back, and PEP 668 base interpreters refuse outright — and
-the environments without pip are disproportionately the ones that forbid
-mutation, so "fall back to uv when pip is missing" answers the wrong one.
-
-Classification uses stdlib signals only, no subprocesses, so ``abort`` can
-import this while the rest of the package is still failing to load.
+Uses stdlib signals only (no subprocesses) so ``abort`` can import this when dependencies fail to load.
 """
 import configparser
 import os
@@ -56,10 +49,7 @@ _MAKE_VENV_WINDOWS = ("python -m venv .venv; .venv\\Scripts\\Activate.ps1; "
 
 
 def _make_venv_hint() -> str:
-    """The "put it in a virtualenv" recovery command for this platform.
-
-    Every refusal ends in this advice, so it has to be runnable where it is
-    read: a POSIX one-liner is not pasteable in PowerShell."""
+    """Platform-appropriate virtualenv creation command (PowerShell vs POSIX)."""
     return _MAKE_VENV_WINDOWS if os.name == "nt" else _MAKE_VENV_POSIX
 
 
@@ -89,8 +79,7 @@ class Environment:
 
 @dataclass(frozen=True)
 class InstallPlan:
-    """Either a command to run (``command``) or a refusal carrying the command
-    the user should run themselves (``manual``)."""
+    """Either a runnable ``command`` or a refusal carrying a ``manual`` command for the user."""
 
     command: list[str] | None
     note: str = ""
@@ -103,11 +92,7 @@ class InstallPlan:
 
 
 def _pyvenv_creator(prefix: Path) -> str | None:
-    """Tool that built this venv, per ``pyvenv.cfg``; None when it is not a venv.
-
-    uv and virtualenv each stamp a version key under their own name; the stdlib
-    ``venv`` module stamps neither, so a readable file with no such key is the
-    stdlib's."""
+    """Tool that built this venv from ``pyvenv.cfg`` (uv, virtualenv, or stdlib), or ``None`` if not a venv."""
     try:
         text = (prefix / "pyvenv.cfg").read_text(encoding="utf-8")
     except OSError:
@@ -120,12 +105,7 @@ def _pyvenv_creator(prefix: Path) -> str | None:
 
 
 def _pep668_error(in_venv: bool) -> str | None:
-    """Text of the EXTERNALLY-MANAGED marker, or None when installs are allowed.
-
-    PEP 668 binds the base interpreter only. The marker lives in the stdlib
-    directory, which a venv inherits from the base it was built from, so testing
-    for it unconditionally would flag every healthy venv created from a
-    Homebrew, Debian or uv-managed Python."""
+    """Text of PEP 668 ``EXTERNALLY-MANAGED`` marker for base interpreters only (venvs inherit the base stdlib dir)."""
     if in_venv:
         return None
     stdlib = sysconfig.get_path("stdlib", sysconfig.get_default_scheme())
@@ -143,11 +123,7 @@ def _pep668_error(in_venv: bool) -> str | None:
 
 
 def _project_manager(prefix: Path) -> str | None:
-    """Dependency manager that owns this venv, or None for a plain one.
-
-    A lockfile beside the venv covers the conventional ``<project>/.venv``
-    layout; the environment variables cover managers that park their venvs
-    outside the project tree, which is Poetry's default."""
+    """Dependency manager owning this venv via active env vars or an adjacent lockfile, else ``None``."""
     for variable, manager in _ACTIVE_MANAGER_VARS.items():
         if os.environ.get(variable):
             return manager
@@ -158,10 +134,7 @@ def _project_manager(prefix: Path) -> str | None:
 
 
 def _tool_manager(prefix: Path) -> str | None:
-    """Tool installer that owns this environment, or None.
-
-    ``uvx`` builds ephemeral environments under its cache rather than the tool
-    directory, so they carry no receipt and are recognised by path instead."""
+    """Tool installer owning this environment (receipt file or ephemeral ``uvx`` cache path), else ``None``."""
     if (prefix / "uv-receipt.toml").is_file():
         return "uv"
     if (prefix / "pipx_metadata.json").is_file():
@@ -213,11 +186,7 @@ def project_add_command(env: Environment) -> str:
 
 
 def _tool_manual(manager: str, specs: list[str]) -> str:
-    """Reinstall command for a tool environment.
-
-    Tool installers own the whole environment, so extras arrive by reinstalling
-    the tool rather than by adding to it: uv takes companions via ``--with``,
-    pipx via a separate ``inject``."""
+    """Reinstall command for a tool environment (``uv --with`` or ``pipx inject``)."""
     head, *rest = (shlex.quote(spec) for spec in specs)
     if manager == "uv":
         companions = "".join(f" --with {spec}" for spec in rest)
@@ -251,11 +220,7 @@ def _direct_plan(env: Environment, specs: list[str]) -> InstallPlan:
 
 
 def plan_install(env: Environment, specs: list[str]) -> InstallPlan:
-    """Decide how ``specs`` reach ``env`` — by command, or by telling the user.
-
-    A refusal is deliberate wherever a manager owns the environment: installing
-    anyway would appear to work and then be undone by the next ``uv sync``,
-    ``uv tool upgrade`` or lock resolution."""
+    """Plan how to install ``specs`` in ``env``, refusing manager-owned environments whose next sync would undo it."""
     quoted = " ".join(shlex.quote(spec) for spec in specs)
 
     if env.kind is EnvKind.CONDA:
@@ -339,11 +304,7 @@ def plan_upgrade(env: Environment, spec: str = "optics-framework", latest: str =
 
 
 def describe(env: Environment) -> tuple[str, str, str] | None:
-    """``(status, detail, hint)`` for the ``optics doctor`` environment row, or
-    None when this environment takes engine installs.
-
-    Only a refusal earns a row: doctor is a to-do list, and an environment that
-    installs fine leaves the user nothing to act on."""
+    """``(status, detail, hint)`` for ``optics doctor``, or ``None`` when installs work (doctor lists action items only)."""
     plan = plan_install(env, [_PLACEHOLDER_SPEC])
     if plan.command is not None:
         return None

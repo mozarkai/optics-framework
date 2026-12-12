@@ -32,19 +32,13 @@ except ImportError as exc:
 
 
 class Command:
-    """Abstract base class for CLI commands.
-
-    This abstract class defines the interface for CLI commands.
-    Subclasses must implement the ``register`` and ``execute`` methods.
-    """
+    """Base interface for CLI subcommands."""
 
     def register(self, subparsers: argparse._SubParsersAction):
-        """Register the command with the given subparsers."""
         raise NotImplementedError(
             "Subclasses must implement the `register` method.")
 
     def execute(self, args):
-        """Execute the command using the provided arguments."""
         raise NotImplementedError(
             "Subclasses must implement the `execute` method.")
 
@@ -375,7 +369,6 @@ class InitCommand(Command):
         if positional is not None:
             name = positional
         elif flag is not None:
-            # Soft deprecation: keep --name working, nudge toward the positional.
             print(
                 "Note: `--name` is deprecated; use a positional, e.g. "
                 "`optics init myproject`."
@@ -718,15 +711,8 @@ class EngineInstaller(Command):
 
 
 def main():
-    """
-    Main entry point for the Optics Framework CLI.
-
-    This function sets up the argument parser, registers all commands, parses the
-    command-line arguments, and dispatches the appropriate command function.
-    """
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
-    # Handle the --version argument directly on the main parser
     parser.add_argument(
         "--version",
         action="version",
@@ -736,7 +722,6 @@ def main():
 
     subparsers = parser.add_subparsers(dest="command")
 
-    # Register all commands.
     commands = [
         ListCommand(),
         ConfigureCommand(),
