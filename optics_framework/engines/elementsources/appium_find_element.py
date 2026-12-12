@@ -16,15 +16,6 @@ from optics_framework.common.page_masking import masked_appium_source
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
 
-    driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
-    tree: Optional[Any]
-    root: Optional[Any]
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.tree = None
-        self.root = None
-
     def _require_driver(self) -> WebDriver:
         if self.driver is None:
             internal_logger.error("Appium driver is not initialized for AppiumFindElement.")
@@ -32,10 +23,6 @@ class AppiumFindElement(ElementSourceInterface):
         if hasattr(self.driver, "driver"):
             return self.driver.driver
         return self.driver
-
-    def capture(self) -> None:
-        internal_logger.exception('Appium Find Element does not support capturing the screen state.')
-        raise NotImplementedError('Appium Find Element does not support capturing the screen state.')
 
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current screen."""
@@ -47,17 +34,6 @@ class AppiumFindElement(ElementSourceInterface):
         else:
             self.root = None
         return str(page_source), str(timestamp)
-
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        # Debug, not exception: the strategy chain screens this source out of the
-        # extraction path by capability, so reaching here is a caller's direct use --
-        # not a failure worth an ERROR-level traceback on a per-call hot path.
-        internal_logger.debug(
-            'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
-        )
-        raise NotImplementedError(
-            'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
-        )
 
     def can_locate(self, element: str) -> bool:
         element_type = utils.determine_element_type(element)

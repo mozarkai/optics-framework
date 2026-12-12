@@ -1,18 +1,12 @@
-from typing import Optional, Any, List
+from typing import Optional, Any
 
-from playwright.sync_api import Page
 from optics_framework.common.elementsource_interface import EncodedScreenshotSource
 from optics_framework.common.logging_config import internal_logger
 
 
 class PlaywrightScreenshot(EncodedScreenshotSource):
     REQUIRED_DRIVER_TYPE = "playwright"
-
-    page: Optional[Page]
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.page = None
+    page: Optional[Any] = None
 
     def _require_page(self):
         if self.driver is None or not hasattr(self.driver, "page"):
@@ -33,27 +27,3 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
                 "Error capturing Playwright screenshot bytes: %s", e, exc_info=True
             )
             raise RuntimeError(f"Error capturing Playwright screenshot bytes: {e}") from e
-
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
-        internal_logger.exception(
-            "PlaywrightScreenshot does not support getting interactive elements."
-        )
-        raise NotImplementedError(
-            "PlaywrightScreenshot does not support getting interactive elements."
-        )
-
-    def assert_elements(self, elements, timeout=30, rule="any") -> None:
-        internal_logger.exception(
-            "PlaywrightScreenshot does not support asserting elements."
-        )
-        raise NotImplementedError(
-            "PlaywrightScreenshot does not support asserting elements."
-        )
-
-    def locate(self, element, index=None) -> tuple:
-        internal_logger.exception(
-            "PlaywrightScreenshot does not support locating elements."
-        )
-        raise NotImplementedError(
-            "PlaywrightScreenshot does not support locating elements."
-        )

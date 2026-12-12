@@ -22,25 +22,11 @@ _INNER_TEXT_JS = (
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "selenium"
 
-    driver: Optional[Any]
-    tree: Optional[Any]
-    root: Optional[Any]
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.tree = None
-        self.root = None
-
     def _require_webdriver(self) -> Any:
         if self.driver is None:
             internal_logger.error("Selenium driver is not initialized for SeleniumPageSource.")
             raise RuntimeError("Selenium driver is not initialized for SeleniumPageSource.")
         return self.driver.require_webdriver()
-
-    def capture(self):
-        msg = 'Selenium Page Source does not support capturing the screen state.'
-        internal_logger.exception(msg)
-        raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page."""

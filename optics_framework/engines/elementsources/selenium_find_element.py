@@ -12,16 +12,6 @@ class SeleniumFindElement(ElementSourceInterface):
 
     REQUIRED_DRIVER_TYPE = "selenium"
 
-    def __init__(self, driver: Any = None):
-        self.driver = driver
-        self.tree = None
-        self.root = None
-
-    def capture(self) -> None:
-        msg = 'Selenium Find Element does not support capturing the screen state.'
-        internal_logger.exception(msg)
-        raise NotImplementedError(msg)
-
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page."""
         if self.driver is None:
@@ -30,11 +20,6 @@ class SeleniumFindElement(ElementSourceInterface):
         _, page_source = masked_page(self.driver.require_webdriver().page_source)
         timestamp = utils.get_timestamp()
         return str(page_source), str(timestamp)
-
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
-        msg = "Getting interactive elements is not yet supported using Selenium Find Element."
-        internal_logger.exception(msg)
-        raise NotImplementedError(msg)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
         if self.driver is None:
