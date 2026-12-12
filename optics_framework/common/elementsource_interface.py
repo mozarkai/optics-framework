@@ -25,46 +25,31 @@ class ScreenPoint(tuple):
 
 
 class ElementSourceInterface(ABC):
-    """
-    Abstract base class for element source drivers.
-
-    This interface defines methods for capturing and interacting with screen elements
-    (e.g., images, UI components) within an application or environment, implementing
-    the :class:`ElementSourceInterface`.
-
-    Implementers should handle specific element types (e.g., image bytes, templates)
-    as needed.
-    """
+    """Base interface for screen element sources; unoverridden capability methods raise NotImplementedError."""
 
     #: True when this source's elements sit inside another source's screen (a web page in an app) and add to it.
     SUPPLEMENTS_SCREEN_ELEMENTS: bool = False
+    driver: Optional[Any] = None
+    tree: Optional[Any] = None
+    root: Optional[Any] = None
 
-    @abstractmethod
+    def __init__(self, driver: Optional[Any] = None) -> None:
+        self.driver = driver
+
     def capture(self) -> numpy.ndarray:
         """Capture the current screen state."""
-        pass
+        raise NotImplementedError(f"{self.__class__.__name__} does not support capture")
 
     def capture_screenshot_bytes(self) -> bytes:
-        """Return the current screen as encoded PNG bytes.
-
-        Combines the numpy and bytes screenshot paths into one call. Backends that can
-        return native encoded bytes (e.g. Appium, Playwright) should override this for
-        efficiency; the default implementation encodes the result of :meth:`capture`.
-        """
+        """Return the current screen as encoded PNG bytes."""
         import cv2  # local import — cv2 is a runtime dep, not needed at module load
         frame = self.capture()
         _, buf = cv2.imencode(".png", frame)
         return bytes(buf)
 
-    @abstractmethod
     def locate(self, element: Any, index: int | None = None) -> tuple:
-        """Locate an element within the current screen state.
-
-        Returns an ``(x, y)`` center tuple (or driver element handle), or ``None`` if not found.
-        Coordinates must be in the driver's window space (``get_window_size``), which AOI
-        filtering compares against.
-        """
-        pass
+        """Locate an element within the current screen state, returning window-space ``(x, y)`` or a driver handle."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support locate")
 
     def can_locate(self, element: str) -> bool:
         """Whether this source can look ``element`` up."""
@@ -74,10 +59,9 @@ class ElementSourceInterface(ABC):
         """How many nodes ``element`` matches now; None when this source cannot tell."""
         return None
 
-    @abstractmethod
     def assert_elements(self, elements: Any, timeout: int = 30, rule: str = 'any') -> None:
-        """Assert the presence of elements on the screen, waiting up to ``timeout`` seconds until ``rule`` (``'any'`` for at least one, ``'all'`` for all) is met."""
-        pass
+        """Assert element presence on screen until ``rule`` (``'any'`` or ``'all'``) is met or ``timeout`` expires."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support assert_elements")
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         """One look, no waiting: whether each element is present (visible when ``visible``) right now."""
@@ -105,39 +89,16 @@ class ElementSourceInterface(ABC):
         return None
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Get the page source and timestamp of the current screen as ``(page_source, timestamp)``.
-        Optional: raise NotImplementedError if this element source does not support it.
-        """
-        raise NotImplementedError(
-            f"{self.__class__.__name__} does not support get_page_source"
-        )
+        """Return ``(page_source, timestamp)`` for the current screen."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support get_page_source")
 
     def assert_elements_visible(self, elements: Any, timeout: int = 30, rule: str = 'any') -> Any:
-        """Assert that elements are currently rendered/visible on screen -- distinct from
-        :meth:`assert_elements`, which only checks presence in the underlying page
-        source/DOM (visible or not).
-        Optional: raise NotImplementedError if this element source cannot distinguish
-        visibility from presence (e.g. vision-based sources, where anything found is
-        inherently on-screen already).
+        """Assert that elements are currently rendered/visible on screen."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support assert_elements_visible")
 
-        Waits up to ``timeout`` seconds until ``rule`` (``'any'`` for at least one,
-        ``'all'`` for all) is met; raises ``TimeoutError`` if the rule is not satisfied.
-        """
-        raise NotImplementedError(
-            f"{self.__class__.__name__} does not support assert_elements_visible"
-        )
-
-    @abstractmethod
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
-        """Retrieve a list of interactive elements on the current screen.
-
-        ``filter_config`` filters by element type (e.g., ``["buttons", "inputs"]``).
-        When ``compact`` is True, return only actionable elements (folded labels) plus
-        standalone visible text; callers forward ``compact`` only to implementations
-        that declare it, so sources on the legacy two-argument signature still work
-        and return their full list.
-        """
-        pass
+        """Retrieve a list of interactive elements on the current screen."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support get_interactive_elements")
 
 
 class EncodedScreenshotSource(ElementSourceInterface):

@@ -63,12 +63,6 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
 
-    def __init__(self, driver: Any = None):
-        self.driver = driver
-
-    def capture(self):
-        raise NotImplementedError("AppiumWeb does not capture screenshots.")
-
     def get_interactive_elements(self, filter_config: list[str] | None = None, compact: bool = False) -> list:
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
         if not self._reads_native_screen():
