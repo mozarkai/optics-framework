@@ -575,18 +575,18 @@
     return acts;
   }
 
-  const FILTER_TESTS = {
-    interactive: (el) => isClickable(el) || isTypeable(el),
-    buttons: (el) => el.localName === 'button' || (el.getAttribute('role') || '').toLowerCase() === 'button'
-      || (el.localName === 'input' && ['button', 'submit', 'reset'].includes(el.type)),
-    inputs: (el) => isTypeable(el),
-    images: (el) => el.localName === 'img' || (el.getAttribute('role') || '').toLowerCase() === 'img' || el.localName === 'svg',
-    text: (el) => !isClickable(el) && !isTypeable(el) && Boolean(normalizeSpace(el.innerText || '')),
-  };
+  const FILTER_TESTS = new Map([
+    ['interactive', (el) => isClickable(el) || isTypeable(el)],
+    ['buttons', (el) => el.localName === 'button' || (el.getAttribute('role') || '').toLowerCase() === 'button'
+      || (el.localName === 'input' && ['button', 'submit', 'reset'].includes(el.type))],
+    ['inputs', (el) => isTypeable(el)],
+    ['images', (el) => el.localName === 'img' || (el.getAttribute('role') || '').toLowerCase() === 'img' || el.localName === 'svg'],
+    ['text', (el) => !isClickable(el) && !isTypeable(el) && Boolean(normalizeSpace(el.innerText || ''))],
+  ]);
 
   function matchesFilter(el, filters) {
     if (!filters?.length || filters.includes('all')) return true;
-    return filters.some((f) => FILTER_TESTS[f]?.(el));
+    return filters.some((f) => FILTER_TESTS.get(f)?.(el) ?? false);
   }
 
   const SKIPPED_TAGS = new Set(['script', 'style', 'noscript', 'html', 'head', 'body', 'meta', 'link']);
