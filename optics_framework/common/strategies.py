@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
 import time
-from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
+from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Optional, Any
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -799,7 +799,7 @@ class StrategyManager:
 
     def _release(self) -> None:
         self.locator_strategies, self.screen_element_supplements = [], []
-        self.screenshot_strategies, self.pagesource_strategies = set(), set()
+        self.screenshot_strategies, self.pagesource_strategies = [], []
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
@@ -807,19 +807,19 @@ class StrategyManager:
             strategies.extend(self.locator_factory.create_strategies(instance))
         return strategies
 
-    def _build_screenshot_strategies(self) -> Set[ScreenshotStrategy]:
-        return {
+    def _build_screenshot_strategies(self) -> List[ScreenshotStrategy]:
+        return [
             ScreenshotStrategy(instance)
             for instance in self.element_source.instances
             if ScreenshotStrategy.supports(instance)
-        }
+        ]
 
-    def _build_pagesource_strategies(self) -> Set[PagesourceStrategy]:
-        return {
+    def _build_pagesource_strategies(self) -> List[PagesourceStrategy]:
+        return [
             PagesourceStrategy(instance)
             for instance in self.element_source.instances
             if not _supplements_screen_elements(instance) and PagesourceStrategy.supports(instance)
-        }
+        ]
 
     def _build_screen_element_supplements(self) -> List[PagesourceStrategy]:
         return [
