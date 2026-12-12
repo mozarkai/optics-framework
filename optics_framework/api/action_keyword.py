@@ -1210,13 +1210,13 @@ class ActionKeyword:
         swipe_length = max(1, int(height * _DROPDOWN_SWIPE_OVERLAP_FACTOR))
 
         previous_hash = self._safe_pagesource_hash()
-        start_time = time.time()
-        while time.time() - start_time < timeout:
+        start_time = time.monotonic()
+        while time.monotonic() - start_time < timeout:
             self.driver.swipe(center_x, center_y, "up", swipe_length, event_name=event_name)
             time.sleep(1)
 
             current_hash = self._safe_pagesource_hash()
-            remaining = timeout - (time.time() - start_time)
+            remaining = timeout - (time.monotonic() - start_time)
             check_timeout = max(1, min(int(_DROPDOWN_OPTION_CHECK_TIMEOUT), int(remaining)))
             if self._find_option_element(option, timeout=str(check_timeout)):
                 self.press_element(option, event_name=event_name)
