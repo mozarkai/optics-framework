@@ -99,7 +99,7 @@ class ChromeScreen(EncodedScreenshotSource):
         driver = self._require_driver()
         strict = utils.strict_element_match(driver)
         return [
-            self.can_locate(el) and bool(driver.locate_raw(el, exact=strict, visible_only=visible))
+            self.can_locate(el) and bool(driver.locate_raw(el, exact=strict, on_screen=visible))
             for el in elements
         ]
 

@@ -25,8 +25,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import PopupDetect
+from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge import browsers, install, protocol
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeClient, BridgeError
@@ -93,6 +95,9 @@ class _SiteHandler(http.server.SimpleHTTPRequestHandler):
             if self.path.startswith("/slow-target"):
                 threading.Event().wait(SLOW_TARGET_SECONDS)
             self._send_html("<!doctype html><title>Arrived</title><p>Arrived</p>")
+        elif self.path.startswith("/no-content"):
+            self.send_response(204)
+            self.end_headers()
         elif self.path.startswith("/go?"):
             self.send_response(302)
             self.send_header("Location", parse_qs(urlsplit(self.path).query)["to"][0])
@@ -459,6 +464,85 @@ def test_attach_and_teardown_keep_the_user_tab(bridge, user_tab):
     assert driver.get_text_element("css=#mail") == "3 unread messages"
     driver.terminate()
     assert bridge.devtools.target(user_tab) == before
+    with bridge.devtools.session(user_tab) as session:
+        bridge.devtools.call("Runtime.evaluate", {"expression": "window.open('popup-child.html?u=theirs', 'theirs'); 1", "userGesture": True}, session)
+    theirs = wait_until(lambda: bridge.devtools.target("u=theirs"), what="the popup the user opened")
+    bridge.devtools.activate(user_tab)
+    later = Chrome({"capabilities": CAPS})
+    try:
+        later.launch_app()
+        assert later.get_text_element("css=#mail") == "3 unread messages"
+        assert later.window_titles() == ["User Inbox"]
+    finally:
+        later.terminate()
+    assert bridge.devtools.target("u=theirs") is not None
+    bridge.devtools.call("Target.closeTarget", {"targetId": theirs["targetId"]})
+
+
+def test_launch_after_a_followed_popup_closed_opens_a_tab_of_its_own(bridge, user_tab):
+    url, token = bridge.url("page2.html")
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app()
+    try:
+        with bridge.devtools.session(user_tab) as session:
+            bridge.devtools.call("Runtime.evaluate", {"expression": "window.open('popup-child.html?u=followed', 'followed'); 1", "userGesture": True}, session)
+        popup = wait_until(lambda: bridge.devtools.target("u=followed"), what="the popup")
+        assert ChromeScreen(driver).locate("css=#done") is not None
+        bridge.devtools.call("Target.closeTarget", {"targetId": popup["targetId"]})
+        wait_until(lambda: bridge.devtools.target("u=followed") is None, what="the popup to close")
+        driver.launch_app(url)
+        assert bridge.devtools.target(token) is not None
+        assert bridge.value(user_tab, "location.pathname") == "/user.html"
+    finally:
+        driver.terminate()
+
+
+def test_another_run_takes_neither_a_held_tab_nor_what_its_run_was_told(bridge, chrome):
+    driver, token = chrome("popup.html", trusted_input=True)
+    with bridge.devtools.session(token) as session:
+        bridge.devtools.call("Runtime.evaluate", {"expression": "window.open('popup-child.html', 'child'); 1", "userGesture": True}, session)
+    wait_until(lambda: bridge.devtools.target("popup-child.html"), what="the popup")
+    bridge.devtools.activate(token)
+    other = Chrome({"capabilities": CAPS})
+    try:
+        with pytest.raises(OpticsError) as held:
+            other.launch_app()
+        assert held.value.code == Code.E0401
+    finally:
+        other.terminate()
+    assert ChromeScreen(driver).locate("css=#done") is not None
+
+
+@pytest.mark.parametrize("own_tab", [False, True], ids=["a new tab", "the run's own tab"])
+def test_launch_fails_when_the_page_does_not_load_in_time(bridge, chrome, own_tab):
+    slow = f"{bridge.site}/slow-target?t={uuid.uuid4().hex[:10]}"
+    if own_tab:
+        driver, _ = chrome("form.html", navigation_timeout_ms=2000)
+    else:
+        driver = Chrome({"capabilities": {**CAPS, "navigation_timeout_ms": 2000}})
+    try:
+        with pytest.raises(OpticsError, match="navigation_timeout_ms") as late:
+            driver.launch_app(slow)
+        assert late.value.code == Code.E0401
+        if own_tab:
+            assert driver.window_titles() == ["Optics Chrome E2E"]
+    finally:
+        driver.terminate()
+    assert bridge.devtools.target(slow) is None
+
+
+@pytest.mark.parametrize("own_tab", [False, True], ids=["a new tab", "the run's own tab"])
+def test_launch_keeps_a_page_that_is_shown_and_still_loads(bridge, chrome, own_tab):
+    if own_tab:
+        driver, _ = chrome("form.html", navigation_timeout_ms=5000)
+    else:
+        driver = Chrome({"capabilities": {**CAPS, "navigation_timeout_ms": 5000}})
+    try:
+        driver.launch_app(f"{bridge.site}/loading.html?t={uuid.uuid4().hex[:10]}")
+        assert ChromeScreen(driver).locate("css=#shown") is not None
+        assert driver.window_titles() == ["Still Loading"]
+    finally:
+        driver.terminate()
 
 
 def test_window_keywords_see_only_optics_tabs(bridge, chrome, user_tab):
@@ -570,11 +654,12 @@ def test_dialog_outside_an_action_fails_fast(bridge, chrome):
     driver, _ = chrome("dialog.html", action_timeout_ms=10000)
     try:
         driver.press_element("css=#to-alert")
-        started = time.monotonic()
-        with pytest.raises(OpticsError, match="Handle Dialogs") as blocked:
-            driver.get_text_element("css=p")
-        assert blocked.value.code == Code.E0401
-        assert time.monotonic() - started < 3.0
+        for step in (lambda: driver.get_text_element("css=p"), lambda: driver.press_coordinates(10, 10)):
+            started = time.monotonic()
+            with pytest.raises(OpticsError, match="Handle Dialogs") as blocked:
+                step()
+            assert blocked.value.code == Code.E0401
+            assert time.monotonic() - started < 3.0
     finally:
         bridge.devtools.dismiss_dialog("dialog-onload.html")
 
@@ -654,6 +739,7 @@ def test_rows_and_locators_reach_into_nested_cross_site_iframes(bridge, other_si
         assert driver.select_option(screen.locate(f"{framed}Years of experience"), "4-5 years") is True
         assert driver.get_text_element(screen.locate(f"{framed}css=#years")) == "4-5 years"
         assert driver.get_text_element(screen.locate(f"{framed}css=#name")) == "Ada"
+        assert driver.get_text_element(screen.locate(utils.resolve_locator(f"{framed}id:name"))) == "Ada"
         assert driver.get_text_element(screen.locate("css=#name")) == ""
         html, _ = screen.get_page_source()
         assert html.index('id="outer"') < html.index("<optics-frame>") < html.index("Years of experience")
@@ -679,12 +765,76 @@ def test_typing_sends_key_events(bridge, chrome):
     assert bridge.value(token, "[ev.keydown, ev.keyup]") == [3, 3]
     driver.enter_text_using_keyboard("xyz")
     assert bridge.value(token, "[ev.keydown, ev.keyup, document.getElementById('name').value]") == [6, 6, "abcxyz"]
+    driver.enter_text_using_keyboard(SpecialKey.BACKSPACE)
+    driver.enter_text_element("css=#name", SpecialKey.TAB)
+    assert bridge.value(token, "[document.getElementById('name').value, document.activeElement.id]") == ["abcxy", "filled"]
+    driver.enter_text_element("css=#digits", "a1b2")
+    driver.enter_text_element("css=#amount", "-2.5")
+    assert bridge.value(token, "[document.getElementById('digits').value, document.getElementById('amount').value]") == ["12", "-2.5"]
+
+
+@pytest.mark.parametrize(("mode", "left"), [("document", "Z"), ("hash", "abcdefghZ"), ("kept", "abcdefghZ")],
+                         ids=["a new document", "the address only", "a navigation that keeps the page"])
+def test_trusted_typing_stops_only_when_the_page_is_replaced(bridge, mode, left):
+    token = uuid.uuid4().hex[:10]
+    driver = Chrome({"capabilities": {**CAPS, "trusted_input": True}})
+    driver.launch_app(f"{bridge.site}/type-leave.html?mode={mode}&t={token}")
+    try:
+        driver.press_element("css=#code")
+        driver.enter_text_using_keyboard("abcdefgh")
+        if mode == "document":
+            wait_until(lambda: "mode=landed" in bridge.value(token, "location.search"), what="the new document")
+        driver.enter_text_using_keyboard("Z")
+        assert bridge.value(token, "document.getElementById('code').value") == left
+    finally:
+        driver.terminate()
+
+
+def test_the_clipboard_is_emptied_when_a_run_that_used_it_ends(bridge, chrome):
+    driver, _ = chrome("form.html")
+    driver.set_clipboard_text("copied by the run")
+    assert driver.get_clipboard_text() == "copied by the run"
+    driver.terminate()
+    reader, _ = chrome("form.html")
+    assert reader.get_clipboard_text() == ""
+
+
+def test_a_row_inside_shadow_roots_names_only_its_own_element(bridge, chrome):
+    driver, token = chrome("shadow.html")
+    screen = ChromeScreen(driver)
+    locators = {row["text"]: row["loc"] for row in screen.get_interactive_elements(compact=True) if row["loc"]}
+    assert set(locators) >= {"Buy First", "Buy Second", "Deep", "One", "Two", "Light twin"}
+    for locator in locators.values():
+        driver.press_element(screen.locate(locator))
+    assert bridge.value(token, "window.pressed") == list(locators)
+
+
+SHOWN = [
+    "css=#top", "css=#clipped", "css=#tall", "css=#boxless", "css=#faded", "css=#inside",
+    "frame=css=#near >> css=#inner", "css=#below", "frame=css=#far >> css=#inner",
+]
+
+
+def test_visible_is_what_the_window_shows_now(bridge, chrome):
+    driver, token = chrome("shown.html", trusted_input=True)
+    screen = ChromeScreen(driver)
+    wait_until(lambda: all(screen.check_elements(SHOWN, visible=False)), what="both frames to load")
+    assert screen.check_elements(SHOWN, visible=True) == [True, False, True, True, False, False, True, False, False]
+    assert screen.locate("css=#faded") is not None
+    driver.press_element(screen.locate("css=#agree"))
+    driver.press_element(screen.locate("Agree"))
+    assert bridge.value(token, "window.agreed") == [True, False]
+    driver.press_element(screen.locate("frame=css=#near >> css=#inner"))
+    wait_until(lambda: bridge.value(token, "window.frameClicks.length"), what="the press in the scaled frame")
+    bridge.value(token, "scrollTo(0, document.documentElement.scrollHeight)")
+    assert screen.check_elements(SHOWN, visible=True) == [False] * 7 + [True, True]
 
 
 def test_appending_to_a_contenteditable(bridge, chrome):
     driver, token = chrome("keys.html")
     bridge.value(token, "document.getElementById('ed').focus()")
     driver.enter_text(" World")
+    driver.enter_text("")
     assert bridge.value(token, "[document.getElementById('ed').textContent, ev.edInput]") == ["Hello World", 1]
 
 
@@ -711,14 +861,14 @@ def test_press_outside_the_area_of_interest_is_refused(bridge):
 
 def test_swipe_scrolls_without_selecting(bridge, chrome):
     driver, token = chrome("scroll.html")
-    driver.swipe(200, 400, "up", 300)
+    driver.swipe(200, 400, "down", 300)
     wait_until(lambda: bridge.value(token, "scrollY") > 0, timeout=3.0, what="the page to scroll")
     assert bridge.value(token, "getSelection().toString()") == ""
 
 
 def test_swipe_element_scrolls_the_page(bridge, chrome):
     driver, token = chrome("form.html")
-    driver.swipe_element("css=#go", "up", 300)
+    driver.swipe_element("css=#go", "down", 300)
     assert wait_until(lambda: bridge.value(token, "scrollY") > 0, timeout=3.0, what="the page to scroll")
 
 
