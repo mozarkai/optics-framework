@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+import contextlib
 from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
@@ -6,6 +7,8 @@ import itertools
 import operator
 import os
 import re
+import stat
+import tempfile
 from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
 import os.path
 from datetime import datetime, timedelta, timezone
@@ -169,18 +172,71 @@ def _loop_variables(params: list[str]) -> list[str]:
 
 
 def _append_har_entry(path: str, entry: bytes) -> None:
-    """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
-    if os.path.exists(path):
-        with open(path, "r+b") as f:
-            end = f.seek(0, os.SEEK_END) - len(HAR_TRAILER)
-            if end >= len(HAR_HEADER):
-                f.seek(end)
-                if f.read(len(HAR_TRAILER)) == HAR_TRAILER:
-                    f.seek(end)
-                    f.write(b",\n" + entry + HAR_TRAILER)
-                    return
-    with open(path, "wb") as f:
-        f.write(HAR_HEADER + entry + HAR_TRAILER)
+    """Add ``entry`` to ``log.entries`` of the HAR at ``path``.
+
+    A file still laid out as written here is extended in place, so each call costs one entry. Any other
+    layout is parsed and rewritten. A file that is not a HAR is moved aside, never discarded.
+    """
+    tail = b"}" + HAR_TRAILER
+    try:
+        f = open(path, "r+b")
+    except FileNotFoundError:
+        try:
+            with open(path, "xb") as new:  # "x": a HAR another writer created meanwhile is extended, never truncated
+                new.write(HAR_HEADER + entry + HAR_TRAILER)
+            return
+        except FileExistsError:
+            f = open(path, "r+b")
+    with f:
+        if f.read(len(HAR_HEADER)) == HAR_HEADER:
+            f.seek(-len(tail), os.SEEK_END)
+            if f.read() == tail:  # json.dumps writes no raw newline, so a cut-off entry cannot end like this
+                f.seek(-len(HAR_TRAILER), os.SEEK_END)
+                f.write(b",\n" + entry + HAR_TRAILER)
+                return
+    _rewrite_har(path, entry)
+
+
+def _rewrite_har(path: str, entry: bytes) -> None:
+    """The slow path of ``_append_har_entry``: parse the whole file, append, and replace it atomically.
+
+    The new file is written to a temporary file of its own beside ``path`` (created ``0600``), given the old
+    file's permission bits, and renamed over ``path``, so no other writer shares it and a private HAR stays
+    private. A file from another tool keeps its metadata, so it is written by ``json.dumps``, no longer starts
+    with ``HAR_HEADER``, and every later call takes this path again; that costs a parse per entry.
+    """
+    empty = json.loads(HAR_HEADER + HAR_TRAILER)
+    mode = 0o600
+    try:
+        with open(path, "rb") as f:
+            mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+            har = json.loads(f.read().decode("utf-8-sig"))
+        entries = har["log"]["entries"]
+        if not isinstance(entries, list):
+            raise ValueError("log.entries is not a list")
+    except FileNotFoundError:  # gone since the caller looked: nothing to keep
+        har, entries = empty, empty["log"]["entries"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        backup = f"{path}.{time.time_ns()}.bak"
+        os.replace(path, backup)
+        internal_logger.warning(f"{path} is not a readable HAR; kept it as {backup} and started a new one.")
+        har, entries = empty, empty["log"]["entries"]
+    entries.append(json.loads(entry))
+    if {**har, "log": {**har["log"], "entries": []}} == json.loads(HAR_HEADER + HAR_TRAILER):
+        data = HAR_HEADER + b",\n".join(json.dumps(e).encode("utf-8") for e in entries) + HAR_TRAILER
+    else:  # someone else's metadata or pages: keep them
+        data = json.dumps(har).encode("utf-8")
+    folder, name = os.path.split(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+        raise
 
 
 class StepFailed(OpticsError):
