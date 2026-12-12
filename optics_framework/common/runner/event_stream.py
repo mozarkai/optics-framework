@@ -116,7 +116,7 @@ class EventStreamPrinter(EventSubscriber):
 
     def _reason(self, event: Event) -> str:
         """The failure's message and code; a parent that failed for its step's reason shows only the code."""
-        message = " ".join(event.message.split())
+        message = " ".join(event.message.replace("\u00a0", "\\u00a0").split())
         code = f" [{event.code}]" if event.code else ""
         device = event.extra.get("device")
         repeated = event.entity_type != EntityType.KEYWORD and message and message == self._last_reason.get(device)
