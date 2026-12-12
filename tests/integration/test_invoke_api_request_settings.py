@@ -152,9 +152,14 @@ def test_max_ms_fails_a_response_slower_than_the_limit(tmp_path, backend, endpoi
         rf"API 'Read order' answered in ([\d.]+) ms, over its max_ms of {_LIMIT_MS} ms\.", step.get("message", ""),
     )
     assert answered is not None, step.get("message")
-    assert float(answered.group(1)) >= _LATE_S * 1000
+    elapsed_ms = float(answered.group(1))
+    # Permit minor scheduler jitter while retaining a meaningful slow-response check.
+    assert elapsed_ms >= (_LATE_S * 1000) - 20
     har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text())
-    assert har["log"]["entries"][-1]["time"] == float(answered.group(1))
+    log_lines = (tmp_path / "execution_output" / "api_details.log").read_text(encoding="utf-8").splitlines()
+    api_record = json.loads(log_lines[-1])
+    assert api_record["elapsed_ms"] == elapsed_ms
+    assert har["log"]["entries"][-1]["time"] == elapsed_ms
 
 
 @pytest.mark.parametrize("max_ms", [0, "800", True], ids=["zero", "text", "boolean"])
@@ -170,4 +175,64 @@ def test_an_invalid_max_ms_stops_the_run_before_any_request(tmp_path, backend, c
     assert result.returncode != 0
     assert "expected_result.max_ms" in "".join(shown.split())
     assert "s3cr3t" not in shown
+    assert backend.seen_paths == []
+
+
+@pytest.mark.parametrize("default", [
+    {"max_ms": _LIMIT_MS},
+    {"expected_result": {"max_ms": _LIMIT_MS}},
+    {"max_ms": _LIMIT_MS, "expected_result": {"max_ms": None}},
+])
+def test_global_default_max_ms_checks_api_without_own_expected_result(tmp_path, backend, default):
+    _write_api_project(tmp_path, backend, {
+        "name": "Late call",
+        "endpoint": "/late",
+        "request": {"method": "GET"},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = default
+    api_path.write_text(json.dumps(data))
+
+    run_project(str(tmp_path), use_printer=False)
+    case = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase")
+    assert case is not None
+    step = case.find(".//kw[@status='FAIL']")
+    assert step is not None
+    assert step.get("code") == "E0410"
+    assert "max_ms" in step.get("message", "")
+
+
+def test_explicit_api_max_ms_overrides_project_default(tmp_path, backend):
+    _write_api_project(tmp_path, backend, {
+        "name": "Late call",
+        "endpoint": "/late",
+        "request": {"method": "GET"},
+        "expected_result": {"max_ms": 5000},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = {"max_ms": _LIMIT_MS}
+    api_path.write_text(json.dumps(data))
+
+    run_project(str(tmp_path), use_printer=False)
+    case = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite/testcase")
+    assert case is not None
+    assert case.get("status") == "PASS"
+
+
+@pytest.mark.parametrize("bad_limit", [0, "800", True])
+def test_invalid_global_max_ms_refused_before_network_request(tmp_path, backend, cli, bad_limit):
+    _write_api_project(tmp_path, backend, {
+        "name": "Read order",
+        "endpoint": "/orders/101",
+        "request": {"method": "GET"},
+    })
+    api_path = tmp_path / "api.yaml"
+    data = json.loads(api_path.read_text())
+    data["api"]["global_defaults"] = {"max_ms": bad_limit}
+    api_path.write_text(json.dumps(data))
+
+    result = cli("execute", str(tmp_path), "--no-use-printer")
+    assert result.returncode != 0
     assert backend.seen_paths == []

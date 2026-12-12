@@ -1246,6 +1246,7 @@ class FlowControl:
         collection, api_def = self._api_named(api_identifier)
 
         try:
+            default_max_ms = self._default_api_max_ms()
             url, headers, body = self._prepare_request_details(collection, api_def)
         finally:
             self._forget_extracts(api_def)
@@ -1255,7 +1256,7 @@ class FlowControl:
         response, elapsed_ms = self._execute_request(url, headers, body, api_def.request.method, api_def.request.timeout)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
         try:
-            self._process_response(response, api_def, elapsed_ms)
+            self._process_response(response, api_def, elapsed_ms, default_max_ms)
         except Exception:
             self._forget_extracts(api_def)
             raise
@@ -1560,28 +1561,54 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
-        """Checks the response against its definition, then saves what it extracts to session elements."""
-        if not api_def.expected_result:
-            internal_logger.debug("No expected_result defined in API definition.")
-            return
+    def _default_api_max_ms(self) -> int | None:
+        """A project-wide response deadline, overridden by an API's own max_ms.
 
-        expected_status = api_def.expected_result.expected_status
-        if expected_status is not None and response.status_code != expected_status:
-            raise OpticsError(
-                Code.E0410,
-                message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
-            )
-        max_ms = api_def.expected_result.max_ms
+        Both `global_defaults.max_ms` and
+        `global_defaults.expected_result.max_ms` are accepted.
+        """
+        api_data = getattr(self.session, "apis", None)
+        defaults = api_data.global_defaults if isinstance(api_data, ApiData) else {}
+        nested = defaults.get("expected_result")
+        source = nested if isinstance(nested, dict) and nested.get("max_ms") is not None else defaults
+        max_ms = source.get("max_ms")
+        if max_ms is not None and (type(max_ms) is not int or max_ms <= 0):
+            raise OpticsError(Code.E0503, message="API global_defaults.max_ms must be a positive integer.")
+        return max_ms
+
+    @staticmethod
+    def _check_api_elapsed_limit(
+        api_def: ApiDefinition, elapsed_ms: float, default_max_ms: int | None,
+    ) -> None:
+        expected = api_def.expected_result
+        max_ms = expected.max_ms if expected is not None and expected.max_ms is not None else default_max_ms
         if max_ms is not None and elapsed_ms > max_ms:
             raise OpticsError(
                 Code.E0410,
                 message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
+    def _process_response(
+        self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float,
+        default_max_ms: int | None = None,
+    ) -> None:
+        """Checks the response against its definition, then saves what it extracts to session elements."""
+        expected = api_def.expected_result
+        if expected is None and default_max_ms is None:
+            internal_logger.debug("No expected_result defined in API definition.")
+            return
+
+        expected_status = expected.expected_status if expected is not None else None
+        if expected_status is not None and response.status_code != expected_status:
+            raise OpticsError(
+                Code.E0410,
+                message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
+            )
+        self._check_api_elapsed_limit(api_def, elapsed_ms, default_max_ms)
+
         if self.session is None:
             raise ValueError(NO_SESSION_PRESENT)
-        if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
+        if expected is None or not (expected.extract or expected.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
         if response_data is None:
