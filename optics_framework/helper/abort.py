@@ -16,11 +16,7 @@ class MissingExtraError(RuntimeError):
 
 
 def reinstall_guidance() -> tuple[str, ...]:
-    """Reinstall advice for the environment actually in use.
-
-    A broken install is precisely the case where a hardcoded ``pip install`` is
-    most likely to be wrong: uv and pipx environments have no pip to run, and a
-    manager-owned one would discard the reinstall on its next sync."""
+    """Environment-specific reinstall commands (never hardcoded ``pip install`` for uv/pipx/manager venvs)."""
     env = detect()
     package = "optics-framework"
     if env.kind is EnvKind.TOOL:
@@ -47,12 +43,9 @@ def abort_with_panel(lines: list[str], code: str | None = None, status: int = 1)
 
 
 def show_start_panel(lines: list[str], code: str | None = None) -> None:
-    """Print ``lines`` in a red "Cannot start" panel on stderr, titled with ``code`` when given.
+    """Print ``lines`` as plain text in a red "Cannot start" panel on stderr, titled with ``code`` when given.
 
-    rich is imported lazily: when the install is broken enough that rich
-    itself is missing, the caller must still get the guidance, not a
-    second traceback. Lines are rendered as plain text, not markup, since
-    they carry test names, paths and exception messages verbatim.
+    Imports ``rich`` lazily so a broken install missing ``rich`` still prints guidance.
     """
     text = _masked("\n".join(lines))
     try:

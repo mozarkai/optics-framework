@@ -1,14 +1,4 @@
-"""``optics quickstart`` — the guided golden path for beginners.
-
-One command walks a newcomer from "nothing installed" to a runnable project:
-welcome → pick a domain → install the right engine → scaffold the project →
-answer a short config Q&A → doctor verifies everything → next steps.
-
-The wizard offers to run the new project once, but only after doctor reports
-nothing blocking and only behind a yes/no — the first execution stays an
-intentional, visible act, it just no longer has to be typed out by hand.
-``dry_run`` is never invoked; it stays a printed next move.
-"""
+"""``optics quickstart`` guided onboarding wizard (domain, install, scaffold, configure, doctor, optional first run)."""
 import os
 import types
 
@@ -57,7 +47,6 @@ _CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "two_browsers"}
 
 
 def run_quickstart() -> None:
-    """Run the full guided journey end to end."""
     onboarding.welcome(first_run=onboarding.is_first_run())
     domain = _ask_domain()
     platform = project_config.ask_platform(domain)
@@ -93,12 +82,7 @@ def run_quickstart() -> None:
             raise SystemExit(1)
         project_path = os.path.join(base_path, name)
 
-    # The wizard resolved its template question above and prints its own next
-    # steps below (configured=True — it just wrote the user's answers into
-    # config.yaml), so suppress create_project's picker and guidance block:
-    # pick_template=False makes template=None deterministically mean "blank"
-    # instead of re-prompting on a TTY, and show_next_steps=False avoids a
-    # duplicate — for blank projects contradictory — advice block.
+    # Suppress create_project's picker and next-steps block; quickstart owns both.
     initialize.create_project(types.SimpleNamespace(
         name=name, path=base_path, force=False, template=template, git_init=False),
         show_next_steps=False, pick_template=False)
@@ -113,10 +97,7 @@ def run_quickstart() -> None:
 
 
 def _offer_first_run(project_path: str) -> bool:
-    """Offer to run the new project once; True when the run passed.
-
-    Only reached when doctor found nothing blocking, so the wizard never
-    invites a run it already knows will fail."""
+    """Offer to run the new project once (only called when doctor found no blockers); returns True if passed."""
     onboarding.blank_line()
     if not Confirm.ask("Run your first test now?", default=True):
         return False
@@ -124,11 +105,7 @@ def _offer_first_run(project_path: str) -> bool:
 
 
 def _run_project(project_path: str) -> bool:
-    """Run the project, surviving a run that goes wrong.
-
-    A device dropping mid-test raises out of the runner, which would take the
-    wizard's closing guidance down with it — and a failed first run is when a
-    newcomer most needs to be told what to do next."""
+    """Run the project, catching runner errors so closing guidance still prints on a failed first run."""
     try:
         return execute.run_project(project_path)
     except Exception as error:
@@ -152,19 +129,11 @@ def _ask_domain() -> str:
 
 
 def _offer_engine_install(token: str | None) -> None:
-    """Offer to pip-install the engines a ``setup`` token (a domain bundle or one engine name) names; None offers nothing.
-
-    The domain doubles as a ``setup`` bundle token ("mobile"/"web"), so engine
-    resolution keeps a single source of truth in setup.py's bundles — this
-    module never re-lists engines. A desktop needs only the Appium engine.
-
-    A failed install never aborts the wizard. ``install_extras`` already
-    explains an environment that refuses the install and names the command that
-    would work there, so this only adds that the wizard is carrying on."""
+    """Offer to install engines for a ``setup`` bundle/engine token; failures warn and continue."""
     if token is None:
         return
     requests, invalid = resolve_engines([token])
-    if invalid or not requests:  # defensive: the domain is a fixed bundle token
+    if invalid or not requests:
         return
     names = ", ".join(sorted({req.engine.name for req in requests}))
     onboarding.blank_line()
@@ -181,10 +150,7 @@ def _offer_engine_install(token: str | None) -> None:
 
 
 def _choose_start(sample: str | None) -> str | None:
-    """Sample to start from, or None for a blank project.
-
-    Offering the platform's own sample as a yes/no keeps the common path to one
-    keystroke; the full list is shown only to whoever declines it."""
+    """Confirm the platform's default sample in one prompt, falling back to the full list if declined."""
     if sample and sample in initialize.available_templates():
         onboarding.blank_line()
         if Confirm.ask(f"Start from the '{sample}' example, so you have a test "
@@ -211,15 +177,7 @@ def _choose_template() -> str | None:
 
 
 def _build_config(project_path: str, template: str | None, domain: str, platform: str) -> None:
-    """Q&A-render-write the project's config.yaml.
-
-    The wizard's already-chosen ``domain`` constrains the platform question —
-    a mobile user must not be able to pick web-selenium and end up with an
-    engine they never installed.
-
-    write_project_config overwrites unconditionally, so the wizard owns the
-    confirm-before-overwrite: a sample template ships a curated, runnable
-    config and must not lose it to a silent regeneration."""
+    """Run config Q&A constrained to ``domain``, confirming before overwriting a template's working ``config.yaml``."""
     config_path = os.path.join(project_path, "config.yaml")
     if template is not None and os.path.isfile(config_path):
         onboarding.blank_line()

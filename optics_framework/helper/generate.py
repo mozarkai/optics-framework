@@ -88,11 +88,7 @@ def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...
 
 
 def _positions_to_names(method_name: str, count: int, accepted: Optional[frozenset]) -> Tuple[int, Tuple[str, ...]]:
-    """Where a step's positional values stop lining up with the SDK method, and the runner names to pass them by.
-
-    A runner step binds its values by the keyword's positional order; where the SDK method takes the same
-    parameter at another position (its added params are keyword-only), the values from there on go by name.
-    """
+    """Return where positional runner args diverge from SDK positions (due to keyword-only SDK params) and the names to bind them by."""
     runner, sdk = _positional_names(method_name)
     if accepted is None:
         return count, ()
@@ -104,12 +100,7 @@ def _positions_to_names(method_name: str, count: int, accepted: Optional[frozens
 
 
 def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tuple[str, str]]:
-    """Split ``name=value`` when ``name`` is a parameter of the target method.
-
-    Locators such as ``css=#login`` or ``text=Login`` also look like ``name=value``
-    but are the step's element, so they stay positional. The value is passed as the runner
-    passes it: the YAML reader has already dropped one layer of quotes, a CSV cell none.
-    """
+    """Split ``name=value`` only when ``name`` is an accepted parameter, leaving locators like ``css=#login`` positional."""
     match = _KWARG.match(param)
     if not match or (accepted is not None and match.group(1) not in accepted):
         return None
@@ -215,7 +206,6 @@ def _robot_codepoint(char: str) -> str:
 
 logger = logging.getLogger(__name__)
 
-# Type aliases for clarity
 TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
@@ -223,8 +213,6 @@ Config = Dict
 
 
 class TestFrameworkGenerator(ABC):
-    """Abstract base class for generating test framework code."""
-
     def __init__(self, keep_secrets: bool = False):
         self.logger = logging.getLogger(__name__)
         self._by_name: frozenset[str] = frozenset()
@@ -316,9 +304,7 @@ def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
 
 
 def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
-    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value.
-
-    The generated file expands environment references, so an element's ``$`` is written as ``$$``."""
+    """Build the generated devices block, copying shared single-value elements into devices that lack them (escaping ``$`` as ``$$`` for env expansion)."""
     devices = _devices(config)
     lacked = {
         name for name in _device_values(config)
@@ -518,8 +504,6 @@ _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items(
 
 
 class PytestGenerator(TestFrameworkGenerator):
-    """Generator for pytest-compatible test code."""
-
     def generate(
         self,
         test_cases: TestCases,
@@ -639,8 +623,6 @@ class PytestGenerator(TestFrameworkGenerator):
 
 
 class RobotGenerator(TestFrameworkGenerator):
-    """Generator for Robot Framework-compatible test code."""
-
     def generate(
         self,
         test_cases: TestCases,
@@ -912,13 +894,7 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
 
 
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
-    """Yield ``(file_path, file_format, content_type)`` for every recognised file.
-
-    Walks ``folder_path`` recursively so files organised into subfolders
-    (``test_cases/``, ``modules/``, ``test_data/`` — the layout ``optics init``
-    scaffolds) are discovered, not only files sitting at the project root. Caches,
-    generated code and run artefacts are skipped.
-    """
+    """Yield ``(file_path, file_format, content_type)`` recursively under ``folder_path``, skipping caches and generated artifacts."""
     for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
@@ -938,7 +914,6 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         "config": [],
     }
 
-    # First pass: collect all files by type
     all_files_by_type: dict[str, dict[str, list[str]]] = {
         "test_cases": {"csv": [], "yaml": []},
         "modules": {"csv": [], "yaml": []},
@@ -950,22 +925,9 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         if content_type in all_files_by_type:
             all_files_by_type[content_type][file_format].append(file_path)
 
-    # Apply merging rules:
-    # - test_cases: Merge all files, raise error on conflicts
-    # - modules: Merge all files, raise error on conflicts
-    # - elements: Merge all files, raise error on conflicts
-    # - config: Always YAML only
-
-    # Test cases: Merge all with conflict detection
     files["test_cases"] = all_files_by_type["test_cases"]["csv"] + all_files_by_type["test_cases"]["yaml"]
-
-    # Modules: Merge both CSV and YAML with conflict detection
     files["modules"] = all_files_by_type["modules"]["csv"] + all_files_by_type["modules"]["yaml"]
-
-    # Elements: Merge both CSV and YAML with conflict detection
     files["elements"] = all_files_by_type["elements"]["csv"] + all_files_by_type["elements"]["yaml"]
-
-    # Config: YAML only
     files["config"] = all_files_by_type["config"]["yaml"]
 
     return files
@@ -984,14 +946,12 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
 def read_mixed_data(files: list[str], data_type: str) -> dict:
     """Read and merge data from multiple CSV and YAML files with conflict detection."""
     merged_data = {}
-    conflict_sources = {}  # Track which file each key came from
+    conflict_sources = {}
 
     for file_path in files:
         data = _read_project_file(file_path, data_type)
-        # Check for conflicts and merge the data
         for key, value in data.items():
             if key in merged_data:
-                # Conflict detected - raise descriptive error
                 existing_source = conflict_sources[key]
                 current_source = os.path.basename(file_path)
                 raise ValueError(
@@ -1193,10 +1153,8 @@ def generate_test_file(
     keep_secrets: bool = False,
     on: List[str] | None = None,
 ) -> None:
-    """Generate a test file from mixed CSV and YAML files in the specified folder."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    # Find all files for mixed CSV/YAML support
     all_files = find_all_files(folder_path)
 
     required = {
@@ -1222,12 +1180,10 @@ def generate_test_file(
         raise ValueError(
             f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
 
-    # Read and merge data from all files
     test_cases = read_mixed_data(all_files["test_cases"], "test_cases")
     modules = read_mixed_data(all_files["modules"], "modules")
     elements = read_mixed_data(all_files["elements"], "elements")
 
-    # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
     of_other_devices = _device_values(config) - frozenset(elements)
