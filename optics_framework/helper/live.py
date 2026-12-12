@@ -54,7 +54,7 @@ from optics_framework.common.runner.data_reader import (
     csv_rows,
     test_steps,
 )
-from optics_framework.common.runner.step_params import step_arguments, step_candidates
+from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
 from optics_framework.common.utils import escape_csv_value, walk_project
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
@@ -551,11 +551,9 @@ class LiveController:
             )
 
         method = self.keyword_map[func_name]
-        call_params, store_as = utils.split_store_as(params)
 
         try:
-            if store_as is not None:
-                utils.require_store_name(store_as)
+            call_params, store_as = split_store_as_params(params)
             param_candidates = step_candidates(method, call_params, self._session_elements(), _undefined_element)
         except OpticsError as exc:
             return ActionResult(
@@ -699,10 +697,7 @@ class LiveController:
     def _agent_call(self, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
         """Run one agent call as ``name=value`` params, each list a fallback; returns its value and strategy."""
         method = self.keyword_map[keyword]
-        store_raw = params.get(utils.STORE_AS)
-        store_text = store_raw if isinstance(store_raw, str) else ""
-        store_as = utils.store_name(store_text) if utils.STORE_AS in params else None
-        call_params = {name: value for name, value in params.items() if name != utils.STORE_AS}
+        call_params, store_as = split_store_as_params(params)
         values = [v for v in call_params.values() if not isinstance(v, list)]
         expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element))
         candidates = [

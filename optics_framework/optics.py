@@ -90,20 +90,6 @@ def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
     ]
 
 
-def _normalize_fallback_values(name: str, val: Any) -> List[str]:
-    if val is None:
-        return []
-    if isinstance(val, list):
-        if not val:
-            raise ValueError(f"Empty list not allowed for parameter '{name}'")
-        if not all(isinstance(x, str) for x in val):
-            raise TypeError(f"Parameter '{name}' must be List[str], got mixed types")
-        return val
-    if isinstance(val, str):
-        return [val]
-    raise TypeError(f"Parameter '{name}' must be str or List[str], got {type(val)}")
-
-
 def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
     @wraps(func)
@@ -116,20 +102,17 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
         fallback_lists = {
-            k: _normalize_fallback_values(k, call_args[k])
+            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]))
             for k in _extract_fallback_keys(func)
             if call_args.get(k) is not None
         }
-        fallback_lists = {k: utils.with_known_values(target.session.elements, values) for k, values in fallback_lists.items()}
         keys = list(fallback_lists)
-        element_pool = fallback_lists.get("element")
-
-        def attempt(combo: tuple[str, ...]) -> Any:
-            if element_pool and len(element_pool) > 1:
-                fallback.bind_alternatives("element", element_pool)
-            return func(self, **{**call_args, **dict(zip(keys, combo))})
-
-        return fallback.run([fallback_lists[k] for k in keys], attempt, func.__name__)
+        return fallback.run(
+            [fallback_lists[k] for k in keys],
+            lambda combo: func(self, **{**call_args, **dict(zip(keys, combo))}),
+            func.__name__,
+            element_pool=fallback_lists.get("element", ()),
+        )
 
     return wrapper
 
