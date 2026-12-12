@@ -53,6 +53,16 @@ def _write_config(tmp_path, answers=None, raw=None) -> str:
 
 
 class TestValidateProject:
+    def test_invalid_utf8_is_reported_as_a_config_failure(self, tmp_path):
+        (tmp_path / "config.yaml").write_bytes(b"project_name: Caf\xe9\n")
+
+        row, = doctor.validate_project(str(tmp_path))
+
+        assert row.name == "config: file"
+        assert row.status == "fail"
+        assert "config.yaml" in row.detail
+        assert "UTF-8" in row.detail
+
     def test_a_devices_project_gets_the_rows_of_each_device(self, tmp_path):
         rows = {row.name: row.status for row in doctor.validate_project(_write_config(tmp_path, raw=DEVICES_CONFIG))}
         assert rows == {
