@@ -58,45 +58,39 @@ class DriverInterface(ABC):
         """Launch an application and return its session ID if available."""
         pass
 
-    @abstractmethod
     def launch_other_app(self, app_name: str, event_name: str | None) -> None:
         """Launch an application."""
-        pass
+        self._unsupported("launch_other_app")
 
-    @abstractmethod
     def get_app_version(self) -> str:
         """Get the version of the application."""
-        pass
+        self._unsupported("get_app_version")
 
     @abstractmethod
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
         """Press an element by absolute coordinates."""
         pass
 
-    @abstractmethod
     def press_element(self, element: str, repeat: int, event_name: Optional[str] = None) -> None:
         """Press an element using Appium."""
-        pass
+        self._unsupported("press_element")
 
-    @abstractmethod
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int, event_name: Optional[str] = None) -> None:
         """Press an element by percentage coordinates."""
-        pass
+        self._unsupported("press_percentage_coordinates")
 
     @abstractmethod
     def enter_text(self, text: str, event_name: Optional[str] = None) -> None:
         """Enter text into an element."""
         pass
 
-    @abstractmethod
     def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
         """Press a key code."""
-        pass
+        self._unsupported("press_keycode")
 
-    @abstractmethod
     def enter_text_element(self, element: str, text: str, event_name: Optional[str] = None) -> None:
         """Enter text into an element."""
-        pass
+        self._unsupported("enter_text_element")
 
     @abstractmethod
     def enter_text_using_keyboard(self, text: str, event_name: Optional[str] = None) -> None:
@@ -108,58 +102,47 @@ class DriverInterface(ABC):
         """Clear text from an element."""
         pass
 
-    @abstractmethod
     def clear_text_element(self, element: str, event_name: Optional[str] = None) -> None:
         """Clear text from an element."""
-        pass
+        self._unsupported("clear_text_element")
 
-    @abstractmethod
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
         """Swipe in a specified direction starting at ``(x_coor, y_coor)`` for ``swipe_length`` pixels."""
-        pass
+        self._unsupported("swipe")
 
-    @abstractmethod
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: Optional[str] = None) -> None:
         """Swipe in a specified direction by percentage; ``x_percentage``, ``y_percentage`` (start position) and ``swipe_length_percentage`` are 0-100 percentages of the screen width and height."""
-        pass
+        self._unsupported("swipe_percentage")
 
-    @abstractmethod
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
         """Swipe an element in a specified direction."""
-        pass
+        self._unsupported("swipe_element")
 
     @abstractmethod
     def scroll(self, direction: str, duration: int, event_name: Optional[str] = None) -> None:
         """Scroll in a specified direction."""
         pass
 
-    @abstractmethod
     def get_text_element(self, element: str) -> str:
         """Get the text of an element."""
-        pass
+        self._unsupported("get_text_element")
 
-    @abstractmethod
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """Forcefully terminates the specified application."""
-        pass
+        self._unsupported("force_terminate_app")
 
     @abstractmethod
     def terminate(self) -> None:
         """Terminate the application."""
         pass
 
-    @abstractmethod
     def get_driver_session_id(self) -> Optional[str]:
-        """Return the underlying Appium session ID if supported by the driver.
+        """Return the underlying Appium session ID if supported by the driver."""
+        self._unsupported("get_driver_session_id")
 
-        For non-Appium drivers, raise NotImplementedError.
-        """
-        pass
-
-    @abstractmethod
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         """Execute JavaScript/script in the current context."""
-        pass
+        self._unsupported("execute_script")
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
