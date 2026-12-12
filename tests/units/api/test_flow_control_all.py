@@ -187,6 +187,28 @@ class TestInvokeApi:
         assert "api_details.log" not in (explain(error.value).hint or "")
 
 
+class TestInvokeApiNullResponse:
+    @pytest.mark.parametrize(("path", "condition", "reason"), [
+        pytest.param("$.id", "$ == 7", "found no match", id="missing-field-in-null"),
+        pytest.param("$", "$ != None", "assertion failed", id="null-root-fails-condition"),
+    ])
+    def test_failed_jsonpath_assertion_is_reported(self, flow_control, monkeypatch, fake_response, path, condition, reason):
+        response = fake_response(text="null")
+        response.json = lambda: None
+        _api(flow_control, monkeypatch, fake_response, jsonpath=[{"path": path, "condition": condition}], resp=response)
+
+        with pytest.raises((AssertionError, OpticsError), match=reason):
+            flow_control.invoke_api("testcol.bar")
+
+    def test_jsonpath_can_assert_the_root_is_null(self, flow_control, monkeypatch, fake_response):
+        response = fake_response(text="null")
+        response.json = lambda: None
+        _api(flow_control, monkeypatch, fake_response,
+             jsonpath=[{"path": "$", "condition": "$ == None"}], resp=response)
+
+        assert flow_control.invoke_api("testcol.bar")["body"] is None
+
+
 class TestExpressionCondition:
     def test_a_variable_inside_quotes_is_refused(self, flow_control):
         run = _module_runner({"modA": ["ran:modA"], "modElse": ["ran:modElse"]})
