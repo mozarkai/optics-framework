@@ -273,3 +273,16 @@ def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, mon
     monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
     assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
     assert flow_control.session.elements.get_first("secret_pw") == secret_value
+
+
+@pytest.mark.parametrize(("value", "condition"), [
+    (True, "$ == true"),
+    (False, "$ == false"),
+    (None, "$ == null"),
+    ("true", "$ != true"),
+], ids=["true", "false", "null", "text_true_is_not_true"])
+def test_a_jsonpath_condition_reads_json_literals(flow_control, monkeypatch, fake_response, value, condition):
+    _api(flow_control, monkeypatch, fake_response,
+         jsonpath=[{"path": "$.data.value", "condition": condition}],
+         resp=fake_response(json_data={"data": {"value": value}}))
+    assert flow_control.invoke_api("testcol.bar")["body"] == {"data": {"value": value}}
