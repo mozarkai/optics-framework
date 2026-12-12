@@ -61,8 +61,14 @@ def show_start_panel(lines: list[str], code: str | None = None) -> None:
         from rich.text import Text
 
         title = f"Cannot start: {code}" if code else "Cannot start"
-        Console(file=sys.stderr).print(
-            Panel(Text(text), title=title, border_style="red"))
+        body = Text(text)
+        console = Console(file=sys.stderr)
+        # Not console.is_terminal: FORCE_COLOR makes Rich call a redirected stderr a terminal.
+        if not (sys.stderr and sys.stderr.isatty()):
+            # A log has no screen edge, and a path folded at 80 columns breaks between the panel's borders.
+            body.expand_tabs(console.tab_size)
+            console.width = max([console.width, *(line.cell_len + 4 for line in body.split("\n"))])
+        console.print(Panel(body, title=title, border_style="red"))
     except ImportError:
         print(f"{code}\n{text}" if code else text, file=sys.stderr)
 
