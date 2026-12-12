@@ -534,7 +534,7 @@ class TestRunner(Runner):
             )
             test_case_result = self.result_printer.test_state.get(test_case_name)
             if test_case_result:
-                self.result_printer.print_tree_log(test_case_result)
+                self.result_printer.print_tree_log(test_case_result, result)
 
     async def _send_event(
         self,

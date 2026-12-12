@@ -144,6 +144,11 @@ def use_secrets(secrets: set[str]) -> None:
     _active_secrets.set(secrets)
 
 
+def session_secrets() -> frozenset[str]:
+    """A detached copy of the active context's values for masking on another thread."""
+    return frozenset(_active_secrets.get() or ())
+
+
 def _is_secret(name: str | None, text: str) -> bool:
     return is_secret_name(name) and len(text) >= MIN_SECRET_LENGTH
 
