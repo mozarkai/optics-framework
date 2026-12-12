@@ -42,14 +42,14 @@ def round_missed() -> None:
 
 def _give_up(interval: float, deadline: float) -> bool:
     """After a poll that missed: True once ``deadline`` (``time.monotonic``) has passed or the waiter found the element;
-    otherwise pause and return False. Without a waiter the pause is ``interval``, as before; a waiter's pause stops at
+    otherwise pause and return False. Both the default pause and a custom waiter's pause stop at
     the deadline."""
     left = deadline - time.monotonic()
     if left <= 0:
         return True
     waiter = _waiter.get()
     if waiter is None:
-        time.sleep(interval)
+        time.sleep(min(interval, left))
         return False
     return waiter(min(interval, left), left)
 
