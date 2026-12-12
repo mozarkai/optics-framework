@@ -6,11 +6,10 @@ from typing import Literal
 import cv2
 import numpy as np
 from optics_framework.common.image_interface import ImageInterface
+from optics_framework.common.image_match import ImageHit, MatchResult, select_copy
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.engines.vision_models.base_methods import load_template
 from optics_framework.common import utils
-
-_MatchResult = tuple[Literal[True], tuple[int, int], tuple[tuple[int, int], tuple[int, int]]]
 
 
 class _IndexMiss:
@@ -29,8 +28,6 @@ _PEAK_CANDIDATE_CAP = 4096
 _REFINE_CAP = 64
 _COARSE_SIDE = 24
 _COARSE_SLACK = 0.1
-# How far under the best hit a copy may score on a clean frame; a noisier best widens it by its own shortfall.
-_COPY_MARGIN = 0.03
 _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
@@ -98,15 +95,6 @@ class _Coarse:
     template_shape: tuple[int, int]
 
 
-@dataclass(frozen=True)
-class _Hit:
-    x: int
-    y: int
-    w: int
-    h: int
-    score: float
-
-
 def _gray(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
@@ -170,7 +158,7 @@ def _coarse_scan(
     return best
 
 
-def _refine(frame: np.ndarray, template: np.ndarray, center: tuple[float, float], margin: int) -> _Hit | None:
+def _refine(frame: np.ndarray, template: np.ndarray, center: tuple[float, float], margin: int) -> ImageHit | None:
     """Best full-resolution placement of ``template`` within ``margin`` px of ``center``."""
     th, tw = template.shape[:2]
     x0 = max(0, round(center[0] - tw / 2) - margin)
@@ -179,7 +167,7 @@ def _refine(frame: np.ndarray, template: np.ndarray, center: tuple[float, float]
     if not _fits(template, window):
         return None
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED))
-    return _Hit(x0 + x, y0 + y, tw, th, float(score))
+    return ImageHit(x0 + x, y0 + y, tw, th, float(score))
 
 
 def _refine_scale(
@@ -189,21 +177,6 @@ def _refine_scale(
     trials = ((s, _refine(frame, _resize(template, s), center, margin)) for s in (scale / half_step, scale, scale * half_step))
     scored = [(hit.score, s) for s, hit in trials if hit is not None]
     return max(scored)[1] if scored else scale
-
-
-def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
-    """The strongest hit, or the ``index``-th copy of it in reading order."""
-    if not hits:
-        return None
-    best = max(hits, key=lambda h: h.score)
-    if index is None:
-        return best
-    # A look-alike (a list row or button with another label) clears the bar too; index counts copies only.
-    hits = [h for h in hits if h.score >= best.score - _COPY_MARGIN - (1 - best.score)]
-    # hits[-1] would otherwise wrap silently to the last match.
-    if index < 0 or index >= len(hits):
-        return _INDEX_MISS
-    return sorted(hits, key=lambda h: (h.y, h.x))[index]
 
 
 class TemplateMatchingHelper(ImageInterface):
@@ -292,7 +265,7 @@ class TemplateMatchingHelper(ImageInterface):
     def _match_template_fast(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, prepared: _PreparedTemplate | None = None,
-    ) -> _MatchResult | _IndexMiss | None:
+    ) -> MatchResult | _IndexMiss | None:
         """Locate ``template`` in ``frame`` via normalised cross-correlation.
 
         Returns the match tuple on success, ``None`` when nothing clears
@@ -321,7 +294,7 @@ class TemplateMatchingHelper(ImageInterface):
     def _search(
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, scales: tuple[float, ...], factor: float | None = None,
-    ) -> _MatchResult | _IndexMiss | None:
+    ) -> MatchResult | _IndexMiss | None:
         """Pick the best scale on a coarse copy, then score each instance at full resolution."""
         if factor is None:
             factor = _coarse_factor(template)
@@ -339,11 +312,13 @@ class TemplateMatchingHelper(ImageInterface):
             scale = _refine_scale(frame, template, scale, centers[0], margin)
         sized = _resize(template, scale)
         hits = [h for h in (_refine(frame, sized, c, margin) for c in centers) if h and h.score >= confidence_level]
-        hit = _pick(hits, index)
-        if not isinstance(hit, _Hit):
-            return hit
+        if not hits:
+            return None
+        hit = select_copy(hits, index)
+        if hit is None:
+            return _INDEX_MISS
         internal_logger.debug("Template matched at scale %.2f, score %.3f.", scale, hit.score)
-        return True, (hit.x + hit.w // 2, hit.y + hit.h // 2), ((hit.x, hit.y), (hit.x + hit.w, hit.y + hit.h))
+        return hit.as_result()
 
     @staticmethod
     def _distinct_peaks(

@@ -6,6 +6,7 @@ import requests
 from optics_framework.common.caller_policy import post_remote_endpoint
 from optics_framework.common.error import OpticsError
 from optics_framework.common.image_interface import ImageInterface
+from optics_framework.common.image_match import ImageHit, MatchResult, select_copy
 from optics_framework.common import utils
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.engines.vision_models.base_methods import load_template, save_match_annotation
@@ -86,20 +87,10 @@ class RemoteImageDetection(ImageInterface):
             raise RuntimeError(
                 "Invalid response format from image detection API") from e
 
-    def find_element(self, input_data: str | np.ndarray, image: str, index: Optional[int] = None) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """
-        Locate multiple instances of a template image in the given source image using remote detection
-        and return the center coordinates and bounding box of the match at the given index.
-
-        Parameters:
-        - input_data (str | np.ndarray): Base64 encoded source image string, or the frame itself
-        - image (str): Template image path or identifier
-        - index (int): The index of the match to retrieve (default: None, returns first match)
-
-        Returns:
-        - Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-            Tuple of (success, center coordinates, bounding box) if found, None if not found or index out of bounds
-        """
+    def find_element(
+        self, input_data: str | np.ndarray, image: str, index: int | None = None
+    ) -> MatchResult | None:
+        """Return the strongest match or the zero-based copy in reading order."""
         try:
             if image is None:
                 internal_logger.error("Template image path or identifier is None.")
@@ -120,30 +111,20 @@ class RemoteImageDetection(ImageInterface):
             internal_logger.error(f"Remote detection failed: {str(e)}")
             raise RuntimeError(f"Remote detection failed: {str(e)}")
 
-        matching_elements = []
+        hits = []
         for detection in detected_images:
-            center = detection["center"]
             bbox = detection["bbox"]
-            if len(bbox) >= 2:
-                top_left = (int(bbox[0][0]), int(bbox[0][1]))
-                bottom_right = (int(bbox[1][0]), int(bbox[1][1]))
-                matching_elements.append((True, center, (top_left, bottom_right)))
+            if len(bbox) < 2:
+                continue
+            x, y = map(int, bbox[0])
+            right, bottom = map(int, bbox[1])
+            hits.append(ImageHit(x, y, right - x, bottom - y, float(detection["confidence"])))
 
-        # Determine the result
-        result = None
-        if not matching_elements:
-            internal_logger.debug("Template image not found in the source image")
-        elif index is not None:
-            if 0 <= index < len(matching_elements):
-                result = matching_elements[index]
-            else:
-                internal_logger.debug(f"Index {index} out of bounds for {len(matching_elements)} matches")
-        else:
-            result = matching_elements[0]
-
-        if result is not None:
-            save_match_annotation(input_data, [result[1:]], "detected_template", self.execution_output_dir)
-
+        hit = select_copy(hits, index)
+        if hit is None:
+            return None
+        result = hit.as_result()
+        save_match_annotation(input_data, [result[1:]], "detected_template", self.execution_output_dir)
         return result
 
     def element_exist(self, input_data, reference_data: str) -> tuple[Literal[False], tuple[None, None], None] | tuple[Literal[True], tuple[int, int], list[tuple[int, int]]]:
