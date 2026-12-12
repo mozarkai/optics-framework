@@ -38,6 +38,7 @@ class AppiumFindElement(ElementSourceInterface):
         raise NotImplementedError('Appium Find Element does not support capturing the screen state.')
 
     def get_page_source(self) -> Tuple[str, str]:
+        """Return ``(page_source, timestamp)`` for the current screen."""
         self._require_driver()
         self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
         timestamp = utils.get_timestamp()
@@ -80,6 +81,7 @@ class AppiumFindElement(ElementSourceInterface):
         return AppiumBy.ACCESSIBILITY_ID, text
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
+        """Return the located WebElement handle, or ``None`` for unsupported element types (such as images); raises when a supported locator misses."""
         driver = self._require_driver()
         element_type = utils.determine_element_type(element)
 
@@ -222,7 +224,7 @@ class AppiumFindElement(ElementSourceInterface):
         return [check(element) for element in elements]
 
     def assert_elements_visible(self, elements: List[str], timeout: int = 10, rule: str = "any"):
-        """Assert that elements are displayed and within screen bounds based on ``rule``."""
+        """Assert that elements are displayed and within screen bounds based on ``rule`` (``"any"`` or ``"all"``); raises ``TimeoutError`` on timeout."""
         return self._assert_elements_common(
             elements, timeout, rule, self._is_located_and_displayed,
             error_desc="element visibility assertion", not_found_desc="Elements not visible",

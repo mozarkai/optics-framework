@@ -29,6 +29,7 @@ class GoogleVisionHelper(TextInterface):
         return self._client
 
     def detect_text(self,frame: np.ndarray):
+        """Detect text via Google Vision and return ``(None, results)`` of ``(bbox, text, None)`` tuples, where ``bbox`` is a list of ``(x, y)`` vertices (at least 4)."""
         if frame is None or not isinstance(frame, np.ndarray):
             raise ValueError("Invalid frame provided. Ensure it's a valid NumPy array.")
 

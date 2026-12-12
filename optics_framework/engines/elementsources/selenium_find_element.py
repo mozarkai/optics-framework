@@ -23,6 +23,7 @@ class SeleniumFindElement(ElementSourceInterface):
         raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
+        """Return ``(page_source, timestamp)`` for the current page."""
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)

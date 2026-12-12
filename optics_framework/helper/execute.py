@@ -286,6 +286,7 @@ def _categorize_file_by_content(file_path: str, file_collections: dict):
 
 
 def _identify_csv_content(headers: Optional[Set[str]]) -> Set[str]:
+    """Return matching CSV content types from ``{'test_cases', 'modules', 'elements', 'error_definitions'}``."""
     content_types = set()
     if headers:
         if {"test_case", "test_step"}.issubset(headers):
@@ -309,6 +310,7 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
 
 
 def _identify_yaml_content(data: Dict) -> Set[str]:
+    """Return matching YAML content types from ``{'test_cases', 'modules', 'elements', 'api'}``."""
     keys = _normalize_yaml_keys(data)
     # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
     content_types = {section for key in keys if (section := yaml_section_name(key))}
@@ -325,6 +327,7 @@ def _normalize_yaml_keys(data: Dict) -> Set[str]:
 
 
 def identify_file_content(file_path: str) -> Set[str]:
+    """Identify a CSV or YAML file's content types from ``{'test_cases', 'modules', 'elements', 'api', 'error_definitions'}``."""
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
@@ -335,6 +338,7 @@ def identify_file_content(file_path: str) -> Set[str]:
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
+    """Return lowercased CSV header names as a set, or ``None`` if reading the file fails."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
@@ -400,7 +404,7 @@ def categorize_test_cases(
     Optional[Tuple[str, Any]],
     Dict[str, Any],
 ]:
-    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases."""
+    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases; raises ``OpticsError`` (E0503) on duplicate setup or teardown kinds."""
     wrappers: Dict[CaseKind, Tuple[str, Any]] = {}
     regular_test_cases = {}
     for name, steps in test_cases_data.items():
@@ -429,7 +433,10 @@ def _second_wrapper(kind: CaseKind, first: str, second: str) -> OpticsError:
 
 
 def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]]:
-    """Order the test cases to run: suite setup, each test wrapped in its setup and teardown, suite teardown."""
+    """Order the test cases to run: suite setup, each test wrapped in its setup and teardown, suite teardown.
+
+    Returns ``(name, steps, kind)`` triples; a test setup or teardown appears once per test, named after it.
+    """
     suite_setup, suite_teardown, setup, teardown, regular_test_cases = (
         categorize_test_cases(test_cases_data)
     )
@@ -448,6 +455,7 @@ def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]
 
 
 def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[TestCaseNode]:
+    """Build a ``TestCaseNode`` linked list from ordered ``(name, steps, kind)`` triples; returns its head or ``None`` if empty."""
     head = None
     for name, _, kind in reversed(queue):
         head = TestCaseNode(name=name, kind=kind, next=head)
@@ -560,7 +568,10 @@ _SELENIUM_DEFAULT_URL = "http://127.0.0.1:4444/wd/hub"
 
 def _probe_tcp(url: str | None, default_port: int,
                timeout: float = _PREFLIGHT_SOCKET_TIMEOUT_S) -> bool:
-    """Run a plain TCP connect check (no HTTP/retries) so unreachable servers fail fast before driver startup."""
+    """Run a plain TCP connect check (no HTTP/retries) so unreachable servers fail fast before driver startup.
+
+    ``default_port`` is used when an ``http`` URL omits a port; an ``https`` URL without a port uses 443.
+    """
     if not url or not url.strip():
         return False
     try:
@@ -579,7 +590,10 @@ def _probe_tcp(url: str | None, default_port: int,
 
 
 def _adb_device_count() -> int | None:
-    """Count ``device``-state entries after the ``adb devices`` header (ignoring offline entries and banners)."""
+    """Count ``device``-state entries after the ``adb devices`` header (ignoring offline entries and banners).
+
+    Returns ``None`` when ``adb`` is missing or cannot be executed, distinguishing missing tooling from zero devices.
+    """
     adb = shutil.which("adb")
     if adb is None:
         return None
@@ -616,7 +630,7 @@ class StartProblem(BaseModel):
 def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
     """Environment gate run before execution so driver/server errors surface as guidance instead of a fake PASS.
 
-    Skipped on dry runs or when ``OPTICS_SKIP_PREFLIGHT`` is ``1``/``true``.
+    Skipped on dry runs or when ``OPTICS_SKIP_PREFLIGHT`` is ``1``/``true``. ``folder_path`` is used only in the re-run hint.
     """
     if os.environ.get(_PREFLIGHT_SKIP_ENV, "").strip().lower() in {"1", "true"}:
         return None

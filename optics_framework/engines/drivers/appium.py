@@ -637,6 +637,7 @@ class Appium(DriverInterface):
         app_activity: Optional[str] = None,
         event_name: Optional[str] = None,
     ) -> str:
+        """Start (or attach to) an Appium session and return its session ID."""
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
@@ -811,6 +812,7 @@ class Appium(DriverInterface):
         return driver.execute_script(script, list(normalized_args))
 
     def _handle_script_execution_error(self, script: str, e: Exception) -> None:
+        """Raise ``OpticsError`` (E0401) for unsupported ``mobile:`` commands."""
         error_msg = str(e)
         is_not_implemented = "Method is not implemented" in error_msg or "NotImplementedError" in error_msg
 
@@ -871,6 +873,7 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
     def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
+        """Attach to an existing Appium session, defaulting ``executor_url`` to ``self.appium_server_url``; raises ``OpticsError`` if attaching fails."""
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
 

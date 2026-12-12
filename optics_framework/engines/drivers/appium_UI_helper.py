@@ -802,7 +802,12 @@ class UIHelper:
     def get_locator_and_strategy_using_index(
         self, element, index, strategy=None, strict: bool = False
     ) -> dict:
-        """Search all (or one) strategies in positional order and return the match at ``index``."""
+        """Search all (or one) strategies in positional order and return the match at 0-based ``index``.
+
+        ``strategy`` limits the search to one attribute (default searches ``resource-id``, ``text``,
+        ``content-desc``, ``name``, ``value``, ``label``, ``hint``, plus DOM strategies on a TV page);
+        ``strict=True`` disables fuzzy fallback and considers only exact or suffix matches.
+        """
         self.get_page_source()
         tree = self.tree
 
@@ -883,6 +888,7 @@ class UIHelper:
         return list(unique.values())
 
     def parse_bounds(self, bounds):
+        """Parse a ``"[x1,y1][x2,y2]"`` bounds string into ``{"x1", "y1", "x2", "y2"}`` (all zeros if unparseable)."""
         try:
             numbers = re.findall(r"-?\d+", bounds)  # A TV node partly off screen has a negative edge
             if len(numbers) == 4:
@@ -1084,6 +1090,13 @@ class UIHelper:
     def get_interactive_elements(
         self, filter_config: Optional[List[str]] = None, compact: bool = False
     ) -> List[Dict]:
+        """Extract UI elements from the current page source.
+
+        ``filter_config`` accepts any combination of ``"all"`` (default when None or empty),
+        ``"interactive"``, ``"buttons"``, ``"inputs"``, ``"images"``, and ``"text"``. When ``compact`` is
+        True, ``filter_config`` is ignored and only actionable elements (with descendant labels folded in)
+        plus standalone visible text (``act: []``) are returned.
+        """
         page_source, _ = self.get_page_source()
         root = self._parsed(page_source)[0].getroot()
         if compact:

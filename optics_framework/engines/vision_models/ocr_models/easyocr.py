@@ -7,6 +7,7 @@ from optics_framework.common.logging_config import internal_logger
 
 class EasyOCRHelper(TextInterface):
     def __init__(self, config=None):
+        """Initialize EasyOCR using ``config["language"]`` (default ``"en"``); raises ``RuntimeError`` on initialization failure."""
         language = config.get("language", "en") if config else "en"
 
         try:
@@ -16,6 +17,7 @@ class EasyOCRHelper(TextInterface):
             raise RuntimeError("EasyOCR initialization failed.") from e
 
     def detect_text(self, input_data) -> Optional[Tuple[str, List[Tuple[List[List[int]], str, float]]]]:
+        """Detect text in a BGR NumPy image array, returning ``(detected_text, results)`` of ``(bbox, text, confidence)`` tuples."""
         gray_image = cv2.cvtColor(input_data, cv2.COLOR_BGR2GRAY)
         raw_results = self.reader.readtext(gray_image)
         results: List[Tuple[List[List[int]], str, float]] = []

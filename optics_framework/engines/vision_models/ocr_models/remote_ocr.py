@@ -33,6 +33,7 @@ class RemoteOCR(TextInterface):
         self.language: str = str(self.capabilities.get("language", "en"))
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
+        """Detect text via REST API; ``input_data`` is a base64-encoded image string (not a file path) or a NumPy image array."""
         try:
             image_b64 = self._encode_image(input_data)
             payload = {

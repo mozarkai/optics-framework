@@ -30,6 +30,7 @@ class RemoteImageDetection(ImageInterface):
         self.method: str = self.capabilities.get("method", "template_matching")
 
     def detect_images(self, image_base64: str, template_base64: str, detection_method: str) -> List[Dict[str, Any]]:
+        """Detect template matches via REST API, returning ``{'center': (x, y), 'bbox': [...], 'confidence': float}`` dicts; raises ``RuntimeError`` if the API request or response parsing fails."""
         try:
             payload = {
                 "method": detection_method,
@@ -70,7 +71,7 @@ class RemoteImageDetection(ImageInterface):
                 "Invalid response format from image detection API") from e
 
     def find_element(self, input_data: str | np.ndarray, image: str, index: Optional[int] = None) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Locate a template remotely and return ``(True, center, (top_left, bottom_right))`` at ``index``, or ``None``."""
+        """Locate a template remotely in ``input_data`` (base64 image string or NumPy frame) and return ``(True, center, (top_left, bottom_right))`` at ``index`` (first match if ``None``), or ``None``."""
         try:
             if image is None:
                 internal_logger.error("Template image path or identifier is None.")
@@ -124,6 +125,7 @@ class RemoteImageDetection(ImageInterface):
             "The 'locate' method is not implemented for RemoteImageDetection. Use 'find_element' instead.")
 
     def assert_elements(self, input_data, elements, rule="any") -> Tuple[bool, np.ndarray]:
+        """Assert template presence under ``rule`` (``"any"`` for at least one match, ``"all"`` for every template) and return ``(matched, annotated_frame)``."""
         annotated_frame = input_data.copy()
         found_status = []
 

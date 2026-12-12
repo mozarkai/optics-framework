@@ -592,6 +592,7 @@ class WebDomInspector:
         return self._build_hierarchical_xpath(node)
 
     def _try_text_content(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
+        """Return ``(text_value, attribute_used)`` from ``node.text`` or ``node.tail``, or ``(None, None)``."""
         text_content = node.text
         if text_content and text_content.strip():
             return text_content.strip(), "text"
@@ -602,12 +603,14 @@ class WebDomInspector:
         return None, None
 
     def _try_attribute_text(self, attrs: dict, attr_name: str, key: str) -> Tuple[Optional[str], Optional[str]]:
+        """Return ``(text_value, key)`` for ``attr_name`` if non-empty, or ``(None, None)``."""
         value = attrs.get(attr_name, "").strip()
         if value:
             return value, key
         return None, None
 
     def _try_class_text(self, attrs: dict) -> Tuple[Optional[str], Optional[str]]:
+        """Return ``(first_class, "class")`` from ``attrs["class"]``, or ``(None, None)``."""
         class_name = attrs.get("class", "").strip()
         if class_name:
             first_class = class_name.split()[0]
@@ -616,6 +619,7 @@ class WebDomInspector:
         return None, None
 
     def _extract_display_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
+        """Extract display text from ``node`` and return ``(text_value, attribute_used)`` (or ``(None, None)``)."""
         attrs = node.attrib or {}
 
         text, key = self._try_text_content(node)
@@ -1133,6 +1137,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         )
 
     def get_page_source(self) -> Tuple[str, str]:
+        """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
@@ -1152,6 +1157,14 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return html, str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
+        """Extract page elements as dicts with ``text``, ``bounds``, ``xpath``, and ``extra`` keys (plus optional ``loc``/``offscreen``).
+
+        ``filter_config`` accepts any combination of ``"all"``, ``"interactive"``, ``"buttons"``,
+        ``"inputs"``, ``"images"``, and ``"text"``; when None or empty, only reportable compact
+        candidates are included. When ``compact`` is True, ``filter_config`` is ignored and only
+        actionable elements (with descendant labels folded in) plus standalone visible text
+        (``act: []``) are returned, carrying ``act`` instead of ``xpath``.
+        """
         self.get_page_source()
 
         if self.tree is None:
@@ -1236,7 +1249,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return rects
 
     def _try_inner_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """Try to get innerText via Playwright (slower, but more accurate)."""
+        """Try to get innerText via Playwright (slower, but more accurate), returning ``(text_value, "innerText")`` or ``(None, None)``."""
         if _tree_of(node) is not None:
             return super()._try_inner_text(node)  # Playwright's xpath cannot enter a shadow root
         document = self._shown.frame if self._shown else self._require_page()
@@ -1264,6 +1277,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             return [None] * len(xpaths)
 
     def _resolve_optics_element(self, element: str) -> tuple[str, str]:
+        """Resolve an Optics element name to its selector, returning ``(original_element, resolved_element)``."""
         original_element = element
 
         if hasattr(self.driver, "optics") and self.driver.optics:
@@ -1325,6 +1339,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return [self._check_single_element_presence(element) for element in elements]
 
     def _check_elements_batch(self, elements: List[str], rule: str) -> Tuple[bool, List[bool]]:
+        """Check ``elements`` under ``rule`` (``"any"`` or ``"all"``), returning ``(rule_satisfied, results)`` (short-circuiting on ``"any"``)."""
         results = []
         for element in elements:
             found = self._check_single_element_presence(element)
@@ -1339,6 +1354,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return False, results
 
     def assert_elements(self, elements, timeout=30, rule="any"):
+        """Wait up to ``timeout`` seconds for ``elements`` (a selector or list of selectors) under ``rule`` (``"any"`` or ``"all"``); returns ``(True, timestamp)`` or raises ``TimeoutError``."""
         if rule not in ("any", "all"):
             raise OpticsError(Code.E0403, message="Invalid rule. Use 'any' or 'all'.")
 

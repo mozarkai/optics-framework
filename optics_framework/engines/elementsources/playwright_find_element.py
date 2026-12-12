@@ -44,6 +44,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         )
 
     def get_page_source(self) -> Tuple[str, str]:
+        """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
         tree, html = masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
         timestamp = utils.get_timestamp()
