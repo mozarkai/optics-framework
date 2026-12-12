@@ -1,9 +1,11 @@
 import json
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 import pytest
 
 from optics_framework.api.flow_control import FlowControl
+from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
@@ -79,6 +81,36 @@ class TestEvaluate:
     def test_rejects_unsafe_expression(self, flow_control, expr):
         with pytest.raises(OpticsError):
             flow_control.evaluate("${result}", expr)
+
+
+@pytest.fixture
+def meeting_calls(monkeypatch):
+    calls = []
+
+    def meet(*args):
+        calls.append(args)
+        return {"PH1": "ready", "PH2": "ready"}
+
+    monkeypatch.setattr(test_context, "devices_meeting", ContextVar("test_meeting", default=meet))
+    return calls
+
+
+@pytest.mark.parametrize("keyword", ["wait_for_devices", "check_across_devices"])
+@pytest.mark.parametrize("timeout", ["not a number", "-1", "nan", "inf", "1e100"])
+def test_pool_keywords_reject_invalid_meeting_timeouts(flow_control, meeting_calls, keyword, timeout):
+    args = ("ready",) if keyword == "wait_for_devices" else ("ready", "same")
+    call = getattr(flow_control, keyword)
+    with pytest.raises(OpticsError, match="timeout") as error:
+        call(*args, timeout=timeout)
+    assert error.value.code == Code.E0403
+    assert meeting_calls == []
+
+
+@pytest.mark.parametrize("timeout, seconds", [("0", 0.0), (" 0.25 ", 0.25)])
+def test_pool_keywords_forward_supported_meeting_timeouts(flow_control, meeting_calls, timeout, seconds):
+    flow_control.wait_for_devices("ready", timeout=timeout)
+    flow_control.check_across_devices("ready", "same", timeout=timeout)
+    assert meeting_calls == [("ready", None, seconds), ("check: same", "ready", seconds)]
 
 
 class TestReadData:
