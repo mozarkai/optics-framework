@@ -34,11 +34,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     root: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Selenium Page Source Handler Class.
-        Args:
-            driver: The Selenium driver instance (should be passed explicitly).
-        """
+        """Initialize the Selenium Page Source Handler Class."""
         self.driver = driver
         self.tree = None
         self.root = None
@@ -58,11 +54,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-        Returns:
-            Tuple[str, str]: The raw page source and timestamp.
-        """
+        """Get the page source of the current page."""
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source

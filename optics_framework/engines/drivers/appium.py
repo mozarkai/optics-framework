@@ -652,12 +652,8 @@ class Appium(DriverInterface):
         app_activity: Optional[str] = None,
         event_name: Optional[str] = None,
     ) -> str:
-        """
-        Start the Appium session if not already started, incorporating custom capabilities.
+        """Start the Appium session if not already started, incorporating custom capabilities.
         Optionally override appPackage and appActivity capabilities for Android.
-
-        Returns:
-            str: The session ID of the running Appium session.
         """
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
@@ -820,12 +816,7 @@ class Appium(DriverInterface):
         return True
 
     def _normalize_args(self, args: tuple) -> list:
-        """
-        Normalize args - unwrap lists containing a single dict (common from JSON parsing).
-
-        :param args: Original arguments tuple
-        :return: Normalized arguments list
-        """
+        """Normalize args - unwrap lists containing a single dict (common from JSON parsing)."""
         normalized_args = []
         for arg in args:
             if isinstance(arg, list) and len(arg) == 1 and isinstance(arg[0], dict):
@@ -835,14 +826,7 @@ class Appium(DriverInterface):
         return normalized_args
 
     def _execute_script_with_args(self, driver: WebDriver, script: str, normalized_args: list) -> Any:
-        """
-        Execute script with normalized arguments.
-
-        :param driver: Appium WebDriver instance
-        :param script: Script to execute
-        :param normalized_args: Normalized arguments list
-        :return: Script execution result
-        """
+        """Execute script with normalized arguments."""
         if len(normalized_args) == 0:
             return driver.execute_script(script)
         if len(normalized_args) == 1:
@@ -850,13 +834,7 @@ class Appium(DriverInterface):
         return driver.execute_script(script, list(normalized_args))
 
     def _handle_script_execution_error(self, script: str, e: Exception) -> None:
-        """
-        Handle script execution errors with helpful messages.
-
-        :param script: The script that failed
-        :param e: The exception that occurred
-        :raises OpticsError: For unsupported mobile commands
-        """
+        """Handle script execution errors with helpful messages."""
         error_msg = str(e)
         is_not_implemented = "Method is not implemented" in error_msg or "NotImplementedError" in error_msg
 
@@ -875,19 +853,10 @@ class Appium(DriverInterface):
             ) from e
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript/script in the current Appium context.
+        """Execute JavaScript/script in the current Appium context.
 
         For mobile commands (starting with "mobile:"), uses execute_script() with dict parameters.
         For JavaScript code, uses execute_script() with the provided arguments.
-
-        :param script: The JavaScript code or script command to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
         """
         driver = self._require_driver()
 
@@ -932,22 +901,10 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
     def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
-        """
-        Attach this driver instance to an existing Appium session.
+        """Attach this driver instance to an existing Appium session.
 
         This allows connecting Optics to an already running Appium session so that
         keywords can be executed without creating a new session.
-
-        Args:
-            session_id: The target Appium session id to attach to.
-            executor_url: Appium server URL. Defaults to configured `self.appium_server_url`.
-            event_name: Optional event name to record when attaching.
-
-        Returns:
-            A WebDriver instance bound to the existing session.
-
-        Raises:
-            OpticsError: If attach fails.
         """
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
@@ -1047,12 +1004,7 @@ class Appium(DriverInterface):
         return options, {**profile.default_options, **profile.native_session_options}
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """
-        Forcefully terminates the specified application.
-
-        :param app_name: The name of the application to terminate.
-        :param event_name: The event triggering the forced termination, if any.
-        """
+        """Forcefully terminates the specified application."""
         if not self.driver:
             internal_logger.debug(self.NOT_INITIALIZED)
             return
@@ -1089,12 +1041,7 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
-        """
-        Get the version of the currently configured application.
-
-        :param app_package: Optional package name / bundle ID override. When provided,
-            this takes precedence over the value in capabilities.
-        """
+        """Get the version of the currently configured application."""
         platform = (
             self.capabilities.get(self.CAP_PLATFORM_NAME)
             or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
@@ -2157,15 +2104,7 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by absolute coordinates.
-
-        Args:
-            self.tap_at_coordinates(coor_x, coor_y, event_name)
-            coor_y (int): The y-coordinate to press.
-            repeat (int): The number of times to repeat the press.
-            event_name (str | None): The name of the event to trigger, if any.
-        """
+        """Press an element by absolute coordinates."""
         coor_x, coor_y = int(coor_x), int(coor_y)
         internal_logger.debug(f"Pressing at coordinates: ({coor_x}, {coor_y})")
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
@@ -2190,12 +2129,8 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def press_xpath_using_coordinates(self, xpath: str, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by its XPath using the bounding box coordinates.
+        """Press an element by its XPath using the bounding box coordinates.
         Can be used as a fallback method when interacting with element is not possible.
-        Args:
-            xpath (str): The XPath of the element to press.
-            event_name (str | None): The name of the event to trigger, if any.
         """
         if self.ui_helper is None:
             raise OpticsError(Code.E0101, message="UIHelper is not initialized.")

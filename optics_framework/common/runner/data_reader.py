@@ -244,26 +244,13 @@ class DataReader(ABC):
 
     @abstractmethod
     def read_file(self, file_path: str) -> list | dict:
-        """
-        Read a file and return its contents as a list of dictionaries (CSV) or a dictionary (YAML).
-
-        :param file_path: Path to the file.
-        :type file_path: str
-        :return: A list of dictionaries (CSV) or a dictionary (YAML) representing the file contents.
-        :rtype: Union[list, dict]
-        """
+        """Read a file and return its contents as a list of dictionaries (CSV) or a dictionary (YAML)."""
         pass
 
     @abstractmethod
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a file containing test cases and return a dictionary mapping
+        """Read a file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         pass
 
@@ -271,39 +258,21 @@ class DataReader(ABC):
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> dict:
-        """
-        Read a file containing module information and return a dictionary mapping
+        """Read a file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
-
-        :param file_path: Path to the file.
-        :type file_path: str
-        :param module_names: Every module name in the project, for a reader that has to tell a
-            module reference from a keyword. A suite is split across files, so a name defined
-            in one file may be referenced from another.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
         """
         pass
 
     def read_module_names(self, file_path: str) -> Set[str]:
         """The module names a file defines, so a caller can gather the project-wide set before
         any step is parsed. The names are the dictionary's keys, which no step parsing affects.
-
-        :param file_path: Path to the file.
-        :return: The module names defined in that file.
         """
         return set(self.read_modules(file_path))
 
     @abstractmethod
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a file containing element information and return a dictionary mapping
+        """Read a file containing element information and return a dictionary mapping
         element names to their corresponding element IDs.
-
-        :param file_path: Path to the file, or None if elements are not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are element IDs.
-        :rtype: dict
         """
         pass
 
@@ -466,26 +435,13 @@ class CSVDataReader(DataReader):
     """Concrete implementation of DataReader for CSV files."""
 
     def read_file(self, file_path: str) -> list:
-        """
-        Read a CSV file and return its contents as a list of dictionaries.
-
-        :param file_path: Path to the CSV file.
-        :type file_path: str
-        :return: A list of dictionaries representing the CSV rows.
-        :rtype: list
-        """
+        """Read a CSV file and return its contents as a list of dictionaries."""
         with open(file_path, "r", encoding="utf-8-sig") as f:
             return csv_rows(f)
 
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a CSV file containing test cases and return a dictionary mapping
+        """Read a CSV file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the test_cases CSV file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         test_cases: dict = {}
         for row in self.read_file(file_path):
@@ -499,16 +455,8 @@ class CSVDataReader(DataReader):
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> dict:
-        """
-        Read a CSV file containing module information and return a dictionary mapping
+        """Read a CSV file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
-
-        :param file_path: Path to the modules CSV file.
-        :type file_path: str
-        :param module_names: Unused — a CSV keeps each param in its own column, so the keyword
-            name never has to be told from a module reference.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
         """
         return modules_from_rows(self.read_file(file_path))
 
@@ -522,14 +470,8 @@ class CSVDataReader(DataReader):
         }
 
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a CSV file containing element information and return a dictionary mapping
+        """Read a CSV file containing element information and return a dictionary mapping
         element names to a list of their corresponding element IDs (for fallback support).
-
-        :param file_path: Path to the elements CSV file, or None if not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are lists of element IDs.
-        :rtype: Dict[str, List[str]]
         """
         if not file_path:
             return {}
@@ -577,14 +519,7 @@ class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
     def read_file(self, file_path: str) -> dict:
-        """
-        Read a YAML file and return its contents as a dictionary.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :return: A dictionary representing the YAML content.
-        :rtype: dict
-        """
+        """Read a YAML file and return its contents as a dictionary."""
         try:
             return load_project_yaml(file_path) or {}
         except yaml.YAMLError as e:
@@ -592,14 +527,8 @@ class YAMLDataReader(DataReader):
             return {}
 
     def read_test_cases(self, file_path: str) -> dict:
-        """
-        Read a YAML file containing test cases and return a dictionary mapping
+        """Read a YAML file containing test cases and return a dictionary mapping
         each test case to its list of test steps.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :return: A dictionary where keys are test case names and values are lists of test steps.
-        :rtype: dict
         """
         test_cases = {}
         for name, written in yaml_section(self.read_file(file_path), "test_cases"):
@@ -613,13 +542,7 @@ class YAMLDataReader(DataReader):
     def _process_module_steps(
         self, steps: List[str], module_names: Optional[Set[str]] = None
     ) -> List[Tuple[str, List[str]]]:
-        """
-        Process a list of module steps into a list of (keyword, params) tuples.
-
-        :param steps: List of step strings.
-        :param module_names: Names defined in the same file, passed through to the step parser.
-        :return: List of (keyword, params) tuples.
-        """
+        """Process a list of module steps into a list of (keyword, params) tuples."""
         module_steps = []
         for step in steps:
             keyword, params = parse_module_step(step, module_names)
@@ -630,17 +553,8 @@ class YAMLDataReader(DataReader):
     def read_modules(
         self, file_path: str, module_names: Optional[Set[str]] = None
     ) -> Dict[str, List[Tuple[str, List[str]]]]:
-        """
-        Read a YAML file containing module information and return a dictionary mapping
+        """Read a YAML file containing module information and return a dictionary mapping
         module names to lists of tuples (module_step, params).
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :param module_names: Every module name in the project. Without it only this file's own
-            names are known, and a step referencing a keyword-shaped module defined in another
-            file — ``Sleep Well`` — would be read as the keyword ``Sleep``.
-        :return: A dictionary where keys are module names and values are lists of (module_step, params) tuples.
-        :rtype: dict
         """
         entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
@@ -662,14 +576,8 @@ class YAMLDataReader(DataReader):
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
-        """
-        Read a YAML file containing element information and return a dictionary mapping
+        """Read a YAML file containing element information and return a dictionary mapping
         element names to a list of their corresponding element IDs (for fallback support).
-
-        :param file_path: Path to the YAML file, or None if not provided.
-        :type file_path: Optional[str]
-        :return: A dictionary where keys are element names and values are lists of element IDs.
-        :rtype: Dict[str, List[str]]
         """
         if not file_path:
             return {}
@@ -688,16 +596,7 @@ class YAMLDataReader(DataReader):
         return elements
 
     def read_api_data(self, file_path: str, existing_api_data: Optional[ApiData] = None) -> ApiData:
-        """
-        Reads a YAML file containing API definitions and merges it with existing ApiData.
-
-        :param file_path: Path to the YAML file.
-        :type file_path: str
-        :param existing_api_data: Optional existing ApiData object to merge into.
-        :type existing_api_data: Optional[ApiData]
-        :return: An ApiData object representing the merged API definitions.
-        :rtype: ApiData
-        """
+        """Reads a YAML file containing API definitions and merges it with existing ApiData."""
         data = self.read_file(file_path)
         api_data_content = data.get("api", data)
         try:
@@ -762,14 +661,7 @@ class YAMLDataReader(DataReader):
 
 
 def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
-    """
-    Merge two dictionaries, logging warnings for duplicate keys.
-
-    :param dict1: First dictionary.
-    :param dict2: Second dictionary.
-    :param data_type: Type of data (e.g., 'test_cases', 'modules', 'elements') for logging.
-    :return: Merged dictionary.
-    """
+    """Merge two dictionaries, logging warnings for duplicate keys."""
     merged = dict1.copy()
     for key, value in dict2.items():
         if key in merged:

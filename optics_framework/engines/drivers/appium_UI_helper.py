@@ -501,16 +501,7 @@ class UIHelper:
         return page_source, time_stamp
 
     def find_xpath_from_text(self, text):
-        """
-        Find the XPath of an element based on the text content.
-
-        Args:
-            text (str): The text content to search for in the UI tree.
-
-        Returns:
-            str: The XPath of the element containing the
-            text content, or None if not found.
-        """
+        """Find the XPath of an element based on the text content."""
         locators = self.get_locator_and_strategy(text)
         if locators:
             strategy = locators["strategy"]
@@ -765,8 +756,7 @@ class UIHelper:
         return simplified_xpath
 
     def extract_key_attributes(self, element):
-        """
-        Extracts the key attributes from an element for both Android and iOS.
+        """Extracts the key attributes from an element for both Android and iOS.
 
         Android attributes:
             - resource-id
@@ -779,9 +769,6 @@ class UIHelper:
             - value
             - label
             - class (XCUIElementType)
-
-        :param element: XML element from the UI tree.
-        :return: Dictionary containing extracted attributes.
         """
         attributes = {
             "resource-id": element.attrib.get("resource-id", ""),  # Android
@@ -906,18 +893,8 @@ class UIHelper:
     def get_locator_and_strategy_using_index(
         self, element, index, strategy=None, strict: bool = False
     ) -> dict:
-        """
-        Perform a linear search across all strategies (resource-id, text, content-desc, etc.) in the UI tree,
+        """Perform a linear search across all strategies (resource-id, text, content-desc, etc.) in the UI tree,
         match against the input, and index the found matches.
-
-        Args:
-            element (str): The element identifier to search for.
-            index (int): zero indexing
-            strategy (str): supported attributes in string, 'resource-id', 'text', 'content-desc', 'name', 'value', 'label', 'hint'
-            strict (bool): if True, only exact/suffix matches are considered -- no partial/fuzzy fallback.
-
-        Returns:
-            list: A list of dictionaries, each containing the strategy, value, and index of the match.
         """
         self.get_page_source()
         tree = self.tree
@@ -1002,13 +979,7 @@ class UIHelper:
         return list(unique.values())
 
     def parse_bounds(self, bounds):
-        """
-        Parse the 'bounds' attribute to extract position information.
-        Args:
-            bounds (str): Bounds string in the format "[x1,y1][x2,y2]".
-        Returns:
-            dict: A dictionary with coordinates {x1, y1, x2, y2}.
-        """
+        """Parse the 'bounds' attribute to extract position information."""
         try:
             numbers = re.findall(r"-?\d+", bounds)  # A TV node partly off screen has a negative edge
             if len(numbers) == 4:
@@ -1021,15 +992,7 @@ class UIHelper:
             return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
 
     def get_bounding_box_for_text(self, attributes):
-        """
-        Extract the bounding box for a text element using its attributes.
-
-        Args:
-            attributes (dict): The attributes of the element containing 'bounds'.
-
-        Returns:
-            tuple: Bounding box coordinates in the form of (top_left, bottom_right).
-        """
+        """Extract the bounding box for a text element using its attributes."""
         if attributes and "bounds" in attributes:
             # Parse the bounds attribute to get coordinates
             bounds = attributes["bounds"]
@@ -1101,15 +1064,7 @@ class UIHelper:
             return None  # Graceful exit on unexpected errors
 
     def get_element_attributes_by_xpath(self, xpath):
-        """
-        Find an element by its XPath in the Appium UI tree and retrieve its attributes.
-
-        Args:
-            xpath (str): The XPath to search for in the page source.
-
-        Returns:
-            dict: Dictionary containing the element's attributes, or None if not found.
-        """
+        """Find an element by its XPath in the Appium UI tree and retrieve its attributes."""
 
         tree = self.tree
 
@@ -1317,21 +1272,7 @@ class UIHelper:
     def get_interactive_elements(
         self, filter_config: Optional[List[str]] = None, compact: bool = False
     ) -> List[Dict]:
-        """
-        Cross-platform element extraction supporting both Android and iOS.
-
-        Args:
-            filter_config: Optional list of filter types. Valid values:
-                - "all": Show all elements (default when None or empty)
-                - "interactive": Only interactive elements
-                - "buttons": Only button elements
-                - "inputs": Only input/text field elements
-                - "images": Only image elements
-                - "text": Only text elements
-                Can be combined: ["buttons", "inputs"]
-            compact: When True, ignore filter_config and return only actionable elements
-                (with descendant labels folded in) plus standalone visible text (act: []).
-        """
+        """Cross-platform element extraction supporting both Android and iOS."""
         page_source, _ = self.get_page_source()
         root = self._parsed(page_source)[0].getroot()
         if compact:
@@ -1732,16 +1673,7 @@ class UIHelper:
         return "/" + "/".join(reversed(path))
 
     def _should_include_element(self, node: etree.Element, filter_config: Optional[List[str]]) -> bool:
-        """
-        Determine if an element should be included based on filter_config.
-
-        Args:
-            node: The XML element node
-            filter_config: Optional list of filter types
-
-        Returns:
-            True if element should be included, False otherwise
-        """
+        """Determine if an element should be included based on filter_config."""
         # Default behavior: show all elements when filter_config is None or empty
         if not filter_config or len(filter_config) == 0:
             return True

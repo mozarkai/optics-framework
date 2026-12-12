@@ -1193,16 +1193,7 @@ def generate_test_file(
     keep_secrets: bool = False,
     on: List[str] | None = None,
 ) -> None:
-    """
-    Generate a test file from mixed CSV and YAML files in the specified folder.
-
-    Args:
-        folder_path (str): Path to the folder containing input files and config.yaml.
-        framework (str): Target framework ('pytest' or 'robot').
-        output_filename (str): Name of the output file (optional).
-        keep_secrets (bool): Retain literal secret values instead of redacting them to ``****``.
-        on: The one device of the devices block that a suite whose steps name no device runs on.
-    """
+    """Generate a test file from mixed CSV and YAML files in the specified folder."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     # Find all files for mixed CSV/YAML support

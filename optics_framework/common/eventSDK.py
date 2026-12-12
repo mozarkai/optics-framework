@@ -226,16 +226,7 @@ class EventSDK:
             execution_logger.info(f"Event data: {event_data}")
 
     def capture_event(self, event_name, **args):
-        """
-        Captures events by forming the required attributes and sending them in a batch.
-
-        Args:
-            event_name (str): The name of the event.
-            **args: Key-value pairs for event attributes.
-
-        Returns:
-            None
-        """
+        """Captures events by forming the required attributes and sending them in a batch."""
         try:
             user_event_attrb = self.user_event_attributes(event_name=event_name, **args)
 
@@ -252,17 +243,7 @@ class EventSDK:
             execution_logger.error("Unable to capture events", exc_info=e)
 
     def capture_event_with_time_input(self, event_name, current_time, **event_attributes):
-        """
-        Captures events by forming the required attributes and sending them in a batch.
-
-        Args:
-            event_name (str): The name of the event.
-            current_time (str): Timestamp for the event.
-            **event_attributes: Key-value pairs for event attributes.
-
-        Returns:
-            None
-        """
+        """Captures events by forming the required attributes and sending them in a batch."""
         try:
             user_event_attrb = self.user_event_attributes(event_name=event_name, timestamp=current_time, **event_attributes)
 

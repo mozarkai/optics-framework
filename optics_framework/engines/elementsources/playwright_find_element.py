@@ -51,11 +51,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         )
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Returns current DOM HTML and timestamp.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Returns current DOM HTML and timestamp."""
         page = self._require_page()
         tree, html = masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
         timestamp = utils.get_timestamp()
@@ -65,12 +61,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        """
-        Not supported (use Playwright native locators instead)
-
-        Args:
-            filter_config: Optional list of filter types (not used for this implementation).
-        """
+        """Not supported (use Playwright native locators instead)"""
         internal_logger.exception(
             "PlaywrightFindElement does not support get_interactive_elements()"
         )

@@ -121,15 +121,7 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 
 def discover_templates(project_path: str) -> TemplateData:
-    """
-    Discover all image templates in the project directory.
-
-    :param project_path: The path to the project directory.
-    :type project_path: str
-
-    :return: TemplateData containing image name to path mappings.
-    :rtype: TemplateData
-    """
+    """Discover all image templates in the project directory."""
     template_data = TemplateData()
     project_dir = Path(project_path)
 
@@ -308,12 +300,7 @@ def _categorize_file_by_content(file_path: str, file_collections: dict):
 
 
 def _identify_csv_content(headers: Optional[Set[str]]) -> Set[str]:
-    """
-    Identify content types based on CSV headers.
-
-    :param headers: Set of CSV header names.
-    :return: Set of content types ('test_cases', 'modules', 'elements').
-    """
+    """Identify content types based on CSV headers."""
     content_types = set()
     if headers:
         if {"test_case", "test_step"}.issubset(headers):
@@ -337,12 +324,7 @@ def _misnamed_elements_header(headers: Set[str]) -> bool:
 
 
 def _identify_yaml_content(data: Dict) -> Set[str]:
-    """
-    Identify content types based on YAML keys.
-
-    :param data: Dictionary loaded from YAML file.
-    :return: Set of content types ('test_cases', 'modules', 'elements', 'api').
-    """
+    """Identify content types based on YAML keys."""
     keys = _normalize_yaml_keys(data)
     # The reader takes a section by the same rule, so a file is read by the key it was sorted by.
     content_types = {section for key in keys if (section := yaml_section_name(key))}
@@ -365,12 +347,7 @@ def _normalize_yaml_keys(data: Dict) -> Set[str]:
 
 
 def identify_file_content(file_path: str) -> Set[str]:
-    """
-    Identify the content type of a file based on its headers (CSV) or keys (YAML).
-
-    :param file_path: Path to the file.
-    :return: Set of content types ('test_cases', 'modules', 'elements').
-    """
+    """Identify the content type of a file based on its headers (CSV) or keys (YAML)."""
     if file_path.lower().endswith(".csv"):
         return _identify_csv_content(read_csv_headers(file_path))
     try:
@@ -381,12 +358,7 @@ def identify_file_content(file_path: str) -> Set[str]:
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """
-    Read and return the headers of a CSV file as a set.
-
-    :param file_path: Path to the CSV file.
-    :return: Set of header names or None if reading fails.
-    """
+    """Read and return the headers of a CSV file as a set."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
@@ -399,13 +371,7 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
 def validate_required_files(
     test_case_files: List[str], module_files: List[str], folder_path: str
 ) -> None:
-    """
-    Validate that required files (test cases and modules) are present; exit if missing.
-
-    :param test_case_files: List of test case file paths.
-    :param module_files: List of module file paths.
-    :param folder_path: Path to the project folder.
-    """
+    """Validate that required files (test cases and modules) are present; exit if missing."""
     if not test_case_files or not module_files:
         missing = [
             f
@@ -463,10 +429,7 @@ def categorize_test_cases(
     Optional[Tuple[str, Any]],
     Dict[str, Any],
 ]:
-    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases.
-
-    :raises OpticsError: E0503 when two test cases are the same kind of setup or teardown.
-    """
+    """Split test cases into suite setup, suite teardown, test setup, test teardown and regular test cases."""
     wrappers: Dict[CaseKind, Tuple[str, Any]] = {}
     regular_test_cases = {}
     for name, steps in test_cases_data.items():
@@ -495,10 +458,7 @@ def _second_wrapper(kind: CaseKind, first: str, second: str) -> OpticsError:
 
 
 def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]]:
-    """Order the test cases to run: suite setup, each test wrapped in its setup and teardown, suite teardown.
-
-    :return: ``(name, steps, kind)`` triples; a test setup or teardown appears once per test, named after it.
-    """
+    """Order the test cases to run: suite setup, each test wrapped in its setup and teardown, suite teardown."""
     suite_setup, suite_teardown, setup, teardown, regular_test_cases = (
         categorize_test_cases(test_cases_data)
     )
@@ -517,12 +477,7 @@ def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]
 
 
 def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[TestCaseNode]:
-    """
-    Create a linked list of TestCaseNode objects from the execution queue.
-
-    :param queue: Ordered ``(name, steps, kind)`` triples.
-    :return: Head of the TestCaseNode linked list, or None if empty.
-    """
+    """Create a linked list of TestCaseNode objects from the execution queue."""
     head = None
     for name, _, kind in reversed(queue):
         head = TestCaseNode(name=name, kind=kind, next=head)
@@ -555,13 +510,7 @@ def device_problems(test_cases: Dict[str, List[str]], devices: Collection[str]) 
 def populate_module_nodes(
     tc_node: TestCaseNode, modules: List[Any], modules_data: ModuleData
 ) -> None:
-    """
-    Populate a TestCaseNode with its ModuleNodes and their KeywordNodes.
-
-    :param tc_node: TestCaseNode to populate.
-    :param modules: List of module names for the test case.
-    :param modules_data: ModuleData object containing module definitions.
-    """
+    """Populate a TestCaseNode with its ModuleNodes and their KeywordNodes."""
     for module_name in modules:
         module_node = ModuleNode(name=module_name, device=getattr(module_name, "device", None))
         tc_node.add_module(module_node)
@@ -627,13 +576,7 @@ def _repeat_queue(
 def build_linked_list(
     test_cases_data: Dict[str, Any], modules_data: ModuleData, *, repeat: int = 1,
 ) -> TestCaseNode:
-    """
-    Build a nested linked list structure representing the test execution flow.
-
-    :param test_cases_data: Dictionary mapping test case names to a list of module names.
-    :param modules_data: Dictionary mapping module names to a list of (keyword, params) tuples.
-    :return: Head of the linked list of TestCaseNode objects representing the full execution flow.
-    """
+    """Build a nested linked list structure representing the test execution flow."""
     try:
         queue = get_execution_queue(test_cases_data)
         aliases = {}
@@ -665,19 +608,12 @@ _SELENIUM_DEFAULT_URL = "http://127.0.0.1:4444/wd/hub"
 
 def _probe_tcp(url: str | None, default_port: int,
                timeout: float = _PREFLIGHT_SOCKET_TIMEOUT_S) -> bool:
-    """
-    Check whether something is listening at ``url`` with a short TCP probe.
+    """Check whether something is listening at ``url`` with a short TCP probe.
 
     Deliberately a plain socket attempt (no HTTP round-trip, no retries): it
     only answers "is a server reachable there?" within ``timeout`` seconds.
     Missing or unparseable URLs count as unreachable so callers can report the
     real fix instead of an opaque driver error minutes into the run.
-
-    :param url: Server URL from config.yaml (e.g. ``http://127.0.0.1:4723``).
-    :param default_port: Port used when an ``http`` URL carries none; an ``https``
-        URL without a port means 443.
-    :param timeout: Seconds to wait for the connection.
-    :return: True when the TCP connection succeeds.
     """
     if not url or not url.strip():
         return False
@@ -697,15 +633,11 @@ def _probe_tcp(url: str | None, default_port: int,
 
 
 def _adb_device_count() -> int | None:
-    """
-    Count attached Android devices/emulators via ``adb devices``.
+    """Count attached Android devices/emulators via ``adb devices``.
 
     Counts only entries in the ``device`` state (offline/unauthorized entries
     cannot be driven) and only after the "List of devices attached" header, so
     daemon banners or error text are never mistaken for devices.
-
-    :return: Device count, or None when adb is missing or cannot be executed —
-             letting callers tell "no tooling installed" apart from "no device".
     """
     adb = shutil.which("adb")
     if adb is None:
@@ -741,8 +673,7 @@ class StartProblem(BaseModel):
 
 
 def _preflight(config: Config | None, folder_path: str = "<folder>", leased: bool = False) -> StartProblem | None:
-    """
-    Beginner-facing environment gate for ``optics execute``, run before any
+    """Beginner-facing environment gate for ``optics execute``, run before any
     test executes so failures surface as guidance instead of a fake
     "Launch App | PASS".
 
@@ -762,9 +693,6 @@ def _preflight(config: Config | None, folder_path: str = "<folder>", leased: boo
     Set the environment variable ``OPTICS_SKIP_PREFLIGHT`` to ``1`` or
     ``true`` to skip the entire preflight (e.g. for CI images where servers
     are known-good or intentionally absent).
-
-    :param config: The project's resolved configuration.
-    :param folder_path: Project folder, used in the re-run hint.
     """
     if os.environ.get(_PREFLIGHT_SKIP_ENV, "").strip().lower() in {"1", "true"}:
         return None

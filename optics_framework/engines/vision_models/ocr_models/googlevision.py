@@ -36,13 +36,7 @@ class GoogleVisionHelper(TextInterface):
         return self._client
 
     def detect_text(self,frame: np.ndarray):
-        """
-        Detects text in a given NumPy array using Google Vision API and returns standardized OCR format.
-
-        Returns:
-            Tuple[None, List[Tuple[bbox, text, confidence]]]
-            bbox = List[Tuple[int, int]] with 4 points
-        """
+        """Detects text in a given NumPy array using Google Vision API and returns standardized OCR format."""
         if frame is None or not isinstance(frame, np.ndarray):
             raise ValueError("Invalid frame provided. Ensure it's a valid NumPy array.")
 

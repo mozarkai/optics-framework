@@ -13,14 +13,7 @@ class PytesseractHelper(TextInterface):
     """
 
     def __init__(self, config=None):
-        """
-        Initializes the Pytesseract OCR reader.
-
-        :param config: Configuration dict containing language and execution_output_path.
-        :type config: dict
-
-        :raises RuntimeError: If Pytesseract fails to initialize.
-        """
+        """Initializes the Pytesseract OCR reader."""
         self.pytesseract_config = "--oem 3 --psm 6"
         # internal_logger.debug(f"Pytesseract initialized with config: {self.pytesseract_config}")
 

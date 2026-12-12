@@ -31,21 +31,7 @@ class RemoteImageDetection(ImageInterface):
         self.method: str = self.capabilities.get("method", "template_matching")
 
     def detect_images(self, image_base64: str, template_base64: str, detection_method: str) -> List[Dict[str, Any]]:
-        """
-        Detect template images in a source image via REST API.
-
-        Args:
-            image_base64 (str): Base64 encoded source image string
-            template_base64 (str): Base64 encoded template image string
-            detection_method (str): Name of the image detection method
-
-        Returns:
-            List[Dict[str, Any]]: List of detected image matches with their coordinates and bounding boxes
-                                 Each dict contains: {'center': Tuple[int, int], 'bbox': List[Tuple[int, int]], 'confidence': float}
-
-        Raises:
-            RuntimeError: If API request fails
-        """
+        """Detect template images in a source image via REST API."""
         try:
             payload = {
                 "method": detection_method,
@@ -87,16 +73,13 @@ class RemoteImageDetection(ImageInterface):
                 "Invalid response format from image detection API") from e
 
     def find_element(self, input_data: str | np.ndarray, image: str, index: Optional[int] = None) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """
-        Locate multiple instances of a template image in the given source image using remote detection
+        """Locate multiple instances of a template image in the given source image using remote detection
         and return the center coordinates and bounding box of the match at the given index.
 
-        Parameters:
         - input_data (str | np.ndarray): Base64 encoded source image string, or the frame itself
         - image (str): Template image path or identifier
         - index (int): The index of the match to retrieve (default: None, returns first match)
 
-        Returns:
         - Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
             Tuple of (success, center coordinates, bounding box) if found, None if not found or index out of bounds
         """
@@ -147,47 +130,17 @@ class RemoteImageDetection(ImageInterface):
         return result
 
     def element_exist(self, input_data, reference_data: str) -> tuple[Literal[False], tuple[None, None], None] | tuple[Literal[True], tuple[int, int], list[tuple[int, int]]]:
-        """
-        Check if reference image exists in the input frame.
-
-        Args:
-            input_data: Image data to search in
-            reference_data: Template image to search for
-
-        Returns:
-            Tuple[int, int] | None: Coordinates if found, None otherwise
-        """
+        """Check if reference image exists in the input frame."""
         raise NotImplementedError(
             "The 'element_exist' method is not implemented for RemoteImageDetection. Use 'find_element' instead.")
 
     def locate(self, frame, element, index=None) -> Tuple[int, int] | None:
-        """
-        Locate an element in the frame.
-
-        Args:
-            frame: Image data
-            element: Element to locate
-            index: Index of match to return
-
-        Returns:
-            Tuple[int, int] | None: Coordinates if found, None otherwise
-        """
+        """Locate an element in the frame."""
         raise NotImplementedError(
             "The 'locate' method is not implemented for RemoteImageDetection. Use 'find_element' instead.")
 
     def assert_elements(self, input_data, elements, rule="any") -> Tuple[bool, np.ndarray]:
-        """
-        Assert that one or more template images are present in the given frame using remote detection.
-
-        Args:
-            input_data (np.ndarray): The source image/frame to search in.
-            elements (list): List of template image names or paths to locate.
-            rule (str, optional): Rule to apply for matching; "any" (default) returns True if any template matches,
-                      "all" returns True only if all templates match.
-
-        Returns:
-            None
-        """
+        """Assert that one or more template images are present in the given frame using remote detection."""
         annotated_frame = input_data.copy()
         found_status = []
 

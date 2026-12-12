@@ -32,32 +32,19 @@ except ImportError as exc:
 
 
 class Command:
-    """
-    Abstract base class for CLI commands.
+    """Abstract base class for CLI commands.
 
     This abstract class defines the interface for CLI commands.
     Subclasses must implement the ``register`` and ``execute`` methods.
-
-    :ivar logger: Optional logger instance.
     """
 
     def register(self, subparsers: argparse._SubParsersAction):
-        """
-        Register the command with the given subparsers.
-
-        :param subparsers: The argparse subparsers object.
-        :type subparsers: argparse._SubParsersAction
-        :raises NotImplementedError: If the subclass does not implement this method.
-        """
+        """Register the command with the given subparsers."""
         raise NotImplementedError(
             "Subclasses must implement the `register` method.")
 
     def execute(self, args):
-        """
-        Execute the command using the provided arguments.
-
-        :param args: The parsed command-line arguments (Pydantic model or argparse.Namespace).
-        """
+        """Execute the command using the provided arguments."""
         raise NotImplementedError(
             "Subclasses must implement the `execute` method.")
 

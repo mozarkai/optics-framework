@@ -324,14 +324,7 @@ class SeleniumDriver(DriverInterface):
                 self._clipboard_site = None
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """
-        Forcefully terminates the specified application.
-        :param app_name: The name of the application to terminate.
-        :param event_name: The event triggering the forced termination, if any.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Forcefully terminates the specified application."""
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         try:
@@ -469,14 +462,7 @@ class SeleniumDriver(DriverInterface):
                 field.send_keys("\n".join(paths))
 
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
-        """
-            Press (click) a located Selenium WebElement a specified number of times.
-
-            Args:
-                element: The WebElement to click (can be XPath string or WebElement)
-                repeat: Number of times to click the element (default: 1)
-                event_name: Optional name of the event for logging
-            """
+        """Press (click) a located Selenium WebElement a specified number of times."""
         try:
             timestamp = None
             for _ in range(repeat):
@@ -800,17 +786,7 @@ class SeleniumDriver(DriverInterface):
         self._unsupported("get_driver_session_id")
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript in the current browser context.
-
-        :param script: The JavaScript code to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        """
+        """Execute JavaScript in the current browser context."""
         driver = self.require_webdriver()
 
         if event_name:

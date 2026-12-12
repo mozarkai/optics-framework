@@ -24,12 +24,7 @@ class AppiumFindElement(ElementSourceInterface):
     root: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Appium Find Element Class.
-        Args:
-            driver: The Appium driver instance (should be passed explicitly).
-            config: Optional config dictionary for extensibility.
-        """
+        """Initialize the Appium Find Element Class."""
         self.driver = driver
         self.tree = None
         self.root = None
@@ -43,22 +38,13 @@ class AppiumFindElement(ElementSourceInterface):
         return self.driver
 
     def capture(self) -> None:
-        """
-        Capture the current screen state.
-
-        Returns:
-            None
-        """
+        """Capture the current screen state."""
         internal_logger.exception('Appium Find Element does not support capturing the screen state.')
         raise NotImplementedError('Appium Find Element does not support capturing the screen state.')
 
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Get the page source of the current page."""
         # Fetch the current UI tree (page source) from the Appium driver.
         self._require_driver()
         self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
@@ -70,15 +56,7 @@ class AppiumFindElement(ElementSourceInterface):
         return str(page_source), str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        """
-        Get all interactive elements from the current page source.
-
-        Args:
-            filter_config: Optional list of filter types (not used for this implementation).
-
-        Returns:
-            list: A list of interactive elements (buttons, links, etc.) found in the page source.
-        """
+        """Get all interactive elements from the current page source."""
         # Debug, not exception: the strategy chain screens this source out of the
         # extraction path by capability, so reaching here is a caller's direct use --
         # not a failure worth an ERROR-level traceback on a per-call hot path.
@@ -111,15 +89,7 @@ class AppiumFindElement(ElementSourceInterface):
         return AppiumBy.ACCESSIBILITY_ID, text
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
-        """
-        Find the specified element on the current page.
-
-        Args:
-            element: The element to find on the page.
-
-        Returns:
-            The found element object if found, None otherwise.
-        """
+        """Find the specified element on the current page."""
         driver = self._require_driver()
         element_type = utils.determine_element_type(element)
 
@@ -231,21 +201,7 @@ class AppiumFindElement(ElementSourceInterface):
         )
 
     def assert_elements(self, elements: List[str], timeout: int = 10, rule: str = "any"):
-        """
-        Assert that elements are present based on the specified rule.
-
-        Args:
-            elements (list): List of elements to locate.
-            timeout (int): Maximum time to wait for elements.
-            rule (str): Rule to apply ("any" or "all").
-            polling_interval (float): Interval between retries in seconds.
-
-        Returns:
-            bool: True if the assertion passes.
-
-        Raises:
-            Exception: If elements are not found based on the rule within the timeout.
-        """
+        """Assert that elements are present based on the specified rule."""
         return self._assert_elements_common(
             elements, timeout, rule, self.locate,
             error_desc="element assertion", not_found_desc="Elements not found",
@@ -303,16 +259,12 @@ class AppiumFindElement(ElementSourceInterface):
         return [check(element) for element in elements]
 
     def assert_elements_visible(self, elements: List[str], timeout: int = 10, rule: str = "any"):
-        """
-        Assert that elements are currently displayed on screen (not merely present in the
+        """Assert that elements are currently displayed on screen (not merely present in the
         accessibility tree) based on the specified rule.
 
         Works identically for Android (UiAutomator2) and iOS (WebDriverAgent) -- both pair
         WebElement.is_displayed() with a bounding-box-vs-window-size intersection check, since
         is_displayed() alone doesn't account for scroll position on either platform.
-
-        Raises:
-            TimeoutError: If elements are not visible based on the rule within the timeout.
         """
         return self._assert_elements_common(
             elements, timeout, rule, self._is_located_and_displayed,

@@ -37,14 +37,7 @@ def bind_params(name: str, method: Callable, positional: List[Any], keywords: Di
 
 
 def is_keyword_param(param: str) -> bool:
-    """
-    Checks if a parameter string is in key=value format.
-
-    :param param: The parameter string to check.
-    :type param: str
-    :return: True if the parameter is in key=value format, False otherwise.
-    :rtype: bool
-    """
+    """Checks if a parameter string is in key=value format."""
     if param.startswith(("/", "//", "(")):
         return False
     # Must have a single = that is not part of ==, !=, <=, >=
