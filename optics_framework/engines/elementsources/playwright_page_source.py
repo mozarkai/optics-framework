@@ -912,88 +912,41 @@ class WebDomInspector:
         return False
 
     def _is_button(self, node: etree.Element) -> bool:
-        tag = node.tag or ""
+        tag = (node.tag or "").lower()
         attrs = node.attrib or {}
-
-        if tag.lower() == "button":
-            return True
-
-        if attrs.get("role", "").lower() == "button":
-            return True
-
-        if tag.lower() == "a" and (
-            attrs.get("role", "").lower() == "button" or
-            "button" in attrs.get("class", "").lower()
-        ):
-            return True
-
-        return False
+        return tag == "button" or attrs.get("role", "").lower() == "button" or (
+            tag == "a" and "button" in attrs.get("class", "").lower()
+        )
 
     def _is_input(self, node: etree.Element) -> bool:
-        tag = node.tag or ""
-
-        input_tags = ["input", "textarea", "select"]
-        return tag.lower() in input_tags
+        return (node.tag or "").lower() in ("input", "textarea", "select")
 
     def _is_image(self, node: etree.Element) -> bool:
-        tag = node.tag or ""
-        attrs = node.attrib or {}
-
-        if tag.lower() == "img":
-            return True
-
-        if attrs.get("role", "").lower() == "img":
-            return True
-
-        return False
+        return (node.tag or "").lower() == "img" or (node.attrib or {}).get("role", "").lower() == "img"
 
     def _is_text(self, node: etree.Element) -> bool:
-        tag = node.tag or ""
-        attrs = node.attrib or {}
-
-        if self._is_input(node):
-            return False
-
-        text_tags = ["p", "span", "div", "h1", "h2", "h3", "h4", "h5", "h6",
-                     "label", "li", "td", "th", "a", "strong", "em", "b", "i"]
-
-        if tag.lower() in text_tags:
-            text_content = attrs.get("aria-label", "").strip()
-            if text_content:
-                return True
-            # If it's a text tag, assume it might have text (will be checked via innerText)
-            return True
-
-        return False
+        text_tags = (
+            "p", "span", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+            "label", "li", "td", "th", "a", "strong", "em", "b", "i",
+        )
+        return (node.tag or "").lower() in text_tags
 
     def _is_probably_interactive(self, node: etree.Element) -> bool:
-        tag = node.tag or ""
+        tag = (node.tag or "").lower()
         attrs = node.attrib or {}
-
-        if self._is_button(node):
+        if (
+            self._is_button(node)
+            or (tag == "a" and attrs.get("href"))
+            or self._is_input(node)
+            or "onclick" in attrs
+            or attrs.get("role", "").lower() in ("link", "menuitem", "tab")
+        ):
             return True
-
-        if tag.lower() == "a" and attrs.get("href"):
-            return True
-
-        if self._is_input(node):
-            return True
-
-        if "onclick" in attrs or attrs.get("onclick"):
-            return True
-
-        role = attrs.get("role", "").lower()
-        if role in ["button", "link", "menuitem", "tab"]:
-            return True
-
         if "tabindex" in attrs:
             try:
-                tabindex = int(attrs.get("tabindex", "0"))
-                if tabindex >= 0:  # Non-negative tabindex means focusable
-                    return True
+                return int(attrs.get("tabindex", "0")) >= 0
             except ValueError as e:
                 internal_logger.debug(f"Invalid tabindex value: {e}")
-
         return False
 
     def _probe(self, node: etree.Element, xpath: str, lookup: Callable[[XPathIndex], List[Any]]) -> Optional[str]:
