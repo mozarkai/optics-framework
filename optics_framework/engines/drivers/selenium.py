@@ -182,7 +182,7 @@ class SeleniumDriver(DriverInterface):
 
     def start_session(
         self,
-        browser_url: str | None = None,
+        *,
         browser_name: str | None = None,
         event_name: str | None = None,
     ) -> webdriver.Remote:
@@ -342,11 +342,7 @@ class SeleniumDriver(DriverInterface):
         refuse_local_resource(config, url)
         refuse_private_navigation(config, url)
         if self.driver is None:
-            self.start_session(
-                browser_url=app_identifier,
-                browser_name=app_activity,
-                event_name=event_name,
-            )
+            self.start_session(browser_name=app_activity, event_name=event_name)
         try:
             self.driver.get(url)
             self._verify_remote_page()

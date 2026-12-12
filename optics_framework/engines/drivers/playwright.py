@@ -980,9 +980,8 @@ class Playwright(DriverInterface):
             return element
 
         element_type = utils.determine_element_type(element)
-        if element_type == "XPath":
-            if not element.lower().startswith("xpath="):
-                return f"xpath={element}"
+        if element_type == "XPath" and not element.lower().startswith("xpath="):
+            return f"xpath={element}"
 
         return element
 
