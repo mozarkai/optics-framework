@@ -1893,6 +1893,8 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
     ("Clipped by transform", False),
     ("Clipped by content visibility", False),
     ("Clipped by will change contain", False),
+    ("Tall under a sideways clip", True),
+    ("Inside a boxless parent", True),
 ])
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
     project = _project(tmp_path, [

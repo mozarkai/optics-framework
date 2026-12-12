@@ -12,6 +12,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from optics_framework.common import poll_wait, utils
 from optics_framework.engines.drivers.playwright import Playwright
+from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS, VISIBLE_RECTS_JS
 
 _HANDLE_TIMEOUT_MS = 1000  # a framed match's handle, taken just after the match was seen
 _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=")
@@ -19,7 +20,7 @@ _ENGINE_PREFIXES = ("role=", "id=", "data-testid=", "data-test=", "data-test-id=
 # iframe does not render. The iframe count and attributes are read in the same call, to tell later whether a parsed
 # iframe node is this one.
 _FRAME_BOX_JS = """el => {
-    const visible = (""" + utils.VISIBLE_RECTS_JS.strip() + """)([el], true)[0];
+    const visible = (""" + VISIBLE_RECTS_JS + """)([el], true)[0];
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
     const iframes = Array.from(el.ownerDocument.querySelectorAll('iframe, frame'));
@@ -110,7 +111,7 @@ def _nth_match(
         if framed:
             visible = run(_shown_on_page(locator, on_screen))
         else:
-            flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
+            flags = run(locator.evaluate_all(VISIBLE_FLAGS_JS, on_screen))
             visible = [i for i, shown in enumerate(flags) if shown]
     except PlaywrightError as e:
         if Playwright.is_dead_session_error(e):
@@ -124,7 +125,7 @@ async def _shown_on_page(locator: Any, on_screen: bool) -> list[int]:
 
     A match on its own frame's screen can still be clipped by an ancestor of its iframe, or sit below the page's fold.
     """
-    parts = await locator.evaluate_all(utils.VISIBLE_RECTS_JS, on_screen)
+    parts = await locator.evaluate_all(VISIBLE_RECTS_JS, on_screen)
     first = next((i for i, part in enumerate(parts) if part), None)
     if first is None:
         return []

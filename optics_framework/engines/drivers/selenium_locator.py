@@ -7,9 +7,10 @@ from selenium.common.exceptions import InvalidSelectorException, StaleElementRef
 from selenium.webdriver.common.by import By
 
 from optics_framework.common import poll_wait, utils
+from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
-_ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
+_ON_SCREEN_FLAGS = f"return ({VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
 
 
