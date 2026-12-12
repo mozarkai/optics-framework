@@ -21,6 +21,7 @@ _CSS_ID_RE = re.compile(r"^[A-Za-z_-][\w-]*$")
 _BARE_TAG_RE = re.compile(r"(?:xpath=|css=)?/{0,2}[\w.:*-]+")
 _PACKAGE_CHARS = string.ascii_letters + string.digits + "_."
 _QUOTED_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+_ANCESTOR_HOP_RE = re.compile(r"ancestor::\*\[\s*\d+\s*\]")
 _POSITIONAL_RE = re.compile(r"\[\s*\d+\s*\]|position\(|last\(|:nth-")
 _VALUE_ATTR_RE = re.compile(r"@(?:text|label|value)\b|text\(\)|normalize-space\(")
 DIFF_ROWS = 40
@@ -49,6 +50,7 @@ class Row:
     rid: str = ""
     rid_attr: str = "resource-id"
     loc: str = ""
+    locators: tuple[str, ...] = ()
     bounds: tuple[int, int, int, int] | None = None
     window_bounds: tuple[int, int, int, int] | None = field(default=None, compare=False)
     secret: bool = False
@@ -237,8 +239,10 @@ def normalize(el: dict, before: dict | None = None) -> dict | None:
     secret = _secret_row(extra, cls, act, before, (label, rid, loc, hint))
     # A native label that differs from its hint is the typed value, so the hint (even empty) names the row.
     name = hint if label and not web and holds_value and fold(label) != fold(hint) else label
+    locators = tuple(x for x in (el.get("locators") or ()) if isinstance(x, str) and x)
     return {
-        "label": label, "cls": cls, "act": act, "rid": rid, "rid_attr": rid_attr, "loc": loc, "bounds": _bounds(el.get("bounds")),
+        "label": label, "cls": cls, "act": act, "rid": rid, "rid_attr": rid_attr, "loc": loc, "locators": locators,
+        "bounds": _bounds(el.get("bounds")),
         "secret": secret, "hint": hint, "holds_value": holds_value, "web": web, "name": name,
         "offscreen": el.get("offscreen") is True, "tag": raw_cls, "state": _state(el, secret), "ocr": el.get("ocr") is True,
         "area": str(extra.get("area") or ""),
@@ -275,8 +279,13 @@ def _unquoted(loc: str) -> str:
     return _QUOTED_RE.sub('""', loc)
 
 
+def _is_positional(bare: str) -> bool:
+    """True when unquoted ``bare`` uses a sibling/element position (ignoring fixed ``ancestor::*[n]`` hops)."""
+    return bool(_POSITIONAL_RE.search(_ANCESTOR_HOP_RE.sub("ancestor::*", bare)))
+
+
 def _strong_loc(loc: str) -> bool:
-    return _names_one_element(loc) and not _POSITIONAL_RE.search(_unquoted(loc))
+    return _names_one_element(loc) and not _is_positional(_unquoted(loc))
 
 
 def _names_by_text(loc: str, label: str) -> bool:
@@ -591,7 +600,9 @@ def _verified(ok: bool, kept: tuple[Check, ...], d: Diff, vision: bool) -> Verif
 
 
 def _locator_rungs(row: Row, snap: Snapshot) -> list[str]:
-    rungs = [row.loc] if row.loc and not _finds_by_typed_value(row) else []
+    rungs: list[str] = []
+    if not _finds_by_typed_value(row):
+        rungs = list(dict.fromkeys((*row.locators, *([row.loc] if row.loc else ()))))
     if _rid_is_unique(row, snap):
         rung = _rid_rung(row)
         if rung not in rungs and rung.removeprefix("css=") not in rungs:
@@ -627,16 +638,21 @@ def _holds_secret(row: Row) -> bool:
     return row.secret and "input" in row.act
 
 
-def _saved_rungs(row: Row, rungs: list[str]) -> list[str]:
-    """``rungs`` with a stable one first, then the row's name as a text rung unless it is a secret input's own label."""
-    rungs = list(rungs)
-    stable = next((r for r in rungs[1:] if loc_stable(r)), None) if rungs and not loc_stable(rungs[0]) else None
-    if stable:
-        rungs.remove(stable)
-        rungs.insert(0, stable)
-    if row.name and not (row.name == row.label and _holds_secret(row)) and _text_rung(row.name) not in rungs:
-        rungs.append(_text_rung(row.name))
+def _promote_unique_rid(row: Row, rungs: list[str]) -> list[str]:
+    if not rungs or loc_stable(rungs[0]) or not row.rid:
+        return rungs
+    rid_rung = _rid_rung(row)
+    if rid_rung in rungs[1:] and loc_stable(rid_rung):
+        return [rid_rung, *(r for r in rungs if r != rid_rung)]
     return rungs
+
+
+def _saved_rungs(row: Row, rungs: list[str]) -> list[str]:
+    """``rungs`` with a unique id rung first when the first is unstable, then the row's name unless it is a secret."""
+    saved = _promote_unique_rid(row, list(rungs))
+    if row.name and not (row.name == row.label and _holds_secret(row)) and _text_rung(row.name) not in saved:
+        saved.append(_text_rung(row.name))
+    return saved
 
 
 def _no_locator(row: Row) -> TargetError:

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlparse
 
+import requests
 import yaml
 from pydantic import TypeAdapter, ValidationError
 from rich.cells import cell_len
@@ -41,6 +42,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -53,6 +55,8 @@ if TYPE_CHECKING:
 _console = safe_console()
 
 _SOCKET_TIMEOUT_S = 3.0
+# The driver reads the desktop session for its answer, with waits of its own.
+_HOST_STATUS_TIMEOUT_S = 8.0
 _ADB_TIMEOUT_S = 10.0
 
 _STATUS_STYLE = {"ok": "green", "warn": "yellow", "fail": "red", "info": "blue"}
@@ -62,6 +66,7 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_CHROME_BRIDGE = "chrome bridge"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
@@ -71,7 +76,6 @@ _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
 _USB_SCREEN = "usb screenshot"
 _ANY_DRIVER_SOURCES = frozenset({"camera_screenshot", "usb_screenshot"})
-_AIRHAND_DOCS = "https://github.com/chinmayajha/airhand"
 _XA11Y_DRIVER = "xa11y driver"
 _XA11Y_PACKAGE = "appium-xa11y-driver"
 _XA11Y_INSTALL = f"appium driver install --source=npm {_XA11Y_PACKAGE}"
@@ -80,6 +84,7 @@ _LOCAL_APPIUM = {("127.0.0.1", 4723), ("localhost", 4723)}
 _DEFAULT_APPIUM = ("127.0.0.1", 4723)
 _DESKTOP_SYSTEMS = {"mac": "Darwin", "windows": "Windows", "linux": "Linux"}
 _MACOS_PERMISSIONS = "macOS permissions"
+_DESKTOP_HOST = "desktop host"
 
 
 class _Glyphs(NamedTuple):
@@ -171,23 +176,75 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
 
 
 def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+    return [_playwright_row(playwright_browser), _chrome_bridge_row(), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
-                  target: str | None = None) -> list[Check]:
-    """Appium reachability, the xa11y driver in APPIUM_HOME, and on macOS the privacy permissions it needs."""
+                  target: str | None = None, url: str | None = None) -> list[Check]:
+    """Appium reachability, the xa11y driver in APPIUM_HOME, and what that driver tells about its desktop session."""
     system = system or platform.system()
     server = _appium_row(host, port)
     local = (host, port) in _LOCAL_APPIUM and _DESKTOP_SYSTEMS.get(target or "", system) == system
     rows = [server, _xa11y_row(_appium_home(), server.status == "ok", local)]
-    if system == "Darwin":
+    asks_host = server.status == "ok" and (target in _DESKTOP_SYSTEMS or (host, port) in _LOCAL_APPIUM)
+    told = _desktop_host_row(host, port, url) if asks_host else None
+    if told:
+        rows.append(told)
+    elif system == "Darwin":
         rows.append(Check(
             _MACOS_PERMISSIONS, "info", "not checked by doctor",
             "System Settings > Privacy & Security: give Accessibility, and Screen Recording for screenshots, "
             "to the Node.js that runs Appium (setup.sh shows its path), or to your terminal if you start Appium "
             "in it. Then restart Appium: launchctl kickstart -k gui/$(id -u)/appium-xa11y"))
     return rows
+
+
+def _desktop_host_row(host: str, port: int, url: str | None = None) -> Check | None:
+    """What appium-xa11y-driver tells about the desktop session it runs in; None when it tells nothing."""
+    status = _host_status(_host_status_url(host, port, url))
+    if status is None:
+        return None
+    facts = _host_facts(status)
+    step = status.get("next")
+    step = step if isinstance(step, str) else ""
+    if not facts and not step:
+        return None
+    session = status.get("session")
+    where = f"{status['platformName']}{f', {session} session' if isinstance(session, str) else ''}, at {host}:{port}"
+    missing = ", ".join(name for name, ready in facts.items() if not ready)
+    if missing or step:
+        return Check(_DESKTOP_HOST, "warn", f"{where}: not ready ({missing or 'see the next step'})", step)
+    return Check(_DESKTOP_HOST, "ok", f"{where}: ready ({', '.join(facts)})")
+
+
+def _host_facts(status: dict) -> dict[str, bool]:
+    """Each thing the driver checked and whether it is ready: the flags of the answer and the entries of its ``checks``."""
+    facts = {name: value for name, value in status.items() if isinstance(value, bool)}
+    checks = status.get("checks")
+    for check in checks if isinstance(checks, list) else []:
+        if isinstance(check, dict):
+            facts[str(check.get("name"))] = check.get("ok") is True
+    return facts
+
+
+def _host_status_url(host: str, port: int, url: str | None) -> str:
+    """Where the driver answers: below the server URL that config.yaml gives, else at the address, as Appium serves it."""
+    if url and "://" in url:
+        parts = urlparse(url)
+        return parts._replace(path=f"{parts.path.rstrip('/')}/xa11y/status", params="", query="", fragment="").geturl()
+    address = f"[{host}]" if ":" in host else host
+    return f"http://{address}:{port}/xa11y/status"  # NOSONAR Appium serves plain HTTP unless its URL tells another scheme
+
+
+def _host_status(url: str) -> dict | None:
+    """The answer of the driver's ``GET /xa11y/status``; None for a server without that driver or with an older one."""
+    try:
+        reply = requests.get(url, timeout=_HOST_STATUS_TIMEOUT_S, allow_redirects=False)
+        body = reply.json() if reply.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+    value = body.get("value") if isinstance(body, dict) else None
+    return value if isinstance(value, dict) and isinstance(value.get("platformName"), str) else None
 
 
 def _appium_home() -> Path:
@@ -342,6 +399,30 @@ def _playwright_chromium_downloaded() -> bool:
         elif f"chromium-{revision}" in entries:
             return True
     return False
+
+
+def _chrome_bridge_row() -> Check:
+    from optics_framework.engines.drivers.chrome_bridge.install import discover_browsers, native_host_problems
+
+    browsers = discover_browsers()["browsers"]
+    connected = [b for b in browsers if b["status"] == "connected"]
+    if connected:
+        names = ", ".join(_browser_row_name(b) for b in connected)
+        return Check(_CHROME_BRIDGE, "ok", f"{len(connected)} browser(s) connected: {names}")
+    if not browsers:
+        return Check(_CHROME_BRIDGE, "warn", "no Chromium browser detected", "Install Chrome, Brave or Edge, then run: optics chrome setup")
+    problems = native_host_problems()
+    repairs = f"; `optics chrome setup` or the next run repairs: {'; '.join(problems)}" if problems else ""
+    installed = list(dict.fromkeys(b["browser_name"] for b in browsers if b["status"] == "installed"))
+    if installed:
+        return Check(_CHROME_BRIDGE, "ok", f"extension installed in {', '.join(installed)} (browser closed, auto-launch on run){repairs}")
+    detected = ", ".join(dict.fromkeys(b["browser_name"] for b in browsers))
+    return Check(_CHROME_BRIDGE, "warn", f"extension not loaded yet ({detected} detected){repairs}", "optics chrome setup")
+
+
+def _browser_row_name(row: dict[str, Any]) -> str:
+    who = row["label"] or row["profile_name"] or row["email"]
+    return f"{row['browser_name']} ({who})" if who else row["browser_name"]
 
 
 def _selenium_row() -> Check:
@@ -516,27 +597,57 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
                  "Enable at least one matching entry under elements_sources.")
 
 
+def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], bool]:
+    if caps.get("app"):
+        problems = _electron_problems(caps["app"], folder)
+        return problems, bool(problems)
+    if not caps.get("browser"):
+        return ["capabilities.browser missing (chromium is the default)"], False
+    return [], False
+
+
+def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
+    match driver:
+        case "appium" | "selenium":
+            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
+        case "playwright":
+            return _playwright_settings_problems(caps, folder)
+        case "chrome":
+            problems = _chrome_problems(caps)
+        case "ble":
+            problems = _ble_problems(caps)
+        case "tn3270":
+            problems = _tn3270_problems(cfg, folder)
+        case _:
+            return [], False
+    return problems, bool(problems)
+
+
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
-    problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
-    if driver in ("appium", "selenium") and not cfg.get("url"):
-        problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
-        fatal = bool(problems)
-    elif driver == "playwright" and not caps.get("browser"):
-        problems.append("capabilities.browser missing (chromium is the default)")
-    if driver == "ble":
-        problems.extend(_ble_problems(caps))
-        fatal = bool(problems)
-    if driver == "tn3270":
-        problems.extend(_tn3270_problems(cfg, folder))
-        fatal = bool(problems)
+    if driver == "playwright" and caps.get("profile"):
+        return Check(name, "fail", PROFILE_MOVED, PROFILE_MIGRATION_HINT)
+    problems, fatal = _driver_settings_problems(driver, cfg, caps, folder)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _chrome_problems(caps: Any) -> list[str]:
+    from pydantic import ValidationError
+    from optics_framework.common.models import invalid_fields
+    from optics_framework.engines.drivers.chrome_bridge.connect import ChromeCapabilities
+
+    if not isinstance(caps, dict):
+        return ["capabilities must be a mapping"]
+    try:
+        ChromeCapabilities.model_validate(caps)
+    except ValidationError as exc:
+        return [invalid_fields(exc, caps, "capabilities")]
+    return []
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -632,9 +743,9 @@ def check_ble(caps: Any) -> list[Check]:
     except ValueError as exc:
         return [Check(_BLE_DONGLE, "warn", str(exc), "Set capabilities.serial in config.yaml.")]
     except airhand.DongleLost as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the airhand dongle named in config.yaml.")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Plug in the ESP32; airhand list shows the boards that are plugged in.")]
     except airhand.WrongFirmware as exc:
-        return [Check(_BLE_DONGLE, "warn", str(exc), f"Install the firmware for this airhand version: {_AIRHAND_DOCS}#quick-start")]
+        return [Check(_BLE_DONGLE, "warn", str(exc), "Run: airhand setup")]
     with dongle:
         try:
             status = dongle.status()
@@ -642,9 +753,7 @@ def check_ble(caps: Any) -> list[Check]:
             return [Check(_BLE_DONGLE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
         rows = [Check(_BLE_DONGLE, "ok", dongle.identity)]
         try:
-            hosts: list[airhand.Host] | None = dongle.hosts()
-        except airhand.Unsupported:
-            hosts = None
+            hosts = dongle.hosts()
         except airhand.AirhandError as exc:
             return rows + [Check(_BLE_DEVICE, "warn", str(exc), "Replug the dongle, then run doctor again.")]
     if hosts:
@@ -652,15 +761,15 @@ def check_ble(caps: Any) -> list[Check]:
     host_row = _host_row(caps.get("host"), hosts)
     if host_row:
         rows.append(host_row)
-    return rows + [_link_row(status, hosts or [])]
+    return rows + [_link_row(status, hosts)]
 
 
 def _link_row(status: dict[str, str], hosts: "list[airhand.Host]") -> Check:
     if status.get("conn") != "yes":
-        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand in the device's Bluetooth settings.")
+        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand HID in the device's Bluetooth settings.")
     if int(status.get("sec", "0")) < 2:
         return Check(_BLE_DEVICE, "warn", "connected, but the link is not encrypted",
-                     "Forget airhand in the device's Bluetooth settings and pair again.")
+                     "Forget airhand HID in the device's Bluetooth settings and pair again.")
     linked = next((h.name or h.address for h in hosts if h.connected), None)
     return Check(_BLE_DEVICE, "ok", f"{linked} connected and encrypted" if linked else "connected and encrypted")
 
@@ -670,16 +779,13 @@ def _host_label(host: "airhand.Host") -> str:
     return f"{host.name or '?'} ({host.address})" + (f" [{', '.join(marks)}]" if marks else "")
 
 
-def _host_row(host: Any, hosts: "list[airhand.Host] | None") -> Check | None:
+def _host_row(host: Any, hosts: "list[airhand.Host]") -> Check | None:
     """A failure when capabilities.host is one the dongle cannot choose, so the session would stop with E0501."""
     if host is None:
         return None
     if not isinstance(host, str) or not host.strip():
         return Check(_BLE_HOSTS, "fail", f"capabilities.host must be a device name or address, not {host!r}",
                      "Set capabilities.host to a paired device's name or address.")
-    if hosts is None:
-        return Check(_BLE_HOSTS, "fail", "the dongle's firmware cannot choose a host",
-                     "Run airhand update, or remove capabilities.host.")
     airhand = _airhand()
     try:
         airhand.find_host(hosts, host)
@@ -760,6 +866,7 @@ _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
     "playwright": (_PLAYWRIGHT_BROWSER,),
+    "chrome": (_CHROME_BRIDGE,),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
     "tn3270": (_TN3270_HOST,),
 }
@@ -805,7 +912,7 @@ def _required_rows(stack: dict) -> set[str]:
 def _target_rows() -> dict[str, tuple[str, ...]]:
     platforms = _appium_platforms()
     desktops = platforms.DESKTOP if platforms else ()
-    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER,) for name in desktops}}
+    return {"android": (_ADB, _ADB_DEVICES), **{name: (_XA11Y_DRIVER, _DESKTOP_HOST) for name in desktops}}
 
 
 def _appium_platform(stack: dict) -> str:
@@ -819,6 +926,12 @@ def _appium_sessions(stacks: dict[str, dict]) -> list[tuple[tuple[str, int], str
     sessions = [(_split_host_port(_drivers(stack)["appium"].get("url")) or _DEFAULT_APPIUM, _appium_platform(stack))
                 for stack in stacks.values() if "appium" in _drivers(stack)]
     return list(dict.fromkeys(sessions)) or [(_DEFAULT_APPIUM, "android")]
+
+
+def _appium_urls(stacks: dict[str, dict]) -> dict[tuple[tuple[str, int], str], str]:
+    """The URL that config.yaml gives for each appium session: a server address and a platform."""
+    urls = ((_drivers(stack)["appium"].get("url"), _appium_platform(stack)) for stack in stacks.values() if "appium" in _drivers(stack))
+    return {(address, target): url for url, target in urls if (address := _split_host_port(url))}
 
 
 def _playwright_browser(stacks: dict[str, dict]) -> str | None:
@@ -840,7 +953,8 @@ def _split_host_port(url: object) -> tuple[str, int] | None:
     try:
         # "//" (not http://) lets urlparse read a bare host:port as a netloc.
         parsed = urlparse(url if "://" in url else f"//{url}")
-        return parsed.hostname or "127.0.0.1", parsed.port or 4723
+        # A URL with a scheme and no port goes to the port of the scheme, as the session does; a bare host is Appium's 4723.
+        return parsed.hostname or "127.0.0.1", parsed.port or {"http": 80, "https": 443}.get(parsed.scheme, 4723)
     except ValueError:
         return None
 
@@ -962,8 +1076,9 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     sessions = _appium_sessions(stacks)
     (host, port), *others = dict.fromkeys(address for address, _ in sessions)
     desktops = [session for session in sessions if session[1] in _DESKTOP_SYSTEMS] or sessions[:1]
-    desktop_rows = [row for (desktop_host, desktop_port), target in desktops
-                    for row in check_desktop(desktop_host, desktop_port, target=target)]
+    urls = _appium_urls(stacks)
+    desktop_rows = [row for address, target in desktops
+                    for row in check_desktop(*address, target=target, url=urls.get((address, target)))]
     bluetooth: list[Check] = []
     usb_only: list[Check] = []
     mainframe: list[Check] = []

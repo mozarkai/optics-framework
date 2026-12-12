@@ -312,7 +312,7 @@ def _written_steps(step: Step, project: Project) -> list[Step]:
         stored = f"{MASKED_STORE_PREFIX}{variable.lower()}"
         if stored in project.elements:
             raise refuse(f"The project already has an element named {stored!r}, which the secret would overwrite")
-        reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "file_path": f"ENV:{variable}", "query": "raw"}))
+        reads.append(Step(READ_DATA, {"input_element": "${" + stored + "}", "source": f"ENV:{variable}", "query": "raw"}))
         params[param] = "${" + stored + "}"
     return [*reads, Step(step.keyword, params)]
 

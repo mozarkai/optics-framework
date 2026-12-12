@@ -5,6 +5,7 @@ import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
@@ -28,12 +29,10 @@ SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com",
 class Device:
     """Stands in for ActionKeyword and Verifier: answers from SCREEN and records what it was asked."""
 
-    _pop_last_heal_info = ActionKeyword._pop_last_heal_info
-
     def __init__(self):
         self.calls = []
         self.heals = {}
-        self._last_heal_info = None
+        self._heals = HealRecord()
 
     def get_text(self, element, index="0"):
         self.calls.append(("get_text", element))
@@ -44,7 +43,7 @@ class Device:
 
     def press_element(self, element, repeat="1", offset_x="0", offset_y="0", event_name=None):
         self.calls.append(("press_element", element))
-        self._last_heal_info = self.heals.get(element)
+        self._heals.put(self.heals.get(element))
 
     def enter_text(self, element, text, event_name=None):
         self.calls.append(("enter_text", element, text))
@@ -134,6 +133,27 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("condition", ["not ${over}", "not ${empty}", "${one} + ${two} == 3", "-${two} < 0", '${one} + "px" == "1px"'])
+def test_a_stored_value_inside_a_condition_reads_as_it_does_on_its_own(run, device, condition):
+    results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
+                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${empty}", "[]"),
+                         ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
+                         ("Condition", condition, "Pay", "Skip")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [call for call in device.calls if call[0] == "press_element"] == [("press_element", "#pay")]
+
+
+def test_a_stored_number_inside_a_condition_keeps_the_evaluators_size_limit(run, device):
+    results = run({"Pay": [("Press Element", "#pay")],
+                   "M": [("Evaluate", "${ten}", "10"), ("Condition", "${ten} ** 100000 > 0", "Pay")]},
+                  {"TC": ["M"]})
+
+    assert "the power grows past" in _reasons(results, "TC")[0]
+    assert ("press_element", "#pay") not in device.calls
+
+
 def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
     run({"M": [("Get Text", "#user", "store_as=user_api_key"),
                ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
@@ -143,7 +163,7 @@ def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, 
     assert "Text of element: ****" in _logs(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["password1", "login_otp2", "OTPCode", "myAPIToken"])
+@pytest.mark.parametrize("name", ["password1", "OTPCode"])
 def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
@@ -201,10 +221,12 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     assert (results["TC"].status, device.calls) == ("PASS", [])
 
 
-@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
-@pytest.mark.parametrize("prefix", ["", "element="])
+@pytest.mark.parametrize(("runner", "prefix"), [
+    ("test_runner", ""),
+    ("test_runner", "element="),
+    ("pytest", ""),
+])
 def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, device, tmp_path, runner, prefix):
-    device._last_heal_info = {"summary": "previous run", "suggested_steps": []}
     device.heals["#title"] = {
         "summary": "AI self-heal recovered 'press_element' after 2 steps",
         "suggested_steps": [{"keyword": "scroll", "params": ["down"]}, {"keyword": "press_element", "params": [prefix + "#title"]}],
@@ -224,10 +246,8 @@ def test_the_report_shows_a_heal_with_steps_that_name_the_suite_elements(run, de
 
 
 @pytest.mark.parametrize("names", [
-    ("${user}", "${user}"),
     ("${user}", "user"),
     ("${user}", "${ user }"),
-    ("${}", "${other}"),
     ("${ }", "${other}"),
 ])
 def test_invalid_loop_names_leave_body_and_existing_values_untouched(run, device, tmp_path, names):

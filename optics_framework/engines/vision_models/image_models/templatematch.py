@@ -29,6 +29,8 @@ _PEAK_CANDIDATE_CAP = 4096
 _REFINE_CAP = 64
 _COARSE_SIDE = 24
 _COARSE_SLACK = 0.1
+# How far under the best hit a copy may score on a clean frame; a noisier best widens it by its own shortfall.
+_COPY_MARGIN = 0.03
 _COARSE_FIDELITY = 0.8
 _SCALE_STEP = 1.05
 _EQUALIZE_TILE_PX = 192
@@ -190,11 +192,14 @@ def _refine_scale(
 
 
 def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
-    """The strongest hit, or the ``index``-th in reading order."""
+    """The strongest hit, or the ``index``-th copy of it in reading order."""
     if not hits:
         return None
+    best = max(hits, key=lambda h: h.score)
     if index is None:
-        return max(hits, key=lambda h: h.score)
+        return best
+    # A look-alike (a list row or button with another label) clears the bar too; index counts copies only.
+    hits = [h for h in hits if h.score >= best.score - _COPY_MARGIN - (1 - best.score)]
     # hits[-1] would otherwise wrap silently to the last match.
     if index < 0 or index >= len(hits):
         return _INDEX_MISS

@@ -94,6 +94,7 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
 
 def _end(session: "Session") -> None:
     """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.cancel_event.set()
     # Every fallback driver, not just the first that answers: a later one may have a browser open.
     for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
         try:
@@ -109,12 +110,16 @@ def _end(session: "Session") -> None:
     except Exception as e:
         internal_logger.warning("Failed to flush session events: %s", e)
     session.inline_templates.clear()
+    session.optics.drop_engines()
     _release(session.session_id, session._session_dir)
 
 
 def _end_group(group: "Session") -> None:
+    parts = [*group.devices.values(), group]
+    for part in parts:
+        part.cancel_event.set()
     group.idle.stop()
-    for part in [*group.devices.values(), group]:
+    for part in parts:
         _end(part)
 
 
@@ -182,8 +187,11 @@ class Session:
         self.session_id = session_id
         self.devices: Dict[str, "Session"] = {}
         self.group: "Session" = self
+        # A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
+        self.meeting: Optional[Callable[[str, Optional[str], float], Dict[str, Optional[str]]]] = None
         self.device: Optional[str] = None
         self.idle = IdleDevices()
+        self.cancel_event = threading.Event()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
@@ -207,8 +215,7 @@ class Session:
                 with self.idle.busy(identifier):
                     thing = device.driver.connect() if device.driver else None
                 if thing is not None and got.setdefault(thing, identifier) != identifier:
-                    raise OpticsError(Code.E0501, message=(
-                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+                    raise OpticsError(Code.E0501, message=_shared_thing(thing[0], got[thing]))
             except Exception as error:
                 code = error.code if isinstance(error, OpticsError) else Code.E0102
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
@@ -402,3 +409,10 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+def _shared_thing(driver: str, other: str) -> str:
+    """Why a device that connected to what ``other`` already uses cannot start, and what to set."""
+    if driver == "chrome":
+        return f"it connected to the browser profile of {other}; set its own capabilities.profile in the entry of each device"
+    return f"the server gave it the phone of {other}; set the udid of its own phone in the entry of each device"

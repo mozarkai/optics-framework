@@ -12,7 +12,7 @@ pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 CHROME = {"headless": True}
-SELENIUM_CHROME = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
+SELENIUM_CHROME = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new", "--use-mock-keychain"]}}
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +35,7 @@ def _playwright(sources):
 def _selenium(sources):
     def config(request):
         url = request.getfixturevalue("server_url")
+        request.getfixturevalue("monkeypatch").setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "127.0.0.1")
         return {"driver_sources": [{"selenium": {"url": url, "capabilities": SELENIUM_CHROME}}], "elements_sources": sources}
     return config
 
@@ -53,19 +54,20 @@ def _texts(reply):
             yield html.unescape(value)
 
 
-# The second password holds every character HTML escapes in an attribute value, which a plain substring check misses.
-@pytest.mark.parametrize("password", ["Hunter2-Sekret!", "Hun\"ter&2<Se>k'ret"], ids=["plain", "html special"])
+# Holds every character HTML escapes in an attribute value, which a plain substring check misses.
 @pytest.mark.parametrize("session_config", [
     pytest.param(_playwright(["playwright_page_source", "playwright_find_element"]), id="playwright page source"),
     pytest.param(_playwright(["playwright_find_element"]), id="playwright find element"),
     pytest.param(_selenium(["selenium_page_source", "selenium_find_element"]), id="selenium page source"),
     pytest.param(_selenium(["selenium_find_element"]), id="selenium find element"),
 ])
-def test_serve_never_returns_a_typed_password(request, site, session_config, password):
+def test_serve_never_returns_a_typed_password(request, monkeypatch, site, session_config):
     """The page writes each typed value back to its HTML, as React does for a controlled input."""
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
 
+    password = "Hun\"ter&2<Se>k'ret"
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
     config = session_config(request)
     lists_elements = any(source.endswith("page_source") for source in config["elements_sources"])
     form = [

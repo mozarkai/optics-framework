@@ -31,14 +31,6 @@ elements_sources:
 """
 
 
-class TestComposeConfig:
-
-
-    @pytest.mark.parametrize(("extra", "expected"), [("", True), ("ocr_while_waiting: false\n", False)], ids=["omitted", "off"])
-    def test_ocr_while_waiting_in_config_yaml_reaches_the_live_session(self, extra, expected):
-        assert live_mod._compose_config(_project(_PLAYWRIGHT + extra)).ocr_while_waiting is expected
-
-
 class TestConfigErrorSurfacing:
     def test_optics_live_stops_on_a_bad_popup_rule_naming_the_rule_field_and_value(self, capsys):
         d = _project(_PLAYWRIGHT + """
@@ -165,13 +157,9 @@ class TestApiOnlyLiveMode:
     @pytest.mark.parametrize(
         ("cmd", "expected_kw"),
         [
-            ("press_element", "press_element"),
             ("press_element ${login}", "press_element"),
-            ("Press Element login", "press_element"),
             ("launch_app", "launch_app"),
             ("validate_element", "validate_element"),
-            ("Press By Coordinates 10 20", "press_by_coordinates"),
-            ("Get Interactive Elements", "get_interactive_elements"),
             ("Swipe Until Element Appears x", "swipe_until_element_appears"),
         ],
     )

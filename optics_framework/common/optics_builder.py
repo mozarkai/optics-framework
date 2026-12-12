@@ -88,6 +88,7 @@ class OpticsBuilder:
                 if isinstance(item[key], dict):
                     item[key]["project_path"] = project_path
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
                     if templates is not None:
                         item[key]["templates"] = templates
         self.config.image_config = normalized
@@ -101,6 +102,7 @@ class OpticsBuilder:
             for key in item:
                 if isinstance(item[key], dict):
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
         self.config.text_config = normalized
         return self
 
@@ -142,6 +144,11 @@ class OpticsBuilder:
             close = getattr(source, "close", None)
             if close is not None:
                 close()
+
+    def drop_engines(self) -> None:
+        """Close every fallback this builder made: keywords a caller still holds cannot keep the engines alive, and a call through them raises E0106."""
+        for built in self._instances.values():
+            built.end_session()
 
     def instantiate_image_detection(self) -> Optional[InstanceFallback[ImageInterface]]:
         if not self.config.image_config:

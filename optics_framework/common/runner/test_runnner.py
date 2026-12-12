@@ -57,6 +57,7 @@ from optics_framework.common.runner.step_params import (
     bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
     step_arguments, step_candidates,
 )
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, utils
@@ -203,11 +204,11 @@ class Runner:
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Run a batch keyword and collect its stored values and recovery steps for the report."""
         names = test_context.element_names.get({})
-        pop_heal(self.keyword_map)
+        self.heals.pop()
         try:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
-            heal = pop_heal(self.keyword_map)
+            heal = self.heals.pop()
         return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
 
     def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
@@ -323,13 +324,6 @@ def run_step(name: str, method: Callable, candidates: list[list[Any]], elements:
     return fallback.run(candidates, attempt, f"keyword '{name}'")
 
 
-def pop_heal(keyword_map: Dict[str, Callable[..., Any]]) -> dict[str, Any] | None:
-    """Read and clear the AI self-heal record, wherever in the keyword's run it healed."""
-    owners = {getattr(method, "__self__", None) for method in keyword_map.values()}
-    heals = [owner._pop_last_heal_info() for owner in owners if hasattr(owner, "_pop_last_heal_info")]
-    return next((heal for heal in heals if heal), None)
-
-
 def heal_extra(heal: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, str]:
     # Masked before json.dumps, whose escapes would hide a secret from the masking at publish.
     return {
@@ -363,6 +357,9 @@ class TestRunner(Runner):
         result_printer: IResultPrinter,
         event_manager,
         devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]] | None = None,
+        *,
+        popup_run: PopupRun,
+        heals: HealRecord,
     ) -> None:
         self.session = session
         self.screen = session
@@ -378,7 +375,8 @@ class TestRunner(Runner):
         self.config = session.config
         self.event_manager = event_manager
         self._clear_failure()
-        self.popup_run = PopupRun()
+        self.popup_run = popup_run
+        self.heals = heals
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -1114,9 +1112,9 @@ class TestRunner(Runner):
         return self._project_names
 
     def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
-        """Bind the params as a run would, so a step that cannot run fails in dry_run too."""
-        positional, keywords = step_arguments(method, params, self.elements)
-        bind_params(name, method, positional, keywords)
+        """Bind every combination of values a run may try, so a step that cannot run fails in dry_run too."""
+        for combo in fallback.combinations(step_candidates(method, params, self.elements)):
+            bind_params(name, method, *step_arguments(method, combo, self.elements))
 
     async def _dry_run_step(
         self,
@@ -1184,7 +1182,6 @@ class TestRunner(Runner):
         self._start_run(planned=cases is None)
         captured = False
         guard = SetupGuard()
-        popup_binding = test_context.popup_run.set(self.popup_run)
         try:
             async for current in cases if cases is not None else self._queued():
                 # The suite teardown may close the app, so the final screen is read before it.
@@ -1202,7 +1199,6 @@ class TestRunner(Runner):
             if not captured:
                 await self._capture_end_of_run_artifacts()
         finally:
-            test_context.popup_run.reset(popup_binding)
             self._write_failed_steps_elements()
             for line in self.popup_run.summary_lines():
                 execution_logger.info(line)
@@ -1253,6 +1249,9 @@ class PytestRunner(Runner):
         keyword_map: Dict,
         event_manager,
         devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]] | None = None,
+        *,
+        popup_run: PopupRun,
+        heals: HealRecord,
     ):
         self.session = session
         self.screen = session
@@ -1272,7 +1271,8 @@ class PytestRunner(Runner):
         self._guard = SetupGuard()
         self._clear_failure()
         self._stop: Optional[BaseException] = None
-        self.popup_run = PopupRun()
+        self.popup_run = popup_run
+        self.heals = heals
         PytestRunner.instance = self
 
     def resolve_param(self, param: str) -> str:
@@ -1493,7 +1493,7 @@ class PytestRunner(Runner):
     def execute_test_case_sync(
         self, test_case: str, dry_run: bool = False
     ) -> TestCaseResult:
-        with test_context.case_scope(test_case, self.popup_run):
+        with test_context.case_scope(test_case):
             return self._execute_case(test_case, dry_run)
 
     def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
@@ -1611,7 +1611,6 @@ class PytestRunner(Runner):
         """
         self._guard = SetupGuard()
         self._stop = None
-        self.popup_run = PopupRun()
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
@@ -1695,5 +1694,6 @@ def runner():
             return False
 
 class KeywordRunner(Runner):
-    def __init__(self, keyword_map):
+    def __init__(self, keyword_map, heals: HealRecord):
         self.keyword_map = keyword_map
+        self.heals = heals
