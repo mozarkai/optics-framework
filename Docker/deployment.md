@@ -16,6 +16,26 @@ This guide outlines how to deploy the Optics API and MCP server using Docker:
 - A working internet connection for production mode (to pull from PyPI)
 - Access to the `optics-framework` source repo for development mode
 
+Run the build commands below from the repository root. The Dockerfiles copy the lockfile and pinning script from that build context.
+
+## CI images on GitHub Container Registry
+
+The [Docker images workflow](../.github/workflows/docker-images.yml) builds one wheel, installs it in both images, and verifies the installed wheel, Tesseract OCR, and each server before publishing. Container scan reports are available as workflow artifacts.
+
+| Image | Registry name | Local smoke check |
+| --- | --- | --- |
+| REST API | `ghcr.io/mozarkai/optics-api` | `GET /health` on port 8000 |
+| MCP over HTTP | `ghcr.io/mozarkai/optics-mcp` | List tools at `/mcp` on port 8090 |
+
+Images are published for `linux/amd64` with the `pytesseract` backend. Use `edge-pytesseract` for the latest published `main` build, `sha-<full-commit>-pytesseract` for a particular commit, or `<version>-pytesseract` for a release. Use the digest printed by the publish job to pin an image exactly.
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
+  ghcr.io/mozarkai/optics-api:edge-pytesseract
+```
+
+Publishing is enabled by setting the upstream repository variable `OPTICS_PUBLISH_IMAGES` to `true`. Let an upstream `main` push create both GHCR packages before publishing a release. Packages start private. Set their visibility to public if anonymous pulls are intended, then verify that both digests can be pulled and started. Pull requests and manual workflow runs only verify images. If a release push partially fails, rerun the failed publish job within seven days to reuse the original verified images.
+
 ---
 
 ## ✅ Deployment Mode 1: Production (PyPI Version)
@@ -28,8 +48,7 @@ prod/
 
 ### Build
 ```sh
-cd prod/
-docker build -t optics-api-prod .
+docker build -f Docker/prod/Dockerfile -t optics-api-prod .
 ```
 
 ### Run
@@ -50,7 +69,7 @@ The production Dockerfile supports multiple vision backends via the `VISION_BACK
 
 Example (Google Vision):
 ```sh
-docker build --build-arg VISION_BACKEND=google-vision -t optics-api-prod .
+docker build -f Docker/prod/Dockerfile --build-arg VISION_BACKEND=google-vision -t optics-api-prod .
 ```
 
 If using Google Vision, mount your service account JSON and set the env variable:
@@ -64,29 +83,14 @@ docker run -d -p 127.0.0.1:8000:8000 -e OPTICS_ALLOWED_HOSTS=localhost \
 
 ## ✅ Deployment Mode 2: Development (Local .whl)
 
-### 📁 Folder Structure
-```
-dev/
-├── Dockerfile
-├── dist/
-│   └── optics_framework-0.x.x-py3-none-any.whl
-```
-
 ### Build the .whl package
 ```sh
-cd /path/to/optics-framework
-poetry build
+poetry build --format wheel
 ```
 
-### Copy the built .whl package into `dev/dist/`:
+### Build (use the filename from `dist/`)
 ```sh
-cp dist/*.whl /path/to/optics-framework/Docker/dev/dist/
-```
-
-### Build (specify the .whl filename)
-```sh
-cd dev/
-docker build \
+docker build -f Docker/dev/Dockerfile \
   --build-arg WHL_FILE=optics_framework-0.x.x-py3-none-any.whl \
   -t optics-api-dev .
 ```
