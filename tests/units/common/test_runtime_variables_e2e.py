@@ -60,6 +60,10 @@ class Device:
     def _assert_step(keyword, element, look):
         return look()
 
+    @staticmethod
+    def _capture_keyword_failure(_keyword):
+        """The fake device does not produce screenshots or page-source evidence."""
+
     def validate_element(self, element, timeout="10", rule="all", event_name=None):
         self.calls.append(("validate_element", element))
         if element not in SCREEN.values() and element not in SCREEN:
