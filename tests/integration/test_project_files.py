@@ -32,19 +32,25 @@ def project(tmp_path):
     return tmp_path
 
 
-def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n")
+@pytest.mark.parametrize(("name", "content", "problem"), [
+    ("elements.csv", "Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n", "Element_ID"),
+    ("api.yaml", "api:\n", "Invalid API data structure"),
+], ids=["elements_without_a_locator_column", "api_key_with_no_definitions"])
+def test_a_project_file_that_is_not_what_it_names_stops_the_run(project, dry_run, name, content, problem):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / name).write_text(content)
     result = dry_run(project)
     assert result.returncode != 0
-    assert "elements.csv" in result.stderr
-    assert "Element_ID" in result.stderr
+    assert name in result.stderr
+    assert problem in result.stderr
     assert not (project / "execution_output" / "junit_output.xml").exists()
 
 
 @pytest.mark.parametrize(("name", "content"), [
     ("products.csv", b"element_name,price\nmilk,2\n"),
     ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["data_file_with_element_name", "binary_csv"])
+    ("periodic.yaml", b"elements: [Hydrogen, Helium]\napis: [users, orders]\n"),
+], ids=["data_file_with_element_name", "binary_csv", "yaml_data_file_with_section_words"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     (project / name).write_bytes(content)
@@ -194,6 +200,55 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
     result, failures = _dry_run_api_steps(project, dry_run, steps)
     assert result.returncode == 0, result.stderr
     assert failures == []
+
+
+_TOP_LEVEL_API_FILE = "\n".join(line[2:] for line in API_FILE.splitlines()[1:]) + "\n"
+_MORE_APIS = """apis:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        checkout:
+          name: Checkout
+          endpoint: /checkout
+          request:
+            method: GET
+    orders:
+      name: Orders
+      base_url: http://127.0.0.1:9
+      apis:
+        list:
+          name: List
+          endpoint: /orders
+          request:
+            method: GET
+"""
+
+
+@pytest.mark.parametrize(("api_file", "steps"), [
+    pytest.param("apis: [users]\n" + _TOP_LEVEL_API_FILE, ("Press Seven,Invoke API,shop.login",), id="a_list_under_apis_beside_top_level_collections"),
+    pytest.param(
+        "apis:\n  login:\n    name: Sign in\n    endpoint: /login\n" + _TOP_LEVEL_API_FILE,
+        ("Press Seven,Invoke API,shop.login",),
+        id="api_names_under_apis_beside_top_level_collections",
+    ),
+    pytest.param(
+        "apis:\n  global_defaults:\n    timeout: 5\n" + _TOP_LEVEL_API_FILE,
+        ("Press Seven,Invoke API,shop.login",),
+        id="global_defaults_under_apis_beside_top_level_collections",
+    ),
+    pytest.param("apis: {}\n" + API_FILE, ("Press Seven,Invoke API,shop.login",), id="an_empty_apis_before_api"),
+    pytest.param("api:\n" + _TOP_LEVEL_API_FILE, ("Press Seven,Invoke API,shop.login",), id="no_value_under_api_beside_top_level_collections"),
+    pytest.param(
+        API_FILE + _MORE_APIS,
+        ("Press Seven,Invoke API,shop.login", "Press Seven,Invoke API,shop.checkout", "Press Seven,Invoke API,orders.list"),
+        id="definitions_split_across_api_and_apis",
+    ),
+])
+def test_an_api_file_is_read_wherever_it_holds_definitions(project, dry_run, api_file, steps):
+    result, failures = _dry_run_api_steps(project, dry_run, steps, api_file)
+    assert (result.returncode, failures) == (0, []), result.stderr
 
 
 @pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
