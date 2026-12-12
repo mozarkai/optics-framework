@@ -1,8 +1,4 @@
-"""``report.html`` of a pool run: each test case by device, what differs between devices, and each device's timeline.
-
-One file with nothing to fetch, so it opens from a CI artifact as it does on the machine that ran. Every text comes
-from the run's ``junit_output.xml``, whose messages are already masked, and is escaped here.
-"""
+"""Self-contained ``report.html`` for a pool run, built from escaped ``junit_output.xml`` data."""
 import base64
 import glob
 from fnmatch import fnmatchcase
@@ -86,12 +82,10 @@ def _outcomes(run: PoolRun, device: str) -> dict[str, Outcome]:
 
 
 def _captures(output_dir: Path, device: str, outcome: Outcome, failed: list[Outcome], *, solo: bool = False) -> list[str]:
-    """The screenshot a device saved when a case failed there, inside the report so it travels with the one file,
-    and a link to its page source, which stays beside it.
+    """Inline failure screenshot data URIs and page-source links for ``outcome``.
 
-    A run of one session also names each device of a devices block after the case. Names that differ only in
-    punctuation share a capture label: such a capture is the case's own when it is the last of them to start
-    before the capture was taken, as one session runs its cases one at a time."""
+    When case names collide after punctuation stripping, matches the last case started before the file's mtime.
+    """
     if not device and not solo:
         return []
     paths = sorted({path for pattern in _capture_patterns(device, outcome, solo) for path in (output_dir / device).glob(pattern)})
@@ -110,8 +104,7 @@ _STAMP = len("2000-01-01T00-00-00-000000")
 
 
 def _owner(path: Path, failed: list[Outcome], rivals: dict[str, list[str]]) -> Optional[Outcome]:
-    """The failed case a capture file belongs to; None when its name fits several and its time cannot tell them apart,
-    or when it was taken before the case started: an earlier run's, left in the same output folder."""
+    """Failed case owning a capture file, or ``None`` if ambiguous or predating the run."""
     named = [other for other in failed if any(fnmatchcase(path.name, pattern) for pattern in rivals[other.name])]
     try:
         taken = datetime.strptime(path.name[:_STAMP], "%Y-%m-%dT%H-%M-%S-%f").timestamp()
