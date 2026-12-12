@@ -157,6 +157,14 @@ def _variable_name(param: str) -> str:
     return utils.whole_var_name(param) or param.strip()
 
 
+def _unwrap_var_name(param: str, tag: str, label: str) -> str:
+    name = param.strip()
+    if name.startswith("${") and name.endswith("}"):
+        return name[2:-1].strip()
+    internal_logger.warning(f"[{tag}] Expected {label} in format '${{name}}', got '{param}'. Using as is.")
+    return name
+
+
 def _first_param_variable(params: list[str]) -> list[str]:
     """The variable a keyword whose first param names it sets."""
     return [_variable_name(params[0])] if params else []
@@ -278,8 +286,6 @@ class FlowControl:
     def _get_validated_module_def(self, module_name: str) -> List[Tuple[str, List]]:
         """Validate session and modules, return the module definition or raise."""
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         if self.modules is None or not hasattr(self.modules, "modules") or module_name not in self.modules.modules:
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         module_def = self.modules.get_module_definition(module_name)
@@ -373,8 +379,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         if len(args) == 0:
             raise OpticsError(
                 Code.E0403,
@@ -423,8 +427,6 @@ class FlowControl:
         var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = self._get_or_create_session_elements()
 
         results = []
@@ -458,13 +460,7 @@ class FlowControl:
         for variable in variables:
             if not isinstance(variable, str) or not variable.strip():
                 raise OpticsError(Code.E0403, message=f"Invalid variable name: {variable}")
-            var_name = variable.strip()
-            if var_name.startswith("${") and var_name.endswith("}"):
-                var_name = var_name[2:-1].strip()
-            else:
-                internal_logger.warning(
-                    f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
-                )
+            var_name = _unwrap_var_name(variable, "RUN LOOP", "variable")
             if not var_name:
                 raise OpticsError(Code.E0403, message="Loop variable name must not be empty.")
             if var_name in var_names:
@@ -519,8 +515,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[CONDITION] Called with args={args}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         if not args:
             internal_logger.error("[CONDITION] No condition-target pairs provided.")
             raise OpticsError(Code.E0403, message="No condition-target pairs provided.")
@@ -533,15 +527,8 @@ class FlowControl:
         self, args: Tuple[str, ...]
     ) -> Tuple[List[Tuple[str, str]], Optional[str]]:
         """Splits args into condition-target pairs and an optional else target."""
-        pairs = []
-        else_target = None
-        if len(args) % 2 == 1:
-            for i in range(0, len(args) - 1, 2):
-                pairs.append((args[i], args[i + 1]))
-            else_target = args[-1]
-        else:
-            for i in range(0, len(args), 2):
-                pairs.append((args[i], args[i + 1]))
+        pairs = [(args[i], args[i + 1]) for i in range(0, len(args) - 1, 2)]
+        else_target = args[-1] if len(args) % 2 == 1 else None
         return pairs, else_target
 
     def _evaluate_conditions(
@@ -639,8 +626,6 @@ class FlowControl:
 
     def _resolve_condition(self, cond: str) -> tuple[str, dict[str, Any]]:
         """The condition with each ``${var}`` as a name, and those names' values, which compare with numbers as numbers."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0501, message=NO_SESSION_ELEMENT_PRESENT)
@@ -686,9 +671,7 @@ class FlowControl:
         """
         internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, source={source}, query={query}")
         self._ensure_session()
-        if self.session is None:
-            raise ValueError(NO_SESSION_PRESENT)
-        elem_name = self._extract_element_name(input_element)
+        elem_name = _unwrap_var_name(input_element, "READ DATA", "element")
         internal_logger.debug(f"[READ_DATA] Extracted element name: {elem_name}")
 
         df, direct_env_value = self._load_data_frame(source, raw_env=query.strip().lower() == "raw")
@@ -821,14 +804,7 @@ class FlowControl:
         with open(file_path, 'r', encoding='utf-8') as f:
             json_data = json.load(f, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
-        if isinstance(json_data, dict):
-            for v in json_data.values():
-                if isinstance(v, list):
-                    json_data = v
-                    break
-            if isinstance(json_data, dict):
-                json_data = [json_data]
-        return pd.json_normalize(json_data)
+        return pd.json_normalize(self._normalize_json_data(json_data))
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
@@ -900,33 +876,16 @@ class FlowControl:
         return to_str(data)
 
     def _store_result(self, elem_name, data_str):
+        store_value = ",".join(data_str) if isinstance(data_str, list) else data_str
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
             register_secret(runner_elements.secrets, elem_name, store_value)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
             runner_elements.add_element(elem_name, store_value)
         else:
             internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
         return [store_value] if not isinstance(data_str, list) else data_str
-
-    def _extract_element_name(self, input_element: str) -> str:
-        """Extracts and cleans the element name from input."""
-        elem_name = input_element.strip()
-        if elem_name.startswith("${") and elem_name.endswith("}"):
-            return elem_name[2:-1].strip()
-        internal_logger.warning(
-            f"[READ DATA] Expected element in format '${{name}}', got '{input_element}'. Using as is."
-        )
-        return elem_name
 
     def _require_pool_meeting(self, keyword_name: str):
         meet = self.session.group.meeting if self.session is not None else None
@@ -984,29 +943,15 @@ class FlowControl:
         :return: The evaluated result (also stored as a string in session.elements).
         """
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
-        var_name = self._extract_variable_name(param1)
+        var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         runner_elements = self._get_or_create_session_elements()
         result = self._compute_expression(param2)
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
 
-    def _extract_variable_name(self, param1: str) -> str:
-        """Extracts and cleans the variable name from param1."""
-        var_name = param1.strip()
-        if var_name.startswith("${") and var_name.endswith("}"):
-            return var_name[2:-1].strip()
-        internal_logger.warning(
-            f"[EVALUATE] Expected param1 in format '${{name}}', got '{param1}'. Using as is."
-        )
-        return var_name
-
     def _compute_expression(self, param2: str) -> Any:
         """Computes an expression by resolving variables and evaluating it."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
@@ -1021,8 +966,6 @@ class FlowControl:
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
@@ -1067,10 +1010,8 @@ class FlowControl:
             -> Stores "26 April" in session.elements["tomorrow"]
         """
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
 
-        var_name = self._extract_variable_name(param1)
+        var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         input_date = param2.strip()
         expression = param3.strip()
         output_format = param4 or "%d %B"
@@ -1083,23 +1024,13 @@ class FlowControl:
 
         # Parse and apply expression
         expr = expression.lower()
-        if expr.startswith("+"):
+        if expr.startswith(("+", "-")):
             number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date += timedelta(days=number)
-            else:
+            days = int(number)
+            if not unit.startswith("day"):
                 raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-        elif expr.startswith("-"):
-            number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date -= timedelta(days=number)
-            else:
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-        elif expr in ("today", "now"):
-            pass  # No change
-        else:
+            base_date += timedelta(days=days if expr[0] == "+" else -days)
+        elif expr not in ("today", "now"):
             raise OpticsError(Code.E0403, message=f"Unsupported expression format: {expression}")
 
         # Format result
@@ -1133,8 +1064,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
 
         try:
@@ -1471,8 +1400,6 @@ class FlowControl:
                 message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
-        if self.session is None:
-            raise ValueError(NO_SESSION_PRESENT)
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
