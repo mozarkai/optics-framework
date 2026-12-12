@@ -1,5 +1,5 @@
 import difflib
-from typing import Callable, Dict, Iterable, Optional
+from typing import Callable, Dict, Iterable
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
@@ -51,11 +51,3 @@ class KeywordRegistry:
                             f"Warning: Duplicate method name '{method_name}'"
                         )
                     self.keyword_map[method_name] = method
-
-    def get_method(self, func_name: str) -> Optional[Callable[..., object]]:
-        """Retrieve a method by its function name.
-
-        Returns the callable method associated with the specified function name from the registry.
-        If no such method exists, None is returned.
-        """
-        return self.keyword_map.get(func_name)

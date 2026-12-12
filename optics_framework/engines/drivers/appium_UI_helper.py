@@ -479,26 +479,6 @@ class UIHelper:
         return tree, page_source
 
     # fetching page source and handling UI tree
-    def get_distinct_page_source(self):
-        """
-        Fetch the current UI tree (page source) from the Appium driver continuously.
-        Update instance's root and tree attributes when there's a change in page UI.
-        """
-        time_stamp = utils.get_timestamp()
-        page_source = self.driver.page_source()
-        new_hash = utils.compute_hash(page_source)
-
-        if self.prev_hash == new_hash:
-            internal_logger.debug(
-                "\nPage source unchanged. Skipping further processing.\n"
-            )
-            return None, time_stamp
-
-        self.prev_hash = new_hash
-        self.tree, page_source = self._parsed(page_source)
-        self.root = self.tree.getroot()
-        internal_logger.debug(f"Page source fetched at: {time_stamp}")
-        return page_source, time_stamp
 
     def find_xpath_from_text(self, text):
         """Find the XPath of an element based on the text content."""
@@ -990,20 +970,6 @@ class UIHelper:
         except Exception as e:
             internal_logger.debug(f"Error parsing bounds: {bounds} - {e}")
             return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
-
-    def get_bounding_box_for_text(self, attributes):
-        """Extract the bounding box for a text element using its attributes."""
-        if attributes and "bounds" in attributes:
-            # Parse the bounds attribute to get coordinates
-            bounds = attributes["bounds"]
-            bounds = bounds.strip("[]").split("][")
-            top_left = tuple(map(int, bounds[0].split(",")))
-            bottom_right = tuple(map(int, bounds[1].split(",")))
-
-            internal_logger.debug(f"Bounding box extracted: {top_left}, {bottom_right}")
-            return (top_left, bottom_right)
-        else:
-            internal_logger.debug(f"Bounds not available in attributes: {attributes}")
 
     def get_bounding_box_for_xpath(self, xpath):
         # refresh page source tree and root
@@ -1629,27 +1595,6 @@ class UIHelper:
 
     def _on_dom(self) -> bool:
         return self.root is not None and self.root.tag == DOM_ROOT
-
-    def _build_attribute_condition(self, attr: str, val: str) -> str:
-        """
-        Return the appropriate condition expression for the attribute match.
-        - Exact match for iOS name/label (typically normalized and unique)
-        - Exact match for Android resource-id when namespaced
-        - Contains match for content-like attributes (Android text/desc, iOS value)
-        """
-        val = val.strip()
-        lit = utils.xpath_literal(val)
-
-        # Android id exact match when namespaced
-        if attr == "resource-id" and "/" in val:
-            return f"@{attr}={lit}"
-
-        # iOS: be strict for 'name'/'label'
-        if attr in ("name", "label"):
-            return f"@{attr}={lit}"
-
-        # Keep contains() for content-ish attributes (Android text/desc, iOS value)
-        return f"contains(@{attr}, {lit})"
 
     def _build_structural_xpath(self, node: etree.Element) -> str:
         """

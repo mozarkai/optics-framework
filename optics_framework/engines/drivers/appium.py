@@ -2070,20 +2070,6 @@ class Appium(DriverInterface):
         return str(element.get_attribute("checked")).lower() == "true"
 
     # helper functions
-    def pixel_2_appium(self, x: int, y: int, screenshot: Any) -> Optional[tuple[int, int]]:
-        driver = self._require_driver()
-        if not x or not y:
-            return None
-        window_size = driver.get_window_size()
-        screen_width = window_size["width"]
-        screen_height = window_size["height"]
-        internal_logger.debug(f"Appium Window Size: {screen_width, screen_height}")
-        screenshot_height, screenshot_width = screenshot.shape[:2]
-        internal_logger.debug(f"screenshot size: {screenshot_width, screen_height}")
-        scaled_x = int(x * screen_width / screenshot_width)
-        scaled_y = int(y * screen_height / screenshot_height)
-        internal_logger.debug(f"scaled values : {scaled_x, scaled_y}")
-        return scaled_x, scaled_y
 
     # action keywords
 

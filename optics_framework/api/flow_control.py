@@ -11,7 +11,6 @@ import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
-import csv
 import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
@@ -783,19 +782,6 @@ class FlowControl:
         # If no list found, convert dict to single-item list
         return [json_data]
 
-    def _try_csv_parsing(self, env_data):
-        """Attempts to parse environment data as CSV, falling back to direct value."""
-        internal_logger.debug("[READ_DATA] Failed to parse environment variable as JSON, trying CSV.")
-        try:
-            df = pd.read_csv(StringIO(env_data))
-            internal_logger.debug("[READ_DATA] Parsed environment variable as CSV.")
-            if df.empty:
-                return pd.DataFrame(), env_data
-            return df, None
-        except ValueError as e:
-            internal_logger.debug("[READ_DATA] Failed to parse environment variable as CSV, treating as direct value.")
-            raise OpticsError(Code.E0501, message=f"CSV parsing failed: {e}", cause=e)
-
     def _load_file_data(self, file_path):
         file_path = self._resolve_file_path(file_path)
         ext = self._get_file_extension(file_path)
@@ -932,57 +918,6 @@ class FlowControl:
                 store_value = data_str
         return [store_value] if not isinstance(data_str, list) else data_str
 
-    def _load_data_with_query(self, file_path: str | List[Any], query: str) -> List[Any]:
-        # Load as 2D list
-        if isinstance(file_path, list):
-            data = file_path
-        else:
-            data = self._load_csv_as_list(file_path)
-        if not data or not isinstance(data, list) or not data[0]:
-            return []
-        headers = data[0]
-        rows = data[1:]
-        filters, select_cols = self._parse_query(query)
-        # Apply filters
-        filtered = []
-        for row in rows:
-            row_dict = {h: row[i] if i < len(row) else "" for i, h in enumerate(headers)}
-            if all(str(row_dict.get(k, "")) == v for k, v in filters.items()):
-                filtered.append(row_dict)
-        # If no filters, use all rows
-        if not filters:
-            filtered = [{h: row[i] if i < len(row) else "" for i, h in enumerate(headers)} for row in rows]
-        # Select columns
-        if select_cols:
-            result = [[row[c] for c in select_cols if c in row] for row in filtered]
-        else:
-            result = [list(row.values()) for row in filtered]
-        return result
-
-    def _parse_query(self, query: str) -> tuple[dict, list]:
-        filters = {}
-        select_cols = []
-        if not query:
-            return filters, select_cols
-        parts = [p.strip() for p in query.split(';') if p.strip()]
-        for part in parts:
-            if part.startswith('select='):
-                select_cols = [c.strip() for c in part[7:].split(',') if c.strip()]
-            elif '=' in part:
-                k, v = part.split('=', 1)
-                filters[k.strip()] = v.strip()
-        return filters, select_cols
-
-    def _load_csv_as_list(self, file_path: str) -> list:
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"File '{file_path}' not found.")
-        if os.path.splitext(file_path)[-1].lower() != ".csv":
-            raise ValueError("Unsupported file format. Use CSV or provide a list.")
-        with open(file_path, newline="") as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-        return data
-
     def _extract_element_name(self, input_element: str) -> str:
         """Extracts and cleans the element name from input."""
         elem_name = input_element.strip()
@@ -992,49 +927,6 @@ class FlowControl:
             f"[READ DATA] Expected element in format '${{name}}', got '{input_element}'. Using as is."
         )
         return elem_name
-
-    def _load_data(
-        self, file_path: str | List[Any], query: str
-    ) -> List[Any]:
-        """Loads data from a list or CSV file. 'query' is a column name or index for CSV."""
-        if isinstance(file_path, list):
-            return file_path
-        return FlowControl._load_from_csv(file_path, query)
-
-
-    @staticmethod
-    def _load_from_csv(file_path: str, query: str) -> List[Any]:
-        """Loads and extracts data from a CSV file using a column name or index as query."""
-        if not os.path.exists(file_path):
-            raise OpticsError(Code.E0501, message=f"File '{file_path}' not found.")
-        if os.path.splitext(file_path)[-1].lower() != ".csv":
-            raise OpticsError(Code.E0501, message="Unsupported file format. Use CSV or provide a list.")
-
-        with open(file_path, newline="") as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-            if not data:
-                raise OpticsError(Code.E0501, message=f"CSV file '{file_path}' is empty.")
-            return FlowControl._extract_csv_data(data, query)
-
-    @staticmethod
-    def _extract_csv_data(data: List[List[str]], query: str) -> List[Any]:
-        """Extracts data from CSV based on query (column name or index as string)."""
-        headers = data[0]
-        rows = data[1:]
-        # Try to use as column name first
-        if query in headers:
-            col_idx = headers.index(query)
-            return [row[col_idx] for row in rows if len(row) > col_idx and row[col_idx]]
-        # Try to use as integer index
-        try:
-            idx = int(query)
-            if idx >= len(headers):
-                raise OpticsError(Code.E0403, message="Index out of range.")
-            return [row[idx] for row in rows if len(row) > idx and row[idx]]
-        except ValueError:
-            pass
-        raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
 
     def _require_pool_meeting(self, keyword_name: str):
         meet = self.session.group.meeting if self.session is not None else None
