@@ -118,7 +118,7 @@ A keyword must reach every entry point a user can call it from; adding a method 
 - **`KeywordRegistry.register` is greedy.** Every public callable becomes a keyword and may collide across API classes (warning only). Prefix helpers with `_`.
 - **`act` must handle both locate shapes** (`(x, y)` tuple or element handle). Any exception in `act` counts as that strategy failing, so a bug in `act` looks like element-not-found.
 - **`Optics` ≠ the runner's keyword set.** The SDK uses explicit wrappers; the runner, HTTP API and `optics list` reflect the API classes. `tests/units/test_sdk_keyword_parity.py` keeps them in sync.
-- **Async re-entrancy.** `ExecutionEngine.execute` must run inside `asyncio.run(...)` via `BaseRunner.run`; `PytestRunner` uses `queue_event_sync`, which runs each subscriber in its own loop. Don't mix the two paths.
+- **Async re-entrancy.** `ExecutionEngine.execute` must run inside `asyncio.run(...)` via `BaseRunner.run`; `PytestRunner` runs `pytest.main` on a worker thread and submits each case to that loop with `asyncio.run_coroutine_threadsafe` so all events flow through `EventManager` on one loop.
 - **`Session` mutates the passed-in `Config`** (`json_path`, `execution_output_path`); don't share a `Config` across sessions.
 - **Truncated JUnit XML on long runs** → raise `OPTICS_EVENT_DRAIN_TIMEOUT_S` (default `2.0`) before debugging logic.
 - **A secret `Invoke API` learns is masked wherever its text appears.** Masking is heuristic; never log raw secrets.
