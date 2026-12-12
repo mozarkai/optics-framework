@@ -1095,11 +1095,16 @@ def load_config(default_config: dict) -> dict:
     try:
         incoming = parse_json(env_config, "TEST_SESSION_ENV_VARIABLES")
     except json.JSONDecodeError as e:
-        internal_logger.info(f"Failed to load config from env: {e}")
-        return default_config
+        # The decoder's msg and position only: CI often puts credentials in this variable.
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not JSON: {e.msg} at line {e.lineno} column {e.colno}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        )) from None
     if not isinstance(incoming, dict):
-        internal_logger.info("Failed to load config from env: top-level JSON must be an object")
-        return default_config
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        ))
     return {**default_config, **incoming}
 
 def parse_special_key(text: str) -> Optional[SpecialKey]:
