@@ -75,6 +75,7 @@ _PLATFORMS_BY_DOMAIN = {
 }
 
 _APPIUM_URL = "http://127.0.0.1:4723"
+_DEFAULT_IOS_DEVICE = "iPhone 15"
 _DESKTOP_APPS = {"Mac": "com.apple.TextEdit", "Linux": "gedit", "Windows": "notepad.exe"}
 
 
@@ -119,13 +120,13 @@ def _detected_dongle() -> str:
 
 
 def _ask_mainframe(answers: dict) -> None:
-    answers["tn3270_url"] = _ask("TN3270 host URL (tn3270:// or tn3270s://)", default="tn3270://127.0.0.1:3270")
+    answers["tn3270_url"] = _ask("TN3270 host URL (tn3270:// or tn3270s://)", default=_DEFAULT_TN3270_URL)
     answers["tn3270_model"] = _ask(
         "Terminal model",
-        choices=["IBM-3278-2-E", "IBM-3278-3-E", "IBM-3278-4-E", "IBM-3278-5-E"],
-        default="IBM-3278-2-E",
+        choices=[_DEFAULT_TN3270_MODEL, "IBM-3278-3-E", "IBM-3278-4-E", "IBM-3278-5-E"],
+        default=_DEFAULT_TN3270_MODEL,
     )
-    answers["tn3270_codepage"] = _ask("EBCDIC codepage", default="cp037")
+    answers["tn3270_codepage"] = _ask("EBCDIC codepage", default=_DEFAULT_TN3270_CODEPAGE)
     answers["tn3270_lu_name"] = _ask("LU name (optional, blank for pool)", default="")
 
 
@@ -143,6 +144,13 @@ def _ask_bluetooth(answers: dict) -> None:
         answers["camera_url"] = _ask("Camera screenshot URL").strip()
 
 
+_DEFAULT_APP_ID = "com.example.app"
+_DEFAULT_ANDROID_ACTIVITY = "com.example.app.MainActivity"
+_DEFAULT_TN3270_URL = "tn3270://127.0.0.1:3270"
+_DEFAULT_TN3270_MODEL = "IBM-3278-2-E"
+_DEFAULT_TN3270_CODEPAGE = "cp037"
+
+
 def ask_platform(domain: str | None = None) -> str:
     """The platform to configure, offered only from ``domain`` when one is given."""
     choices, default = _PLATFORMS_BY_DOMAIN.get(domain or "", (list(_DRIVER_BY_PLATFORM), "android"))
@@ -155,47 +163,49 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
     When ``domain`` is given (quickstart already knows whether the user picked
     mobile or web), the platform question only offers that domain's platforms —
     so a mobile user can never pick an engine they didn't install.
+    When ``platform`` is already chosen (e.g. ``--platform ios``), the platform
+    question is skipped altogether.
     ``domain=None`` (standalone ``optics configure``) offers all platforms.
 
     Question order (stable — callers' tests rely on it): platform (unless
     ``platform`` is given), then only that platform's fields, then the shared
     OCR / log-level questions."""
-    platform = platform or ask_platform(domain)
-    answers: dict = {"platform": platform}
-    if platform == "desktop":
+    chosen_platform = platform if platform in _DRIVER_BY_PLATFORM else ask_platform(domain)
+    answers: dict = {"platform": chosen_platform}
+    if chosen_platform == "desktop":
         answers.update(_desktop_answers())
-    elif platform == "android":
+    elif chosen_platform == "android":
         answers["device_name"] = _ask(
             "Device or emulator name (see `adb devices`)",
             default="emulator-5554")
         answers["platform_name"] = _ask(
             "Platform name", default="Android")
         answers["app_package"] = _ask(
-            "App package id (e.g. com.example.app)", default="com.example.app")
+            "App package id (e.g. com.example.app)", default=_DEFAULT_APP_ID)
         answers["app_activity"] = _ask(
             "App main activity (e.g. com.example.app.MainActivity)",
-            default="com.example.app.MainActivity")
+            default=_DEFAULT_ANDROID_ACTIVITY)
         answers["appium_url"] = _ask_appium_url()
-    elif platform == "ios":
+    elif chosen_platform == "ios":
         # iOS launches apps by bundle identifier — appPackage/appActivity are
         # Android-only capabilities and would be ignored (or rejected) by
         # XCUITest.
         answers["device_name"] = _ask(
-            "Device or simulator name", default="iPhone 15")
+            "Device or simulator name", default=_DEFAULT_IOS_DEVICE)
         answers["platform_name"] = _ask(
             "Platform name", default="iOS")
         answers["bundle_id"] = _ask(
-            "Bundle identifier (e.g. com.example.app)", default="com.example.app")
+            "Bundle identifier (e.g. com.example.app)", default=_DEFAULT_APP_ID)
         answers["appium_url"] = _ask_appium_url()
-    elif platform == "web-selenium":
+    elif chosen_platform == "web-selenium":
         answers["selenium_url"] = _ask(
             "Selenium/WebDriver server URL", default="http://127.0.0.1:4444/wd/hub")
-    elif platform == "web-chrome":
+    elif chosen_platform == "web-chrome":
         answers["chrome_profile"] = _ask(
             "Profile: a selector from `optics chrome status` (blank for the default browser)", default="")
-    elif platform == "bluetooth":
+    elif chosen_platform == "bluetooth":
         _ask_bluetooth(answers)
-    elif platform == "mainframe":
+    elif chosen_platform == "mainframe":
         _ask_mainframe(answers)
     else:  # web-playwright
         answers["browser"] = _ask(
@@ -210,6 +220,50 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
     answers["log_level"] = _ask(
         "Log level", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         default="INFO")
+    return answers
+
+
+def default_project_config(domain: str | None = None, platform: str | None = None) -> dict:
+    """Default answers for non-interactive config generation — mirrors hitting Enter on every prompt."""
+    chosen = platform if platform in _DRIVER_BY_PLATFORM else _PLATFORMS_BY_DOMAIN.get(domain or "", ((), "android"))[1]
+    answers: dict = {"platform": chosen}
+    if chosen == "desktop":
+        platform_name = _this_desktop()
+        answers.update(platform_name=platform_name, app=_DESKTOP_APPS[platform_name], appium_url=_APPIUM_URL)
+    elif chosen == "android":
+        answers.update(
+            device_name="emulator-5554",
+            platform_name="Android",
+            app_package=_DEFAULT_APP_ID,
+            app_activity=_DEFAULT_ANDROID_ACTIVITY,
+            appium_url=_APPIUM_URL,
+        )
+    elif chosen == "ios":
+        answers.update(
+            device_name=_DEFAULT_IOS_DEVICE,
+            platform_name="iOS",
+            bundle_id=_DEFAULT_APP_ID,
+            appium_url=_APPIUM_URL,
+        )
+    elif chosen == "web-selenium":
+        answers["selenium_url"] = "http://127.0.0.1:4444/wd/hub"
+    elif chosen == "web-chrome":
+        answers["chrome_profile"] = ""
+    elif chosen == "bluetooth":
+        # USB screen reading needs no camera URL, so non-interactive Bluetooth stays valid without prompts.
+        answers.update(ble_platform="ios", ble_serial=_detected_dongle(), width=1080, height=1920, ble_screen="usb")
+    elif chosen == "mainframe":
+        answers.update(
+            tn3270_url=_DEFAULT_TN3270_URL,
+            tn3270_model=_DEFAULT_TN3270_MODEL,
+            tn3270_codepage=_DEFAULT_TN3270_CODEPAGE,
+            tn3270_lu_name="",
+        )
+    else:  # web-playwright
+        answers.update(browser="chromium", headless=False)
+    answers["ocr_engine"] = preferred_local_engine()
+    answers["ocr"] = _reads_screen(answers)
+    answers["log_level"] = "INFO"
     return answers
 
 
@@ -255,9 +309,9 @@ def _appium_block(answers: dict, enabled: bool) -> list[str]:
 
 def _android_capabilities(answers: dict) -> list[str]:
     return [
-        f"        appPackage: {_quote(answers.get('app_package') or 'com.example.app')}",
+        f"        appPackage: {_quote(answers.get('app_package') or _DEFAULT_APP_ID)}",
         "        appActivity: "
-        + _quote(answers.get("app_activity") or "com.example.app.MainActivity"),
+        + _quote(answers.get("app_activity") or _DEFAULT_ANDROID_ACTIVITY),
         "        automationName: UiAutomator2",
         f"        deviceName: {_quote(answers.get('device_name') or 'emulator-5554')}",
         f"        platformName: {_quote(answers.get('platform_name') or 'Android')}",
@@ -267,9 +321,9 @@ def _android_capabilities(answers: dict) -> list[str]:
 def _ios_capabilities(answers: dict) -> list[str]:
     """XCUITest launches apps by bundleId; appPackage/appActivity are Android-only and must not appear here."""
     return [
-        f"        bundleId: {_quote(answers.get('bundle_id') or 'com.example.app')}",
+        f"        bundleId: {_quote(answers.get('bundle_id') or _DEFAULT_APP_ID)}",
         "        automationName: XCUITest",
-        f"        deviceName: {_quote(answers.get('device_name') or 'iPhone 15')}",
+        f"        deviceName: {_quote(answers.get('device_name') or _DEFAULT_IOS_DEVICE)}",
         f"        platformName: {_quote(answers.get('platform_name') or 'iOS')}",
     ]
 
@@ -322,10 +376,10 @@ def _tn3270_block(answers: dict, enabled: bool) -> list[str]:
         "  # IBM z/OS TN3270E mainframe terminal.  Install:  optics setup --install tn3270",
         "  - tn3270:",
         f"      enabled: {_enabled(enabled)}",
-        f"      url: {_quote(answers.get('tn3270_url') or 'tn3270://127.0.0.1:3270')}",
+        f"      url: {_quote(answers.get('tn3270_url') or _DEFAULT_TN3270_URL)}",
         _CAPABILITIES_KEY,
-        f"        model: {_quote(answers.get('tn3270_model') or 'IBM-3278-2-E')}",
-        f"        codepage: {_quote(answers.get('tn3270_codepage') or 'cp037')}",
+        f"        model: {_quote(answers.get('tn3270_model') or _DEFAULT_TN3270_MODEL)}",
+        f"        codepage: {_quote(answers.get('tn3270_codepage') or _DEFAULT_TN3270_CODEPAGE)}",
         *([f"        lu_name: {_quote(lu_name)}"] if lu_name else []),
     ]
 
