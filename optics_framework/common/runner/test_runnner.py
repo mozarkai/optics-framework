@@ -1371,8 +1371,3 @@ def runner():
             self.event_manager,
         )
         return result == 0
-
-class KeywordRunner(Runner):
-    def __init__(self, keyword_map, heals: HealRecord):
-        self.keyword_map = keyword_map
-        self.heals = heals

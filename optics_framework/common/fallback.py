@@ -31,15 +31,6 @@ def more_to_try() -> bool:
     return _more_to_try.get()
 
 
-def bind_alternatives(param_name: str, values: Sequence[Any] | Callable[[], Sequence[Any]]) -> None:
-    """Record the resolved candidate values (or a lazy resolver) for ``param_name`` during the active attempt."""
-    if _active_ladder.get() is None:
-        return
-    bound = dict(test_context.fallback_alternatives.get() or ())
-    bound[param_name] = values if callable(values) else tuple(values)
-    test_context.fallback_alternatives.set(bound)
-
-
 def alternatives(value: Any, param_name: str = "element") -> tuple[Any, ...]:
     """Candidate values bound to ``param_name`` for the active step, or ``(value,)`` when unbound."""
     bound = test_context.fallback_alternatives.get()

@@ -2,10 +2,8 @@
 import asyncio
 import threading
 
-from optics_framework.common.events import EventManager
-from optics_framework.common.execution import KeywordExecutor
 from optics_framework.common.ai_self_heal import HealRecord
-from optics_framework.common.runner.test_runnner import KeywordRunner
+from optics_framework.common.execution import run_keyword_method
 
 
 class _BlockingKeyword:
@@ -29,15 +27,10 @@ def test_keyword_execution_uses_a_thread_and_serializes_per_session(driverless_s
         main_thread_id = threading.get_ident()
         session = driverless_session()
         keyword = _BlockingKeyword()
-        runner = KeywordRunner({"block": keyword.block}, HealRecord())
-        first = asyncio.create_task(
-            KeywordExecutor("block", ["first"], EventManager()).execute(session, runner)
-        )
+        first = asyncio.create_task(run_keyword_method(session, "block", keyword.block, ["first"], HealRecord()))
 
         await asyncio.wait_for(asyncio.to_thread(keyword.first_started.wait), timeout=0.5)
-        second = asyncio.create_task(
-            KeywordExecutor("block", ["second"], EventManager()).execute(session, runner)
-        )
+        second = asyncio.create_task(run_keyword_method(session, "block", keyword.block, ["second"], HealRecord()))
         done, _ = await asyncio.wait({second}, timeout=0.05)
 
         assert not done

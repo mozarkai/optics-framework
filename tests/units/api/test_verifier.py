@@ -5,11 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common import fallback, utils
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.events import get_event_manager_registry
-from optics_framework.common.execution import ExecutionEngine
-from optics_framework.common.expose_api import _execute_keyword_with_fallback
+from optics_framework.common.execution import run_keyword_method
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from tests.units.fakes import Layer, Node, Phone, PhoneBuilder, optics_over, phone_keywords
 from tests.units.popup_helpers import rule
@@ -267,10 +266,9 @@ class TestIsElement:
                        Code.E0401, "Element 'Login' is visible but expected invisible.")
 
         def call_nested(_combo):
-            fallback.bind_alternatives("element", ["Sign in", "Login"])
             return optics.is_element("PopupButton", "invisible", "0")
 
-        assert fallback.run([["Sign in", "Login"]], call_nested, "is_element") is None
+        assert fallback.run([["Sign in", "Login"]], call_nested, "is_element", element_pool=["Sign in", "Login"]) is None
 
         builder = PhoneBuilder(phone, config)
         session = SimpleNamespace(
@@ -290,19 +288,16 @@ class TestIsElement:
 
         async def exercise_api():
             session.keyword_lock = asyncio.Lock()
-            engine = ExecutionEngine(SimpleNamespace(get_session=lambda _sid: session))
-            try:
-                for params in (
-                    {"timeout": "0", "element": ["Sign in", "Login"], "element_state": "invisible"},
-                    [["Sign in", "Login"], "invisible", "0"],
-                ):
-                    with pytest.raises(OpticsError) as failure:
-                        await _execute_keyword_with_fallback(engine, "api_s1", "is_element", params, keywords.verifier.is_element)
-                    assert (failure.value.code, failure.value.message) == (
-                        Code.E0401, "Element 'Login' is visible but expected invisible."
-                    )
-            finally:
-                get_event_manager_registry().remove_session("api_s1")
+            for params in (
+                {"timeout": "0", "element": ["Sign in", "Login"], "element_state": "invisible"},
+                [["Sign in", "Login"], "invisible", "0"],
+            ):
+                heals = HealRecord()
+                with pytest.raises(OpticsError) as failure:
+                    await run_keyword_method(session, "is_element", keywords.verifier.is_element, params, heals)
+                assert (failure.value.code, failure.value.message) == (
+                    Code.E0401, "Element 'Login' is visible but expected invisible."
+                )
 
         session.session_id = "api_s1"
         asyncio.run(exercise_api())
