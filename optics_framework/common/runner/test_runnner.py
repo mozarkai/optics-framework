@@ -1600,7 +1600,7 @@ class PytestRunner(Runner):
             current = current.next
 
     def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
-        """Run a test suite using pytest, generating test files and handling results."""
+        """Run a test suite using pytest, generating test files and handling results; returns True if all tests passed, False otherwise."""
         self._guard = SetupGuard()
         self._stop = None
         _plan_report(self.session.session_id, self.test_cases)

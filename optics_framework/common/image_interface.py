@@ -30,10 +30,15 @@ class ImageInterface(ABC):
     ) -> Optional[
         Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]
     ]:
-        """Locate a specific image in the input data and return detailed detection info."""
+        """Locate a specific image in the input data and return detailed detection info.
+
+        Returns ``(found, center, bounds)`` — where ``center`` is ``(x, y)`` and
+        ``bounds`` is ``((x1, y1), (x2, y2))`` (top-left, bottom-right) — or ``None``
+        if not found.
+        """
         pass
 
     @abstractmethod
     def assert_elements(self, input_data, elements, rule="any") -> Optional[Tuple[bool, Any]]:
-        """Assert that elements are present in the input data based on the specified rule."""
+        """Assert that elements are present in the input data based on ``rule`` (``"any"`` or ``"all"``)."""
         pass

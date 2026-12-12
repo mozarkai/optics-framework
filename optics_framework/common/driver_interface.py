@@ -55,7 +55,7 @@ class DriverInterface(ABC):
         app_activity: str | None = None,
         event_name: str | None = None,
     ) -> Optional[str]:
-        """Launch an application."""
+        """Launch an application and return its session ID if available."""
         pass
 
     @abstractmethod
@@ -115,12 +115,12 @@ class DriverInterface(ABC):
 
     @abstractmethod
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        """Swipe in a specified direction."""
+        """Swipe in a specified direction starting at ``(x_coor, y_coor)`` for ``swipe_length`` pixels."""
         pass
 
     @abstractmethod
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: Optional[str] = None) -> None:
-        """Swipe in a specified direction by percentage."""
+        """Swipe in a specified direction by percentage; ``x_percentage``, ``y_percentage`` (start position) and ``swipe_length_percentage`` are 0-100 percentages of the screen width and height."""
         pass
 
     @abstractmethod
