@@ -1,4 +1,5 @@
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -119,6 +120,20 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
+
+    @pytest.mark.parametrize(("path", "written", "message"), [
+        ("shoes.json", '"Trail Runner 2"', "the JSON of '{folder}shoes.json' as rows: write a list of objects"),
+        ("shoes.json", '["Trail Runner 2", "Pace Knit"]', "the JSON of '{folder}shoes.json' as rows: write a list of objects"),
+        ("ENV:SHOES", '["Trail Runner 2", "Pace Knit"]', "the JSON of environment variable 'SHOES' as rows: write a list of objects"),
+    ])
+    def test_json_that_holds_no_rows_is_refused_naming_its_source(self, tmp_path, flow_control, monkeypatch, path, written, message):
+        (tmp_path / "shoes.json").write_text(written)
+        monkeypatch.setenv("SHOES", written)
+        flow_control.session.config_handler.config.project_path = str(tmp_path)
+        with pytest.raises(OpticsError) as error:
+            flow_control.read_data("e", path)
+        assert error.value.code == Code.E0501
+        assert message.format(folder=f"{tmp_path}{os.sep}") in error.value.summary
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
