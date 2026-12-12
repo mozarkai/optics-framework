@@ -137,7 +137,7 @@ class LocatorStrategy(ABC):
     def locate(
         self, element: str, index: int = 0
     ) -> Optional[object | Tuple[int, int] | LocateValueWithFrame]:
-        """Locates an element and returns either an element object or coordinates (x, y)."""
+        """Locates an element: an element handle, ``(x, y)`` coordinates, a ``LocateValueWithFrame`` (vision strategies), or ``None`` when not found."""
         pass
 
     @abstractmethod
@@ -262,7 +262,11 @@ class _VisionLocatorStrategy(LocatorStrategy):
     def locate_with_aoi(
         self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0
     ) -> Optional[LocateValueWithFrame]:
-        """Locate an element within a specified Area of Interest (AOI)."""
+        """Locate an element within an Area of Interest (AOI).
+
+        ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100 of the
+        screenshot. The coordinates returned are in the driver's window space. Raises E0205 for an invalid AOI.
+        """
         self._require_engine()
         full_screenshot = screen_of(self.element_source)
         try:
@@ -651,7 +655,7 @@ class PagesourceStrategy:
         self.element_source: ElementSourceInterface = element_source
 
     def capture_pagesource(self) -> Optional[Tuple[str, str]]:
-        """Capture pagesource and timestamp from the element source."""
+        """The source's ``(page_source, timestamp)``; raises E0403 when the source gives none."""
         try:
             result = self.element_source.get_page_source()
             if result is None:
