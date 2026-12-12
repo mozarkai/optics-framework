@@ -15,7 +15,7 @@ from optics_framework.common.runner.event_stream import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner, KeywordRunner, heal_extra
-from optics_framework.common.logging_config import LoggerContext, internal_logger
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
 from optics_framework.common.utils import _is_list_type
@@ -404,29 +404,28 @@ class ExecutionEngine:
             event_manager.subscribe(EVENT_STREAM_SUBSCRIBER_ID, EventStreamPrinter(output))
         runner_type = "keyword_runner" if params.mode == "keyword" else params.runner_type
 
-        with LoggerContext(params.session_id):
-            runner = RunnerFactory.create_runner(
-                session, runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
-            )
-            if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
-                internal_logger.debug("Starting result printer live display")
-                runner.result_printer.start_live()
+        runner = RunnerFactory.create_runner(
+            session, runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
+        )
+        if hasattr(runner, "result_printer") and runner.result_printer and use_printer:
+            internal_logger.debug("Starting result printer live display")
+            runner.result_printer.start_live()
 
-            try:
-                await event_manager.publish_event(
-                    _execution_event(params.session_id, EventStatus.RUNNING, f"Starting {params.mode} execution")
-                )
-                executor = await self._create_executor(params, session, event_manager)
-                return await self._run_executor(executor, session, runner, event_manager, params)
-            except Exception as e:
-                await event_manager.publish_event(
-                    _execution_event(params.session_id, EventStatus.FAIL, EXECUTION_FAILED, e)
-                )
-                internal_logger.error("Execution error in session %s: %s", params.session_id, e)
-                if isinstance(e, OpticsError):
-                    raise
-                raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
-            finally:
-                if hasattr(runner, "result_printer") and runner.result_printer:
-                    internal_logger.debug("Stopping result printer live display")
-                await self._drain_events_and_shutdown(event_manager)
+        try:
+            await event_manager.publish_event(
+                _execution_event(params.session_id, EventStatus.RUNNING, f"Starting {params.mode} execution")
+            )
+            executor = await self._create_executor(params, session, event_manager)
+            return await self._run_executor(executor, session, runner, event_manager, params)
+        except Exception as e:
+            await event_manager.publish_event(
+                _execution_event(params.session_id, EventStatus.FAIL, EXECUTION_FAILED, e)
+            )
+            internal_logger.error("Execution error in session %s: %s", params.session_id, e)
+            if isinstance(e, OpticsError):
+                raise
+            raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
+        finally:
+            if hasattr(runner, "result_printer") and runner.result_printer:
+                internal_logger.debug("Stopping result printer live display")
+            await self._drain_events_and_shutdown(event_manager)
