@@ -52,3 +52,21 @@ def test_live_save_rolls_back_before_later_csv_write_fails(tmp_path, monkeypatch
     assert not (tmp_path / "test_cases" / "test_cases.csv").exists()
     assert not (tmp_path / "elements" / "elements.csv").exists()
     assert len(live.recorded) == 1
+
+
+def test_live_save_rejects_csv_selected_as_both_modules_and_elements(tmp_path):
+    live = _controller(tmp_path)
+    del live._find_elements_csv
+    live._elements_to_save = lambda present, only=None: iter(())
+    module = tmp_path / "modules" / "modules.csv"
+    module.parent.mkdir()
+    original = b"module_name,module_step,element_name,element_id\n"
+    module.write_bytes(original)
+    recorded = list(live.recorded)
+
+    with pytest.raises(OpticsError, match="distinct"):
+        live.save("Checkout scenario", "Checkout module")
+
+    assert module.read_bytes() == original
+    assert not (tmp_path / "test_cases" / "test_cases.csv").exists()
+    assert live.recorded == recorded

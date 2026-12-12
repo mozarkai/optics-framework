@@ -995,7 +995,10 @@ class LiveController:
         self.ensure_elements_loaded()
         existing = self._find_elements_csv()
         elements_path = existing or os.path.join(self.folder_path, "elements", "elements.csv")
-        before = {path: self._csv_snapshot(path) for path in (modules_path, test_cases_path, elements_path)}
+        paths = (modules_path, test_cases_path, elements_path)
+        if len({os.path.normcase(os.path.abspath(path)) for path in paths}) != len(paths):
+            raise OpticsError(Code.E0501, "Module, test-case, and element CSV destinations must be distinct.")
+        before = {path: self._csv_snapshot(path) for path in paths}
         planned = {
             modules_path: self._plan_module_csv(modules_path, module_name),
             test_cases_path: self._plan_test_case_csv(test_cases_path, test_case, module_name),
