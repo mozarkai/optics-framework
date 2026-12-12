@@ -254,12 +254,22 @@ class _RowFilter(_Evaluator):
         return result
 
     def _pair(self, op: ast.cmpop, left: Any, right: Any) -> Any:
-        if isinstance(op, (ast.In, ast.NotIn)) and isinstance(left, pd.Series):
-            if not isinstance(right, (list, tuple)):
-                raise OpticsError(Code.E0403, message=f"Invalid query expression: {self.expression}. Use 'column in [values]'.")
-            found = left.isin(right)
+        if isinstance(op, (ast.In, ast.NotIn)) and (isinstance(left, pd.Series) or isinstance(right, pd.Series)):
+            found = self._member(left, right)
             return ~found if isinstance(op, ast.NotIn) else found
         return _COMPARE[type(op)](left, right)
+
+    def _member(self, left: Any, right: Any) -> pd.Series:
+        """Membership as pandas ``query`` reads it: whichever side is a column is matched against the other side's values."""
+        if isinstance(left, pd.Series):
+            column, values = left, right
+        else:
+            column, values = right, (left if isinstance(left, (list, tuple)) else [left])
+        if not isinstance(values, (list, tuple, pd.Series)):
+            raise OpticsError(Code.E0403, message=(
+                f"Invalid query expression: {self.expression}. "
+                "Use 'column in [values]', 'value in column' or 'column in other_column'."))
+        return column.isin(values).astype(bool)
 
 
 def _as_numbers(left: Any, right: Any) -> tuple[Any, Any]:
