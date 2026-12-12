@@ -30,10 +30,26 @@ class _Server(ThreadingHTTPServer):
     seen_paths: list[str]
     release_slow: threading.Event
     release_late: threading.Event
+    redirect: tuple[int, str]
 
 
 class _Backend(BaseHTTPRequestHandler):
     server: _Server
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/v1/redirect?"):
+            status, location = self.server.redirect
+            payload = b'{"status":"REDIRECTING","access_token":"test-redirect-body-123"}'
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Set-Cookie", "sid=test-redirect-cookie")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        self.do_GET()
 
     def do_GET(self):
         self.server.seen_paths.append(self.path)
@@ -48,7 +64,10 @@ class _Backend(BaseHTTPRequestHandler):
             self.end_headers()
             return
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        body = {"status": "PENDING"}
+        if self.path.startswith("/v1/orders/101?job=42"):
+            body["access_token"] = "test-final-body-456"
+        payload = json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -154,7 +173,79 @@ def test_max_ms_fails_a_response_slower_than_the_limit(tmp_path, backend, endpoi
     assert answered is not None, step.get("message")
     assert float(answered.group(1)) >= _LATE_S * 1000
     har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text())
-    assert har["log"]["entries"][-1]["time"] == float(answered.group(1))
+    entry_count = 2 if endpoint == "/late" else 4
+    assert len(har["log"]["entries"]) == entry_count
+    failed_call = har["log"]["entries"][entry_count // 2:]
+    assert sum(entry["time"] for entry in failed_call) == pytest.approx(float(answered.group(1)), abs=0.001)
+
+
+@pytest.mark.parametrize(
+    ("status", "final_method", "cross_origin"),
+    [(301, "GET", False), (302, "GET", False), (303, "GET", False),
+     (307, "POST", False), (308, "POST", False), (302, "GET", True)],
+    ids=["301", "302", "303", "307", "308", "302-cross-origin"],
+)
+def test_api_har_records_each_redirect_exchange(tmp_path, backend, status, final_method, cross_origin):
+    base_url = f"http://127.0.0.1:{backend.server_port}"
+    final_origin = f"http://localhost:{backend.server_port}" if cross_origin else base_url
+    final_path = "/v1/orders/101?job=42&%61ccess_token=redirect-query-123&ref=test%2Dredirect%2Dbody%2D123"
+    safe_final_path = "/v1/orders/101?job=42&access_token=****&ref=****"
+    final_url = final_origin + final_path
+    backend.redirect = (status, final_url if cross_origin else final_path)
+    text = "caf\u00e9"
+    authorization = "Bearer test-redirect-auth"
+    api_key = "test-redirect-api-value"
+    _write_api_project(tmp_path, backend, {
+        "name": "Follow redirect",
+        "endpoint": "/redirect?api_key=config-query-123",
+        "request": {
+            "method": "POST",
+            "headers": {"Authorization": authorization, "X-Api-Key": api_key, "Content-Type": "text/plain"},
+            "body": text,
+        },
+        "expected_result": {
+            "expected_status": 200,
+            "jsonpath_assertions": [{"path": "$.status", "condition": "$ == 'PENDING'"}],
+        },
+    })
+    assert run_project(str(tmp_path), use_printer=False)
+
+    raw_har = (tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8")
+    first, final = json.loads(raw_har)["log"]["entries"]
+    assert (first["request"]["method"], first["request"]["url"], first["response"]["status"]) == (
+        "POST", base_url + "/v1/redirect?api_key=****", status,
+    )
+    safe_location = final_origin + safe_final_path if cross_origin else safe_final_path
+    assert first["response"]["redirectURL"].replace("%61", "a") == safe_location
+    assert first["request"]["queryString"] == [{"name": "api_key", "value": "****"}]
+    assert (final["request"]["method"], final["request"]["url"], final["response"]["status"]) == (
+        final_method, final_origin + safe_final_path, 200,
+    )
+    assert final["request"]["queryString"] == [
+        {"name": "job", "value": "42"},
+        {"name": "access_token", "value": "****"},
+        {"name": "ref", "value": "****"},
+    ]
+    post_data = {"mimeType": "text/plain", "text": text}
+    assert first["request"]["postData"] == post_data
+    assert final["request"]["postData"] == (post_data if final_method == "POST" else None)
+    assert final["request"]["bodySize"] == (len(text.encode("utf-8")) if final_method == "POST" else 0)
+
+    first_headers = {header["name"].lower(): header["value"] for header in first["request"]["headers"]}
+    first_response_headers = {header["name"].lower(): header["value"] for header in first["response"]["headers"]}
+    final_headers = {header["name"].lower(): header["value"] for header in final["request"]["headers"]}
+    assert first_headers["authorization"] == first_headers["x-api-key"] == "***"
+    assert first_response_headers["set-cookie"] == "***"
+    assert first_response_headers["location"].replace("%61", "a") == safe_location
+    assert all(value not in raw_har for value in ("config-query-123", "redirect-query-123", "test%2Dredirect%2Dbody%2D123"))
+    if cross_origin:
+        assert "authorization" not in final_headers
+        assert "x-api-key" not in final_headers
+    assert authorization not in raw_har
+    assert api_key not in raw_har
+    assert "test-redirect-cookie" not in raw_har
+    assert first["response"]["content"]["text"] == '{"status":"REDIRECTING","access_token":"****"}'
+    assert final["response"]["content"]["text"] == '{"status": "PENDING", "access_token": "****"}'
 
 
 @pytest.mark.parametrize("max_ms", [0, "800", True], ids=["zero", "text", "boolean"])

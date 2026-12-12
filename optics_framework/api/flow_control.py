@@ -6,7 +6,7 @@ import itertools
 import operator
 import os
 import re
-from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
+from urllib.parse import urlparse, parse_qsl, quote_plus, unquote_plus, urljoin
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -17,7 +17,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
@@ -48,6 +48,24 @@ _SENSITIVE_API_HEADERS = frozenset({
     "x-auth-token",
     "x-zosmf-csrf-header",
 })
+
+
+def _mask_har_url(url: str, secrets: set[str]) -> str:
+    address, fragment_separator, fragment = url.partition("#")
+    path, query_separator, query = address.partition("?")
+    fields = []
+    for field in query.split("&"):
+        name, equals, value = field.partition("=")
+        decoded_name = unquote_plus(name)
+        decoded_value = unquote_plus(value)
+        safe_name = mask_secrets(decoded_name, extra=secrets)
+        safe_value = "****" if value and is_secret_name(decoded_name) else mask_secrets(decoded_value, extra=secrets)
+        fields.append(
+            (quote_plus(safe_name, safe="*") if safe_name != decoded_name else name)
+            + equals
+            + (quote_plus(safe_value, safe="*") if safe_value != decoded_value else value)
+        )
+    return mask_secrets(path, extra=secrets) + query_separator + "&".join(fields) + fragment_separator + mask_secrets(fragment, extra=secrets)
 
 
 def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -1368,16 +1386,14 @@ class FlowControl:
                 self._write_api_log(
                     api_log_file_path, method, url, headers, body, response, time_taken
                 )
-                self._write_api_har(
-                    api_har_file_path,
-                    start_time,
-                    time_taken,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    response,
-                )
+                exchanges = (*response.history, response)
+                response_secrets = {
+                    secret for exchange in exchanges for secret in self._received_secrets(exchange)
+                    if len(secret) >= self.LEARNED_SECRET_MIN_LENGTH
+                }
+                for exchange in exchanges:
+                    self._write_api_har(api_har_file_path, start_time, headers, exchange, response_secrets)
+                    start_time += exchange.elapsed
 
             return response, time_taken
         except requests.RequestException as e:
@@ -1492,39 +1508,40 @@ class FlowControl:
 
     def _write_api_har(
         self,
-        har_file_path,
-        start_time,
-        time_taken,
-        method,
-        url,
-        headers,
-        body,
-        response,
-    ):
-        """Writes API request/response details to a HAR file."""
-        parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
-        safe_req_headers = _redact_headers(headers)
-        safe_resp_headers = _redact_headers(response.headers)
+        har_file_path: str,
+        start_time: datetime,
+        configured_headers: dict[str, str],
+        response: requests.Response,
+        response_secrets: set[str],
+    ) -> None:
+        """Write one HAR entry for the request that produced this response."""
+        request = response.request
+        safe_url = _mask_har_url(request.url, response_secrets)
+        parsed_url = urlparse(safe_url)
+        safe_location = _mask_har_url(response.headers.get("Location", ""), response_secrets)
+        query_string = [{"name": key, "value": value} for key, value in parse_qsl(parsed_url.query, keep_blank_values=True)]
+        safe_req_headers = _redact_headers({name: request.headers[name] for name in configured_headers if name in request.headers})
+        safe_resp_headers = {
+            name: safe_location if name.lower() == "location" else value
+            for name, value in _redact_headers(response.headers).items()
+        }
+        time_taken = response.elapsed.total_seconds() * 1000
 
         post_data = None
         request_body_size = 0
-        if body:
-            if _is_raw_text_request(body, headers):
-                request_body_text = body
-                mime_type = _explicit_content_type(headers) or "text/plain"
-            else:
-                request_body_text = json.dumps(body)
-                mime_type = "application/json"
-            request_body_size = len(request_body_text.encode("utf-8"))
-            post_data = {"mimeType": mime_type, "text": request_body_text}
+        if request.body is not None:
+            request_body_size = len(request.body)
+            post_data = {
+                "mimeType": request.headers.get("Content-Type", ""),
+                "text": request.body.decode("utf-8"),
+            }
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
-                "method": method,
-                "url": url,
+                "method": request.method,
+                "url": safe_url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
@@ -1544,9 +1561,9 @@ class FlowControl:
                 "content": {
                     "size": len(response.content),
                     "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "text": mask_secrets(response.text, extra=response_secrets),
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": safe_location,
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },
