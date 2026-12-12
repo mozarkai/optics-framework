@@ -11,20 +11,12 @@ from contextvars import ContextVar
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from rich.console import Console
 from rich.logging import RichHandler
-from pydantic import BaseModel
-from typing import Any, Optional, Tuple
+from typing import Any
 from pathlib import Path
 
 SENSITIVE_PREFIX = "@:"
 # Stops at quotes and tags so masked page source stays well-formed; a registered value is replaced whole first.
 _INLINE_SECRET = re.compile(re.escape(SENSITIVE_PREFIX) + r"[^\s'\"<>]+")
-
-
-class LoggingConfig(BaseModel):
-    log_level: str = "INFO"
-    log_path: Optional[str] = None
-    file_log: bool = False
-    execution_output_path: Optional[str] = None
 
 
 class LoggingManager:
@@ -77,17 +69,6 @@ class LoggingManager:
         safe_stop(self.internal_listener, "internal_listener")
         self.internal_listener = None
 
-    def shutdown_logging(self):
-        try:
-            self.disable_logger()
-            self.stop_listeners()
-            self.internal_logger.debug("Logging shutdown completed")
-        except Exception as e:
-            self.internal_logger.exception(f"Shutdown error: {e}")
-
-    def disable_logger(self):
-        logging.getLogger().disabled = True
-
     def get_internal_logger(self):
         return self.internal_logger
 
@@ -107,7 +88,6 @@ class LoggingManager:
             "%(message)s", datefmt="%H:%M:%S"))
         self.internal_logger.addHandler(self.internal_console_handler)
         self.internal_listener = None
-        self.junit_handler = None
 
 SECRET_NAME_WORDS = frozenset({"pass", "password", "passwd", "passcode", "pwd", "pin", "otp", "secret", "token", "key", "apikey", "auth", "authorization", "bearer", "credential"})
 # Shorter values, like otp_length=6, would mask digits all over the log.
@@ -360,19 +340,9 @@ internal_logger = logging_manager.get_internal_logger()
 execution_logger = logging_manager.get_execution_logger()
 
 
-# SessionLoggerAdapter
-class SessionLoggerAdapter(logging.LoggerAdapter):
-    def process(self, msg, kwargs):
-        extra = self.extra if isinstance(self.extra, dict) else {}
-        session_id = extra.get("session_id", "unknown")
-        kwargs.setdefault("extra", {})
-        kwargs["extra"]["session_id"] = session_id
-        return msg, kwargs
-
 class LogCaptureBuffer(logging.Handler):
-    """
-    Custom log handler to capture logs emitted during keyword execution.
-    """
+    """Custom log handler to capture logs emitted during keyword execution."""
+
     def __init__(self):
         super().__init__()
         self.records = []
@@ -387,27 +357,18 @@ class LogCaptureBuffer(logging.Handler):
         return self.records
 
 
-# LoggerContext
 class LoggerContext:
     def __init__(self, session_id: str):
         self.session_id = session_id
         self.original_execution_logger = execution_logger
         self.original_internal_logger = internal_logger
 
-    def __enter__(self) -> Tuple[logging.LoggerAdapter, logging.LoggerAdapter]:
-        session_execution_logger = SessionLoggerAdapter(
-            self.original_execution_logger, {"session_id": self.session_id})
-        session_internal_logger = SessionLoggerAdapter(
-            self.original_internal_logger, {"session_id": self.session_id})
-        return session_execution_logger, session_internal_logger
+    def __enter__(self) -> tuple[logging.Logger, logging.Logger]:
+        return self.original_execution_logger, self.original_internal_logger
 
     def __exit__(self, exc_type, exc_value, traceback):
-        """
-        No-op implementation of the __exit__ method.
-        This method is required to complete the context management protocol,
-        but no cleanup actions are needed for this context manager.
-        """
         pass
+
 
 def create_file_handler(path, log_level, formatter=None, use_sensitive=False):
     handler = RotatingFileHandler(
@@ -419,6 +380,7 @@ def create_file_handler(path, log_level, formatter=None, use_sensitive=False):
     handler.setLevel(log_level)
     return handler
 
+
 LOG_FORMATTER = TextLogFormatter(
     "%(levelname)s | %(asctime)s | %(name)s:%(funcName)s:%(lineno)d | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
@@ -426,9 +388,7 @@ LOG_FORMATTER = TextLogFormatter(
 
 
 def initialize_handlers(config):
-    """
-    Initialize logging handlers. Accepts either a full Config or a LoggingConfig.
-    """
+    """Initialize logging handlers from ``config``."""
     logging_manager.initialize_handlers(config)
 
 def shutdown_logging():
@@ -510,11 +470,7 @@ def reconfigure_logging(config):
 
 
 def quiet_console_logs():
-    """
-    Raise the console handlers to WARNING so teardown records can no longer
-    reach the terminal once the result printer has rendered its final summary.
-    File handlers keep their configured levels and still record everything.
-    """
+    """Raise console handler to WARNING so teardown records stay off the terminal after the final summary."""
     logging_manager.internal_console_handler.setLevel(logging.WARNING)
 
 
@@ -557,14 +513,11 @@ def console_logs_to_stderr():
 
 
 def restore_console_logs():
-    """
-    Restore console handler levels (used when a new live render starts so
-    mid-run records are visible on the console again).
-    """
+    """Restore console handler level when a new live render starts."""
     logging_manager.internal_console_handler.setLevel(internal_logger.level)
 
 
-__all__ = ["internal_logger","execution_logger",
+__all__ = ["internal_logger", "execution_logger",
            "reconfigure_logging", "quiet_console_logs", "restore_console_logs", "console_logs_to_stderr",
            "decouple_console_logs", "drain_console_logs",
-           "LoggerContext", "SessionLoggerAdapter"]
+           "LoggerContext"]
