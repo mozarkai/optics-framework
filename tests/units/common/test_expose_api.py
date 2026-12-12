@@ -418,3 +418,15 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+@pytest.mark.parametrize("field", ["driver_sources", "elements_sources", "text_detection", "image_detection"])
+@pytest.mark.parametrize("bad_entry", [{}, {"playwright": {}, "selenium": {}}, "", {"": {}}], ids=["empty", "multiple keys", "blank string", "blank key"])
+def test_create_session_refuses_non_single_key_source_entry(client, field, bad_entry):
+    before = set(expose_api.session_manager.sessions)
+    resp = client.post("/v1/sessions/start", json={field: [bad_entry]})
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert detail["code"] == Code.E0501.value
+    assert field in detail["message"]
+    assert set(expose_api.session_manager.sessions) == before
