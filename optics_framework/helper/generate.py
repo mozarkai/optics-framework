@@ -20,7 +20,7 @@ from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, column_key, is_elements_header
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
@@ -883,7 +883,7 @@ def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     try:
         df = pd.read_csv(file_path, nrows=1)
-        headers = [h.strip().lower() for h in df.columns]
+        headers = [column_key(h) for h in df.columns]
         if "test_case" in headers and "test_step" in headers:
             return "csv", "test_cases"
         if "module_name" in headers and "module_step" in headers:
@@ -977,7 +977,7 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
     if data_type == "test_cases":
         return reader.read_test_cases(file_path)  # NOSONAR
     if data_type == "modules":
-        return reader.read_modules(file_path)
+        return reader.read_modules(file_path)  # NOSONAR
     return {name: ids if len(ids) > 1 else ids[0] for name, ids in reader.read_elements(file_path).items()}
 
 

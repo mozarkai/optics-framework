@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from optics_framework.common import expose_api
 from optics_framework.common.config_handler import Config
-from optics_framework.common.expose_api import PopupRulesUpdate
+from optics_framework.common.expose_api import PopupRulesUpdate, SessionConfig
 from tests.units.popup_helpers import rule_dict
 
 
@@ -25,3 +25,17 @@ def test_a_rule_list_that_cannot_be_read_leaves_the_live_rules_alone(session):
     with pytest.raises(HTTPException):
         asyncio.run(call)
     assert [rule.name for rule in session.config.popup_rules] == ["Kept"]
+
+
+def test_a_modules_csv_row_with_no_module_name_stops_the_start_as_a_client_error(monkeypatch):
+    modules_csv = "module_name,module_step,param_1\nDismiss Rate Us,press element,${maybe_later}\n,press element,${maybe_later}\n"
+    monkeypatch.setattr(expose_api.session_manager, "create_session", lambda config, **_: "session-1")
+    monkeypatch.setattr(expose_api, "reconfigure_logging", lambda config: None)
+    call = expose_api.create_session(
+        SessionConfig(modules_csv=modules_csv, elements_csv="Element_Name,Element_ID\nmaybe_later,Maybe Later\n")
+    )
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "E0503"
+    assert "modules_csv row 3 has a step but no module_name" in caught.value.detail["message"]

@@ -68,6 +68,9 @@ class Controller:
     def active_target(self):
         return self.target
 
+    def ensure_elements_loaded(self):
+        pass
+
     def element_names(self):
         return ["Login"]
 

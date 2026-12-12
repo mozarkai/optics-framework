@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import console_logs_to_stderr, inter
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
+    column_key,
     is_elements_header,
     merge_dicts,
     read_popup_rules,
@@ -390,7 +391,7 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
-            return {h.strip().lower() for h in header}
+            return {column_key(h) for h in header}
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None

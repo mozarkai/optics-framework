@@ -13,6 +13,7 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 import os
 import re
 import csv
+import io
 import sys
 import time
 import difflib
@@ -22,12 +23,13 @@ import logging
 import tempfile
 import subprocess  # nosec B404 - used only for local adb/idevice_id device discovery
 import inspect
-from contextlib import contextmanager
+import itertools
+from contextlib import contextmanager, suppress
 from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 import yaml
 
@@ -58,10 +60,14 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.models import ElementData, ApiData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader,
-    YAMLDataReader,
-    DataReader,
+    column_key,
+    csv_columns,
     csv_rows,
+    is_element_id_column,
+    is_elements_header,
+    is_step_column,
+    named_locators,
+    param_columns,
     test_steps,
 )
 from optics_framework.common.runner.step_params import step_arguments, step_candidates
@@ -77,6 +83,7 @@ from optics_framework.helper.execute import (
     discover_templates,
     find_files,
     identify_file_content,
+    load_elements,
     load_modules,
     merge_project_popup_rules,
 )
@@ -95,6 +102,20 @@ _TARGET_KEYS: Dict[str, tuple[str, ...]] = {
     "ble": ("serial", "port", "platform"),
     "tn3270": ("lu_name", "host"),
 }
+_ELEMENTS_HEADER = ["Element_Name", "Element_ID"]
+_ELEMENTS_COLUMNS = [column_key(header) for header in _ELEMENTS_HEADER]
+
+
+class _ElementsPlan(NamedTuple):
+    """What a save writes to the elements CSV: its path, whether it gets ``_ELEMENTS_HEADER`` (it is missing, or
+    blank and the save adds elements to it), its text when read, and the rows to add."""
+
+    path: str
+    header: bool
+    text: str
+    rows: List[List[str]]
+
+
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -412,6 +433,7 @@ class LiveController:
         self.live_log_path: Optional[str] = self._setup_live_logging()
 
         self._elements_loaded = False
+        self._elements_refused = False
         self.recorded: List[Tuple[str, List[str]]] = []
         self.saved = True  # nothing recorded yet -> considered "saved"
         # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
@@ -536,46 +558,43 @@ class LiveController:
 
     # -- Element loading (lazy) ---------------------------------------------------
 
-    def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
-        """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
+    def _iter_element_files(self) -> Iterator[str]:
+        """Every CSV/YAML path under the project."""
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
-                lname = fname.lower()
-                if lname.endswith((".csv", ".yml", ".yaml")):
-                    yield os.path.join(root, fname), lname
+                if fname.lower().endswith((".csv", ".yml", ".yaml")):
+                    yield os.path.join(root, fname)
 
     @staticmethod
-    def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
-        """Merge the elements parsed from ``path`` into ``elements`` (dedup per name)."""
-        for name, values in reader.read_elements(path).items():
+    def _merge_elements(read: Dict[str, List[str]], elements: ElementData) -> None:
+        """Merge the project's elements into ``elements`` (dedup per name)."""
+        for name, values in read.items():
             for value in values:
-                existing = elements.get_element(name) or []
-                if value not in existing:
+                if value not in (elements.get_element(name) or []):
                     elements.add_element(name, value)
 
     def ensure_elements_loaded(self) -> None:
-        """Load named elements from the project on first use (not eagerly at startup)."""
+        """Merge the project's elements into the session store. Until a load succeeds, each call reads every file
+        again and raises what the runner's loader raises, so a refused file adds no name."""
         if self._elements_loaded:
             return
-        csv_reader = CSVDataReader()
-        yaml_reader = YAMLDataReader()
+        self._elements_refused = True
+        paths = [path for path in self._iter_element_files() if "elements" in identify_file_content(path)]
+        project = load_elements(paths)
+        self._elements_refused = False
         # Every device reads the store of the session that holds them, so that is where a project's elements go.
         group = self.session.group
         elements = group.elements if self.session.elements is not None else ElementData()
-        for path, lname in self._iter_element_files():
-            try:
-                if "elements" not in identify_file_content(path):
-                    continue
-                reader = csv_reader if lname.endswith(".csv") else yaml_reader
-                self._merge_elements(reader, path, elements)
-            except Exception as exc:  # pragma: no cover - defensive
-                internal_logger.debug("Failed to load elements from %s: %s", path, exc)
+        self._merge_elements(project.elements, elements)
         group.elements = elements
         self._elements_loaded = True
 
     def element_names(self) -> List[str]:
-        """Names of loaded elements (loads them on first call)."""
-        self.ensure_elements_loaded()
+        """Sorted names the session holds, with the project's once they load. Never raises (autocomplete), and after
+        a refused load leaves reading the files again to the next command."""
+        if not self._elements_refused:
+            with suppress(Exception):
+                self.ensure_elements_loaded()
         if self.session.elements is None:
             return []
         return sorted(self.session.elements.elements.keys())
@@ -872,14 +891,15 @@ class LiveController:
     ) -> SaveResult:
         """Persist the recorded actions to the project's standard CSV files.
 
-        Appends to three fixed-name files so a session can build up a test suite one
-        module at a time: ``modules/modules.csv`` (the recorded keywords as one module
-        named ``module_name``), ``test_cases/test_cases.csv`` (a ``(test_case,
-        module_name)`` row), and the project's elements CSV. Elements go into an
-        existing elements file when one is tracked anywhere in the project (the
-        scaffolds keep it at ``test_data/elements.csv``) — only names not already
-        present are merged in; with no elements CSV anywhere, a header-only
-        ``elements/elements.csv`` stub is created as before.
+        Adds to three files so a session can build up a test suite one module at a
+        time: ``modules/modules.csv`` (the recorded keywords as one module named
+        ``module_name``), ``test_cases/test_cases.csv`` (a ``(test_case, module_name)``
+        row), and the project's elements CSV, found by its header
+        (``test_data/elements.csv`` when present), which gets only the names it does
+        not hold yet. With no elements CSV in the project, ``elements/elements.csv`` is
+        created with the ``Element_Name,Element_ID`` header and the agent's elements.
+        All three are read before any is written, so a file the save refuses or
+        cannot read stops it with nothing written.
 
         Session artifacts are copied to ``execution_output/<module_name>/``.
 
@@ -903,8 +923,10 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
-        module_exists = mod in self._existing_names(modules_path, "module_name")
-        test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
+        module_rows = self._read_rows(modules_path)
+        test_case_rows = self._read_rows(test_cases_path)
+        module_exists = mod in self._names(module_rows, "module_name")
+        test_case_exists = tc in self._names(test_case_rows, "test_case")
         if not allow_append:
             conflicts: List[Tuple[str, str]] = []
             if module_exists:
@@ -915,9 +937,14 @@ class LiveController:
                 raise SaveConflictError(conflicts)
 
         step_count = len(self.recorded)
-        self._append_module_csv(modules_path, mod)
-        self._append_test_case_csv(test_cases_path, tc, mod)
-        elements_path = self._write_elements()
+        # All three files are read and their new rows built before any is written, so a file the save refuses or
+        # cannot read stops it with nothing written, and a retry does not add the module twice.
+        module_header, module_rows = self._with_module(module_rows, mod)
+        test_case_header, test_case_rows = self._with_test_case(test_case_rows, tc, mod)
+        elements_plan = self._elements_to_append()
+        self._write_rows(modules_path, module_header, module_rows)
+        self._write_rows(test_cases_path, test_case_header, test_case_rows)
+        self._append_elements(elements_plan)
 
         artifacts_path: Optional[str] = None
         if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
@@ -934,7 +961,7 @@ class LiveController:
         return SaveResult(
             modules_path=modules_path,
             test_cases_path=test_cases_path,
-            elements_path=elements_path,
+            elements_path=elements_plan.path,
             artifacts_path=artifacts_path,
             test_case=tc,
             module_name=mod,
@@ -954,13 +981,14 @@ class LiveController:
         if not os.path.isfile(path):
             return []
         with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            return csv_rows(fh)
+            return csv_rows(fh, path)
 
-    def _existing_names(self, path: str, column: str) -> set[str]:
-        """Distinct stripped values of ``column`` already present in a CSV."""
+    @staticmethod
+    def _names(rows: List[Dict[str, str]], column: str) -> set[str]:
+        """Distinct stripped values of ``column`` in ``rows``."""
         return {
             (row.get(column) or "").strip()
-            for row in self._read_rows(path)
+            for row in rows
             if (row.get(column) or "").strip()
         }
 
@@ -973,53 +1001,93 @@ class LiveController:
             for row in rows:
                 writer.writerow({key: (row.get(key) or "") for key in header})
 
-    def _append_module_csv(self, path: str, module_name: str) -> None:
-        """Append the recorded keywords as rows for ``module_name``, keeping the file's columns in their order."""
-        rows = self._read_rows(path)
+    def _with_module(self, rows: List[Dict[str, str]], module_name: str) -> Tuple[List[str], List[Dict[str, str]]]:
+        """The header and rows of modules.csv with the recorded keywords added as rows for ``module_name``, keeping
+        the file's columns in their order.
+
+        A step's params go under the file's param columns in column order, as the runner reads them back, so a
+        ``Param 2,Param 1`` header takes the first param under ``Param 2``; ``param_<n>`` columns are added only
+        past the last of them."""
+        rows = list(rows)
+        header = dict.fromkeys(["module_name", "module_step"])
+        for row in rows:
+            header.update(dict.fromkeys(key for key in row if key))
+        columns = param_columns(header)
         for func_name, params in self.recorded:
             row: Dict[str, str] = {
                 "module_name": module_name,
                 "module_step": keyword_to_title(func_name),
             }
-            for index, value in enumerate(params, start=1):
-                row[f"param_{index}"] = escape_csv_value(value)
+            for index, value in enumerate(params):
+                if index == len(columns):
+                    columns.append(next(name for n in itertools.count(1) if (name := f"param_{n}") not in header))
+                    header[columns[-1]] = None
+                row[columns[index]] = escape_csv_value(value)
             rows.append(row)
-        header = dict.fromkeys(["module_name", "module_step"])
-        for row in rows:
-            header.update(dict.fromkeys(key for key in row if key))
-        self._write_rows(path, list(header), rows)
+        return list(header), rows
 
-    def _append_test_case_csv(self, path: str, test_case: str, module_name: str) -> None:
-        """Append the step, for the selected device of a devices block, keeping the file's columns; an exact duplicate is skipped."""
-        rows = [{**row, "test_step": step} for row in self._read_rows(path) for step in test_steps(row)]
+    def _with_test_case(self, rows: List[Dict[str, str]], test_case: str, module_name: str) -> Tuple[List[str], List[Dict[str, str]]]:
+        """The header and rows of test_cases.csv, one row per step, with the step for the selected device of a devices
+        block added unless the same one is there; the file's other columns are kept."""
+        rows = [{**row, "test_step": step} for row in rows for step in test_steps(row)]
         step = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
         if not any(all((row.get(column) or "").strip() == cell for column, cell in step.items()) for row in rows):
             rows.append(step)
         header = dict.fromkeys(["test_case", "test_step"])
         for row in rows:
-            header.update(dict.fromkeys(key for key in row if key and not key.startswith("test_step#")))
-        self._write_rows(path, list(header), rows)
+            header.update(dict.fromkeys(key for key in row if key and not is_step_column(key)))
+        return list(header), rows
 
-    @staticmethod
-    def _ensure_elements_stub(path: str) -> None:
-        """Create a header-only ``elements.csv`` if one does not already exist."""
-        if os.path.isfile(path):
-            return
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            csv.writer(fh).writerow(["Element_Name", "Element_ID"])
-
-    def _write_elements(self) -> str:
-        """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
+    def _elements_to_append(self) -> _ElementsPlan:
+        """What a save adds to the elements CSV: the project's elements CSV with the session's new elements, else
+        ``elements/elements.csv`` with the agent's. Reads the file at most once and writes nothing, so whatever
+        refuses the save does so before any file is written."""
         self.ensure_elements_loaded()
         existing = self._find_elements_csv()
-        if existing is not None:
-            self._append_new_elements(existing)
-            return existing
-        elements_path = os.path.join(self.folder_path, "elements", "elements.csv")
-        os.makedirs(os.path.dirname(elements_path), exist_ok=True)
-        self._ensure_elements_stub(elements_path)
-        self._append_new_elements(elements_path, only=self._agent_elements)
-        return elements_path
+        path = existing or os.path.join(self.folder_path, "elements", "elements.csv")
+        elements = self.session.group.elements
+        if elements is None or not elements.elements:
+            return _ElementsPlan(path, not os.path.isfile(path), "", [])
+        text = ""
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+                text = fh.read()
+        blank = not text.strip()
+        present = set() if blank else {name.lower() for name in named_locators(csv_rows(io.StringIO(text, newline=""), path))}
+        to_save = list(self._elements_to_save(present, None if existing else self._agent_elements))
+        if not to_save:
+            return _ElementsPlan(path, blank, text, [])
+        columns = _ELEMENTS_COLUMNS if blank else csv_columns(io.StringIO(text, newline=""), path)
+        if not is_elements_header(set(columns)):
+            raise OpticsError(Code.E0503, message=(
+                f"{path} has no Element_Name and Element_ID columns, so /save cannot add the session's elements "
+                "to it. Give it the header Element_Name,Element_ID or move it."
+            ))
+        name_at = columns.index("element_name")
+        locator_at = next(index for index, column in enumerate(columns) if is_element_id_column(column))
+        rows = []
+        for name, value in to_save:
+            row = [""] * (max(name_at, locator_at) + 1)
+            row[name_at], row[locator_at] = escape_csv_value(name), escape_csv_value(value)
+            rows.append(row)
+        return _ElementsPlan(path, blank, text, rows)
+
+    @staticmethod
+    def _append_elements(plan: _ElementsPlan) -> None:
+        """Write ``plan``: ``_ELEMENTS_HEADER`` and the rows into a missing or blank file, else the rows appended
+        after the file's content, in its line endings, closing a last line that has none first."""
+        if not plan.header and not plan.rows:
+            return
+        terminator = "\r\n" if plan.header or plan.text.endswith("\r\n") else "\n"
+        if plan.header:
+            os.makedirs(os.path.dirname(plan.path), exist_ok=True)
+        with open(plan.path, "w" if plan.header else "a", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh, lineterminator=terminator)
+            if plan.header:
+                writer.writerow(_ELEMENTS_HEADER)
+            elif plan.text and not plan.text.endswith(("\r", "\n")):
+                fh.write(terminator)
+            writer.writerows(plan.rows)
 
     def _find_elements_csv(self) -> Optional[str]:
         """Path of an existing elements CSV under the project, or None.
@@ -1043,41 +1111,6 @@ class LiveController:
         if preferred in matches:
             return preferred
         return min(matches)
-
-    def _existing_element_names(self, path: str) -> set[str]:
-        """Element names already tracked in ``path``, lowercased.
-
-        Column matching is case-insensitive too, so files headed
-        ``Element_Name`` (the samples) and ``element_name`` both work.
-        """
-        names: set[str] = set()
-        for row in self._read_rows(path):
-            for key, value in row.items():
-                if key is not None and key.strip().lower() == "element_name":
-                    name = (value or "").strip()
-                    if name:
-                        names.add(name.lower())
-        return names
-
-    def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
-        """Append session element rows missing from ``path`` (never duplicates).
-
-        Dedupe is case-insensitive on element name; rows are appended verbatim
-        so the file's existing content, column layout, and line endings stay
-        intact. A missing trailing newline on the last row is repaired before
-        appending so the first new row doesn't glue onto it.
-        """
-        present = self._existing_element_names(path)
-        rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
-        if not rows:
-            return
-        with open(path, "r", encoding="utf-8", newline="") as fh:
-            raw = fh.read()
-        terminator = "\r\n" if raw.endswith("\r\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="") as fh:
-            if raw and not raw.endswith(("\r", "\n")):
-                fh.write(terminator)
-            csv.writer(fh, lineterminator=terminator).writerows(rows)
 
     # -- Devices ------------------------------------------------------------------
 
