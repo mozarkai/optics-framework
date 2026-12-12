@@ -81,7 +81,7 @@ from optics_framework.common.screen_snapshot import (
 )
 from optics_framework.common.models import ElementData, invalid_fields
 from optics_framework.common.session_manager import Session
-from optics_framework.engines.drivers import playwright_profiles
+from optics_framework.engines.drivers.chrome_bridge import install as chrome_bridge_install
 from optics_framework.engines.elementsources import camera_screenshot
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 from optics_framework.helper import feedback, updates
@@ -160,7 +160,7 @@ _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
 _DRIVER_HINT = (
-    'The driver is appium, playwright, selenium, ble or tn3270. A desktop app uses driver="appium" with '
+    'The driver is appium, playwright, chrome, selenium, ble or tn3270. A desktop app uses driver="appium" with '
     'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
 )
 SERVER_INSTRUCTIONS = (
@@ -171,9 +171,11 @@ SERVER_INSTRUCTIONS = (
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
     "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
     "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
-    "2. To sign in on the web, first read `optics://browser-profiles`, ask the user which "
-    "profile to use and pass it as `capabilities.profile`. If they pick none, ask them for the "
-    "credentials. Never pick a profile or enter a credential they did not give you.\n"
+    "2. `driver=\"chrome\"` drives the user's own signed-in Chrome, Brave or Edge. To sign in on the web, ask the "
+    "user whether to use it. If yes, read `optics://browser-profiles`, ask which row to use and pass its `selector` "
+    "as `capabilities.profile` and its `browser` as `capabilities.browser`; when no row is connected, ask them to run `optics chrome setup`. "
+    "Ask before you attach to a tab they have open (no `app`, or `capabilities.tab=\"active\"`). "
+    "If they pick none, ask them for the credentials. Never pick a profile or enter a credential they did not give you.\n"
     "3. A row looks like `e7 button \"Sign in\" [tap] #id`. Quoted text is on the screen; "
     "`#id` is not. `= \"x\"`, `(checked)` and `(filled)` show what a field holds. A row without "
     "`[...]` is read-only text; `(off-screen)` is scrolled out of view; `in \"x\"` names the group "
@@ -1353,11 +1355,11 @@ def _add_resources(mcp: "FastMCP") -> None:
         return _PROJECT_FORMAT_DOC
 
     @mcp.resource("optics://browser-profiles", mime_type="application/json")
-    def browser_profiles() -> list[dict[str, str]]:
-        """The Chrome and Edge profiles on this machine, with the account in each; ask the user which to pass as capabilities.profile."""
+    def browser_profiles() -> dict[str, Any]:
+        """The Chrome, Brave and Edge profiles here and their Optics Chrome Bridge status; ask the user which row's selector to pass as capabilities.profile."""
         if not expose_api.server_reads_allowed:
             raise ToolError("Browser profiles are listed only by a local stdio MCP server")
-        return [profile.as_dict() for profile in playwright_profiles.list_profiles()]
+        return chrome_bridge_install.discover_browsers()
 
     @mcp.resource("optics://session/{session_id}/screenshot", mime_type="image/png")
     async def screenshot_resource(session_id: str) -> bytes:
@@ -1420,12 +1422,13 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     mcp = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=VERSION)
 
     async def start_session(
-        driver: Annotated[str, Field(description="appium, playwright, selenium, ble, tn3270")] = "appium",
+        driver: Annotated[str, Field(description="appium, playwright, chrome, selenium, ble, tn3270")] = "appium",
         app: Annotated[str, Field(description="URL or app id to open.")] = "",
         url: Annotated[str, Field(description="Driver server URL.")] = "",
         capabilities: Annotated[dict[str, Any], Field(
             description=(
-                "Driver capabilities. Playwright: profile (from optics://browser-profiles) starts signed in. "
+                "Driver capabilities. chrome: profile (a row's selector from optics://browser-profiles), browser (a row's browser) "
+                "and tab (auto, new, active). "
                 "ble: platform, frame {width, height}, serial, host."
             ),
         )] = {},  # noqa: B006
