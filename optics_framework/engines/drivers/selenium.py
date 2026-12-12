@@ -468,9 +468,6 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to press element: {e}")
             raise
 
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
-
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
@@ -576,9 +573,6 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to enter text into element: {e}")
             raise
 
-    def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        self._unsupported("press_keycode")
-
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         key_map = {
             SpecialKey.ENTER: Keys.ENTER,
@@ -621,15 +615,6 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
             raise
-
-    def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe")
-
-    def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_percentage")
-
-    def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_element")
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
@@ -755,9 +740,6 @@ class SeleniumDriver(DriverInterface):
 
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
-
-    def get_driver_session_id(self) -> Optional[str]:
-        self._unsupported("get_driver_session_id")
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         driver = self.require_webdriver()

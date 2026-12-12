@@ -1690,9 +1690,6 @@ class Playwright(DriverInterface):
             timeout_s=self._call_budget_s(self.element_timeout_s()),
         )
 
-    def force_terminate_app(self, app_name: str, event_name=None):
-        self._unsupported("force_terminate_app")
-
     def terminate(self):
         extra = self.DRIVER_EXIT_S
         if self._tracing:

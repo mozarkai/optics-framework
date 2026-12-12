@@ -454,31 +454,8 @@ class Tn3270(DriverInterface):
     def launch_other_app(self, app_name: str, event_name: str | None = None) -> None:
         self._unsupported("launch_other_app")
 
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
-
-    def press_percentage_coordinates(
-        self, percentage_x: float, percentage_y: float, repeat: int, event_name: Optional[str] = None
-    ) -> None:
-        self._unsupported("press_percentage_coordinates")
-
-    def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe")
-
     def swipe_percentage(self, *_args: Any, **_kwargs: Any) -> None:
         self._unsupported("swipe_percentage")
-
-    def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe_element")
-
-    def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("force_terminate_app")
-
-    def get_driver_session_id(self) -> Optional[str]:
-        self._unsupported("get_driver_session_id")
-
-    def execute_script(self, script: str, *args: Any, event_name: Optional[str] = None) -> Any:
-        self._unsupported("execute_script")
 
     def is_element_checked(self, element: Any) -> bool:
         self._unsupported("is_element_checked")
