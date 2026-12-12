@@ -100,7 +100,7 @@ SECOND_ELEMENTS = {"drag_element": "target"}
 _TARGETED = frozenset({"tap", "type", "select"})
 _POSITION_RE = re.compile(r"@\s*\d+\s*,\s*\d+(?:\s*,\s*\d+\s*,\s*\d+)?")
 _TIMEOUT_PARAMS = ("timeout", "timeout_str")
-_LOCATOR_TYPES = frozenset({"Image", "CSS", "XPath"})
+_LOCATOR_TYPES = frozenset({"Image", "CSS", "XPath", "Class"})
 _NO_CHECK = "check needs at least one text in present or absent"
 KEYWORD_TIMEOUT_MAX = 60
 ERROR_ROWS = 40
@@ -1099,9 +1099,12 @@ class AgentSession:
         if bad:
             raise _invalid(f'absent "{bad}" is a locator; use visible text or a ref')
         texts = [p.removeprefix("text=") for p in present if not _is_locator(p)]
+        gone = [a.removeprefix("text=") for a in absent]
+        if not all(gone):
+            raise _invalid('absent "text=" names no text; put the text to look for after the prefix')
         deadline = time.monotonic() + timeout_s
         last = self.refs.latest
-        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, absent).checks, deadline)
+        snap, checks = await self._poll(lambda s: verify(True, last, s, texts, gone).checks, deadline)
         if snap is None:
             raise Fail("other", UNREADABLE)
         checks += await self._look(list(filter(_is_locator, present)), deadline)
