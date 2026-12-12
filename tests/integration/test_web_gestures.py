@@ -162,7 +162,7 @@ class ChromeOnAPhone:
         return "android"
 
     @contextmanager
-    def web_context(self, queries=()):
+    def web_context(self, holds=None):
         yield self.driver
 
     def web_element_screen_rect(self, element):

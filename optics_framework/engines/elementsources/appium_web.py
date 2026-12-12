@@ -179,11 +179,6 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
             return None
         return queries, query
 
-    @staticmethod
-    def _page_queries(steps: list[tuple[str, str]], query: tuple[str, str]) -> list[tuple[str, str]]:
-        # On iOS the page to read is the one that holds the outermost named iframe, or else the element.
-        return [steps[0] if steps else query]
-
     def _reads_native_screen(self) -> bool:
         # A browser or autoWebview session already reads the page through the native sources; leaving it
         # through web_context would drop it to NATIVE_APP.
@@ -192,9 +187,13 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
     def locate(self, element: str, index: int | None = None) -> ScreenPoint | None:
         if not self.can_locate(element):
             return None
-        steps, query = self._framed_query(element)
-        with self.driver.web_context(self._page_queries(steps, query)) as driver:
-            position = index or 0
+        _, query = self._framed_query(element)
+        position = index or 0
+
+        def holds(page: Any) -> bool:  # on iOS, the page to read is the first where this lookup finds the element
+            return self._nth(page, element, query, position)[0] is not None
+
+        with self.driver.web_context(holds) as driver:
             target, frame, counted = self._nth(driver, element, query, position)
             if target is None:
                 if not counted:
@@ -456,13 +455,16 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         queries = [self._framed_query(element) for element in elements]
         if not self._reads_native_screen():
             return [False] * len(queries)
-        page = [q for framed in queries if framed is not None for q in self._page_queries(*framed)]
+
+        def found(page: Any) -> list[bool]:
+            return [
+                framed is not None and self._holds(page, element, framed[1], visible)
+                for element, framed in zip(elements, queries)
+            ]
+
         try:
-            with self.driver.web_context(page) as driver:
-                return [
-                    framed is not None and self._holds(driver, element, framed[1], visible)
-                    for element, framed in zip(elements, queries)
-                ]
+            with self.driver.web_context(lambda page: any(found(page))) as driver:
+                return found(driver)
         except OpticsError as e:
             raise_if_session_dead(e)
             internal_logger.debug(f"AppiumWeb: no web content to check yet: {e}")

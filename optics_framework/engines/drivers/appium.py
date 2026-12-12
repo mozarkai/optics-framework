@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from typing import Any, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
@@ -23,9 +23,7 @@ from selenium.common.exceptions import (
     InvalidElementStateException,
     InvalidSelectorException,
     InvalidSessionIdException,
-    NoSuchFrameException,
     NoSuchWindowException,
-    StaleElementReferenceException,
     TimeoutException,
 )
 from appium.webdriver.mobilecommand import MobileCommand
@@ -173,30 +171,13 @@ def _starts_in_web(caps: dict[str, Any]) -> bool:
     return bool(caps.get("browserName") or caps.get("autoWebview") or caps.get("appium:autoWebview"))
 
 
-def _page_holds(driver: WebDriver, queries: Sequence[tuple[str, str]]) -> bool:
+def _page_holds(driver: WebDriver, holds: Callable[[WebDriver], bool] | None) -> bool:
     try:
-        return not queries or _document_holds(driver, queries)
+        return holds is None or holds(driver)
     except InvalidSelectorException:
         return True  # the lookup that follows reports the bad selector
     finally:
-        driver.switch_to.default_content()
-
-
-def _document_holds(driver: WebDriver, queries: Sequence[tuple[str, str]]) -> bool:
-    """Whether the document in context, or one in an iframe inside it, holds a ``queries`` match."""
-    if any(driver.find_elements(*query) for query in queries):
-        return True
-    for iframe in driver.find_elements(AppiumBy.XPATH, "//iframe | //frame"):
-        try:
-            driver.switch_to.frame(iframe)
-        except (NoSuchFrameException, StaleElementReferenceException):
-            continue  # the iframe went away while the page was read
-        try:
-            if _document_holds(driver, queries):
-                return True
-        finally:
-            driver.switch_to.parent_frame()
-    return False
+        driver.switch_to.default_content()  # ``holds`` may have entered a frame
 
 
 def _ios_page(context: dict[str, Any]) -> tuple[str, str, str]:
@@ -2295,12 +2276,13 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     @contextmanager
-    def web_context(self, queries: Sequence[tuple[str, str]] = ()) -> Iterator[WebDriver]:
-        """Run the body in the foreground app's front web page, on iOS the first holding a ``queries`` match; then go native."""
+    def web_context(self, holds: Callable[[WebDriver], bool] | None = None) -> Iterator[WebDriver]:
+        """Run the body in the foreground app's front web page, on iOS the first for which ``holds`` is true; then go
+        native."""
         driver = self._require_driver()
         try:
             if self._is_ios():
-                self._enter_ios_web_context(driver, queries)
+                self._enter_ios_web_context(driver, holds)
             else:
                 self._enter_android_web_context(driver)
             yield driver
@@ -2341,7 +2323,7 @@ class Appium(DriverInterface):
             self._focus_window(driver, page_url)
             self._known_web_contexts[(driver.session_id, package)] = (context, app_webviews)
 
-    def _enter_ios_web_context(self, driver: WebDriver, queries: Sequence[tuple[str, str]] = ()) -> None:
+    def _enter_ios_web_context(self, driver: WebDriver, holds: Callable[[WebDriver], bool] | None = None) -> None:
         """Enter the visible page of the app in front: its WKWebView, a Safari sheet (SafariViewService) or Safari."""
         pid = driver.execute_script("mobile: activeAppInfo").get("pid")
         listed = [
@@ -2363,7 +2345,7 @@ class Appium(DriverInterface):
                 driver.switch_to.context(context["id"])
                 if not self._attached_tab_visible(driver):
                     continue
-                if context.get("bundleId") in _ONE_PAGE_ON_SCREEN or _page_holds(driver, queries):
+                if context.get("bundleId") in _ONE_PAGE_ON_SCREEN or _page_holds(driver, holds):
                     self._ios_web_context = context["id"]
                     return
                 fallback = fallback or context["id"]
