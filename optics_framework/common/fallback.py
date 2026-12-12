@@ -123,7 +123,6 @@ class _Ladder:
         self.tried = 0
         self.stopped = False
         self.waited: set[Any] = set()
-        self.acted: set[Any] = set()
         self.candidates = candidates
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
 
@@ -201,17 +200,3 @@ def forget_waits() -> None:
     ladder = _active_ladder.get()
     if ladder is not None:
         ladder.waited.clear()
-
-
-def note_acted(values: Sequence[Any]) -> None:
-    """Record that a try of the active step acted on a match of each of ``values`` and the act failed after part of
-    it was done, so the step does not act on them again."""
-    ladder = _active_ladder.get()
-    if ladder is not None:
-        ladder.acted.update(values)
-
-
-def acted_on(value: Any) -> bool:
-    """Whether an earlier try of the active step already acted on ``value``'s match and that act failed."""
-    ladder = _active_ladder.get()
-    return ladder is not None and value in ladder.acted

@@ -589,6 +589,29 @@ def test_a_later_locator_whose_press_failed_after_clicking_is_not_pressed_again(
     assert ">Clicked 1<" in source.read_text(encoding="utf-8")
 
 
+def test_a_press_that_failed_after_clicking_is_not_pressed_again_by_another_strategy(tmp_path):
+    # The first click, on the later locator's match, renames the button to the step's own text and covers it for
+    # 4 s, so the second click times out after the page counted one. No other strategy may press it again, though the
+    # page source now finds the button by that text and the cover is gone a second later: the step fails with one
+    # click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='btn'>Send</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " const button = document.getElementById('btn'); button.onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) { button.textContent = 'Submit';"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${submit},2"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("submit,Submit,css=#btn" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
 def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
     # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
     # Sign in. A web lookup cannot keep to the area, so the heading must not end the link's wait.

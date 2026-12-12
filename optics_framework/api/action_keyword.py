@@ -550,7 +550,6 @@ class ActionKeyword:
         lookup_index = int(index)
 
         def attempt() -> Any:
-            _refuse_acting_again(element, func_name)
             with one_capture_per_source(), _one_wait(self._config, element, is_aoi_used) as wait:
                 return wait.run(look_and_act)
 
@@ -661,8 +660,10 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0403, Code.E0405, Code.E0106):
-                raise  # the action ran, or the device is gone: another result cannot do better
+            if e.code in (Code.E0403, Code.E0405, Code.E0106) or isinstance(e, PartlyActed):
+                # The action ran, or part of it did, or the device is gone: another result cannot do better, and acting
+                # on one would repeat what was done.
+                raise
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             error = e
@@ -1462,7 +1463,6 @@ class ActionKeyword:
         element_at, target_at = int(index), int(target_index)
 
         def attempt() -> None:
-            _refuse_acting_again(element, "drag_element")
             with one_capture_per_source(), _one_wait(self._config, element) as wait:
                 wait.run(drag_once)
 
@@ -1846,7 +1846,6 @@ class _StepWait:
         self._later_answered = False  # a result came from a later locator's match
         self._from_later: str | None = None  # the later locator whose match the act now running is on
         self._act_ran = False  # the act that just failed sent something (it was not a NotActed)
-        self._partly = False  # it failed after part of it was done (PartlyActed), so it must not run again
 
     @property
     def answered(self) -> bool:
@@ -1863,7 +1862,6 @@ class _StepWait:
                     return act(located)
             except Exception as error:
                 self._act_ran = not isinstance(error, NotActed)
-                self._partly = isinstance(error, PartlyActed)
                 raise
         return run
 
@@ -1897,13 +1895,11 @@ class _StepWait:
             self._located_itself = self._located_itself or self._from_later is None
             yield item
             # Back here only when the act on ``item`` failed. An act that sent something (not a ``NotActed``) may have
-            # changed the screen the waits looked at. A later value whose match took an act that failed after part of
-            # it was done (``PartlyActed``) is not acted on again by this step, on its own try or in any later wait.
-            if self._partly and self._from_later is not None:
-                fallback.note_acted(_values_seen_as(self.element, self._from_later))
+            # changed the screen the waits looked at. An act that failed after part of it was done (``PartlyActed``)
+            # never comes back here: ``_act_on`` raises it, so the step ends without acting again.
             if self._act_ran:
                 self._screen_changed()
-            self._act_ran = self._partly = False
+            self._act_ran = False
             self._from_later = None
 
     def _taken_answer(self) -> str | None:
@@ -1973,8 +1969,7 @@ def _as_sources_see(value: str) -> str | None:
 
 def _later_values(element: str) -> list[str]:
     """The values after ``element`` in its step's fallback list that a web source can wait for, up to the first one it
-    cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. A value
-    the step already acted on (``fallback.acted_on``) is left out. When
+    cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. When
     one of them cannot be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value
     fails on its own try, as it did before."""
     try:
@@ -1985,7 +1980,7 @@ def _later_values(element: str) -> list[str]:
     for value in values[values.index(element) + 1:] if element in values else []:
         if not isinstance(value, str) or _as_sources_see(value) is None:
             break
-        if value != element and not fallback.acted_on(value):  # its own try is refused, so no wait may act on it
+        if value != element:
             kept.append(value)
     return kept
 
@@ -1998,17 +1993,6 @@ def _later_locators(element: str) -> tuple[str, ...]:
 def _values_seen_as(element: str, locator: str) -> list[str]:
     """The later values of ``element``'s step that a web source sees as ``locator``."""
     return [value for value in _later_values(element) if _as_sources_see(value) == locator]
-
-
-def _refuse_acting_again(element: Any, func_name: str) -> None:
-    """Fail this try at once when an earlier try of the step acted on ``element``'s match as a later locator and that
-    act failed after part of it was done (``PartlyActed``): acting again would repeat that part."""
-    if fallback.acted_on(element):
-        raise OpticsError(
-            Code.X0201,
-            message=f"{_keyword_name(func_name)} already failed on {element_label(element)} while it was waiting for an"
-            " earlier value, so it is not tried again",
-        )
 
 
 def _credited(element: Any, acted_on: Callable[[], Any] | None) -> Any:
