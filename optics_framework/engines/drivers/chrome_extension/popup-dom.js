@@ -3,11 +3,13 @@
 // Keep the DOM structure for XPath, but mark what actually rendered before the snapshot leaves the browser.
 // Using a separate document keeps the snapshot inert, including any custom elements on the page.
 
-const OPTICS_TOP_LAYER = CSS.supports('selector(:popover-open)') ? ':modal, :popover-open' : ':modal';
+function opticsTopLayer() {
+  return CSS.supports('selector(:popover-open)') ? ':modal, :popover-open' : ':modal';
+}
 
 // The top layer escapes ancestor overflow, and fixed content uses its containing block.
 function opticsPopupClipParent(element, styles) {
-  if (element.matches(OPTICS_TOP_LAYER)) return null;
+  if (element.matches(opticsTopLayer())) return null;
   return styles.get(element).position === 'fixed' ? element.offsetParent : element.parentElement;
 }
 
@@ -37,7 +39,7 @@ function opticsPopupMarkRendered(elements, styles, observed, marker) {
   const rendered = new Set();
   for (const element of elements) {
     const style = styles.get(element);
-    if (style.opacity === '0' || (!element.matches(OPTICS_TOP_LAYER) && transparent.has(element.parentElement))) {
+    if (style.opacity === '0' || (!element.matches(opticsTopLayer()) && transparent.has(element.parentElement))) {
       transparent.add(element);
     }
     const visible = !transparent.has(element) && style.visibility === 'visible'

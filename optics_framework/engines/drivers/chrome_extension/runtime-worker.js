@@ -1927,7 +1927,11 @@ async function frameSessions(tabId, target) {
   };
   chrome.debugger.onEvent.addListener(onAttached);
   try {
-    await Promise.all(sessions.map((session) => cdpSend(session, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {})));
+    let index = 0;
+    while (index < sessions.length) {
+      await cdpSend(sessions[index], 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}); // NOSONAR: the queue grows as frames attach, so each is armed before the next.
+      index += 1;
+    }
   } finally {
     chrome.debugger.onEvent.removeListener(onAttached);
   }
