@@ -55,29 +55,79 @@
     return exact ? left === right : left.toLowerCase().includes(right.toLowerCase());
   }
 
-  function queryAllDeep(selector, includeShadow = true) {
-    const out = [];
-    const seen = new Set();
-    function visit(root) {
-      let found = [];
-      try {
-        found = [...root.querySelectorAll(selector)];
-      } catch {
-        return;
-      }
-      for (const el of found) {
-        if (!seen.has(el)) {
-          seen.add(el);
-          out.push(el);
-        }
-      }
-      if (!includeShadow) return;
+  const MAX_SHADOW_STEPS = 4;
+
+  // Where a space stands alone as the descendant combinator, outside brackets, parentheses and quotes.
+  function descendantSpaces(selector) {
+    const at = [];
+    let depth = 0;
+    let quote = '';
+    for (let i = 0; i < selector.length; i += 1) {
+      const ch = selector[i];
+      if (ch === '\\') i += 1;
+      else if (quote) quote = ch === quote ? '' : quote;
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '[' || ch === '(') depth += 1;
+      else if (ch === ']' || ch === ')') depth -= 1;
+      else if (ch === ',' && !depth) return [];
+      else if (ch === ' ' && !depth && ![selector[i - 1], selector[i + 1]].some((next) => !next || ' >+~'.includes(next))) at.push(i);
+    }
+    return at.length > MAX_SHADOW_STEPS ? [] : at;
+  }
+
+  let knownShadowRoots = null;
+
+  // Every open shadow root, a host's before those inside it; read once for the lookups of one synchronous stretch.
+  function shadowRoots() {
+    if (knownShadowRoots) return knownShadowRoots;
+    const roots = [];
+    const visit = (root) => {
       for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) visit(el.shadowRoot);
+        if (!el.shadowRoot) continue;
+        roots.push(el.shadowRoot);
+        visit(el.shadowRoot);
+      }
+    };
+    visit(document);
+    knownShadowRoots = roots;
+    queueMicrotask(() => { knownShadowRoots = null; });
+    return roots;
+  }
+
+  function rootsWithin(root) {
+    const inside = (inner) => {
+      for (let around = inner.host.getRootNode(); around; around = around.host?.getRootNode()) {
+        if (around === root) return true;
+      }
+      return false;
+    };
+    return [root, ...shadowRoots().filter(inside)];
+  }
+
+  // What `selector` names in `roots`. A space also steps from a component into its shadow root, as in Playwright's
+  // css, and uniqueCss names such an element so; those matches come after the ones a root holds whole.
+  function queryRoots(roots, selector) {
+    const hits = new Set();
+    try {
+      for (const root of roots) {
+        for (const el of root.querySelectorAll(selector)) hits.add(el);
+      }
+    } catch {
+      return [];
+    }
+    if (!shadowRoots().length) return [...hits];
+    for (const at of descendantSpaces(selector)) {
+      const inner = selector.slice(at + 1);
+      for (const host of queryRoots(roots, selector.slice(0, at))) {
+        if (!host.shadowRoot) continue;
+        for (const el of queryRoots(rootsWithin(host.shadowRoot), inner)) hits.add(el);
       }
     }
-    visit(document);
-    return out;
+    return [...hits];
+  }
+
+  function queryAllDeep(selector, includeShadow = true) {
+    return queryRoots(includeShadow ? [document, ...shadowRoots()] : [document], selector);
   }
 
   function allElementsDeep(includeShadow = true) {
@@ -112,12 +162,24 @@
     return out;
   }
 
-  function isVisible(el) {
+  function takesSpace(el) {
     if (!el?.isConnected || el.nodeType !== Node.ELEMENT_NODE) return false;
-    // Also false under an ancestor that has opacity 0 or hides its content.
-    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    if (!el.checkVisibility({ checkVisibilityCSS: true })) return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
+  }
+
+  // Also false under an ancestor that has opacity 0.
+  function isVisible(el) {
+    return takesSpace(el) && el.checkVisibility({ checkOpacity: true });
+  }
+
+  // view is true in the top document; in a frame it is the part of the frame's own window that the screen shows.
+  function isOnScreen(el, view) {
+    if (!isVisible(el)) return false;
+    const part = globalThis.__opticsVisibleRects([el], true)[0];
+    if (!part || view === true) return Boolean(part);
+    return Math.min(part[2], view[2]) > Math.max(part[0], view[0]) && Math.min(part[3], view[3]) > Math.max(part[1], view[1]);
   }
 
   function isOffscreen(rect) {
@@ -264,20 +326,38 @@
   function uniqueCss(el) {
     const own = identityCss(el);
     if (own) return own;
+    const host = el.getRootNode().host;
+    // Like components hold like paths, so the path of an element in a shadow root starts at its host.
+    const within = host ? uniqueCss(host) : '';
+    if (host && !within) return '';
+    // A path is a locator only when the lookup gives this element for it and no other: the short path first,
+    // then the whole path, which a like path elsewhere or a second element with the id cannot fit.
+    return [pathCss(el, true), pathCss(el, false)]
+      .map((path) => (host ? `${within} ${path}` : path))
+      .find((css) => {
+        const found = queryAllDeep(css, true);
+        return found.length === 1 && found[0] === el;
+      }) || '';
+  }
+
+  function pathCss(el, fromId) {
     const parts = [];
-    for (let node = el; node && node.nodeType === Node.ELEMENT_NODE && node !== document.body; node = node.parentElement) {
+    let node = el;
+    for (; node && node.nodeType === Node.ELEMENT_NODE && node !== document.body; node = node.parentElement) {
       let part = node.localName;
-      if (node.id) {
+      if (node.id && fromId) {
         parts.unshift(`#${CSS.escape(node.id)}`);
         break;
       }
-      const parent = node.parentElement;
-      if (parent) {
+      // The top elements of a shadow tree have the shadow root as their parent.
+      const parent = node.parentNode;
+      if (parent?.children) {
         const siblings = [...parent.children].filter((child) => child.localName === node.localName);
         if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(node) + 1})`;
       }
       parts.unshift(part);
     }
+    if (node === document.body && !fromId) parts.unshift('body');
     return parts.join(' > ') || el.localName;
   }
 
@@ -313,7 +393,7 @@
       text: String(text || '').slice(0, 300),
       selector: css,
       xpath,
-      loc: `css=${css}`,
+      loc: css ? `css=${css}` : xpath,
       visible: isVisible(el),
       offscreen: isOffscreen(rect),
       enabled: isEnabled(el),
@@ -429,14 +509,17 @@
     const kind = query.kind || 'auto';
     const value = String(query.value || '');
     const includeShadow = query.includeShadow !== false;
-    const keep = query.visibleOnly ? (list) => list.filter(isVisible) : (list) => list;
+    const shown = query.onScreen ? (el) => isOnScreen(el, query.onScreen) : isVisible;
+    const keep = query.visibleOnly || query.onScreen ? (list) => list.filter(shown) : (list) => list;
+    // A selector names its element, so the transparent input of a styled checkbox is found; text is what a user reads.
+    const keepNamed = query.visibleOnly && !query.onScreen ? (list) => list.filter(takesSpace) : keep;
     if (kind === 'css') {
-      const found = keep(queryAllDeep(value, includeShadow));
+      const found = keepNamed(queryAllDeep(value, includeShadow));
       if (found.length || !query.orText) return found;
       return textQuery(allElementsDeep(includeShadow), 'auto', value, Boolean(query.exact), keep);
     }
-    if (kind === 'xpath') return keep(evaluateXPath(value));
-    if (['id', 'testid', 'href'].includes(kind)) return keep(queryAllDeep(attributeQuery(kind, value), includeShadow));
+    if (kind === 'xpath') return keepNamed(evaluateXPath(value));
+    if (['id', 'testid', 'href'].includes(kind)) return keepNamed(queryAllDeep(attributeQuery(kind, value), includeShadow));
     return textQuery(allElementsDeep(includeShadow), kind, value, Boolean(query.exact), keep);
   }
 
@@ -559,8 +642,8 @@
       const row = {
         text: String(label || '').slice(0, 300),
         bounds,
-        xpath: xpath || `css=${css}`,
-        loc: `css=${css}`,
+        xpath: xpath || (css && `css=${css}`),
+        loc: css ? `css=${css}` : xpath,
         act: acts,
         extra,
       };
@@ -590,7 +673,8 @@
       // An element drawn again takes up a handle by its own id or test attribute; a path names whatever stands there now.
       return hit && target.ref && identityCss(hit) !== target.selector ? null : hit;
     }
-    return target.xpath ? evaluateXPath(target.xpath)[0] || null : null;
+    // A handle names one element: when that element is gone, its XPath by position names whatever stands there now.
+    return !target.ref && target.xpath ? evaluateXPath(target.xpath)[0] || null : null;
   }
 
   function resolveTargetElement(target) {
@@ -713,7 +797,7 @@
     if (!hit) return false;
     if (composedContains(el, hit)) return true;
     if (hit.closest?.('label')?.control === el) return true;
-    return el.localName === 'label' && el.control === hit;
+    return el.closest?.('label')?.control === hit;
   }
 
   function shortDescription(el) {
@@ -798,6 +882,9 @@
     return new KeyboardEvent(type, { key, bubbles: true, cancelable: true, composed: true });
   }
 
+  // A field of these types reads empty while its text is not a whole value yet ("1." in a number field).
+  const PARTIAL_READS_EMPTY = new Set(['number', 'date', 'month', 'week', 'time', 'datetime-local']);
+
   function typeCharacter(el, value, ch) {
     const allowed = el.dispatchEvent(keyboardEvent('keydown', ch)) && el.dispatchEvent(keyboardEvent('keypress', ch));
     const full = el.maxLength >= 0 && [...value].length >= el.maxLength;
@@ -806,6 +893,9 @@
       next = `${value}${ch}`;
       setNativeValue(el, next);
       el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: ch }));
+      // The next key adds to what the page made of this one: a mask, or a field that refused the character.
+      const made = String(el.value ?? '');
+      next = made || !PARTIAL_READS_EMPTY.has(el.type) ? made : next;
     }
     el.dispatchEvent(keyboardEvent('keyup', ch));
     return next;
@@ -843,6 +933,7 @@
   // (or everything, to replace) so execCommand edits through the editor's own
   // input handling and fires a single input event.
   function typeIntoEditable(el, text, replace) {
+    if (!text && !replace) return;
     const range = document.createRange();
     range.selectNodeContents(el);
     if (!replace) range.collapse(false);
@@ -864,7 +955,7 @@
 
   async function typeIntoTarget(target, options = {}) {
     const el = editableField(target);
-    insertText(el, String(options.text ?? ''), Boolean(options.replace));
+    if (!options.focusOnly) insertText(el, String(options.text ?? ''), Boolean(options.replace));
     await settle(TYPE_SETTLE_MS);
     return { typed: true, target: describeElement(el), page: { title: document.title, url: location.href } };
   }
@@ -932,9 +1023,14 @@
   function contentBoxOf(frame) {
     const rect = frame.getBoundingClientRect();
     const style = getComputedStyle(frame);
+    // A transform draws the frame at another size than its layout box.
+    const scaleX = frame.offsetWidth ? rect.width / frame.offsetWidth : 1;
+    const scaleY = frame.offsetHeight ? rect.height / frame.offsetHeight : 1;
     return {
-      x: rect.left + frame.clientLeft + parseFloat(style.paddingLeft),
-      y: rect.top + frame.clientTop + parseFloat(style.paddingTop),
+      x: rect.left + (frame.clientLeft + parseFloat(style.paddingLeft)) * scaleX,
+      y: rect.top + (frame.clientTop + parseFloat(style.paddingTop)) * scaleY,
+      scaleX,
+      scaleY,
     };
   }
 
@@ -959,7 +1055,8 @@
 
   function childFrameBox(index) {
     const frame = childFrameElement(index);
-    return frame && isVisible(frame) ? { ...contentBoxOf(frame), css: uniqueCss(frame) } : null;
+    if (!frame || !isVisible(frame)) return null;
+    return { ...contentBoxOf(frame), css: uniqueCss(frame), shown: globalThis.__opticsVisibleRects([frame], true)[0] };
   }
 
   function childFrameIndex(query) {
@@ -972,7 +1069,7 @@
     const frame = childFrameElement(index);
     if (!frame || !isVisible(frame)) return null;
     const box = contentBoxOf(frame);
-    const at = { x: box.x + point.x, y: box.y + point.y };
+    const at = { x: box.x + point.x * box.scaleX, y: box.y + point.y * box.scaleY };
     const hit = deepElementFromPoint(at.x, at.y);
     if (!hit) throw bridgeError('not_actionable', `Frame ${shortDescription(frame)} is outside the viewport`, { reason: 'outside_viewport' });
     if (hit !== frame) throw bridgeError('covered', `Frame ${shortDescription(frame)} is covered by ${shortDescription(hit)}`, { coveredBy: shortDescription(hit) });

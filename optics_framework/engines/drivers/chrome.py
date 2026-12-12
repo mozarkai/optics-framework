@@ -142,7 +142,8 @@ def _key_press(keycode: str | SpecialKey) -> dict[str, Any]:
     """The ``cdp.key`` params of a key name, a ``SpecialKey`` or a chord such as ``ctrl+a``."""
     if isinstance(keycode, SpecialKey):
         return {"key": _KEY_ALIASES.get(keycode, keycode.value)}
-    raw = utils.strip_sensitive_prefix(str(keycode)).strip()
+    raw = utils.strip_sensitive_prefix(str(keycode))
+    raw = raw.strip() or raw[:1]
     parts = raw.split("+")
     if len(parts) < 2 or not all(parts):
         return {"key": _key_name(raw)}
@@ -210,6 +211,7 @@ class Chrome(DriverInterface):
         self._tab_id: int | None = None
         self._tabs: dict[int, _Tab] = {}
         self._last_dialog_message: str | None = None
+        self._clipboard_used = False
         self._logs = SessionLog()
 
     @property
@@ -317,11 +319,13 @@ class Chrome(DriverInterface):
 
     def _take_tab(self, tab_id: int, *, owned: bool, opener: int | None = None) -> None:
         """Lock ``tab_id``, turn on its console capture, start its log cursor and act on it from now on."""
+        # An attached tab starts clean: what its queue holds is from before this run.
+        fresh = not owned and tab_id not in self._tabs
         tab = self._tabs.get(tab_id) or _Tab(owned=owned, opener=opener)
         if not tab.lock_id:
             tab.lock_id = self._lock_tab(tab_id)
         self._tabs[tab_id] = tab
-        self._rpc("tabs.own", {"tabId": tab_id, "capture": True})
+        self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh})
         if not owned:
             tab.log_seq = int(self._rpc("page.logs", {"tabId": tab_id, "sinceSeq": None}).get("nextSeq") or 0)
         self._tab_id = tab_id
@@ -330,12 +334,37 @@ class Chrome(DriverInterface):
         active = self._rpc("tabs.active", {})
         self._take_tab(int(active["tab"]["id"]), owned=False)
 
+    def _check_loaded(self, load: dict[str, Any]) -> None:
+        """Refuse a page that Chrome did not start to show in time; one that is shown and still loads only warns."""
+        if load.get("loaded") or load.get("dialog"):
+            return
+        limit = self.capabilities.navigation_timeout_ms
+        if not load.get("committed"):
+            raise OpticsError(Code.E0401, message=f"The page did not load within {limit} ms (navigation_timeout_ms).")
+        internal_logger.warning("[Chrome] The page was still loading after %s ms; the run goes on.", limit)
+
     def _open_owned_tab(self, url: str | None) -> None:
         created = self._rpc("tabs.create", {"url": url, "active": True}, timeout_ms=self.capabilities.navigation_timeout_ms)
-        self._take_tab(int(created["tab"]["id"]), owned=True)
+        tab_id = int(created["tab"]["id"])
+        try:
+            self._check_loaded(created)
+        except OpticsError:
+            self._rpc("tabs.close", {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
+            raise
+        self._take_tab(tab_id, owned=True)
 
-    def _navigate(self, url: str) -> None:
-        self._page_rpc("page.navigate", {"url": url}, timeout_ms=self.capabilities.navigation_timeout_ms)
+    def _navigate(self, url: str) -> bool:
+        """Load ``url`` in the bound tab; False when that tab had closed, so the launch picks its tab again."""
+        tab_id = self._bound_tab()
+        try:
+            load = self._rpc("page.navigate", {"tabId": tab_id, "url": url}, timeout_ms=self.capabilities.navigation_timeout_ms)
+        except OpticsError as exc:
+            if not _tab_gone(exc, tab_id):
+                raise
+            self._forget_tab(tab_id)
+            return False
+        self._check_loaded(load)
+        return True
 
     def _fallback_tab(self, opener: int | None) -> int | None:
         if opener in self._tabs:
@@ -420,9 +449,11 @@ class Chrome(DriverInterface):
     def _bind_for_launch(self, url: str | None) -> None:
         if self._tab_id is None and self._attaches(url):
             self._attach_active_tab()
-        if url and self._navigates_bound_tab():
-            self._navigate(url)
-        elif url or self._tab_id is None:
+        # The tab a closed popup leaves the run on is the user's when the run attached to it: it is not loaded over.
+        while url and self._navigates_bound_tab():
+            if self._navigate(url):
+                return
+        if url or self._tab_id is None:
             self._open_owned_tab(url)
 
     def _settle(self) -> None:
@@ -465,7 +496,7 @@ class Chrome(DriverInterface):
         return f"chrome:{self._instance_id}:{self._tab_id}" if self._instance_id else None
 
     def get_window_size(self) -> dict[str, int]:
-        viewport = self._page_rpc("bridge.info", {}).get("viewport") or {}
+        viewport = self._page_rpc("bridge.info", {"viewport": True}).get("viewport") or {}
         if not (viewport.get("width") and viewport.get("height")):
             raise OpticsError(Code.E0401, message="Chrome did not report the size of the tab's viewport.")
         return {"width": int(viewport["width"]), "height": int(viewport["height"])}
@@ -525,6 +556,7 @@ class Chrome(DriverInterface):
     def terminate(self) -> None:
         """Close the tabs Optics opened, hand attached tabs back to the user and release every lock."""
         try:
+            self._empty_clipboard()
             self._let_go_of_tabs()
         finally:
             for tab_id, tab in list(self._tabs.items()):
@@ -621,16 +653,28 @@ class Chrome(DriverInterface):
         self._tab_rpc(tab or drop_tab, "cdp.drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
         self._capture_event(event_name)
 
-    def enter_text(self, text: str, event_name: str | None = None) -> None:
-        self._page_rpc("page.type", {"target": None, "text": utils.strip_sensitive_prefix(str(text)), "replace": False})
+    def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
+        if isinstance(text, SpecialKey):
+            self._page_rpc("cdp.key", _key_press(text))
+        else:
+            self._page_rpc("page.type", {"target": None, "text": utils.strip_sensitive_prefix(str(text)), "replace": False})
         self._capture_event(event_name)
 
-    def enter_text_using_keyboard(self, text: str, event_name: str | None = None) -> None:
-        self._page_rpc("cdp.type", {"text": utils.strip_sensitive_prefix(str(text))})
+    def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: str | None = None) -> None:
+        if isinstance(text, SpecialKey):
+            self._page_rpc("cdp.key", _key_press(text))
+        else:
+            self._page_rpc("cdp.type", {"text": utils.strip_sensitive_prefix(str(text))})
         self._capture_event(event_name)
 
-    def enter_text_element(self, element: Any, text: str, event_name: str | None = None) -> None:
-        self._element_rpc("page.type", element, {"text": utils.strip_sensitive_prefix(str(text)), "replace": True})
+    def enter_text_element(self, element: Any, text: str | SpecialKey, event_name: str | None = None) -> None:
+        if isinstance(text, SpecialKey):
+            # A key goes to the field that has the focus.
+            found = self._resolve_target(element)
+            self._element_rpc("page.type", found, {"focusOnly": True})
+            self._tab_rpc(found.tab_id, "cdp.key", _key_press(text))
+        else:
+            self._element_rpc("page.type", element, {"text": utils.strip_sensitive_prefix(str(text)), "replace": True})
         self._capture_event(event_name)
 
     def clear_text(self, event_name: str | None = None) -> None:
@@ -657,9 +701,8 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def _wheel(self, x: int, y: int, direction: str, length: int, tab_id: int | None = None) -> None:
-        # A finger swiping up drags the page up, which scrolls it down.
         dx, dy = _scroll_delta(direction, length)
-        self._tab_rpc(tab_id, "cdp.wheel", {"x": x, "y": y, "dx": -dx, "dy": -dy})
+        self._tab_rpc(tab_id, "cdp.wheel", {"x": x, "y": y, "dx": dx, "dy": dy})
 
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         self._wheel(x_coor, y_coor, direction, swipe_length)
@@ -734,12 +777,24 @@ class Chrome(DriverInterface):
 
     def get_clipboard_text(self) -> str:
         self.connect()
+        self._clipboard_used = True
         return str(self._rpc("page.clipboard", {"write": False}).get("text") or "")
 
     def set_clipboard_text(self, text: str, event_name: str | None = None) -> None:
         self.connect()
+        self._clipboard_used = True
         self._rpc("page.clipboard", {"write": True, "text": text})
         self._capture_event(event_name)
+
+    def _empty_clipboard(self) -> None:
+        """Empty the clipboard a clipboard keyword used: it is the computer's own, so a secret must not outlive the run."""
+        if not self._clipboard_used:
+            return
+        self._clipboard_used = False
+        try:
+            self._rpc("page.clipboard", {"write": True, "text": ""})
+        except OpticsError as exc:
+            internal_logger.warning("[Chrome] Could not empty the clipboard: %s", exc.summary)
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
         tab = self._tabs.get(self._tab_id) if self._tab_id is not None else None
@@ -784,18 +839,20 @@ class Chrome(DriverInterface):
         self._page_rpc("dialog.get", {})
         return self._tab_id != before
 
-    def _locate(self, element: str, *, exact: bool, visible_only: bool, limit: int) -> dict[str, Any]:
+    def _locate(self, element: str, *, exact: bool, visible_only: bool, limit: int, on_screen: bool = False) -> dict[str, Any]:
         """A lookup on the bound tab, done again when the run moved to another tab meanwhile: a popup that opened, or the opener of a tab that closed."""
-        query = {"query": {**parse_locator(element, exact=exact, visible_only=visible_only), "limit": limit}}
+        query = {"query": {**parse_locator(element, exact=exact, visible_only=visible_only), "limit": limit, "onScreen": on_screen}}
         while True:
             bound = self._tab_id
             result = self._page_rpc("page.locate", query)
             if self._tab_id == bound and (result.get("elements") or not self._took_new_tab()):
                 return result
 
-    def locate_raw(self, element: str, *, exact: bool = False, visible_only: bool = False, index: int = 0) -> list[ChromeElement]:
-        """The matches on the bound tab, the page's before its frames': the first 50, or all through ``index``."""
-        found = self._locate(element, exact=exact, visible_only=visible_only, limit=max(_MATCHES, index + 1))
+    def locate_raw(
+        self, element: str, *, exact: bool = False, visible_only: bool = False, index: int = 0, on_screen: bool = False,
+    ) -> list[ChromeElement]:
+        """The matches on the bound tab, the page's before its frames': the first 50, or all through ``index``; ``on_screen`` keeps what the window shows now."""
+        found = self._locate(element, exact=exact, visible_only=visible_only, limit=max(_MATCHES, index + 1), on_screen=on_screen)
         return [ChromeElement.from_bridge(raw, self._tab_id) for raw in found.get("elements") or []]
 
     def count_matches(self, element: str, *, exact: bool = False) -> int:

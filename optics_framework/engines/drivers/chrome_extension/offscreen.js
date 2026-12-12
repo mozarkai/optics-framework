@@ -8,12 +8,24 @@ function clipboardOp(write, text) {
   area.value = write ? text : '';
   area.focus();
   area.select();
+  // An empty selection copies nothing, so the copy event carries the text: empty text empties the clipboard.
+  const allow = (event) => event.preventDefault();
+  const carry = (event) => {
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+  };
+  if (write) {
+    document.addEventListener('beforecopy', allow);
+    document.addEventListener('copy', carry);
+  }
   try {
     if (!document.execCommand(write ? 'copy' : 'paste')) {
       return { error: `execCommand('${write ? 'copy' : 'paste'}') was refused` };
     }
     return write ? {} : { text: area.value };
   } finally {
+    document.removeEventListener('beforecopy', allow);
+    document.removeEventListener('copy', carry);
     area.value = '';
   }
 }

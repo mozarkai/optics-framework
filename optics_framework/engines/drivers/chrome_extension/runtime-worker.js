@@ -2,6 +2,7 @@
 
 const HOST = 'org.optics_framework.chrome_bridge';
 const POPUP_DOM_FILE = 'popup-dom.js';
+const VISIBLE_RECTS_FILE = 'visible-rects.js';
 const CONTENT_SCRIPT_FILE = 'content-bridge.js';
 const PAGE_HOOK_FILE = 'page-hook.js';
 const DIALOG_RELAY_FILE = 'dialog-relay.js';
@@ -19,7 +20,7 @@ const PAGE_ENABLE_TIMEOUT_MS = 1500;
 const CDP_SCREENSHOT_TIMEOUT_MS = 10000;
 const CAPTURE_SPACING_MS = 500;
 const DEFAULT_TIMEOUT_MS = 30000;
-const MAX_TIMEOUT_MS = 120000;
+const MAX_TIMEOUT_MS = 330000;
 const REPLY_MARGIN_MS = 250;
 const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
@@ -510,7 +511,7 @@ async function bridgeInfo(params) {
     tabsCount: tabs.length,
     debuggerApiAvailable: Boolean(chrome.debugger),
   };
-  if (params.tabId !== undefined && params.tabId !== null) info.viewport = await viewportOf(await resolveTab(params));
+  if (params.viewport === true) info.viewport = await measuredViewport(await resolveTab(params));
   return info;
 }
 
@@ -560,7 +561,7 @@ async function tabsList() {
 async function activeTab(params = {}) {
   const tab = await anyTab();
   assertOriginAllowed(tab.url || tab.pendingUrl || '', params);
-  return { tab: tabBrief(tab), notices: takeNotices(tab.id) };
+  return { tab: tabBrief(tab) };
 }
 
 async function tabSelect(params) {
@@ -571,13 +572,26 @@ async function tabSelect(params) {
   return { tab: tabBrief(updated) };
 }
 
+// Nothing of a run stays on a tab it hands back, or on one a run left with no teardown: the user's next
+// dialog, popup or log there is not a run's, and the next run starts with an empty queue.
+async function releaseTab(tabId) {
+  const state = tabStates.get(tabId);
+  if (!state) return;
+  if (state.policy) await applyPolicy(tabId, null).catch(() => {});
+  await detachDebugger(tabId);
+  tabStates.delete(tabId);
+}
+
 async function tabOwn(params, owned) {
   const tab = await resolveTab(params, { checkOrigin: owned });
-  const state = tabState(tab.id);
-  state.owned = owned;
-  state.capture = owned && params.capture === true;
+  if (!owned || params.fresh === true) await releaseTab(tab.id);
+  const state = owned ? tabState(tab.id) : RELEASED;
+  if (owned) {
+    state.owned = true;
+    state.capture = params.capture === true;
+  }
   await sendControl({ tabId: tab.id, allFrames: true }, controlDetail(state));
-  return { tabId: tab.id, owned: state.owned, capture: state.capture };
+  return { tabId: tab.id, owned, capture: state.capture };
 }
 
 async function checkTabComplete(tabId) {
@@ -590,14 +604,19 @@ function waitForTabLoad(tabId, timeoutMs) {
   const startedAt = Date.now();
   const promise = new Promise((resolve) => {
     let sawLoading = false;
+    let committed = false;
     let finished = false;
+    const onCommitted = (details) => {
+      if (details.tabId === tabId && details.frameId === 0) committed = true;
+    };
     const finish = async (loaded) => {
       if (finished) return;
       finished = true;
       clearInterval(poll);
       chrome.tabs.onUpdated.removeListener(listener);
+      chrome.webNavigation.onCommitted.removeListener(onCommitted);
       const tab = await chrome.tabs.get(tabId).catch(() => null);
-      resolve({ loaded, waitedMs: Date.now() - startedAt, tab });
+      resolve({ loaded, committed, waitedMs: Date.now() - startedAt, tab });
     };
     const listener = (id, changeInfo) => {
       if (id !== tabId) return;
@@ -612,6 +631,7 @@ function waitForTabLoad(tabId, timeoutMs) {
       if (status.done) void finish(status.exists);
     }, 80);
     chrome.tabs.onUpdated.addListener(listener);
+    chrome.webNavigation.onCommitted.addListener(onCommitted);
     cancel = () => { void finish(false); };
   });
   promise.cancel = () => cancel();
@@ -622,7 +642,7 @@ async function loadOutcome(tabId, load) {
   const outcome = await orDialog(tabId, load);
   if (outcome.dialog) load.cancel();
   const tab = outcome.tab || await chrome.tabs.get(tabId);
-  return { tab: tabBrief(tab), loaded: Boolean(outcome.loaded), waitedMs: outcome.waitedMs, dialog: outcome.dialog };
+  return { tab: tabBrief(tab), loaded: Boolean(outcome.loaded), committed: Boolean(outcome.committed), waitedMs: outcome.waitedMs, dialog: outcome.dialog };
 }
 
 async function navigateAndWait(tabId, params, action) {
@@ -641,7 +661,8 @@ async function tabCreate(params) {
   const options = { active: params.active !== false };
   if (params.url) options.url = params.url;
   const created = await chrome.tabs.create(options);
-  tabState(created.id);
+  // The run's from its first moment: a popup that the page opens while it loads is the run's too.
+  tabState(created.id).owned = true;
   if (!params.url) return { tab: tabBrief(created), loaded: true };
   try {
     const result = await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
@@ -733,7 +754,7 @@ function onNavigationCommitted(details) {
 
 async function injectBridge(target) {
   await Promise.all([
-    chrome.scripting.executeScript({ target, files: [POPUP_DOM_FILE, CONTENT_SCRIPT_FILE] }),
+    chrome.scripting.executeScript({ target, files: [POPUP_DOM_FILE, VISIBLE_RECTS_FILE, CONTENT_SCRIPT_FILE] }),
     // Tabs opened before the extension loaded have no static hook yet.
     chrome.scripting.executeScript({ target, files: [PAGE_HOOK_FILE], world: 'MAIN' }).catch(() => {}),
     chrome.scripting.executeScript({ target, files: [DIALOG_RELAY_FILE] }).catch(() => {}),
@@ -859,25 +880,51 @@ async function throwIfDialogPending(tabId) {
 
 function watchNavigation(tabId, frameId) {
   const frames = new Set([0, frameId]);
-  const watch = { started: false, committed: false, closed: false, url: null, error: null };
+  const watch = { started: false, committed: false, closed: false, gone: false, pending: null, url: null, error: null };
   let finish;
+  let left;
+  let underWay = 0;
+  let resume = null;
+  // pending is a promise while a navigation may still replace the page; it ends when none is under way.
+  const began = () => {
+    underWay += 1;
+    watch.pending ??= new Promise((resolve) => { resume = resolve; });
+  };
+  const ended = (all) => {
+    underWay = all ? 0 : Math.max(0, underWay - 1);
+    if (underWay) return;
+    resume?.();
+    resume = null;
+    watch.pending = null;
+  };
   watch.end = new Promise((resolve) => { finish = resolve; });
+  // The page that took the action is gone: a new document, Chrome's error page or a closed tab.
+  watch.whenGone = new Promise((resolve) => { left = resolve; });
+  const leave = () => {
+    watch.gone = true;
+    left();
+  };
   const handlers = {
     onBeforeNavigate(details) {
       watch.started = true;
       watch.url = details.url;
+      began();
     },
     onCommitted(details) {
       watch.started = true;
       watch.committed = true;
       watch.url = details.url;
       finish();
+      leave();
+      ended(true);
     },
-    // A download or a 204 reply ends the navigation and keeps the page.
+    // A download or a 204 reply ends the navigation and keeps the page, so the action goes on there.
     onErrorOccurred(details) {
       if (!watch.started) return;
       watch.error = details.error;
       finish();
+      if (details.error !== 'net::ERR_ABORTED') leave();
+      ended(false);
     },
   };
   const listeners = Object.entries(handlers).map(([name, handle]) => {
@@ -891,6 +938,8 @@ function watchNavigation(tabId, frameId) {
     if (removedId !== tabId) return;
     watch.closed = true;
     finish();
+    leave();
+    ended(true);
   };
   chrome.tabs.onRemoved.addListener(onRemoved);
   watch.stop = () => {
@@ -910,7 +959,7 @@ async function settleAction(action, watch) {
         else outcome.failure = error;
       },
     ),
-    watch.end,
+    watch.whenGone,
   ]);
   return outcome;
 }
@@ -968,7 +1017,13 @@ async function runPageAction(tabId, frameId, params, action) {
 }
 
 function shiftRect(rect, offset) {
-  return { ...rect, x: Math.round(rect.x + offset.x), y: Math.round(rect.y + offset.y) };
+  return {
+    ...rect,
+    x: Math.round(rect.x * offset.scaleX + offset.x),
+    y: Math.round(rect.y * offset.scaleY + offset.y),
+    width: Math.round(rect.width * offset.scaleX),
+    height: Math.round(rect.height * offset.scaleY),
+  };
 }
 
 async function frameTree(tabId) {
@@ -976,11 +1031,26 @@ async function frameTree(tabId) {
   return new Map((frames || []).map((frame) => [frame.frameId, frame.parentFrameId]));
 }
 
+const RELEASED = { windowUntil: 0, policy: null, capture: false };
+const TOP_FRAME = { x: 0, y: 0, scaleX: 1, scaleY: 1, prefix: '', view: true };
+
+// The part of a frame's own window that the screen shows through its iframe and every iframe above it, or null.
+function viewThrough(outer, box) {
+  if (!outer || !box.shown) return null;
+  const [left, top, right, bottom] = outer === true
+    ? box.shown
+    : box.shown.map((edge, side) => (side < 2 ? Math.max(edge, outer[side]) : Math.min(edge, outer[side])));
+  if (right <= left || bottom <= top) return null;
+  return [(left - box.x) / box.scaleX, (top - box.y) / box.scaleY, (right - box.x) / box.scaleX, (bottom - box.y) / box.scaleY];
+}
+
 // Content scripts measure in their own frame's viewport; CDP input and the
-// screenshot use the top frame's, so add each ancestor <iframe>'s content box.
-// The prefix is the frame= steps that name the frame from the top document.
+// screenshot use the top frame's, so add each ancestor <iframe>'s content box
+// at the scale its page draws it. The prefix is the frame= steps that name
+// the frame from the top document, or null when an iframe on the way has no
+// locator of its own.
 function frameOffsetResolver(tabId, parents) {
-  const offsets = new Map([[0, { x: 0, y: 0, prefix: '' }]]);
+  const offsets = new Map([[0, TOP_FRAME]]);
   const childBox = async (parentId, frameId) => {
     const index = await executeContent(tabId, frameId, 'frameIndex');
     return executeContent(tabId, parentId, 'childFrameBox', [index]);
@@ -991,7 +1061,14 @@ function frameOffsetResolver(tabId, parents) {
     const parentOffset = parentId === undefined || parentId < 0 ? null : await offsetOf(parentId);
     const box = parentOffset && await childBox(parentId, frameId);
     const offset = box
-      ? { x: parentOffset.x + box.x, y: parentOffset.y + box.y, prefix: `${parentOffset.prefix}frame=css=${box.css} >> ` }
+      ? {
+        x: parentOffset.x + box.x * parentOffset.scaleX,
+        y: parentOffset.y + box.y * parentOffset.scaleY,
+        scaleX: parentOffset.scaleX * box.scaleX,
+        scaleY: parentOffset.scaleY * box.scaleY,
+        prefix: parentOffset.prefix === null || !box.css ? null : `${parentOffset.prefix}frame=css=${box.css} >> `,
+        view: viewThrough(parentOffset.view, box),
+      }
       : null;
     offsets.set(frameId, offset);
     return offset;
@@ -1036,27 +1113,35 @@ async function namedFrame(tabId, steps) {
   return frameId;
 }
 
-async function locateIn(tabId, query) {
-  const { frames: steps = [], ...inFrame } = query;
-  if (!steps.length) return executeContentAllFrames(tabId, 'locateElements', [inFrame]);
+async function locateIn(tabId, steps, query) {
+  if (!steps.length) return executeContentAllFrames(tabId, 'locateElements', [query]);
   const frameId = await namedFrame(tabId, steps);
   if (frameId === null) return [];
-  return [{ frameId, result: await executeContent(tabId, frameId, 'locateElements', [inFrame]) }];
+  return [{ frameId, result: await executeContent(tabId, frameId, 'locateElements', [query]) }];
+}
+
+// A frame knows only its own window: one that has a match looks again in the part of that window which the
+// screen shows through every iframe above it.
+async function shownInFrame(tabId, frame, query, view) {
+  if (frame.frameId === 0 || !frame.result?.elements?.length) return frame.result;
+  return view ? executeContent(tabId, frame.frameId, 'locateElements', [{ ...query, onScreen: view }]) : null;
 }
 
 async function pageLocate(params) {
   const tab = await scriptableTab(params);
-  const frames = await locateIn(tab.id, params.query || {});
+  const { frames: steps = [], ...query } = params.query || {};
+  const frames = await locateIn(tab.id, steps, query);
   const offsetOf = frames.some((frame) => frame.frameId !== 0)
     ? frameOffsetResolver(tab.id, await frameTree(tab.id))
-    : async () => ({ x: 0, y: 0 });
+    : async () => TOP_FRAME;
   const elements = [];
   let total = 0;
   for (const frame of frames) {
     const offset = await offsetOf(frame.frameId);
     if (!offset) continue;
-    total += frame.result?.total || 0;
-    for (const el of frame.result?.elements || []) elements.push({ ...el, frameId: frame.frameId, rect: shiftRect(el.rect, offset) });
+    const result = query.onScreen ? await shownInFrame(tab.id, frame, query, offset.view) : frame.result;
+    total += result?.total || 0;
+    for (const el of result?.elements || []) elements.push({ ...el, frameId: frame.frameId, rect: shiftRect(el.rect, offset) });
   }
   return { total, elements };
 }
@@ -1080,8 +1165,14 @@ async function pageSource(params) {
 
 function placedRow(row, offset, viewport) {
   const b = row.bounds;
-  const bounds = { x1: b.x1 + Math.round(offset.x), y1: b.y1 + Math.round(offset.y), x2: b.x2 + Math.round(offset.x), y2: b.y2 + Math.round(offset.y) };
-  const placed = { ...row, bounds, loc: offset.prefix + row.loc, xpath: offset.prefix + row.xpath };
+  const bounds = {
+    x1: Math.round(b.x1 * offset.scaleX + offset.x),
+    y1: Math.round(b.y1 * offset.scaleY + offset.y),
+    x2: Math.round(b.x2 * offset.scaleX + offset.x),
+    y2: Math.round(b.y2 * offset.scaleY + offset.y),
+  };
+  const inFrame = (locator) => (locator && offset.prefix !== null ? offset.prefix + locator : '');
+  const placed = { ...row, bounds, loc: inFrame(row.loc), xpath: inFrame(row.xpath) };
   if (bounds.x2 < 0 || bounds.y2 < 0 || bounds.x1 > viewport.width || bounds.y1 > viewport.height) placed.offscreen = true;
   return placed;
 }
@@ -1150,7 +1241,7 @@ async function pageType(params) {
     tab.id,
     frameId,
     'typeIntoTarget',
-    [params.target || null, { text: String(params.text ?? ''), replace: Boolean(params.replace) }],
+    [params.target || null, { text: String(params.text ?? ''), replace: Boolean(params.replace), focusOnly: params.focusOnly === true }],
     openActionWindow(tab.id),
   ));
 }
@@ -1314,10 +1405,17 @@ async function viewportOf(tab) {
   return tab.width && tab.height ? { width: tab.width, height: tab.height, dpr: null } : null;
 }
 
+// A point read from a screenshot or from the window's size is pressed through the debugger, so both are read
+// with its infobar in place. A tab that refuses the debugger is read as it is.
+async function measuredViewport(tab) {
+  await steadyViewport(tab.id).catch(() => {});
+  return viewportOf(await chrome.tabs.get(tab.id).catch(() => tab));
+}
+
 async function pageScreenshot(params) {
   const tab = await resolveTab(params);
   if (tab.discarded) fail('not_scriptable', `Tab ${tab.id} is discarded and has no page to capture; select it in the browser to load it again.`, { tabId: tab.id });
-  const viewport = await viewportOf(tab);
+  const viewport = await measuredViewport(tab);
   const dataUrl = await captureOnScreen(tab) || await captureViaCdp(tab.id);
   const scaled = await scaleToCssPng(dataUrl, viewport);
   return {
@@ -1332,8 +1430,7 @@ async function pageScreenshot(params) {
 let captureChain = Promise.resolve();
 let lastCaptureAt = 0;
 
-// captureVisibleTab allows two calls per second; space them out instead of
-// falling back to CDP, whose debugger infobar resizes the viewport.
+// captureVisibleTab allows two calls per second; space them out instead of falling back to CDP.
 function captureVisibleTabSpaced(windowId) {
   const run = captureChain.then(async () => {
     const wait = lastCaptureAt + CAPTURE_SPACING_MS - Date.now();
@@ -1514,7 +1611,9 @@ async function attachDebuggerSession(tabId) {
 
 function touchDebugger(session) {
   clearTimeout(session.idleTimer);
-  if (!session.pinned) session.idleTimer = setTimeout(() => detachDebugger(session.tabId), DEBUGGER_IDLE_MS);
+  // A session the user cancelled is not the tab's any more: its timer would end the session that came after it.
+  if (session.pinned || debuggerSessions.get(session.tabId) !== session) return;
+  session.idleTimer = setTimeout(() => detachDebugger(session.tabId), DEBUGGER_IDLE_MS);
 }
 
 // Keep the session in the map until detach finishes; an attach in that gap
@@ -1550,8 +1649,8 @@ async function withDebugger(tabId, run) {
 }
 
 // A new debugger session slides Chrome's debugging infobar in, which moves
-// bottom-anchored and centred content: measure a point for debugger input
-// only after the bar has stopped.
+// bottom-anchored and centred content: measure a point for debugger input,
+// and press one that was measured earlier, only after the bar has stopped.
 function steadyViewport(tabId) {
   return withDebugger(tabId, async (_target, session) => {
     const wait = session.attachedAt + INFOBAR_SETTLE_MS - Date.now();
@@ -1569,6 +1668,8 @@ function mouse(target, type, x, y, extra = {}) {
 
 async function clickAt(tabId, params, { x, y, repeat }) {
   const button = params.button || 'left';
+  await throwIfDialogPending(tabId);
+  await steadyViewport(tabId);
   await sendControl({ tabId, allFrames: true }, openActionWindow(tabId));
   return runPageAction(tabId, 0, params, () => withDebugger(tabId, async (target) => {
     await mouse(target, 'mouseMoved', x, y, { button: 'none' });
@@ -1589,6 +1690,8 @@ async function cdpClick(params) {
 async function cdpWheel(params) {
   const tab = await resolveTab(params);
   const [x, y, dx, dy] = ['x', 'y', 'dx', 'dy'].map((name) => requireNumber(params, name));
+  await throwIfDialogPending(tab.id);
+  await steadyViewport(tab.id);
   await withDebugger(tab.id, async (target) => {
     await mouse(target, 'mouseMoved', x, y, { button: 'none' });
     await mouse(target, 'mouseWheel', x, y, { deltaX: dx, deltaY: dy });
@@ -1600,6 +1703,8 @@ async function cdpLongPress(params) {
   const tab = await resolveTab(params);
   const [x, y] = ['x', 'y'].map((name) => requireNumber(params, name));
   const holdMs = Math.round(clampNumber(params.holdMs, 1000, 0, 30000));
+  await throwIfDialogPending(tab.id);
+  await steadyViewport(tab.id);
   await sendControl({ tabId: tab.id, allFrames: true }, openActionWindow(tab.id));
   return runPageAction(tab.id, 0, params, () => withDebugger(tab.id, async (target) => {
     await mouse(target, 'mouseMoved', x, y, { button: 'none' });
@@ -1617,6 +1722,8 @@ async function cdpDrag(params) {
   const tab = await resolveTab(params);
   const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map((name) => requireNumber(params, name));
   const steps = Math.round(clampNumber(params.steps, 10, 2, 30));
+  await throwIfDialogPending(tab.id);
+  await steadyViewport(tab.id);
   await sendControl({ tabId: tab.id, allFrames: true }, openActionWindow(tab.id));
   return runPageAction(tab.id, 0, params, () => withDebugger(tab.id, async (target) => {
     await mouse(target, 'mouseMoved', x1, y1, { button: 'none' });
@@ -1758,6 +1865,7 @@ async function cdpKey(params) {
   const tab = await resolveTab(params);
   if (typeof params.key !== 'string' || !params.key) fail('bad_params', 'key must be a non-empty string');
   const modifiers = modifierList(params);
+  await throwIfDialogPending(tab.id);
   await sendControl({ tabId: tab.id, allFrames: true }, openActionWindow(tab.id));
   return runPageAction(tab.id, 0, params, () => withDebugger(tab.id, async (target) => {
     const pressed = await pressChord(target, params.key, modifiers);
@@ -1776,15 +1884,29 @@ async function typeCharacter(target, ch) {
 async function cdpType(params) {
   const tab = await resolveTab(params);
   const text = String(params.text ?? '');
+  await throwIfDialogPending(tab.id);
   await sendControl({ tabId: tab.id, allFrames: true }, openActionWindow(tab.id));
-  return runPageAction(tab.id, 0, params, () => withDebugger(tab.id, async (target) => {
-    for (const ch of text) {
-      // The caller already has its timeout: a key sent after it would type into whatever the run does next.
-      if (Date.now() >= params.deadline) fail('timeout', `cdp.type stopped at its ${params.timeoutMs} ms limit`);
-      await typeCharacter(target, ch);
-    }
-    return { typed: true, length: [...text].length };
-  }));
+  let watch = null;
+  let typing = null;
+  const result = await runPageAction(tab.id, 0, params, (navigation) => {
+    watch = navigation;
+    typing = withDebugger(tab.id, async (target) => {
+      for (const ch of text) {
+        // A navigation under way may replace the page before the extension hears of it, so no key goes out meanwhile.
+        if (watch.pending) await waitAtMost(watch.pending, params.deadline - Date.now());
+        // A new document ends the step for its caller, so the keys left would go to that page.
+        if (watch.gone) break;
+        // The caller already has its timeout: a key sent after it would type into whatever the run does next.
+        if (Date.now() >= params.deadline) fail('timeout', `cdp.type stopped at its ${params.timeoutMs} ms limit`);
+        await typeCharacter(target, ch);
+      }
+      return { typed: true, length: [...text].length };
+    });
+    return typing;
+  });
+  // Only the key in flight is left, and a dialog of the new page can hold it.
+  if (watch.gone) await waitAtMost(typing.catch(() => {}), DIALOG_ACTION_GRACE_MS);
+  return result;
 }
 
 // A cross-origin iframe runs in its own process with its own debugger session,
@@ -1973,8 +2095,14 @@ function onRuntimeMessage(message, sender, sendResponse) {
   return route.handle(message, sender, sendResponse);
 }
 
+// A tab that a run drives, or a popup of one that the run has not taken yet.
+function isDriven(tabId) {
+  const state = tabStates.get(tabId);
+  return Boolean(state) && (state.owned || (popupsSeen.has(tabId) && isDriven(state.openerTabId)));
+}
+
 function notePopup(openerTabId, tabId, url) {
-  if (popupsSeen.has(tabId) || !tabStates.has(openerTabId)) return;
+  if (popupsSeen.has(tabId) || !isDriven(openerTabId)) return;
   popupsSeen.add(tabId);
   const opener = tabState(openerTabId);
   tabState(tabId).openerTabId = openerTabId;
