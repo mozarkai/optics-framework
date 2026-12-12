@@ -10,7 +10,6 @@ class SeleniumScreenshot(EncodedScreenshotSource):
     driver: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """Initialize the Selenium Screenshot Class."""
         self.driver = driver
 
     def _require_driver(self):
@@ -24,14 +23,7 @@ class SeleniumScreenshot(EncodedScreenshotSource):
         raise NotImplementedError("SeleniumScreenshot does not support getting interactive elements.")
 
     def capture_screenshot_bytes(self) -> bytes:
-        """
-        Return the screen as native PNG bytes via Selenium's base64 endpoint.
-
-        Skips the ``base64 -> decode_image`` decode that
-        :meth:`capture` does, for callers that only need encoded
-        bytes. The retry (shared with :class:`AppiumScreenshot`) absorbs
-        transient/truncated responses from remote Grid nodes.
-        """
+        """Return native PNG bytes via Selenium's base64 endpoint, retrying truncated responses from remote Grid nodes."""
         webdriver = self._require_driver().require_webdriver()
         return capture_base64_screenshot_bytes(webdriver.get_screenshot_as_base64, "Selenium")
 

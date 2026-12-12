@@ -6,10 +6,6 @@ from optics_framework.common.logging_config import internal_logger
 
 
 class PlaywrightScreenshot(EncodedScreenshotSource):
-    """
-    Capture screenshots using Playwright.
-    """
-
     REQUIRED_DRIVER_TYPE = "playwright"
 
     page: Optional[Page]
@@ -26,20 +22,8 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
         self.page = self.driver.page
         return self.page
 
-    # --------------------------------------------------
-    # Screenshot
-    # --------------------------------------------------
-
     def capture_screenshot_bytes(self) -> bytes:
-        """
-        Return the viewport as native PNG bytes.
-
-        ``page.screenshot()`` already returns encoded PNG, so this is the cheapest
-        path of all backends — no base64 decode and no OpenCV decode/encode at all.
-        It is taken at CSS scale: ``mouse.click`` takes CSS pixels, so a screenshot in
-        device pixels would put every OCR or image hit at DPR times its true position
-        on a browser whose device pixel ratio is above 1.
-        """
+        """Return viewport PNG bytes at CSS scale so OCR/image coordinates match ``mouse.click`` on high-DPR displays."""
         page = self._require_page()
         try:
             internal_logger.debug("Capturing Playwright screenshot")
@@ -50,12 +34,7 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
             )
             raise RuntimeError(f"Error capturing Playwright screenshot bytes: {e}") from e
 
-    # --------------------------------------------------
-    # Unsupported operations
-    # --------------------------------------------------
-
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None):
-        """Not supported (use PlaywrightPageSource for getting interactive elements)."""
         internal_logger.exception(
             "PlaywrightScreenshot does not support getting interactive elements."
         )

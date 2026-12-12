@@ -35,14 +35,7 @@ class PlaywrightFindElement(ElementSourceInterface):
         self.page = self.driver.page
         return self.page
 
-    # --------------------------------------------------
-    # Screenshot / page source
-    # --------------------------------------------------
-
     def capture(self) -> None:
-        """
-        Playwright element source does not capture screenshots.
-        """
         internal_logger.exception(
             "PlaywrightFindElement does not support capture()"
         )
@@ -51,7 +44,6 @@ class PlaywrightFindElement(ElementSourceInterface):
         )
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Returns current DOM HTML and timestamp."""
         page = self._require_page()
         tree, html = masked_page(str(self.driver.run(page.evaluate(PAGE_HTML_JS))))
         timestamp = utils.get_timestamp()
@@ -61,17 +53,12 @@ class PlaywrightFindElement(ElementSourceInterface):
         return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        """Not supported (use Playwright native locators instead)"""
         internal_logger.exception(
             "PlaywrightFindElement does not support get_interactive_elements()"
         )
         raise NotImplementedError(
             "PlaywrightFindElement does not support get_interactive_elements()"
         )
-
-    # --------------------------------------------------
-    # Element location
-    # --------------------------------------------------
 
     def _element_timeout_s(self) -> float:
         timeout = getattr(self.driver, "element_timeout_s", None)
@@ -102,7 +89,6 @@ class PlaywrightFindElement(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return a bounding box for each element (see get_bbox_for_element)."""
         result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
         self._require_page()
         for element in elements:
@@ -117,7 +103,6 @@ class PlaywrightFindElement(ElementSourceInterface):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return the bounding box of an already-located Playwright locator, or None."""
         if element is None:
             return None
         try:
@@ -131,10 +116,6 @@ class PlaywrightFindElement(ElementSourceInterface):
             return None
         x1, y1 = int(x), int(y)
         return ((x1, y1), (int(x1 + width), int(y1 + height)))
-
-    # --------------------------------------------------
-    # Assertions
-    # --------------------------------------------------
 
     def assert_elements(
         self,

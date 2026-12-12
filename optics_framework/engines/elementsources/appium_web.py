@@ -144,8 +144,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     @staticmethod
     def _uncover(driver: Any, target: Any) -> bool:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot;
-        whether it did."""
+        """Close the on-screen keyboard if it covers ``target`` at the end of the page; returns whether it did."""
         if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             return False
         driver.execute_script(_CLOSE_KEYBOARD_JS)
