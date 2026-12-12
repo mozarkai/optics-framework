@@ -1,11 +1,12 @@
+import json
+import os
 import re
 import subprocess  # nosec B404
+import sys
 import threading
 from collections import deque
-import json
 from importlib.metadata import PackageNotFoundError, distribution, version
 from typing import Deque, Dict, List, Optional
-import sys
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
@@ -14,6 +15,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import BaseModel
 
+from optics_framework.helper.console import write_safe
 from optics_framework.helper.environment import detect, plan_install
 
 
@@ -482,12 +484,18 @@ def print_install_next_steps() -> None:
 _TAIL_LINES = 15
 
 
+def _utf8_subprocess_env() -> Dict[str, str]:
+    """Force child Python processes to write UTF-8 instead of the Windows locale codepage."""
+    return {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+
 def _run_capture(cmd: List[str]) -> None:
     """Run cmd capturing all output (TUI path, where printing is swallowed).
 
     Raises CalledProcessError carrying e.stderr/e.stdout on failure."""
     subprocess.run(  # nosec B603
-        cmd, capture_output=True, text=True, check=True, shell=False)
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=_utf8_subprocess_env(), check=True, shell=False)
 
 
 def _run_streaming(cmd: List[str]) -> None:
@@ -499,17 +507,21 @@ def _run_streaming(cmd: List[str]) -> None:
     tail: Deque[str] = deque(maxlen=_TAIL_LINES)
     process = subprocess.Popen(  # nosec B603
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, shell=False)
-    for line in process.stdout:
-        if line.lstrip().startswith("Requirement already satisfied"):
-            continue
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        tail.append(line.rstrip("\n"))
-    process.stdout.close()
-    if process.wait() != 0:
+        text=True, encoding="utf-8", errors="replace", env=_utf8_subprocess_env(), bufsize=1, shell=False)
+    try:
+        if process.stdout is not None:
+            for line in process.stdout:
+                if line.lstrip().startswith("Requirement already satisfied"):
+                    continue
+                write_safe(line, flush=True)
+                tail.append(line.rstrip("\n"))
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+        returncode = process.wait()
+    if returncode != 0:
         raise subprocess.CalledProcessError(
-            process.returncode, cmd, output="".join(f"{line}\n" for line in tail))
+            returncode, cmd, output="".join(f"{line}\n" for line in tail))
 
 
 def _installed_message(requests: List[InstallRequest], browser: bool) -> str:
