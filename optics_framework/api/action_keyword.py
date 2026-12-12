@@ -1742,7 +1742,8 @@ class ActionKeyword:
             return script, args
 
         try:
-            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403)
+            # The runner and the SDK replace ${name} in this param before the keyword gets it, so a key may hold a secret.
+            parsed = utils.parse_json(script_or_json, "Execute Script's JSON form", code=Code.E0403, show_key=False)
             if not isinstance(parsed, dict):
                 return script, args
 
