@@ -15,7 +15,7 @@ from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common import fallback
 from optics_framework.common.runner.step_params import declared_signature, new_names
-from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner, Runner
+from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
 from optics_framework.common.error import OpticsError, Code, explain
@@ -43,7 +43,7 @@ class ExecutionParams(BaseModel):
 class Executor(ABC):
     """Abstract base class for execution strategies."""
     @abstractmethod
-    async def execute(self, session: Session, runner: Runner) -> None:
+    async def execute(self, session: Session, runner: TestRunner) -> None:
         pass
 
 
@@ -59,7 +59,7 @@ class BatchExecutor(Executor):
         if not self.test_case:
             raise OpticsError(Code.E0702, message="Test case is required")
 
-    async def execute(self, session: Session, runner: Runner) -> None:
+    async def execute(self, session: Session, runner: TestRunner) -> None:
         event_manager = self.event_manager
         if not session.test_cases:
             await event_manager.publish_event(Event(
@@ -110,7 +110,7 @@ class DryRunExecutor(Executor):
         if not self.test_case:
             raise OpticsError(Code.E0702, message="Test case is required")
 
-    async def execute(self, session: Session, runner: Runner) -> None:
+    async def execute(self, session: Session, runner: TestRunner) -> None:
         status = EventStatus.FAIL
         message = "No test case to execute"
         event_manager = self.event_manager
@@ -248,7 +248,7 @@ class RunnerFactory:
         use_printer: bool,
         event_manager: EventManager,
         dry_run: bool = False,
-    ) -> Runner:
+    ) -> TestRunner:
         popup_run, heals = PopupRun(), HealRecord()
         if dry_run:
             # no device opens; FlowControl needs none, and a keyword's dry-run check reads this session's project data
@@ -343,7 +343,7 @@ class ExecutionEngine:
         self,
         executor: Executor,
         session: Session,
-        runner: Runner,
+        runner: TestRunner,
         event_manager: EventManager,
         params: ExecutionParams,
     ) -> Any:
@@ -392,7 +392,7 @@ class ExecutionEngine:
         runner = RunnerFactory.create_runner(
             session, params.runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
         )
-        if getattr(runner, "result_printer", None) and use_printer:
+        if use_printer:
             internal_logger.debug("Starting result printer live display")
             runner.result_printer.start_live()
 
@@ -411,6 +411,5 @@ class ExecutionEngine:
                 raise
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
         finally:
-            if getattr(runner, "result_printer", None):
-                internal_logger.debug("Stopping result printer live display")
+            internal_logger.debug("Stopping result printer live display")
             await self._drain_events_and_shutdown(event_manager)

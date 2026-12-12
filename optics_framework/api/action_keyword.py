@@ -742,7 +742,7 @@ class ActionKeyword:
         )
 
     def _start_popup_run(self) -> None:
-        """A served or live request is one run, so its popup limits and events start empty."""
+        """A live request is one run, so its popup limits and events start empty."""
         self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
