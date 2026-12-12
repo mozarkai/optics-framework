@@ -616,14 +616,11 @@ class UIHelper:
 
     def make_partial_match(self, xpath):
         """
-        Converts the XPath for partial matching using `contains()` for specified attributes,
-        while ignoring common stop words.
+        Converts the XPath for partial matching using `contains()` for every
+        word of the specified attributes.
         """
         # List of attributes to support for partial matching
         attributes = ["content-desc", "resource-id", "name", "value", "label", "text"]
-
-        # List of common stop words to ignore
-        stop_words = {"a", "an", "the", "for", "in", "on", "with", "of", "and", "or"}
 
         # Loop through each supported attribute and process it
         for attribute in attributes:
@@ -632,19 +629,13 @@ class UIHelper:
                 # Extract the attribute value
                 attr_value = self.extract_attribute(xpath, attribute)
                 if attr_value:
-                    # Split the attribute value into terms
                     terms = attr_value.split()
-                    # Filter out stop words
-                    filtered_terms = [
-                        term for term in terms if term.lower() not in stop_words
-                    ]
-                    if filtered_terms:
-                        # Construct conditions using `contains()` for each filtered term
-                        conditions = " or ".join(
-                            [
-                                f"contains(@{attribute}, {utils.xpath_literal(term)})"
-                                for term in filtered_terms
-                            ]
+                    if terms:
+                        # Require every word so e.g. "Sign in" matches "Sign in with email"
+                        # without matching unrelated elements like "Sign out".
+                        conditions = " and ".join(
+                            f"contains(@{attribute}, {utils.xpath_literal(term)})"
+                            for term in terms
                         )
                         # Replace the exact match in the XPath with the partial match conditions
                         for quote in "\"'":

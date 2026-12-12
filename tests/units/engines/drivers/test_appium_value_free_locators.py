@@ -486,3 +486,20 @@ def test_saved_rungs_promotes_unique_rid_when_primary_locator_is_unstable():
     row = snap.all_rows[0]
     rungs = ladder(row, snap)
     assert rungs.save[0] == "css=#go-btn"
+
+
+def test_partial_match_requires_all_words_including_stop_words():
+    sign_out_only = (
+        '<hierarchy rotation="0">'
+        '<android.widget.Button resource-id="org.app:id/sign_out" text="Sign out" bounds="[0,0][200,80]"/>'
+        "</hierarchy>"
+    )
+    sign_in_with_email = (
+        '<hierarchy rotation="0">'
+        '<android.widget.Button resource-id="org.app:id/sign_in" text="Sign in with email" bounds="[0,0][200,80]"/>'
+        "</hierarchy>"
+    )
+    assert _helper(sign_out_only).find_xpath('//*[@text="Sign in"]', strict=False) == (None, None)
+    found, _ = _helper(sign_in_with_email).find_xpath('//*[@text="Sign in"]', strict=False)
+    assert found is not None
+    assert "Sign in with email" in found
