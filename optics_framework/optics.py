@@ -135,6 +135,27 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
+    """The decorated keyword is only its signature: each call goes to the same-named method of the API object ``owner``."""
+    def decorate(stub: T) -> T:
+        signature = inspect.signature(stub)
+
+        @wraps(stub)
+        def call(self, *args: Any, **kwargs: Any) -> Any:
+            stub(self, *args, **kwargs)  # a call that does not fit the signature fails here, before the setup check
+            api = getattr(self, owner)
+            if not api:
+                raise ValueError(INVALID_SETUP)
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            del bound.arguments["self"]
+            return getattr(api, target or stub.__name__)(**bound.arguments)
+
+        return cast(T, call)
+
+    return decorate
+
+
 class _Target(NamedTuple):
     """What a keyword acts on: one device of a devices block, or the one session of a config without one (``device`` None)."""
     device: Optional[str]
@@ -670,6 +691,7 @@ class Optics:
     ### AppManagement Methods ###
     @keyword("Launch App")
     @fallback_params
+    @_forwards("app_management")
     def launch_app(
         self,
         app_identifier: Optional[fallback_str] = None,
@@ -677,50 +699,34 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> Optional[str]:
         """Launch the application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.launch_app(
-            app_identifier=cast(Optional[str], app_identifier),
-            app_activity=cast(Optional[str], app_activity),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Launch Other App")
     @renamed_params(bundleid="app_name")
     @fallback_params
+    @_forwards("app_management")
     def launch_other_app(self, app_name: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Launch another application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.launch_other_app(app_name=cast(str, app_name), event_name=cast(Optional[str], event_name))
 
     @keyword("Start Appium Session")
     @fallback_params
+    @_forwards("app_management")
     def start_appium_session(self, event_name: Optional[fallback_str] = None) -> None:
         """Start an Appium session."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.start_appium_session(
-            event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Get Driver Session Id")
     @fallback_params
+    @_forwards("app_management")
     def get_driver_session_id(self) -> Optional[str]:
         """Get the current Appium session ID for the active driver."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_driver_session_id()
 
     @keyword("Close and Terminate App")
+    @_forwards("app_management")
     def close_and_terminate_app(self) -> None:
         """Close and terminate an application."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.close_and_terminate_app()
 
     @keyword("Force Terminate App")
     @fallback_params
+    @_forwards("app_management")
     def force_terminate_app(
         self, app_name: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
@@ -730,55 +736,38 @@ class Optics:
         :param app_name: The name of the application to terminate.
         :param event_name: The event triggering the forced termination, if any.
         """
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.force_terminate_app(
-            app_name=cast(str, app_name), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Get App Version")
     @fallback_params
+    @_forwards("app_management")
     def get_app_version(self, app_package: Optional[fallback_str] = None) -> Optional[str]:
         """Get the application version."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_app_version(app_package=cast(Optional[str], app_package))
 
     @keyword("Get Window Titles")
+    @_forwards("app_management")
     def get_window_titles(self) -> list[str]:
         """Get the titles of the app's windows, or the browser's tabs, the one in use first."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_window_titles()
 
     @keyword("Get Logs")
+    @_forwards("app_management")
     def get_logs(
         self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",
     ) -> list[dict[str, str]]:
         """Get the app's or browser's log lines as {timestamp, level, source, message}, oldest first, secrets masked."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        return self.app_management.get_logs(level=level, since_last_call=since_last_call, contains=contains, max_lines=max_lines)
 
     @keyword("Switch Window")
     @fallback_params
+    @_forwards("app_management")
     def switch_window(
         self, title: fallback_str, timeout: fallback_str = "10", event_name: Optional[fallback_str] = None
     ) -> None:
         """Act on another window or tab, waiting up to ``timeout`` seconds for it to open."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.switch_window(
-            title=cast(str, title), timeout=cast(str, timeout), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Close Window")
     @fallback_params
+    @_forwards("app_management")
     def close_window(self, title: Optional[fallback_str] = None, event_name: Optional[fallback_str] = None) -> None:
         """Close a window or tab, or the one in use without ``title``."""
-        if not self.app_management:
-            raise ValueError(INVALID_SETUP)
-        self.app_management.close_window(title=cast(Optional[str], title), event_name=cast(Optional[str], event_name))
 
     ### ActionKeyword Methods ###
     @keyword("Press Element")
@@ -829,6 +818,7 @@ class Optics:
 
     @keyword("Long Press Element")
     @fallback_params
+    @_forwards("action_keyword")
     def long_press_element(
         self,
         element: fallback_str,
@@ -841,21 +831,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press an element and hold it for ``duration`` seconds."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.long_press_element(
-            element=cast(str, element),
-            duration=cast(str, duration),
-            index=cast(str, index),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press By Percentage")
     @fallback_params
+    @_forwards("action_keyword")
     def press_by_percentage(
         self,
         percent_x: fallback_str,
@@ -864,17 +843,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press at percentage coordinates."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_by_percentage(
-            percent_x=cast(str, percent_x),
-            percent_y=cast(str, percent_y),
-            repeat=cast(str, repeat),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press By Coordinates")
     @fallback_params
+    @_forwards("action_keyword")
     def press_by_coordinates(
         self,
         coor_x: fallback_str,
@@ -883,17 +855,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press at absolute coordinates."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_by_coordinates(
-            coor_x=cast(str, coor_x),
-            coor_y=cast(str, coor_y),
-            repeat=cast(str, repeat),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Press Element With Index")
     @fallback_params
+    @_forwards("action_keyword", "press_element")
     def press_element_with_index(
         self,
         element: fallback_str,
@@ -901,12 +866,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Press an element at a specific index."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_element(element, index=index, event_name=event_name)
 
     @keyword("Detect and Press")
     @fallback_params
+    @_forwards("action_keyword")
     def detect_and_press(
         self,
         element: fallback_str,
@@ -914,16 +877,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Detect and press an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.detect_and_press(
-            element=cast(str, element),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe(
         self,
         coor_x: fallback_str,
@@ -933,18 +890,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Perform a swipe gesture."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe(
-            coor_x=cast(str, coor_x),
-            coor_y=cast(str, coor_y),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe By Percentage")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_by_percentage(
         self,
         percent_x: fallback_str,
@@ -954,18 +903,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Swipe by percentage."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_by_percentage(
-            percent_x=cast(str, percent_x),
-            percent_y=cast(str, percent_y),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe Until Element Appears")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_until_element_appears(
         self,
         element: fallback_str,
@@ -974,17 +915,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Swipe until an element appears."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_until_element_appears(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Swipe From Element")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_from_element(
         self,
         element: fallback_str,
@@ -999,46 +933,26 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Swipe starting from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_from_element(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            swipe_length=cast(str, swipe_length),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Swipe Seekbar To Right Android")
     @fallback_params
+    @_forwards("action_keyword")
     def swipe_seekbar_to_right_android(self, element: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Swipe a seekbar to the right. Deprecated: use Swipe From Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.swipe_seekbar_to_right_android(
-            element=cast(str, element), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Scroll")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll(
         self,
         direction: fallback_str = "down",
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Perform a scroll gesture."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll(
-            direction=cast(str, direction), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Scroll Until Element Appears")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll_until_element_appears(
         self,
         element: fallback_str,
@@ -1047,17 +961,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Scroll until an element appears."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll_until_element_appears(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Scroll From Element")
     @fallback_params
+    @_forwards("action_keyword")
     def scroll_from_element(
         self,
         element: fallback_str,
@@ -1072,22 +979,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Scroll starting from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.scroll_from_element(
-            element=cast(str, element),
-            direction=cast(str, direction),
-            scroll_length=cast(str, scroll_length),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Drag Element")
     @fallback_params
+    @_forwards("action_keyword")
     def drag_element(
         self,
         element: fallback_str,
@@ -1097,18 +992,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Drag an element and drop it on a target element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.drag_element(
-            element=cast(str, element),
-            target=cast(str, target),
-            index=cast(str, index),
-            target_index=cast(str, target_index),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Enter Text")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text(
         self,
         element: fallback_str,
@@ -1122,45 +1009,26 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Enter text into an element. Supports element fallback for any param of the form ${...}."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text(
-            element=cast(str, element),
-            text=cast(str, text),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Enter Text Direct")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text_direct(
         self, text: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Enter text using the keyboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text_direct(
-            text=cast(str, text), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Enter Text Using Keyboard")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_text_using_keyboard(
         self, text_input: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Enter text or press a special key."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_text_using_keyboard(
-            text_input=cast(str, text_input), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Enter Number")
     @fallback_params
+    @_forwards("action_keyword")
     def enter_number(
         self,
         element: fallback_str,
@@ -1174,45 +1042,25 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Enter a number into an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.enter_number(
-            element=cast(str, element),
-            number=cast(str, number),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Press Keycode")
     @fallback_params
+    @_forwards("action_keyword")
     def press_keycode(
         self, keycode: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Press a keycode."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_keycode(
-            keycode=cast(str, keycode), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Go Back")
     @fallback_params
+    @_forwards("action_keyword")
     def go_back(self, event_name: Optional[fallback_str] = None) -> None:
         """Go back one screen."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.go_back(event_name=cast(Optional[str], event_name))
 
     @keyword("Rotate Device")
+    @_forwards("action_keyword")
     def rotate_device(self, orientation: str, event_name: Optional[str] = None) -> None:
         """Turn the screen to portrait or landscape."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.rotate_device(orientation=orientation, event_name=event_name)
 
     @keyword("Send App To Background")
     def send_app_to_background(self, seconds: str | float = "5", event_name: Optional[str] = None) -> None:
@@ -1222,26 +1070,21 @@ class Optics:
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
 
     @keyword("Get Clipboard Text")
+    @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:
         """Read plaintext text from the device clipboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_clipboard_text()
 
     @keyword("Set Clipboard Text")
     @fallback_params
+    @_forwards("action_keyword")
     def set_clipboard_text(
         self, text: fallback_str, event_name: Optional[fallback_str] = None
     ) -> None:
         """Put plaintext text on the device clipboard."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.set_clipboard_text(
-            text=cast(str, text), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Clear Element Text")
     @fallback_params
+    @_forwards("action_keyword")
     def clear_element_text(
         self,
         element: fallback_str,
@@ -1254,20 +1097,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Clear text from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.clear_element_text(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Get Text")
     @fallback_params
+    @_forwards("action_keyword")
     def get_text(
         self,
         element: fallback_str,
@@ -1278,19 +1111,10 @@ class Optics:
         aoi_height: fallback_str = "100",
     ) -> Optional[str]:
         """Get text from an element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_text(
-            cast(str, element),
-            index=cast(str, index),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-        )
 
     @keyword("Press Checkbox")
     @fallback_params
+    @_forwards("action_keyword")
     def press_checkbox(
         self,
         element: fallback_str,
@@ -1302,20 +1126,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Press a checkbox. Deprecated: use Press Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_checkbox(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Press Radio Button")
     @fallback_params
+    @_forwards("action_keyword")
     def press_radio_button(
         self,
         element: fallback_str,
@@ -1327,20 +1141,10 @@ class Optics:
         index: fallback_str = "0",
     ) -> None:
         """Press a radio button. Deprecated: use Press Element."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.press_radio_button(
-            element=cast(str, element),
-            aoi_x=cast(str, aoi_x),
-            aoi_y=cast(str, aoi_y),
-            aoi_width=cast(str, aoi_width),
-            aoi_height=cast(str, aoi_height),
-            event_name=cast(Optional[str], event_name),
-            index=cast(str, index),
-        )
 
     @keyword("Select Dropdown Option")
     @fallback_params
+    @_forwards("action_keyword")
     def select_dropdown_option(
         self,
         element: fallback_str,
@@ -1349,25 +1153,16 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Open a dropdown and select one of its options, scrolling to find it if needed."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.select_dropdown_option(
-            element=cast(str, element),
-            option=cast(str, option),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Sleep")
     @fallback_params
+    @_forwards("action_keyword")
     def sleep(self, duration: fallback_str) -> None:
         """Sleep for a specified duration."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.sleep(cast(str, duration))
 
     @keyword("Execute Script")
     @fallback_params
+    @_forwards("action_keyword")
     def execute_script(
         self,
         script_or_json: fallback_str,
@@ -1384,66 +1179,47 @@ class Optics:
         :param event_name: Optional event name for tracking.
         :return: The result of the script execution.
         """
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.execute_script(
-            script_or_json=cast(str, script_or_json),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Execute Main Script")
+    @_forwards("action_keyword")
     def execute_main_script(self, script: str) -> Any:
         """Run JavaScript in the main process of an Electron app; ``electron`` is in scope."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.execute_main_script(script=script)
 
     @keyword("Upload File")
     @fallback_params
+    @_forwards("action_keyword")
     def upload_file(
         self, element: fallback_str, paths: str, index: fallback_str = "0", event_name: Optional[fallback_str] = None
     ) -> None:
         """Give files, split by ``|``, to a file field or to the file chooser an element opens."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.upload_file(
-            element=cast(str, element), paths=paths, index=cast(str, index), event_name=cast(Optional[str], event_name)
-        )
 
     @keyword("Handle Dialogs")
+    @_forwards("action_keyword")
     def handle_dialogs(self, answer: str = "dismiss", text: Optional[str] = None) -> None:
         """Accept or dismiss the dialogs that come next; ``text`` answers a prompt."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        self.action_keyword.handle_dialogs(answer=answer, text=text)
 
     @keyword("Get Dialog Message")
+    @_forwards("action_keyword")
     def get_dialog_message(self) -> Optional[str]:
         """Get the message of the last dialog that came."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.get_dialog_message()
 
     @keyword("Wait For Download")
+    @_forwards("action_keyword")
     def wait_for_download(self, file_name: Optional[str] = None, timeout: str = "30") -> str:
         """Wait for a download, save it in the execution output's downloads folder and return its path."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.wait_for_download(file_name=file_name, timeout=timeout)
 
     @keyword("Wait For Response")
+    @_forwards("action_keyword")
     def wait_for_response(
         self, url: str, method: Optional[str] = None, status: Optional[str] = None,
         path: Optional[str] = None, condition: Optional[str] = None, timeout: str = "30",
     ) -> dict[str, Any]:
         """Wait for the response to a request the page started after the last action, check its body and return it."""
-        if not self.action_keyword:
-            raise ValueError(INVALID_SETUP)
-        return self.action_keyword.wait_for_response(url, method, status, path, condition, timeout)
 
     ### Verifier Methods ###
     @keyword("Validate Element")
     @fallback_params
+    @_forwards("verifier")
     def validate_element(
         self,
         element: fallback_str,
@@ -1452,18 +1228,11 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Validate an element's presence."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        self.verifier.validate_element(
-            element=cast(str, element),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Assert Presence")
     @renamed_params(timeout_str="timeout")
     @fallback_params
+    @_forwards("verifier")
     def assert_presence(
         self,
         elements: fallback_str,
@@ -1473,19 +1242,11 @@ class Optics:
         fail: bool | str = True,
     ) -> bool:
         """Assert the presence of elements; with ``fail`` false, return False instead of raising."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_presence(
-            elements=cast(str, elements),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-            fail=fail,
-        )
 
     @keyword("Assert Visibility")
     @renamed_params(timeout_str="timeout")
     @fallback_params
+    @_forwards("verifier")
     def assert_visibility(
         self,
         elements: fallback_str,
@@ -1495,18 +1256,10 @@ class Optics:
         fail: bool | str = True,
     ) -> bool:
         """Assert that elements are rendered on screen now; with ``fail`` false, return False instead of raising."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_visibility(
-            elements=cast(str, elements),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-            fail=fail,
-        )
 
     @keyword("Validate Screen")
     @fallback_params
+    @_forwards("verifier")
     def validate_screen(
         self,
         elements: fallback_str,
@@ -1515,17 +1268,10 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> bool:
         """Validate a screen by checking element presence."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.validate_screen(
-            elements=cast(str, elements),
-            timeout=cast(str, timeout),
-            rule=cast(str, rule),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Assert Equality")
     @fallback_params
+    @_forwards("verifier")
     def assert_equality(
         self,
         output: fallback_str,
@@ -1533,13 +1279,6 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> bool:
         """Compare two values (or ${variable} references) for equality."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.assert_equality(
-            output=cast(str, output),
-            expression=cast(str, expression),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Is Element")
     @fallback_params
@@ -1562,6 +1301,7 @@ class Optics:
 
     @keyword("Assert Text")
     @fallback_params
+    @_forwards("verifier")
     def assert_text(
         self,
         element: fallback_str,
@@ -1570,16 +1310,9 @@ class Optics:
         event_name: Optional[fallback_str] = None,
     ) -> None:
         """Fail unless the element's text, or a field's value, equals the expected text within the timeout."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        self.verifier.assert_text(
-            element=cast(str, element),
-            expected=cast(str, expected),
-            timeout=cast(str, timeout),
-            event_name=cast(Optional[str], event_name),
-        )
 
     @keyword("Get Interactive Elements")
+    @_forwards("verifier")
     def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:
         """
         Get interactive elements on the screen.
@@ -1597,50 +1330,37 @@ class Optics:
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}``.
             Implemented for the Appium, Appium web and Playwright page sources.
         """
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.get_interactive_elements(filter_config, compact=compact)
 
     @keyword("Capture Screenshot")
+    @_forwards("verifier")
     def capture_screenshot(self, event_name: Optional[str] = None):
         """Capture a screenshot of the current screen."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_screenshot(event_name=event_name)
 
     @keyword("Capture Pagesource")
+    @_forwards("verifier")
     def capture_pagesource(self, event_name: Optional[str] = None) -> dict:
         """Capture the page source and timestamp of the current screen."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.capture_pagesource(event_name=event_name)
 
     @keyword("Get Screen Elements")
+    @_forwards("verifier")
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
-        if not self.verifier:
-            raise ValueError(INVALID_SETUP)
-        return self.verifier.get_screen_elements()
 
     @keyword("Invoke API")
     @renamed_params(api="api_identifier")
     @fallback_params
+    @_forwards("flow_control")
     def invoke_api(self, api_identifier: fallback_str) -> Any:
         """Invoke a REST API endpoint."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.invoke_api(cast(str, api_identifier))
 
     @keyword("Read Data")
     @renamed_params(element="input_element", file_path="source")
     @fallback_params
+    @_forwards("flow_control")
     def read_data(
         self, input_element: str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
         """Read data from a specified source; ``input_element`` names where it is stored, so a held ``${name}`` stays as written."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(input_element, cast(str, source), cast(str, query))
 
     @keyword("Run Loop")
     def run_loop(self, target: str, *args: str) -> Any:
@@ -1657,34 +1377,26 @@ class Optics:
         return self.flow_control.condition(*args)
 
     @keyword("Wait For Devices")
+    @_forwards("flow_control")
     def wait_for_devices(self, point: str, timeout: str = "60") -> None:
         """Wait until every device of a pool run reaches this point."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        self.flow_control.wait_for_devices(point, timeout)
 
     @keyword("Check Across Devices")
+    @_forwards("flow_control")
     def check_across_devices(self, value: str, rule: str, timeout: str = "60") -> str:
         """Check a value from every device of a pool run against one rule."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.check_across_devices(value, rule, timeout)
 
     @keyword("Evaluate")
+    @_forwards("flow_control")
     def evaluate(self, param1: str, param2: str) -> Any:
         """Evaluate an expression and store the result in session elements."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.evaluate(param1, param2)
 
     @keyword("Date Evaluate")
+    @_forwards("flow_control")
     def date_evaluate(
         self, param1: str, param2: str, param3: str, param4: str = "%d %B"
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
-        if not self.flow_control:
-            raise ValueError(INVALID_SETUP)
-        return self.flow_control.date_evaluate(param1, param2, param3, param4)
 
     @keyword("Quit")
     def quit(self) -> None:
