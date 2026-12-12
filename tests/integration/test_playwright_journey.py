@@ -468,9 +468,218 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
         # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
         if kw.get("elapsed") is not None:
             assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
-    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
-    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    # #not-on-the-page never shows, so its lookup waits out element_timeout_ms.
+    assert float(missing.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
+@pytest.mark.parametrize(("setting", "found_s", "missing_s"), [
+    pytest.param("", (0.0, 3.0), (3.0, 6.0), id="default"),
+    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), (6.0, 12.0), id="off"),
+])
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, found_s, missing_s):
+    project = _project(
+        tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}", "Press Element,${gone}"], config=CONFIG + setting
+    )
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("gone,#gone-first,#gone-second" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    found, missing = [kw for kw in report.iter("kw") if kw.get("name") == "Press Element"]
+    # element_timeout_ms is 3000. "Sign in" is on the page from the start, so by default the stale id before it costs
+    # no wait, and two locators that never appear share one wait; turned off, each locator waits on its own.
+    assert (found.get("status"), missing.get("status")) == ("PASS", "FAIL")
+    assert found_s[0] <= float(found.get("elapsed")) < found_s[1]
+    assert missing_s[0] <= float(missing.get("elapsed")) < missing_s[1]
+
+
+@pytest.mark.parametrize("between", ["sign-in.png", "text_only:Sign in"])
+def test_a_value_no_web_lookup_waits_for_keeps_its_turn(tmp_path, between):
+    # "Sign in" is on the page from the start, but the value before it keeps its turn, so the stale id first waits out
+    # element_timeout_ms (3000) on its own.
+    project = _project(tmp_path, ["Press Element,${late_sign_in}", "Assert Presence,${welcome}"])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(f"late_sign_in,#stale-sign-in-id,{between},Sign in" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert float(press.get("elapsed")) >= 3.0
+
+
+def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
+    reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
+    unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
+    for project, values in ((reached, "Sign in,css=#row-${missing}"), (unreached, "#gone,css=#row-${missing}")):
+        with open(pathlib.Path(project) / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+            elements.write(f"row_button,{values}\n")
+
+    assert run_project(reached, use_printer=False) is True
+    assert run_project(unreached, use_printer=False) is False
+    report = ElementTree.parse(pathlib.Path(unreached) / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
+
+
+_PAID = "() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}))"
+
+
+@pytest.mark.parametrize(("html", "values", "steps", "under_s"), [
+    pytest.param(
+        # #pay shows a second after the disabled button.
+        "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
+        f" pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = {_PAID}; document.body.append(pay); }}, 1000);"
+        "</script>",
+        "css=#pay,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], 3.0, id="press",
+    ),
+    pytest.param(
+        "<input disabled placeholder='Old email'><p id='typed'></p><script>setTimeout(() => {"
+        " const field = document.createElement('input'); field.id = 'email';"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };"
+        " document.body.append(field); }, 1000);</script>",
+        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], 3.0,
+        id="enter text",
+    ),
+    pytest.param(
+        # #gone never shows, so the disabled button, enabled 2 s in, is pressed on its own try.
+        f"<button id='later' disabled onclick=\"({_PAID})()\">Pay later</button><script>"
+        "setTimeout(() => { document.getElementById('later').disabled = false; }, 2000);</script>",
+        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], None, id="its own try",
+    ),
+])
+def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps, under_s):
+    # The waiting source is the only one, so no later lookup finds the element on its own.
+    page = tmp_path / "page.html"
+    page.write_text(html, encoding="utf-8")
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, steps, config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(f"later,{values}" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+    if under_s is not None:
+        # The disabled node costs a short check, not element_timeout_ms (3000), before the element gets its own wait.
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+        step = next(kw for kw in report.iter("kw") if kw.get("name") == steps[0].split(",")[0])
+        assert float(step.get("elapsed")) < under_s
+
+
+def test_a_later_locator_whose_press_failed_after_clicking_is_not_pressed_again(tmp_path):
+    # The first click covers the button for 4 s, so the second click of the press times out after the page counted
+    # one. That later locator's own try must not press again: the step fails with one click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='submit'>Submit</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " document.getElementById('submit').onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) {"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${submit},2"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("submit,#gone,css=#submit" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert press.get("status") == "FAIL"
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
+def test_a_press_that_failed_after_clicking_is_not_pressed_again_by_another_strategy(tmp_path):
+    # The first click, on the later locator's match, renames the button to the step's own text and covers it for
+    # 4 s, so the second click times out after the page counted one. No other strategy may press it again, though the
+    # page source now finds the button by that text and the cover is gone a second later: the step fails with one
+    # click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='btn'>Send</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " const button = document.getElementById('btn'); button.onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) { button.textContent = 'Submit';"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${submit},2"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("submit,Submit,css=#btn" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
+def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
+    # 3 fields times 10 words is 30 combinations; the ladder tries 20, so it never reaches the third field, the only
+    # one on the page. No shared wait may type into it either.
+    page = tmp_path / "name.html"
+    page.write_text(
+        "<input id='name'><p id='typed'>Typed nothing</p><script>const field = document.getElementById('name');"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 200")
+    project = _project(tmp_path, ["Enter Text,${field},${word}"], config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("field,#gone-1,#gone-2,css=#name" + chr(10) + "word,a,b,c,d,e,f,g,h,i,j" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Typed nothing<" in source.read_text(encoding="utf-8")
+
+
+def test_a_wait_for_another_match_index_does_not_cut_the_next_wait_short(tmp_path):
+    # The ladder tries #a at index 1, then at index 0, before #b. Only one #a ever shows, 5 s after the page loads: the
+    # index-1 try must not cut the index-0 try's wait for #a short, as a shared wait with #b would.
+    page = tmp_path / "late.html"
+    page.write_text(
+        "<p id='done'>Not pressed</p><script>setTimeout(() => { const a = document.createElement('button');"
+        " a.id = 'a'; a.textContent = 'A'; a.onclick = () => { document.getElementById('done').textContent = 'Pressed'; };"
+        " document.body.append(a); }, 5000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${late},1,0,0,${at}", "Assert Presence,Pressed"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("late,css=#a,css=#b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_value_is_not_pressed_before_the_elements_other_index(tmp_path):
+    # One #a and two .b buttons, tried at index 1 and then 0. The ladder presses #a at index 0 before it tries .b, so
+    # no shared wait may find the second .b while it looks for the second #a.
+    page = tmp_path / "buttons.html"
+    page.write_text(
+        "<p id='pressed'>None</p><script>const shown = document.getElementById('pressed');"
+        " for (const [id, cls, name] of [['a', '', 'A'], ['', 'b', 'B1'], ['', 'b', 'B2']]) {"
+        " const button = Object.assign(document.createElement('button'), {textContent: name});"
+        " if (id) button.id = id; if (cls) button.className = cls;"
+        " button.onclick = () => { shown.textContent = 'Pressed ' + name; }; document.body.append(button); }</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${button},1,0,0,${at}", "Assert Presence,Pressed A"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("button,css=#a,css=.b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
+    # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
+    # Sign in. A web lookup cannot keep to the area, so the heading must not end the link's wait.
+    project = _project(tmp_path, [
+        "Enter Text,${password_field},secret",
+        "Press Element,Sign in",
+        "Press Element,${welcome_link},aoi_y=25,aoi_height=75",
+        "Assert Presence,${orders_heading}",
+    ])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("welcome_link,css=#welcome a,css=h1\n")
+
+    assert run_project(project, use_printer=False) is True
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):

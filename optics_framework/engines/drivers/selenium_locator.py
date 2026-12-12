@@ -14,18 +14,44 @@ _ON_SCREEN_FLAGS = f"return ({VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
 
 
-def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
-    """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
+def find(
+    driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0,
+    fallbacks: poll_wait.Fallbacks | None = None,
+) -> Any:
+    """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``.
+
+    With ``fallbacks``, each look tries them after ``element``, in order, and the first one present wins. A later
+    locator counts only on the screen, so a hidden node of one (a template, say) does not end the element's wait."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, utils.strict_element_match(driver))
-    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
+    strict = utils.strict_element_match(driver)
+    own = [(element, query, visible) for query in _queries(element, strict)]
+    later = [(each, query, True) for each in poll_wait.in_order(element, fallbacks)[1:] for query in _queries(each, strict)]
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s, fallbacks)
+    stop_at = None  # the first look tries every query; a later one starts no later locator's query past the deadline
     while True:
-        for query in queries:
-            matches = _matches(webdriver, query, visible)
-            if len(matches) > index:
-                return matches[index]
+        found, match = _first_present(webdriver, own, index)
+        if match is None:
+            found, match = _first_present(webdriver, looks.tried([], later), index, stop_at)
+        stop_at = looks.deadline
+        if match is not None:
+            poll_wait.found(element, found, fallbacks)
+            return match
         if looks.over():
             return None
+
+
+def _first_present(
+    webdriver: Any, queries: list[tuple[str, tuple[str, str], bool]], index: int, stop_at: float | None = None,
+) -> tuple[str, Any]:
+    """The locator of the first query with an ``index``-th match (on screen where its flag says so), and that match;
+    ``None`` for no match. No query starts once ``stop_at`` (``time.monotonic``) has passed."""
+    for locator, query, visible in queries:
+        if stop_at is not None and time.monotonic() >= stop_at:
+            break
+        matches = _matches(webdriver, query, visible)
+        if len(matches) > index:
+            return locator, matches[index]
+    return "", None
 
 
 def count(driver: Any, element: str) -> int:

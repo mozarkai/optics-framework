@@ -323,6 +323,12 @@ halt_duration: 0.1  # 100ms pause between actions
 ocr_while_waiting: true  # on by default; set to false to turn off
 ```
 
+### fallbacks_while_waiting
+- What it does: When a step's element has several locators (`Element_ID`, `Element_ID_2`, ...), a web find-element lookup (Playwright or Selenium) looks for all of them in one wait, in list order, and the first one on the page wins. A stale first locator then costs one look instead of `element_timeout_ms`, and when the locators looked for together all miss, the step waits about one `element_timeout_ms` for them, not one per locator. With it on, an earlier locator that appears after a later one is already on the page loses to it. Three cases still wait once per locator. A step with an area of interest (`aoi`) looks for each locator alone, because a web lookup checks the area only after it finds an element. So does a step where another parameter also has several values (an `index` list, several texts to type), or whose values make more than the 20 combinations a step tries, because its tries then follow a different order. An image or `text_only:` locator in the list keeps its turn: the web locators after it are looked for only once it has been tried, in a wait of their own. On by default; set to `false` to try the locators strictly one after another.
+```bash
+fallbacks_while_waiting: true  # on by default; set to false to turn off
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash

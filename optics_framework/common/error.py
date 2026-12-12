@@ -508,6 +508,14 @@ class NotActed(OpticsError):
         super().__init__(Code.E0201, message=message, cause=cause)
 
 
+class PartlyActed(OpticsError):
+    """An action that failed after part of it reached the device (a repeated press, after its first press), so running
+    it again would repeat that part."""
+
+    def __init__(self, message: str, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0401, message=message, cause=cause)
+
+
 def undefined_element(name: str) -> OpticsError:
     """A ``${name}`` reference with no value in the project's elements."""
     return OpticsError(
