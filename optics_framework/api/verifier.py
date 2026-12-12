@@ -81,7 +81,7 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         seconds, rule = int(timeout), checked_rule(rule)
         self._popup_step("validate_element", element, lambda: self._assert_common(
-            element, seconds, rule, event_name, True, method_name="assert_presence"))
+            element, seconds, rule, event_name, method_name="assert_presence"))
 
     def is_element(
         self,
@@ -119,7 +119,7 @@ class Verifier:
     ) -> bool:
         def look() -> bool:
             with utils.absence_check() if absent else nullcontext():
-                return self._assert_common(element, seconds, "any", None, False, method_name="assert_presence")
+                return self._assert_common(element, seconds, "any", None, method_name="assert_presence")
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
@@ -301,7 +301,7 @@ class Verifier:
         """
         seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_presence"))
+            elements, seconds, rule, event_name, method_name="assert_presence"))
 
     @renamed_params(timeout_str="timeout")
     def assert_visibility(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
@@ -321,7 +321,7 @@ class Verifier:
         """
         seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
+            elements, seconds, rule, event_name, method_name="assert_visibility"))
 
     def _soft_assert(self, keyword: str, elements: str, fail: bool | str, look: Callable[[], bool]) -> bool:
         try:
@@ -332,83 +332,61 @@ class Verifier:
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
 
-    def _assert_common(
-        self, elements: str, timeout: int, rule: str,
-        event_name: Optional[str], fail: bool | str, method_name: str,
-    ) -> bool:
-        fail = str(fail).strip().lower() != "false"
-        elements_list = utils.split_locators(elements)
-
-        grouped_elements = self._group_elements_by_type(elements_list)
-        result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
-
-        if not result_parts:
-            internal_logger.warning("No valid elements provided for assertion.")
-            return False
-
-        result = self._evaluate_rule(result_parts, rule)
-        self._handle_result(result, timestamps, event_name, fail, rule, method_name)
-        return result
+    def _assert_common(self, elements: str, timeout: int, rule: str, event_name: Optional[str], method_name: str) -> bool:
+        """True once the rule is met; a miss raises."""
+        grouped_elements = self._group_elements_by_type(utils.split_locators(elements))
+        timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
+        self._capture_success_event(timestamps, event_name=event_name)
+        return True
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
         """Group elements by their type (Text, XPath, Image, Class).
 
         A group's key is the element type the strategies are chosen by, so CSS joins Text (one source
         lookup for both, and OCR skips a selector) while Class keeps its own: only a source's own class
-        lookup answers it, and OCR must not read a class name as text on the screen.
+        lookup answers it, and OCR must not read a class name as text on the screen. Text takes every
+        other type too, so no locator goes unlooked for: an assertion that looked for nothing would pass.
         """
         types = {el: utils.determine_element_type(el) for el in elements_list}
         return {
-            'Text': [el for el in elements_list if types[el] in ('Text', 'CSS')],
+            'Text': [el for el in elements_list if types[el] not in ('XPath', 'Image', 'Class')],
             'XPath': [el for el in elements_list if types[el] == 'XPath'],
             'Image': [el for el in elements_list if types[el] == 'Image'],
             'Class': [el for el in elements_list if types[el] == 'Class'],
         }
 
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str = "assert_presence") -> tuple:
+    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
-        result_parts, timestamps, misses = [], [], []
+        timestamps, misses = [], []
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
             if not elem_group:
                 continue
             try:
-                status = self._look_for_group(elem_group, elem_type, deadline, rule, method_name, timestamps)
+                timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
                     raise
                 misses.append(e)
                 continue
-            result_parts.append(status)
-            if rule == "any" and status:
-                break
+            if timestamp:
+                timestamps.append(timestamp)
+            if rule == "any":
+                return timestamps
 
-        if misses and not any(result_parts):
+        if misses:
             raise misses[0]
-        return result_parts, timestamps
+        return timestamps
 
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
-        status, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
+    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str):
+        """The time the group was found; the lookup raises when it is not."""
+        _, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule)
-        if timestamp:
-            timestamps.append(timestamp)
         if annotated_frame is not None and self.capture_output_dir is not None:
             lookup = "image" if _is_vision(found_by) else "element"
             utils.save_screenshot(annotated_frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
-        return status
-
-    def _evaluate_rule(self, result_parts: list, rule: str) -> bool:
-        """Evaluate the rule against the result parts."""
-        return any(result_parts) if rule == 'any' else all(result_parts)
-
-    def _handle_result(self, result: bool, timestamps: list, event_name: Optional[str], fail: bool, rule: str, method_name: str):
-        """Handle the final result, including event capture and error raising."""
-        if result:
-            self._capture_success_event(timestamps, event_name=event_name)
-        elif fail:
-            assertion_label = method_name.replace("assert_", "").capitalize()
-            raise AssertionError(f"{assertion_label} assertion failed based on rule: {rule}")
+        return timestamp
 
     def _capture_success_event(self, timestamps: list, event_name: Optional[str]):
         """Capture success event with the earliest timestamp."""
@@ -432,8 +410,9 @@ class Verifier:
         internal_logger.debug(f"Timeout: {timeout} and Rule: {rule}")
         try:
             seconds, rule = int(timeout), checked_rule(rule)
-            found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, False, method_name="assert_presence"))
+            self._popup_step("validate_screen", elements, lambda: self._assert_common(
+                elements, seconds, rule, event_name, method_name="assert_presence"))
+            return True
         except OpticsError as e:
             if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
@@ -442,9 +421,6 @@ class Verifier:
         except Exception as e:
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
-        if not found and fallback.more_to_try():
-            raise ElementNotFound(elements)
-        return found
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
