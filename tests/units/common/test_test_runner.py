@@ -1,8 +1,9 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import pytest
 
+from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.events import EventStatus
+from optics_framework.common.events import Command, CommandType, EventStatus
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
@@ -131,3 +132,56 @@ class TestRunAll:
             record("test_case", "Teardown (B)", NOT_RUN, skipped, extra=teardown),
             record("test_case", "Suite Teardown", PASS, extra={**SESSION, "kind": "suite_teardown"}),
         ]
+
+
+class _TextStrategy:
+    """Named like the real strategy so keyword_outcome labels it ``Text``."""
+
+
+_TextStrategy.__name__ = "TextElementStrategy"
+
+
+class _RetryOnce(RecordingEvents):
+    """Asks for a retry of the first keyword after it first fails."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = False
+
+    async def get_command(self):
+        keyword = next((e for e in self.events if e.entity_type == "keyword"), None)
+        if self.asked or keyword is None:
+            return None
+        self.asked = True
+        return Command(command=CommandType.RETRY, entity_id=keyword.entity_id)
+
+
+class _Snapshots(NullResultPrinter):
+    """Keeps the keyword's lookup seconds as each tree update showed them."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def print_tree_log(self, result):
+        keyword = result.modules[0].keywords[0] if result.modules and result.modules[0].keywords else None
+        if keyword is not None:
+            self.seen.append((keyword.status, dict(keyword.lookup_s)))
+
+
+class TestLookupTimes:
+    async def test_a_retry_starts_without_the_last_attempts_lookups(self):
+        def press_element(element):
+            keyword_outcome.timed(_TextStrategy(), 3.0)
+            raise OpticsError(Code.E0201, message="miss")
+
+        events, printer = _RetryOnce(), _Snapshots()
+        runner = _TestRunner(FakeSession({"T": ["M"]}, {"M": [("Press Element", ["btn"])]}, None),
+                             {"press_element": press_element}, printer, events,
+                             popup_run=PopupRun(), heals=HealRecord())
+        await runner.run_all()
+        statuses = [status for status, _ in printer.seen]
+        first_fail = statuses.index("FAIL")
+        retried = [lookups for status, lookups in printer.seen[first_fail + 1:] if status == "RUNNING"]
+        assert printer.seen[first_fail][1] == {"Text": 3.0}
+        assert retried == [{}]

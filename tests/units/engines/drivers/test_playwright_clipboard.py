@@ -190,6 +190,36 @@ def test_launching_again_after_the_last_tab_closed_empties_the_clipboard_first(m
     assert browser.closed is True
 
 
+def _lost_browser(monkeypatch, url):
+    driver, _ = session()
+    driver.config = {"url": url} if url else {}
+    driver.page.closed = True
+
+    async def start_browser():
+        raise OpticsError(Code.E0102, "connect ECONNREFUSED 127.0.0.1:9222")
+
+    monkeypatch.setattr(driver, "_start_browser", start_browser)
+    return driver
+
+
+def test_launching_again_in_a_remote_browser_that_is_gone_ends_the_session(monkeypatch):
+    driver = _lost_browser(monkeypatch, "http://127.0.0.1:9222")
+
+    with pytest.raises(OpticsError) as raised:
+        driver.launch_app("https://shop.example")
+
+    assert raised.value.code == Code.E0106
+
+
+def test_launching_again_where_the_browser_cannot_start_stays_a_launch_failure(monkeypatch):
+    driver = _lost_browser(monkeypatch, None)
+
+    with pytest.raises(OpticsError) as raised:
+        driver.launch_app("https://shop.example")
+
+    assert raised.value.code == Code.E0102
+
+
 def test_a_clipboard_clean_up_that_hangs_still_closes_the_browser():
     driver, _ = session(reply={"text": "REF-2026"}, hang=True)
     browser = driver._browser
