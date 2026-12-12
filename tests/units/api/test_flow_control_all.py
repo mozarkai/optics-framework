@@ -121,6 +121,32 @@ class TestReadData:
         assert flow_control.read_data("e", path, query) == [expected]
 
 
+_ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
+
+
+@pytest.mark.parametrize("source, label, key, code", [
+    ("file", "people.json", "'pin'", Code.E0501),
+    ("env", "ENV:PEOPLE_JSON", "'pin'", Code.E0501),
+    ("loop", "the values of '${row}'", "a key", Code.E0403),
+], ids=["Read Data file", "Read Data ENV", "Run Loop values"])
+def test_a_key_written_twice_in_json_fails_the_step(tmp_path, flow_control, monkeypatch, source, label, key, code):
+    (tmp_path / "people.json").write_text(_ROW_TWICE)
+    monkeypatch.setenv("PEOPLE_JSON", _ROW_TWICE)
+    flow_control.session.config_handler.config.project_path = str(tmp_path)
+    run = _module_runner({"Body": [None]})
+    _register(flow_control, run, "Body")
+    step = {
+        "file": lambda: flow_control.read_data("e", "people.json", "user == 'asha';select=pin"),
+        "env": lambda: flow_control.read_data("e", "ENV:PEOPLE_JSON", "user == 'asha';select=pin"),
+        "loop": lambda: flow_control.run_loop("Body", "${row}", _ROW_TWICE),
+    }[source]
+    with pytest.raises(OpticsError) as caught:
+        step()
+    assert caught.value.code == code
+    assert f"{label}: {key} is written twice in one object" in caught.value.message
+    assert run.calls == []
+
+
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
     api_def = ApiDefinition(
         name="bar",
@@ -256,8 +282,9 @@ class TestDateEvaluate:
         ('[{"a":"1"},{"a":"2"}]', ["['1']", "['2']"]),
         ("a,b\n1,2\n3,4", ["['1', '2']", "['3', '4']"]),
         ('"quoted"', ["quoted"]),
+        ('{"a":"1","a":"2"} note', ['{"a":"1","a":"2"} note']),
     ],
-    ids=["json_rows", "csv_rows", "quoted_json_string"],
+    ids=["json_rows", "csv_rows", "quoted_json_string", "text_after_a_json_object"],
 )
 def test_read_data_env_without_query_keeps_json_and_csv_parsing(flow_control, monkeypatch, raw_val, expected_default):
     monkeypatch.setenv("PARSED_ENV_VAR", raw_val)
