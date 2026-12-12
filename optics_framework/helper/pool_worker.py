@@ -1,8 +1,4 @@
-"""One device of a pool run, in a process of its own: the project runs as a devices run of that device alone.
-
-Messages are tuples on one pipe, each led by an ``Ask`` from the device or an ``Answer`` from the pool. A second pipe
-carries the meetings of ``Wait For Devices`` and ``Check Across Devices``, and a third the pool's stop (``_Stops``).
-"""
+"""Worker process for one pooled device, communicating over event, meeting, and stop pipes."""
 import asyncio
 import itertools
 import signal
@@ -31,8 +27,7 @@ from optics_framework.helper.execute import (
 
 
 class Ask(StrEnum):
-    """What a device sends: each event of its run, why it cannot start, a request for its next test case, the start of
-    one, when the devices split the suite, one it hands back because it cannot run it, and each driver session it opens."""
+    """Worker-to-pool messages (events, start problems, case requests/returns, opened sessions)."""
     EVENT = "event"
     PROBLEM = "problem"
     TAKE = "take"
@@ -64,8 +59,7 @@ class Assignment(NamedTuple):
 
 
 class _Link:
-    """The pipe of a device's events and questions: a driver session can open in a keyword's thread while the main
-    thread sends an event, and two sends at once would mix their bytes."""
+    """Thread-safe event/request pipe: keyword threads can report opened sessions while the main thread sends events."""
 
     def __init__(self, link: Connection):
         self.link = link
@@ -177,12 +171,7 @@ class _Forward(EventSubscriber):
 
 
 class PulledCases:
-    """The test cases of one device of a pool run, each asked for when the one before is done.
-
-    Its suite setup, each test case the pool hands it with that case's own setup and teardown, then its suite
-    teardown. A device that gets no test case opens no suite, and one the pool has lost runs no teardown. With
-    ``hands_back``, as when the devices share the suite, a case whose first step the guard skipped goes back to the
-    pool for another device, and this device takes no more."""
+    """Lazy case iterator for a worker (suite setup, pulled cases, suite teardown; hands back skipped cases when ``hands_back``)."""
 
     def __init__(self, queue: Optional[TestCaseNode], link: _Link, hands_back: bool):
         self.link, self.hands_back = link, hands_back
@@ -306,8 +295,7 @@ def _session_opened(link: _Link) -> Callable[[str], None]:
 
 
 def _report_problem(link: _Link, lines: list[str], code: str) -> None:
-    """Tell the pool why this device cannot start. A pool that died has no one to tell, and the device still writes its
-    report and ends what it started."""
+    """Send a startup problem to the pool, ignoring ``OSError`` if the pool already exited."""
     with suppress(OSError):
         link.send((Ask.PROBLEM, lines, code))
 

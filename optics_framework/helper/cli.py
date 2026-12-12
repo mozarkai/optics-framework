@@ -1,7 +1,7 @@
 import argparse
 import os
 import sys
-from typing import Literal, NoReturn, Optional
+from typing import NoReturn
 
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
 
@@ -19,7 +19,6 @@ def _abort_on_import_error(exc: ImportError, *, during_dispatch: bool = False) -
 
 
 try:
-    from pydantic import BaseModel
     from optics_framework.helper.initialize import available_templates
     from optics_framework.helper.version import VERSION
     from optics_framework.common.runner.event_stream import OutputMode
@@ -32,32 +31,13 @@ except ImportError as exc:
 
 
 class Command:
-    """
-    Abstract base class for CLI commands.
-
-    This abstract class defines the interface for CLI commands.
-    Subclasses must implement the ``register`` and ``execute`` methods.
-
-    :ivar logger: Optional logger instance.
-    """
+    """Base interface for CLI subcommands."""
 
     def register(self, subparsers: argparse._SubParsersAction):
-        """
-        Register the command with the given subparsers.
-
-        :param subparsers: The argparse subparsers object.
-        :type subparsers: argparse._SubParsersAction
-        :raises NotImplementedError: If the subclass does not implement this method.
-        """
         raise NotImplementedError(
             "Subclasses must implement the `register` method.")
 
     def execute(self, args):
-        """
-        Execute the command using the provided arguments.
-
-        :param args: The parsed command-line arguments (Pydantic model or argparse.Namespace).
-        """
         raise NotImplementedError(
             "Subclasses must implement the `execute` method.")
 
@@ -100,23 +80,6 @@ class AutocompletionCommand(Command):
     def execute(self, args):
         update_shell_rc()
 
-class GenerateArgs(BaseModel):
-    """Arguments for the generate command."""
-    project_path: str
-    framework: str = "pytest"
-    output_file: str|None = None
-    keep_secrets: bool = False
-    on: list[str] | None = None
-
-    def __init__(self, **data):
-        super().__init__(**data)
-        if self.output_file is None:
-            if self.framework == "robot":
-                self.output_file = "test_generated.robot"
-            else:
-                self.output_file = "test_generated.py"
-
-
 class GenerateCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser(
@@ -144,26 +107,16 @@ class GenerateCommand(Command):
     def execute(self, args):
         from optics_framework.helper.generate import generate_test_file as generate_framework_code
 
-        generate_args = GenerateArgs(
-            project_path=args.project_path,
-            output_file=args.output,
-            framework=args.framework,
+        output_file = args.output
+        if output_file is None:
+            output_file = "test_generated.robot" if args.framework == "robot" else "test_generated.py"
+        generate_framework_code(
+            args.project_path,
+            args.framework,
+            output_file,
             keep_secrets=args.keep_secrets,
             on=args.on,
         )
-        generate_framework_code(
-            generate_args.project_path,
-            generate_args.framework,
-            generate_args.output_file,
-            keep_secrets=generate_args.keep_secrets,
-            on=generate_args.on,
-        )
-
-class ServerArgs(BaseModel):
-    """Arguments for the server command."""
-    host: str = "127.0.0.1"
-    port: int = 8000
-    workers: int = 1
 
 class ServerCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
@@ -184,24 +137,7 @@ class ServerCommand(Command):
     def execute(self, args):
         from optics_framework.helper.serve import run_uvicorn_server
 
-        server_args = ServerArgs(
-            host=args.host,
-            port=args.port,
-            workers=args.workers
-        )
-        run_uvicorn_server(
-            host=server_args.host,
-            port=server_args.port,
-            workers=server_args.workers
-        )
-
-
-class MCPArgs(BaseModel):
-    """Arguments for the mcp command."""
-    transport: Literal["stdio", "http"] = "stdio"
-    host: str = "127.0.0.1"
-    port: int = 8090
-    toolset: Literal["core", "full"] | None = None
+        run_uvicorn_server(host=args.host, port=args.port, workers=args.workers)
 
 
 class MCPCommand(Command):
@@ -236,18 +172,12 @@ class MCPCommand(Command):
             from optics_framework.helper.mcp_install import install
             install(args.toolset)
             return
-        mcp_args = MCPArgs(
+        from optics_framework.helper.mcp_server import run_mcp_server
+        run_mcp_server(
             transport=args.transport,
             host=args.host,
             port=args.port,
             toolset=args.toolset,
-        )
-        from optics_framework.helper.mcp_server import run_mcp_server
-        run_mcp_server(
-            transport=mcp_args.transport,
-            host=mcp_args.host,
-            port=mcp_args.port,
-            toolset=mcp_args.toolset,
         )
 
 class ConfigureCommand(Command):
@@ -337,15 +267,6 @@ class QuickstartCommand(Command):
         run_quickstart()
 
 
-class InitArgs(BaseModel):
-    """Arguments for the init command."""
-    name: str
-    path: Optional[str] = None
-    force: bool = False
-    template: Optional[str] = None
-    git_init: bool = False
-
-
 class InitCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser("init", help="Initialize a new project")
@@ -388,7 +309,6 @@ class InitCommand(Command):
         if positional is not None:
             name = positional
         elif flag is not None:
-            # Soft deprecation: keep --name working, nudge toward the positional.
             print(
                 "Note: `--name` is deprecated; use a positional, e.g. "
                 "`optics init myproject`."
@@ -403,16 +323,15 @@ class InitCommand(Command):
             if not name:
                 raise ValueError("A project name is required (pass it as a positional).")
 
-        init_args = InitArgs(
+        from optics_framework.helper.initialize import create_project
+
+        create_project(argparse.Namespace(
             name=name,
             path=args.path,
             force=args.force,
             template=args.template,
-            git_init=args.git_init
-        )
-        from optics_framework.helper.initialize import create_project
-
-        create_project(init_args)
+            git_init=args.git_init,
+        ))
 
 
 def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
@@ -474,16 +393,6 @@ def _add_on_argument(parser: argparse.ArgumentParser, purpose: str) -> None:
     )
 
 
-class DryRunArgs(BaseModel):
-    """Arguments for the dry_run command."""
-    folder_path: str
-    runner: str = "test_runner"
-    output: OutputMode = OutputMode.AUTO
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-    on: list[str] | None = None
-
-
 class DryRunCommand(Command):
     def register(self, subparsers: argparse._SubParsersAction):
         parser = subparsers.add_parser(
@@ -504,47 +413,27 @@ class DryRunCommand(Command):
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
-        dry_run_args = DryRunArgs(
-            folder_path=args.folder_path,
-            runner=args.runner,
-            output=args.output,
-            include=args.include,
-            exclude=args.exclude,
-            on=args.on,
-        )
-        if dry_run_args.on:
+        if args.on:
             from optics_framework.helper.device_pool import dry_run_pool_main
 
             dry_run_pool_main(
-                dry_run_args.folder_path,
-                dry_run_args.on,
-                include=dry_run_args.include,
-                exclude=dry_run_args.exclude,
-                output=dry_run_args.output,
-                runner=dry_run_args.runner,
+                args.folder_path,
+                args.on,
+                include=args.include,
+                exclude=args.exclude,
+                output=args.output,
+                runner=args.runner,
             )
             return
         from optics_framework.helper.execute import dryrun_main
 
         dryrun_main(
-            dry_run_args.folder_path,
-            dry_run_args.runner,
-            output=dry_run_args.output,
-            include=dry_run_args.include,
-            exclude=dry_run_args.exclude,
+            args.folder_path,
+            args.runner,
+            output=args.output,
+            include=args.include,
+            exclude=args.exclude,
         )
-
-
-class ExecuteArgs(BaseModel):
-    """Arguments for the execute command."""
-    folder_path: str
-    runner: str = "test_runner"
-    output: OutputMode = OutputMode.AUTO
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-    on: list[str] | None = None
-    split: bool = False
-    repeat: int = 1
 
 
 class ExecuteCommand(Command):
@@ -579,49 +468,34 @@ class ExecuteCommand(Command):
         self.parser = parser
 
     def execute(self, args):
-        execute_args = ExecuteArgs(
-            folder_path=args.folder_path,
-            runner=args.runner,
-            output=args.output,
-            include=args.include,
-            exclude=args.exclude,
-            on=args.on,
-            split=args.split,
-            repeat=args.repeat,
-        )
-        if execute_args.repeat < 1:
+        if args.repeat < 1:
             self.parser.error("--repeat requires a positive integer.")
-        if execute_args.split and not execute_args.on:
+        if args.split and not args.on:
             self.parser.error("--split shares the test cases out across the devices of --on; name them with --on.")
-        if execute_args.on:
+        if args.on:
             from optics_framework.helper.device_pool import pool_main
 
             pool_main(
-                execute_args.folder_path,
-                execute_args.on,
-                execute_args.split,
-                include=execute_args.include,
-                exclude=execute_args.exclude,
-                output=execute_args.output,
-                runner=execute_args.runner,
-                repeat=execute_args.repeat,
+                args.folder_path,
+                args.on,
+                args.split,
+                include=args.include,
+                exclude=args.exclude,
+                output=args.output,
+                runner=args.runner,
+                repeat=args.repeat,
             )
             return
         from optics_framework.helper.execute import execute_main
 
         execute_main(
-            execute_args.folder_path,
-            execute_args.runner,
-            output=execute_args.output,
-            include=execute_args.include,
-            exclude=execute_args.exclude,
-            repeat=execute_args.repeat,
+            args.folder_path,
+            args.runner,
+            output=args.output,
+            include=args.include,
+            exclude=args.exclude,
+            repeat=args.repeat,
         )
-
-
-class LiveArgs(BaseModel):
-    """Arguments for the live command."""
-    project_folder: Optional[str] = None
 
 
 class LiveCommand(Command):
@@ -645,8 +519,7 @@ class LiveCommand(Command):
     def execute(self, args):
         from optics_framework.helper.live import live_main
 
-        live_args = LiveArgs(project_folder=args.project_folder)
-        live_main(live_args.project_folder)
+        live_main(args.project_folder)
 
 
 class ChromeCommand(Command):
@@ -731,15 +604,8 @@ class EngineInstaller(Command):
 
 
 def main():
-    """
-    Main entry point for the Optics Framework CLI.
-
-    This function sets up the argument parser, registers all commands, parses the
-    command-line arguments, and dispatches the appropriate command function.
-    """
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
-    # Handle the --version argument directly on the main parser
     parser.add_argument(
         "--version",
         action="version",
@@ -749,7 +615,6 @@ def main():
 
     subparsers = parser.add_subparsers(dest="command")
 
-    # Register all commands.
     commands = [
         ListCommand(),
         ConfigureCommand(),

@@ -13,11 +13,6 @@ from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
 
-
-PLAYWRIGHT_NOT_INITIALISED_MSG = (
-    "Playwright driver is not initialized for PlaywrightPageSource."
-)
-
 # Compact web inspector (get_interactive_elements(compact=True)). HTML carries no
 # clickable/editable attributes, so actionable nodes are inferred from tag/role/type.
 WEB_TAP_TAGS = frozenset({"button", "summary", "label"})
@@ -521,7 +516,6 @@ class WebDomInspector:
 
         text, used_key = (label, None) if label else self._extract_display_text(node)
         if not text:
-            # If no text-like attribute, use tag name
             text, used_key = node.tag, None
 
         # An xpath cannot enter a shadow root, so a shadow element's only locator is its css one.
@@ -593,12 +587,7 @@ class WebDomInspector:
         return self._build_hierarchical_xpath(node)
 
     def _try_text_content(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from node text content or tail.
-
-        :param node: Element node
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Return ``(text_value, attribute_used)`` from ``node.text`` or ``node.tail``, or ``(None, None)``."""
         text_content = node.text
         if text_content and text_content.strip():
             return text_content.strip(), "text"
@@ -609,26 +598,14 @@ class WebDomInspector:
         return None, None
 
     def _try_attribute_text(self, attrs: dict, attr_name: str, key: str) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from a specific attribute.
-
-        :param attrs: Element attributes
-        :param attr_name: Attribute name to check
-        :param key: Key name to return
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Return ``(text_value, key)`` for ``attr_name`` if non-empty, or ``(None, None)``."""
         value = attrs.get(attr_name, "").strip()
         if value:
             return value, key
         return None, None
 
     def _try_class_text(self, attrs: dict) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from class attribute (last resort).
-
-        :param attrs: Element attributes
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Return ``(first_class, "class")`` from ``attrs["class"]``, or ``(None, None)``."""
         class_name = attrs.get("class", "").strip()
         if class_name:
             first_class = class_name.split()[0]
@@ -637,30 +614,13 @@ class WebDomInspector:
         return None, None
 
     def _extract_display_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Extract display text from a web element.
-
-        Priority order:
-        1. Text content from lxml element (fastest)
-        2. aria-label
-        3. title
-        4. alt (for images)
-        5. placeholder (for inputs)
-        6. innerText (see :meth:`_try_inner_text`)
-        7. id
-        8. class (last resort)
-
-        Returns:
-            Tuple of (text_value, attribute_used)
-        """
+        """Extract display text from ``node`` and return ``(text_value, attribute_used)`` (or ``(None, None)``)."""
         attrs = node.attrib or {}
 
-        # Try text content from lxml element first (fastest)
         text, key = self._try_text_content(node)
         if text:
             return text, key
 
-        # Try attributes in priority order
         for attr_name, key_name in [("aria-label", "aria-label"), ("title", "title"),
                                      ("alt", "alt"), ("placeholder", "placeholder")]:
             text, key = self._try_attribute_text(attrs, attr_name, key_name)
@@ -671,17 +631,11 @@ class WebDomInspector:
         if text:
             return text, key
 
-        # Try id
         text, key = self._try_attribute_text(attrs, "id", "id")
         if text:
             return text, key
 
-        # Try class (last resort)
         return self._try_class_text(attrs)
-
-    # ---------------------------------------------------------
-    # Compact extraction helpers (get_interactive_elements(compact=True))
-    # ---------------------------------------------------------
 
     def _web_is_hidden(self, node: etree.Element) -> bool:
         """Cheap hidden/disabled checks; CSS-driven hiding is caught by the bounds probe."""
@@ -719,11 +673,7 @@ class WebDomInspector:
         )
 
     def _web_element_actions(self, node: etree.Element) -> List[str]:
-        """Interactions a web node affords: tap/toggle/input (empty => none).
-
-        Inferred from tag/role/type because HTML has none of UiAutomator2's action
-        attributes. Scroll-only elements have no static signal and stay unclassified.
-        """
+        """Inferred web node actions (tap/toggle/input); scroll-only nodes have no static HTML signal."""
         if self._web_is_hidden(node) or self._is_web_disabled(node):
             return []
         tag = (node.tag or "").lower()
@@ -840,11 +790,7 @@ class WebDomInspector:
     def _compact_web_candidate(
         self, node: etree.Element
     ) -> Optional[Tuple[str, List[str]]]:
-        """``(label, actions)`` for a node worth reporting, or ``None`` to drop it.
-
-        Deliberately bounds-free so every kept node can be resolved in one batched
-        lookup rather than a browser round trip each.
-        """
+        """``(label, actions)`` for a reportable node or ``None``; bounds-free so bounds can be batched."""
         if not isinstance(node.tag, str) or node.tag.lower() in WEB_SKIP_TAGS:
             return None
         if self._web_is_hidden(node):
@@ -867,10 +813,7 @@ class WebDomInspector:
         return label, actions
 
     def _web_reading(self, node: etree.Element) -> Optional[str]:
-        """What a non-actionable node shows a reader, or ``None`` when it is only layout.
-
-        Media stays even unnamed; a wrapper named only by aria-label/title/test id stays when nothing inside is a row.
-        """
+        """Visible text for a non-actionable node (keeping unnamed media or aria-labeled wrappers with no child rows)."""
         own = _own_text(node)
         if _has_word(own):
             text = self._web_line_text(node) if self._is_web_line(node) else own
@@ -945,13 +888,6 @@ class WebDomInspector:
         return entries
 
     def _check_filter_type(self, node: etree.Element, filter_type: str) -> bool:
-        """
-        Check if element matches a specific filter type.
-
-        :param node: Element node
-        :param filter_type: Filter type to check
-        :return: True if element matches filter type
-        """
         filter_checks = {
             "interactive": self._is_probably_interactive,
             "buttons": self._is_button,
@@ -963,25 +899,12 @@ class WebDomInspector:
         return check_func(node) if check_func else False
 
     def _should_include_element(self, node: etree.Element, filter_config: Optional[List[str]]) -> bool:
-        """
-        Determine if an element should be included based on filter_config.
-
-        Args:
-            node: The XML element node
-            filter_config: Optional list of filter types
-
-        Returns:
-            True if element should be included, False otherwise
-        """
-        # Default behavior: show all elements when filter_config is None or empty
         if not filter_config or len(filter_config) == 0:
             return True
 
-        # If "all" is in filter_config, show all elements
         if "all" in filter_config:
             return True
 
-        # Check each filter type
         for filter_type in filter_config:
             if self._check_filter_type(node, filter_type):
                 return True
@@ -989,110 +912,41 @@ class WebDomInspector:
         return False
 
     def _is_button(self, node: etree.Element) -> bool:
-        """Check if element is a button."""
-        tag = node.tag or ""
+        tag = (node.tag or "").lower()
         attrs = node.attrib or {}
-
-        # HTML button tag
-        if tag.lower() == "button":
-            return True
-
-        # Elements with role="button"
-        if attrs.get("role", "").lower() == "button":
-            return True
-
-        # Links that act as buttons (common pattern)
-        if tag.lower() == "a" and (
-            attrs.get("role", "").lower() == "button" or
-            "button" in attrs.get("class", "").lower()
-        ):
-            return True
-
-        return False
+        return tag == "button" or attrs.get("role", "").lower() == "button" or (
+            tag == "a" and "button" in attrs.get("class", "").lower()
+        )
 
     def _is_input(self, node: etree.Element) -> bool:
-        """Check if element is an input/text field."""
-        tag = node.tag or ""
-
-        # HTML input elements
-        input_tags = ["input", "textarea", "select"]
-        return tag.lower() in input_tags
+        return (node.tag or "").lower() in ("input", "textarea", "select")
 
     def _is_image(self, node: etree.Element) -> bool:
-        """Check if element is an image."""
-        tag = node.tag or ""
-        attrs = node.attrib or {}
-
-        # HTML img tag
-        if tag.lower() == "img":
-            return True
-
-        # Elements with role="img"
-        if attrs.get("role", "").lower() == "img":
-            return True
-
-        return False
+        return (node.tag or "").lower() == "img" or (node.attrib or {}).get("role", "").lower() == "img"
 
     def _is_text(self, node: etree.Element) -> bool:
-        """Check if element is a text element (non-input)."""
-        tag = node.tag or ""
-        attrs = node.attrib or {}
-
-        # Exclude inputs
-        if self._is_input(node):
-            return False
-
-        # Text-containing tags
-        text_tags = ["p", "span", "div", "h1", "h2", "h3", "h4", "h5", "h6",
-                     "label", "li", "td", "th", "a", "strong", "em", "b", "i"]
-
-        if tag.lower() in text_tags:
-            # Check if it has text content or aria-label
-            text_content = attrs.get("aria-label", "").strip()
-            if text_content:
-                return True
-            # If it's a text tag, assume it might have text (will be checked via innerText)
-            return True
-
-        return False
+        text_tags = (
+            "p", "span", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+            "label", "li", "td", "th", "a", "strong", "em", "b", "i",
+        )
+        return (node.tag or "").lower() in text_tags
 
     def _is_probably_interactive(self, node: etree.Element) -> bool:
-        """
-        Check if element is probably interactive (clickable, enabled, etc.).
-        """
-        tag = node.tag or ""
+        tag = (node.tag or "").lower()
         attrs = node.attrib or {}
-
-        # Buttons are interactive
-        if self._is_button(node):
+        if (
+            self._is_button(node)
+            or (tag == "a" and attrs.get("href"))
+            or self._is_input(node)
+            or "onclick" in attrs
+            or attrs.get("role", "").lower() in ("link", "menuitem", "tab")
+        ):
             return True
-
-        # Links are interactive
-        if tag.lower() == "a" and attrs.get("href"):
-            return True
-
-        # Inputs are interactive
-        if self._is_input(node):
-            return True
-
-        # Elements with onclick handlers
-        if "onclick" in attrs or attrs.get("onclick"):
-            return True
-
-        # Elements with role="button" or role="link"
-        role = attrs.get("role", "").lower()
-        if role in ["button", "link", "menuitem", "tab"]:
-            return True
-
-        # Elements with tabindex (usually interactive)
         if "tabindex" in attrs:
             try:
-                tabindex = int(attrs.get("tabindex", "0"))
-                if tabindex >= 0:  # Non-negative tabindex means focusable
-                    return True
+                return int(attrs.get("tabindex", "0")) >= 0
             except ValueError as e:
                 internal_logger.debug(f"Invalid tabindex value: {e}")
-
         return False
 
     def _probe(self, node: etree.Element, xpath: str, lookup: Callable[[XPathIndex], List[Any]]) -> Optional[str]:
@@ -1157,52 +1011,31 @@ class WebDomInspector:
             yield self._attribute_xpath(node, attr)
 
     def _build_extra_metadata(self, attrs: dict, used_key: Optional[str], tag: str) -> dict:
-        """
-        Build metadata dictionary with element attributes.
-
-        Args:
-            attrs: Element attributes dictionary
-            used_key: The attribute key used for text extraction (to exclude from extra)
-            tag: Element tag name
-
-        Returns:
-            Dictionary with metadata
-        """
         extra = {
             k: v
             for k, v in attrs.items()
             if k != used_key and v and (isinstance(v, str) and v.lower() != "false" or not isinstance(v, str))
         }
 
-        # Keep common fields explicitly
         extra["tag"] = tag
         extra["class"] = attrs.get("class")
         extra["id"] = attrs.get("id")
         extra["role"] = attrs.get("role")
-        extra["type"] = attrs.get("type")  # For input elements
-        extra["href"] = attrs.get("href")  # For links
+        extra["type"] = attrs.get("type")
+        extra["href"] = attrs.get("href")
 
         return extra
 
 
 class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
-    """
-    Playwright Page Source Element Source
-    """
     REQUIRED_DRIVER_TYPE = "playwright"
 
     def __init__(self, driver: Optional[Any] = None):
         # 🔑 DO NOT validate here
-        self.driver = driver
+        super().__init__(driver)
         self.page = None
-        self.tree = None
-        self.root = None
         self._frames: List[Tuple[Any, Any]] = []
         self._shown = None  # the ShownFrame being inspected; None for the top document
-
-    # ---------------------------------------------------------
-    # Internal helpers
-    # ---------------------------------------------------------
 
     def _require_page(self):
         internal_logger.debug(
@@ -1212,7 +1045,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             getattr(self.driver, "page", None) if self.driver else None
         )
 
-        # 🔴 Driver not injected
         if self.driver is None:
             raise OpticsError(
                 Code.E0101,
@@ -1222,7 +1054,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 )
             )
 
-        # 🔴 Driver exists but page attribute missing
         if not hasattr(self.driver, "page"):
             raise OpticsError(
                 Code.E0101,
@@ -1232,7 +1063,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
                 )
             )
 
-        # 🔴 Page attribute exists but page not yet created
         if self.driver.page is None:
             raise OpticsError(
                 Code.E0101,
@@ -1245,24 +1075,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.page = self.driver.page
         return self.page
 
-    # ---------------------------------------------------------
-    # Required interface methods
-    # ---------------------------------------------------------
-
-    def capture(self):
-        internal_logger.exception(
-            "PlaywrightPageSource does not support screen capture."
-        )
-        raise NotImplementedError(
-            "PlaywrightPageSource does not support screen capture."
-        )
-
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Returns full DOM HTML and timestamp.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
@@ -1282,29 +1096,15 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return html, str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
-        """
-        Cross-platform element extraction for web pages.
+        """Extract page elements as dicts with ``text``, ``bounds``, ``xpath``, and ``extra`` keys (plus optional ``loc``/``offscreen``).
 
-        Args:
-            filter_config: Optional list of filter types. Valid values:
-                - "all": Show all elements (default when None or empty)
-                - "interactive": Only interactive elements
-                - "buttons": Only button elements
-                - "inputs": Only input/text field elements
-                - "images": Only image elements
-                - "text": Only text elements
-                Can be combined: ["buttons", "inputs"]
-            compact: When True, ignore filter_config and return only actionable
-                elements (labels folded in from descendants, with an ``act`` list)
-                plus standalone visible text (``act: []``), shaped for the Verifier's
-                compact projection.
-
-        Returns:
-            List of dictionaries with keys: text, bounds, xpath, extra. In compact
-            mode each dict carries ``act`` instead of ``xpath``.
+        ``filter_config`` accepts any combination of ``"all"``, ``"interactive"``, ``"buttons"``,
+        ``"inputs"``, ``"images"``, and ``"text"``; when None or empty, only reportable compact
+        candidates are included. When ``compact`` is True, ``filter_config`` is ignored and only
+        actionable elements (with descendant labels folded in) plus standalone visible text
+        (``act: []``) are returned, carrying ``act`` instead of ``xpath``.
         """
-        # Ensure page source is fetched and parsed
-        self.get_page_source()  # Returns (html, timestamp); updates self.tree
+        self.get_page_source()
 
         if self.tree is None:
             internal_logger.error("[PlaywrightPageSource] Tree is None, cannot extract elements")
@@ -1341,11 +1141,9 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return entries
 
     def _frame_prefix(self, shown: Any, prefixes: Dict[Any, str]) -> Optional[str]:
-        """``frame=<iframe locator> >> `` steps from the top document to ``shown``, or ``None`` when they cannot be built.
+        """``frame=<iframe locator> >> `` prefix for ``shown``, or ``None`` if unavailable.
 
-        The locator is worked out on the iframe element that holds the frame, not from the parsed tree or an earlier
-        read, so an iframe added since cannot shift it onto another frame. A frame whose ancestor or iframe has gone
-        gets none.
+        Built on the live iframe element rather than the parsed tree so newly added iframes cannot shift it.
         """
         from optics_framework.engines.drivers import playwright_locator
         if shown.parent not in prefixes:
@@ -1354,10 +1152,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         if locator is None:
             return None
         return f"{prefixes[shown.parent]}{utils.FRAME_PREFIX}{locator}{utils.FRAME_SEPARATOR}"
-
-    # ---------------------------------------------------------
-    # Browser side of the shared web inspector
-    # ---------------------------------------------------------
 
     def _inspect_nodes(
         self, xpaths: List[Optional[str]], locate: List[Optional[str]]
@@ -1373,12 +1167,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     def _resolve_bounds_batch(
         self, page: Any, xpaths: List[Optional[str]]
     ) -> Optional[List[Optional[Dict[str, float]]]]:
-        """Resolve bounding rects for every candidate xpath in one round trip.
-
-        ``None`` means the batch lookup itself failed: ``page.evaluate`` raised or
-        returned a malformed payload. That is deliberately distinct from a list of
-        per-element ``None``s, which just means no candidate had visible bounds.
-        """
+        """Batch-resolve bounding rects; ``None`` means the batch call failed (distinct from per-node ``None``s)."""
         if not xpaths:
             return []
         try:
@@ -1399,12 +1188,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return rects
 
     def _try_inner_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to get innerText via Playwright (slower, but more accurate).
-
-        :param node: Element node
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Try to get innerText via Playwright (slower, but more accurate), returning ``(text_value, "innerText")`` or ``(None, None)``."""
         if _tree_of(node) is not None:
             return super()._try_inner_text(node)  # Playwright's xpath cannot enter a shadow root
         document = self._shown.frame if self._shown else self._require_page()
@@ -1431,17 +1215,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
             internal_logger.debug("[PlaywrightPageSource] Locator suggestions failed: %s", e)
             return [None] * len(xpaths)
 
-    # ---------------------------------------------------------
-    # Element location
-    # ---------------------------------------------------------
-
     def _resolve_optics_element(self, element: str) -> tuple[str, str]:
-        """
-        Resolve Optics element name to selector.
-
-        :param element: Original element string
-        :return: Tuple of (original_element, resolved_element)
-        """
+        """Resolve an Optics element name to its selector, returning ``(original_element, resolved_element)``."""
         original_element = element
 
         if hasattr(self.driver, "optics") and self.driver.optics:
@@ -1487,10 +1262,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         from optics_framework.engines.drivers import playwright_locator
         return playwright_locator.count(self.driver, resolved, exact=utils.strict_element_match(self.driver))
 
-    # ---------------------------------------------------------
-    # Assertions
-    # ---------------------------------------------------------
-
     def _check_single_element_presence(self, element: str) -> bool:
         from optics_framework.engines.drivers import playwright_locator
         try:
@@ -1507,13 +1278,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return [self._check_single_element_presence(element) for element in elements]
 
     def _check_elements_batch(self, elements: List[str], rule: str) -> Tuple[bool, List[bool]]:
-        """
-        Check a batch of elements and return results.
-
-        :param elements: List of element selectors
-        :param rule: Assertion rule ("any" or "all")
-        :return: Tuple of (should_return_early, results_list)
-        """
+        """Check ``elements`` under ``rule`` (``"any"`` or ``"all"``), returning ``(rule_satisfied, results)`` (short-circuiting on ``"any"``)."""
         results = []
         for element in elements:
             found = self._check_single_element_presence(element)
@@ -1528,24 +1293,13 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return False, results
 
     def assert_elements(self, elements, timeout=30, rule="any"):
-        """
-        Assert the presence of elements on the current page (Playwright).
-
-        Args:
-            elements (list | str): List of selectors or single selector
-            timeout (int): Max wait time in seconds
-            rule (str): "any" or "all"
-
-        Returns:
-            (bool, str): (status, timestamp)
-        """
+        """Wait up to ``timeout`` seconds for ``elements`` (a selector or list of selectors) under ``rule`` (``"any"`` or ``"all"``); returns ``(True, timestamp)`` or raises ``TimeoutError``."""
         if rule not in ("any", "all"):
             raise OpticsError(Code.E0403, message="Invalid rule. Use 'any' or 'all'.")
 
         if isinstance(elements, str):
             elements = [elements]
 
-        # Ensure driver is initialized before entering the loop (OpticsError propagates if not)
         self._require_page()
 
         start_time = time.time()

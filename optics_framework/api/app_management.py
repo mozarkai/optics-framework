@@ -40,6 +40,7 @@ class AppManagement:
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config
+        self._event_sdk = builder.event_sdk
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
             # Optionally raise an exception if this should halt execution
@@ -165,7 +166,7 @@ class AppManagement:
             time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self._event_sdk.capture_event(event_name)
 
     def close_window(self, title: Optional[str] = None, event_name: Optional[str] = None) -> None:
         """
@@ -182,7 +183,7 @@ class AppManagement:
                 raise _no_window(title, titles)
         self.driver.close_window(found)
         if event_name:
-            self.session.event_sdk.capture_event(event_name)
+            self._event_sdk.capture_event(event_name)
 
     def get_logs(
         self, level: str = "info", since_last_call: bool | str = False, contains: Optional[str] = None, max_lines: str = "100",

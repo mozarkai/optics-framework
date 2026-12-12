@@ -1,14 +1,4 @@
-"""Interactive live session controller for the ``optics live`` command.
-
-This module holds the non-UI half of the live experience. It keeps one
-framework :class:`~optics_framework.common.session_manager.Session` alive for
-the whole session (one for each device of a ``devices`` block), resolves and
-executes individual keywords against it (reusing
-the same ``KeywordRegistry`` and ``${element}`` resolution the batch runner uses),
-records executed actions, and persists them as framework-compatible CSV modules.
-
-The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
-"""
+"""Non-UI session controller for ``optics live`` (TUI lives in ``live_tui``)."""
 
 import os
 import re
@@ -64,7 +54,7 @@ from optics_framework.common.runner.data_reader import (
     csv_rows,
     test_steps,
 )
-from optics_framework.common.runner.step_params import step_arguments, step_candidates
+from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
 from optics_framework.common.utils import escape_csv_value, walk_project
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
@@ -82,7 +72,6 @@ from optics_framework.helper.execute import (
 )
 
 
-# Canonical optics logger names, referenced in several handler-management helpers.
 _INTERNAL_LOGGER_NAME = "optics.internal"
 _EXECUTION_LOGGER_NAME = "optics.execution"
 _NO_DRIVER_LABEL = "no-driver"
@@ -126,7 +115,6 @@ class NLStepKind(str, Enum):
     NOTE = "note"
 
 
-# Map NaturalLanguageAgent terminal statuses to the live-session summary status.
 _NL_STATUS_MAP: Dict[str, NLRunStatus] = {
     "done": NLRunStatus.PASS,
     "done_unverified": NLRunStatus.UNVERIFIED,
@@ -180,21 +168,12 @@ class NLSummary:
 
 
 def keyword_to_title(func_name: str) -> str:
-    """Convert a snake_case keyword name to the Title Case form used in CSV modules.
-
-    ``press_element`` -> ``Press Element`` (matches the framework's existing modules).
-    """
+    """Convert a snake_case keyword name to CSV Title Case (e.g. ``press_element`` -> ``Press Element``)."""
     return " ".join(word.capitalize() for word in func_name.split("_"))
 
 
 class SaveConflictError(Exception):
-    """Raised by :meth:`LiveController.save` when the requested test case or module
-    name already exists in the standard CSVs and the caller has not opted into
-    appending.
-
-    ``conflicts`` is a list of ``(kind, name)`` tuples, e.g. ``[("module", "login")]``,
-    so the caller can ask the user whether to append or pick a new name.
-    """
+    """Raised by ``LiveController.save`` on existing test case/module names when ``allow_append`` is False."""
 
     def __init__(self, conflicts: List[Tuple[str, str]]):
         self.conflicts = conflicts
@@ -232,14 +211,7 @@ _CONFIG_KEYS = frozenset({
 
 
 def _config_from_yaml(path: str, folder_path: str) -> Optional[Config]:
-    """Parse a single YAML file into a ``Config`` if it looks like one, else None.
-
-    Surfaces real errors rather than masking them: a malformed conventional
-    ``config.yaml``/``config.yml``, or any config-like file (one carrying a recognised
-    top-level key) that fails ``Config`` validation, raises :class:`OpticsError` so the
-    user sees the actual cause. Files that aren't config-like (e.g. test-data YAML) are
-    skipped silently with ``None``.
-    """
+    """Parse a config-like YAML into ``Config``, raising ``OpticsError`` on malformed config files and returning None for non-config YAML."""
     is_named_config = os.path.basename(path).lower() in ("config.yaml", "config.yml")
     try:
         data = load_project_yaml(path) or {}
@@ -308,13 +280,7 @@ def _check_stack(config: Config, owner: str, *, allow_driverless: bool = False) 
 
 
 def _compose_config(folder_path: Optional[str]) -> Config:
-    """Load and validate the project's ``config.yaml`` for a live session.
-
-    ``optics live`` is driver-agnostic but config-driven: the project (or each device of
-    its ``devices`` block) may declare one enabled driver (appium/selenium/playwright/…)
-    with at least one enabled element source, or no enabled driver for API/flow-only projects.
-    There are no auto-defaults — any driver comes entirely from the config.
-    """
+    """Load and validate ``config.yaml`` for a live session (config-driven, no auto-defaults)."""
     config = _load_partial_config(folder_path) if folder_path else None
     if config is None:
         raise OpticsError(
@@ -338,19 +304,11 @@ def _undefined_element(name: str) -> OpticsError:
 
 
 class LiveController:
-    """Owns the long-lived session and exposes live keyword/recording operations.
-
-    Unlike the batch runner (which builds a session, runs once, then tears it down),
-    this controller keeps the session and its driver open across many keyword calls.
-    With a ``devices`` block every device is open, and the keywords act on the selected one.
-    """
+    """Long-lived session controller keeping driver(s) open across interactive keyword calls and recordings."""
 
     device: Optional[str] = None
 
     def __init__(self, folder_path: Optional[str] = None):
-        # The folder is optional (defaults to cwd), but a config.yaml IS required:
-        # the driver (appium/selenium/playwright/…) comes entirely from the config,
-        # which is what makes optics live driver-agnostic.
         if folder_path:
             self.folder_path = os.path.abspath(folder_path)
             if not os.path.isdir(self.folder_path):
@@ -413,14 +371,10 @@ class LiveController:
 
         self._elements_loaded = False
         self.recorded: List[Tuple[str, List[str]]] = []
-        self.saved = True  # nothing recorded yet -> considered "saved"
-        # The single enabled driver name (e.g. "appium", "selenium", "playwright"),
-        # used to drive UI labels and gate device-discovery features.
+        self.saved = True
         self.driver_type: str = self._enabled_driver_name()
         self.active_target_label: Optional[str] = self._get_target_id_from_config()
 
-        # Natural-language mode (lazy): the agent is built on first use and the
-        # availability flag is computed from config (an enabled llm_models entry).
         self._nl_agent: Optional[NaturalLanguageAgent] = None
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
@@ -433,20 +387,8 @@ class LiveController:
         self._run_stores: dict[str, Optional[List[str]]] = {}
         self._focus = Focus()
 
-    # -- Logging ------------------------------------------------------------------
-
     def _setup_live_logging(self) -> Optional[str]:
-        """Create and attach a per-session log file. Returns the file path or None.
-
-        Routes both ``optics.internal`` and ``optics.execution`` records into one
-        chronological file under ``<project>/logs/``. The handler is a plain
-        :class:`FileHandler` (not a RotatingFileHandler) — one file per session,
-        easy to find, no rotation surprises during a short interactive run.
-
-        The console-suppression context manager (:func:`_silence_console_logging`)
-        explicitly excludes :class:`FileHandler` instances, so this handler keeps
-        receiving records throughout the TUI's lifetime.
-        """
+        """Attach a per-session ``FileHandler`` to both optics loggers under ``<project>/logs/`` (survives console silencing)."""
         log_dir = os.path.join(self.folder_path, "logs")
         try:
             os.makedirs(log_dir, exist_ok=True)
@@ -492,25 +434,18 @@ class LiveController:
             pass
         self._live_log_handler = None
 
-    # -- Registry / session setup -------------------------------------------------
-
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
         keywords = build_keywords(self.session, device=self.session.driver is not None)
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
-    # -- Keyword introspection (for autocomplete + ghost text) --------------------
-
     def keyword_names(self) -> List[str]:
         """Sorted list of available keyword names (snake_case), live from the registry."""
         return sorted(self.keyword_map.keys())
 
     def keyword_signature(self, func_name: str) -> Optional[str]:
-        """Return a ghost-text parameter hint, e.g. ``press_element <element> [repeat]``.
-
-        Required parameters are shown as ``<name>``, optional ones as ``[name]``.
-        """
+        """Return a ghost-text parameter hint like ``press_element <element> [repeat]``."""
         method = self.keyword_map.get(func_name)
         if method is None:
             return None
@@ -533,8 +468,6 @@ class LiveController:
             else:
                 parts.append(f"[{name}]")
         return " ".join(parts)
-
-    # -- Element loading (lazy) ---------------------------------------------------
 
     def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
@@ -588,15 +521,8 @@ class LiveController:
             return REDACTED
         return self.session.elements.get_first(name)
 
-    # -- Keyword execution --------------------------------------------------------
-
     def run_keyword(self, raw: str) -> ActionResult:
-        """Execute one keyword call and record it. Blocking: callers run this off the UI thread.
-
-        Mirrors the batch runner's parameter handling: bare ``${element}`` positional
-        arguments expand into fallback candidates tried in order, ``key=value`` tokens
-        become keyword arguments, and ``store_as=name`` keeps the result as ``${name}``.
-        """
+        """Execute and record one keyword call with runner-style ``${element}``, ``key=value``, and ``store_as`` handling (blocking)."""
         raw = raw.strip()
         start = time.time()
         try:
@@ -625,11 +551,9 @@ class LiveController:
             )
 
         method = self.keyword_map[func_name]
-        call_params, store_as = utils.split_store_as(params)
 
         try:
-            if store_as is not None:
-                utils.require_store_name(store_as)
+            call_params, store_as = split_store_as_params(params)
             param_candidates = step_candidates(method, call_params, self._session_elements(), _undefined_element)
         except OpticsError as exc:
             return ActionResult(
@@ -676,13 +600,7 @@ class LiveController:
                 held[name] = before
 
     def _match_keyword(self, tokens: List[str]) -> Tuple[Optional[str], List[str]]:
-        """Resolve the leading tokens to a keyword in ``self.keyword_map``.
-
-        Longest match first, so both the CSV display form (``Launch App url``)
-        and snake_case (``launch_app url``) resolve: each leading token span is
-        underscore-joined and lowercased before lookup, and the remaining
-        tokens become the parameter list.
-        """
+        """Match leading tokens (longest first) against ``keyword_map``, accepting Title Case and snake_case."""
         for count in range(len(tokens), 0, -1):
             candidate = "_".join(tokens[:count]).lower()
             if candidate in self.keyword_map:
@@ -701,11 +619,7 @@ class LiveController:
         return None
 
     def _unknown_keyword_message(self, guessed: str) -> str:
-        """Actionable unknown-keyword text, plus the closest real keyword when one exists.
-
-        The input is normalised exactly like :meth:`_match_keyword` normalises tokens
-        before lookup, so ``Launch App`` and ``launch app`` suggest ``launch_app``.
-        """
+        """Build an unknown-keyword error with the closest ``keyword_map`` suggestion."""
         normalized = "_".join(guessed.split()).lower()
         matches = difflib.get_close_matches(normalized, self.keyword_map.keys(), n=1, cutoff=0.6)
         suggestion = f" Did you mean '{matches[0]}'?" if matches else ""
@@ -715,12 +629,7 @@ class LiveController:
         )
 
     def _signature_hint_message(self, func_name: str) -> str:
-        """Friendly usage message for a call whose args wouldn't bind (ValueError/TypeError).
-
-        Shows the same ``<required> [optional]`` shape the completion popup uses
-        (:meth:`keyword_signature`), so a mistyped call reads as a usage problem
-        instead of an interpreter crash.
-        """
+        """Format a usage hint from ``keyword_signature`` when call arguments fail to bind."""
         signature = self.keyword_signature(func_name)
         expected = signature.split(" ", 1)[1] if signature else None
         expected_part = f"expected {expected} — " if expected else ""
@@ -788,10 +697,7 @@ class LiveController:
     def _agent_call(self, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
         """Run one agent call as ``name=value`` params, each list a fallback; returns its value and strategy."""
         method = self.keyword_map[keyword]
-        store_raw = params.get(utils.STORE_AS)
-        store_text = store_raw if isinstance(store_raw, str) else ""
-        store_as = utils.store_name(store_text) if utils.STORE_AS in params else None
-        call_params = {name: value for name, value in params.items() if name != utils.STORE_AS}
+        call_params, store_as = split_store_as_params(params)
         values = [v for v in call_params.values() if not isinstance(v, list)]
         expanded = iter(step_candidates(method, values, self._session_elements(), _undefined_element))
         candidates = [
@@ -861,8 +767,6 @@ class LiveController:
             return msg
         return f"{type(exc).__name__}: {exc}"
 
-    # -- Recording / save ---------------------------------------------------------
-
     def save(
         self,
         test_case: str,
@@ -870,22 +774,9 @@ class LiveController:
         *,
         allow_append: bool = False,
     ) -> SaveResult:
-        """Persist the recorded actions to the project's standard CSV files.
+        """Append recorded actions to ``modules.csv``, ``test_cases.csv``, and the project's elements CSV, then clear the buffer.
 
-        Appends to three fixed-name files so a session can build up a test suite one
-        module at a time: ``modules/modules.csv`` (the recorded keywords as one module
-        named ``module_name``), ``test_cases/test_cases.csv`` (a ``(test_case,
-        module_name)`` row), and the project's elements CSV. Elements go into an
-        existing elements file when one is tracked anywhere in the project (the
-        scaffolds keep it at ``test_data/elements.csv``) — only names not already
-        present are merged in; with no elements CSV anywhere, a header-only
-        ``elements/elements.csv`` stub is created as before.
-
-        Session artifacts are copied to ``execution_output/<module_name>/``.
-
-        Raises :class:`SaveConflictError` if ``module_name`` or ``test_case`` already
-        exists and ``allow_append`` is ``False``; with ``allow_append=True`` the new
-        rows are merged in. On success the recording buffer is cleared.
+        Raises :class:`SaveConflictError` if names already exist and ``allow_append`` is False.
         """
         if not self.recorded:
             raise OpticsError(Code.E0501, message="Nothing recorded to save")
@@ -927,7 +818,6 @@ class LiveController:
             shutil.copytree(self._artifacts_dir, destination)
             artifacts_path = destination
 
-        # One module per /save; clear the buffer for the next one.
         self.recorded = []
         self._unsaved_stores = {}
         self.saved = True
@@ -1022,13 +912,7 @@ class LiveController:
         return elements_path
 
     def _find_elements_csv(self) -> Optional[str]:
-        """Path of an existing elements CSV under the project, or None.
-
-        Content-header based discovery (an ``element_name``/``element_id``
-        header), mirroring :func:`optics_framework.helper.execute.find_files`.
-        ``test_data/elements.csv`` — the scaffold convention — wins when present,
-        otherwise the lexicographically first match keeps the choice deterministic.
-        """
+        """Return an existing elements CSV by content header, preferring ``test_data/elements.csv`` then lexicographically first."""
         matches: List[str] = []
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
@@ -1045,11 +929,7 @@ class LiveController:
         return min(matches)
 
     def _existing_element_names(self, path: str) -> set[str]:
-        """Element names already tracked in ``path``, lowercased.
-
-        Column matching is case-insensitive too, so files headed
-        ``Element_Name`` (the samples) and ``element_name`` both work.
-        """
+        """Return lowercased element names already present in ``path`` (case-insensitive header match)."""
         names: set[str] = set()
         for row in self._read_rows(path):
             for key, value in row.items():
@@ -1060,13 +940,7 @@ class LiveController:
         return names
 
     def _append_new_elements(self, path: str, only: Optional[set[str]] = None) -> None:
-        """Append session element rows missing from ``path`` (never duplicates).
-
-        Dedupe is case-insensitive on element name; rows are appended verbatim
-        so the file's existing content, column layout, and line endings stay
-        intact. A missing trailing newline on the last row is repaired before
-        appending so the first new row doesn't glue onto it.
-        """
+        """Append missing session elements verbatim to ``path`` (case-insensitive dedupe, repairing a missing trailing newline)."""
         present = self._existing_element_names(path)
         rows = [(escape_csv_value(name), escape_csv_value(value)) for name, value in self._elements_to_save(present, only)]
         if not rows:
@@ -1079,18 +953,12 @@ class LiveController:
                 fh.write(terminator)
             csv.writer(fh, lineterminator=terminator).writerows(rows)
 
-    # -- Devices ------------------------------------------------------------------
-
     def _stack(self) -> Config:
         """The config that names the driver in use: the selected device's, or the project's without a devices block."""
         return self.session.config if self.device else self.config
 
     def select_device(self, identifier: str, *, discard: bool = False) -> None:
-        """The keywords after this one act on ``identifier``, a device of the config's devices block.
-
-        A recording belongs to one device: with steps not yet saved this raises
-        :class:`UnsavedStepsError`, unless ``discard`` drops them.
-        """
+        """Switch active keywords to ``identifier`` from the devices block; raises ``UnsavedStepsError`` unless ``discard=True``."""
         devices = self.session.group.devices
         if identifier not in devices:
             raise OpticsError(Code.E0501, message=(
@@ -1155,31 +1023,17 @@ class LiveController:
         return bool(self.driver_type)
 
     def active_target(self) -> str:
-        """Human-readable label of the live target for the status bar.
-
-        e.g. ``appium:emulator-5554``, ``playwright:chromium``, ``selenium:chrome``;
-        with a devices block the selected device comes first, ``PH1 · appium:emulator-5554``.
-        """
+        """Status-bar label for the live target (e.g. ``appium:emulator-5554`` or ``PH1 · appium:emulator-5554``)."""
         label = self.active_target_label
         target = f"{self.driver_type}:{label}" if label else self.driver_type or _NO_DRIVER_LABEL
         return f"{self.device} · {target}" if self.device else target
 
     def supports_device_switching(self) -> bool:
-        """True for Appium sessions (Android or iOS) — devices are targeted by ``udid``.
-
-        The ``/device`` picker lists all connected Android (``adb``) and iOS
-        (``idevice_id``) devices, and switching rebuilds the session with the chosen
-        ``udid``. Non-Appium drivers (selenium/playwright) have no device concept, and
-        a devices block names the phone of each device itself.
-        """
+        """True for single-device Appium sessions, where ``/device`` switches targets by ``udid``."""
         return self.driver_type == "appium" and self.device is None
 
     def supports_adb_hotplug(self) -> bool:
-        """True only for Android Appium — gates the ``adb`` hot-plug auto-init monitor.
-
-        Hot-plug auto-init polls ``adb`` and only makes sense for Android; iOS devices
-        are still listed/switchable via :meth:`list_devices` and ``/device``.
-        """
+        """True only for Android Appium sessions, gating the ``adb`` hot-plug monitor."""
         if not self.supports_device_switching():
             return False
         caps = self._enabled_driver_caps() or {}
@@ -1207,12 +1061,7 @@ class LiveController:
 
     @staticmethod
     def list_ios_devices() -> List[str]:
-        """Connected iOS device UDIDs via ``idevice_id -l`` (libimobiledevice).
-
-        Best effort: returns ``[]`` when the tool isn't installed or no device is
-        attached. ``idevice_id -l`` prints one UDID per line; we take the first token
-        of each line so an optional ``(USB)``/``(Network)`` suffix is tolerated.
-        """
+        """Return connected iOS UDIDs via ``idevice_id -l`` (first token per line to ignore ``(USB)``/``(Network)`` suffixes)."""
         try:
             output = subprocess.run(  # nosec B603 B607 - fixed argv, no shell, tool from PATH
                 ["idevice_id", "-l"],
@@ -1232,11 +1081,7 @@ class LiveController:
 
     @staticmethod
     def list_devices() -> List[Tuple[str, str]]:
-        """All connected mobile devices as ``(udid, platform)`` pairs.
-
-        Combines Android (``adb``) and iOS (``idevice_id``); ``platform`` is
-        ``"android"`` or ``"ios"``. Best effort — a missing tool contributes nothing.
-        """
+        """Return connected Android and iOS devices as ``(udid, platform)`` pairs (best effort)."""
         devices: List[Tuple[str, str]] = [
             (serial, "android") for serial in LiveController.list_android_devices()
         ]
@@ -1244,12 +1089,7 @@ class LiveController:
         return devices
 
     def switch_device(self, udid: str) -> None:
-        """Switch the active device by rebuilding the session with the chosen ``udid``.
-
-        Appium only (Android or iOS); web drivers (selenium/playwright) have no device
-        concept. The picked device must match the session's configured platform — picking
-        a cross-platform device surfaces a clear session-rebuild failure rather than a crash.
-        """
+        """Rebuild an Appium session targeting ``udid``."""
         if self.device is not None:
             raise OpticsError(Code.E0501, message="config.yaml names the phone of each device; choose one of its devices with /device <identifier>.")
         if not self.supports_device_switching():
@@ -1281,15 +1121,8 @@ class LiveController:
         self._build_registry()
         self.active_target_label = udid
 
-    # -- Screenshot ---------------------------------------------------------------
-
     def capture_screenshot(self) -> str:
-        """Capture the current device screen to a JPG and return the file path.
-
-        Goes to a persistent ``screenshots/`` folder under the project (not the
-        tempdir used for framework auto-artifacts) because ``/screenshot`` is an
-        explicit user action — they expect the file to survive ``/quit``.
-        """
+        """Capture the screen to a persistent JPG under ``screenshots/`` (survives ``/quit``) and return its path."""
         if self._action_keyword is None:
             raise OpticsError(
                 Code.E0501,
@@ -1305,12 +1138,7 @@ class LiveController:
         return os.path.join(output_dir, f"{timestamp}-{sanitized}.jpg")
 
     def screenshot_png_bytes(self) -> bytes:
-        """Capture the current screen as encoded PNG bytes (for the LLM); no file side-effect.
-
-        Delegates to ``StrategyManager.capture_screenshot_bytes()`` so the native
-        fast path (when a backend supports it) and the numpy fallback are chosen
-        driver-agnostically.
-        """
+        """Capture the screen as PNG bytes via ``StrategyManager`` without writing a file."""
         if self._action_keyword is None:
             raise OpticsError(
                 Code.E0501,
@@ -1318,14 +1146,8 @@ class LiveController:
             )
         return self.session.on_device(self._action_keyword.strategy_manager.capture_screenshot_bytes)
 
-    # -- Natural-language mode ----------------------------------------------------
-
     def natural_language_available(self) -> bool:
-        """True if an LLM engine is enabled in config (an ``llm_models`` entry).
-
-        Instantiation errors (missing engine extra, bad credentials) are not probed
-        here — they surface with an actionable message in :meth:`run_natural_language`.
-        """
+        """True if a driver and an ``llm_models`` entry are enabled (instantiation errors surface later in ``run_natural_language``)."""
         if self._nl_available is None:
             self._nl_available = (
                 self._action_keyword is not None
@@ -1334,12 +1156,7 @@ class LiveController:
         return self._nl_available
 
     def page_source(self) -> Optional[str]:
-        """Condensed UI hierarchy of the current screen (stripped page source).
-
-        Best-effort: returns ``None`` when the active element sources don't expose a
-        page source (e.g. a screenshot-only or unsupported driver). Fed to the LLM
-        alongside the screenshot so it can pick exact texts/ids and read element bounds.
-        """
+        """Return stripped page source for the LLM, or None when the active source does not support it."""
         if self._action_keyword is None:  # pragma: no cover - defensive
             return None
         try:
@@ -1437,13 +1254,9 @@ class LiveController:
         on_step: Callable[[NLStep], None],
         should_abort: Optional[Callable[[], bool]] = None,
     ) -> NLSummary:
-        """Translate a natural-language instruction into keyword calls (ReAct loop).
+        """Run a natural-language instruction through the ReAct agent (blocking; AI self-heal disabled during the run).
 
-        Blocking — callers run this off the UI thread. ``on_step`` is invoked per agent
-        step (thinking lines, executed keyword results and notes). Recording is
-        commit-on-done: the buffered steps, and the elements the agent named, are kept only
-        when the instruction ends done (verified or not), so an incomplete run never
-        pollutes ``/save``. AI self-heal is off during the run.
+        Commit-on-done: buffered steps and named elements are kept only when the run finishes done so incomplete runs never pollute ``/save``.
         """
         start = time.time()
         instruction = instruction.strip()
@@ -1526,15 +1339,8 @@ class LiveController:
                 kept = self._unsaved_stores.get(name) or values
                 yield from ((name, REDACTED if name in self._secret_names else value) for value in kept)
 
-    # -- Teardown -----------------------------------------------------------------
-
     def teardown(self) -> None:
-        """Run the framework's normal session teardown.
-
-        The per-session screenshots dir (``screenshots/session_<stamp>/``) is **kept** so
-        the visual record of every keyword survives ``/quit``; it is only removed when
-        empty (no screenshots were captured this session) to avoid leaving stray folders.
-        """
+        """Terminate the live session and remove ``_artifacts_dir`` only if empty so captured screenshots survive ``/quit``."""
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as exc:  # pragma: no cover - defensive
@@ -1566,14 +1372,7 @@ _NOISY_LOGGERS = (
 
 @contextmanager
 def _silence_console_logging() -> Iterator[None]:
-    """Detach console log handlers and mute noisy library loggers.
-
-    This is the *Python-side* silencer. It is necessary but **not sufficient** for
-    a corruption-free TUI: C-extension libraries (opencv, PIL, Appium child
-    processes) and Python's own ``logging.lastResort`` can still bypass this and
-    write directly to fd 2. The fd-level redirect (:func:`_redirect_stderr_fd`)
-    is what makes the UI bulletproof; this layer just keeps the redirect log clean.
-    """
+    """Detach Python console log handlers and mute noisy library loggers (pairs with ``_redirect_stderr_fd`` for C/fd-2 output)."""
     from rich.logging import RichHandler  # local import: keep top-level imports light
 
     def _is_console_handler(handler: logging.Handler) -> bool:
@@ -1634,26 +1433,14 @@ def _silence_console_logging() -> Iterator[None]:
 
 @contextmanager
 def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
-    """Redirect fd 2 (stderr) to a file so nothing can corrupt the full-screen UI.
+    """Redirect fd 2 (stderr) via ``os.dup2`` so C extensions and child processes cannot corrupt prompt_toolkit's screen.
 
-    Why this is the right hammer: prompt_toolkit owns stdout (the alternate screen
-    buffer) and renders incrementally — it assumes the cursor is where it left it.
-    Any rogue byte written to the terminal between renders desynchronises that
-    model, leaving half-erased entries and a status bar that drifts offscreen.
-
-    Patching ``sys.stderr`` alone isn't enough: C extensions (opencv, PIL), child
-    processes started by drivers, and Python's own ``logging.lastResort`` can all
-    write straight to fd 2. ``os.dup2`` redirects at the kernel level, catching
-    everything. Restored on exit so post-quit output (teardown messages, tracebacks
-    from a crashed TUI) lands on the real terminal.
+    Restored on exit so post-quit output and crash tracebacks reach the real terminal.
     """
     try:
         real_stderr_fd = sys.stderr.fileno()
     except (AttributeError, OSError):
-        # sys.stderr is already a non-fd stream (e.g. test harness, embedded host).
-        # Best we can do is the Python-level swap; UI corruption from C extensions
-        # is no longer possible because there's nothing to dup, but it's also no
-        # longer our concern.
+        # sys.stderr is a non-fd stream (e.g. test harness); Python-level swap is sufficient.
         saved_sys_stderr = sys.stderr
         log_file = open(target_path, "w", buffering=1)
         sys.stderr = log_file
@@ -1682,13 +1469,7 @@ def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
 
 
 def live_main(folder_path: Optional[str] = None) -> None:
-    """Entry point for the ``optics live`` command: open the interactive session.
-
-    The folder defaults to the current directory, and a ``config.yaml`` is required:
-    it may declare one enabled driver (appium/selenium/playwright/…) with at least
-    one enabled element source, or no enabled driver for API/flow-only projects.
-    A missing or invalid config fails with a clear message (no auto-defaults).
-    """
+    """Entry point for ``optics live``; requires ``config.yaml`` in ``folder_path`` (defaults to cwd)."""
     from optics_framework.helper import updates
     from optics_framework.helper.live_tui import LiveTUI  # local import: heavy UI deps
 

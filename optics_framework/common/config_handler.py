@@ -451,7 +451,6 @@ class Config(BaseModel):
     include: Optional[List[str]] = None
     exclude: Optional[List[str]] = None
     event_attributes_json: Optional[str] = None
-    halt_duration: float = 0.1
     ai_self_heal: bool = False
     strict_element_match: bool = False
     ocr_while_waiting: bool = True
@@ -638,35 +637,6 @@ def config_from(data: Mapping[str, Any]) -> Config:
         raise OpticsError(Code.E0501, message=invalid_fields(e, data)) from e
 
 
-def deep_merge(c1: Config, c2: Config) -> Config:
-    """
-    Recursively merge two Config objects, giving priority to c2.
-
-    Note on list-valued keys: a list in ``c2`` REPLACES the one in ``c1``
-    wholesale — it is not merged item-by-item. This matters for a project's
-    ``driver_sources``/``elements_sources`` etc.: a project that lists its
-    sources overrides the defaults' source list rather than appending to it.
-    """
-    d1 = c1.model_dump()
-    d2 = c2.model_dump()
-
-    def _merge_dicts(d1, d2):
-        merged = d1.copy()
-        for key, value in d2.items():
-            if (
-                isinstance(value, Mapping)
-                and key in merged
-                and isinstance(merged[key], Mapping)
-            ):
-                merged[key] = _merge_dicts(dict(merged[key]), dict(value))
-            else:
-                merged[key] = value
-        return merged
-
-    merged_dict = _merge_dicts(d1, d2)
-    return Config(**merged_dict)
-
-
 class ConfigHandler:
     """Holds a project's resolved configuration.
 
@@ -685,7 +655,6 @@ class ConfigHandler:
     ]
 
     def __init__(self, config: Config):
-        self.project_name: Optional[str] = None
         if config.execution_output_path is None:
             if config.project_path is not None:
                 config.execution_output_path = os.path.join(
@@ -702,25 +671,6 @@ class ConfigHandler:
         self._precompute_enabled_configs()
         initialize_handlers(self.config)
 
-    def set_project(self, project_name: str) -> None:
-        self.project_name = project_name
-
-    def update_config(self, new_config: dict) -> None:
-        """
-        Update the current configuration with a new configuration dictionary or Config object.
-        This will merge the new configuration into the existing one.
-        """
-        current_config = self.config
-        if isinstance(new_config, dict):
-            new_config_obj = Config(**new_config)
-        elif isinstance(new_config, Config):
-            new_config_obj = new_config
-        else:
-            raise OpticsError(Code.E0503, message="new_config must be a dict or Config object")
-        merged_config = deep_merge(current_config, new_config_obj)
-        self.config = merged_config
-        self._precompute_enabled_configs()
-
     def _is_enabled(self, details: Any) -> bool:
         """Check if a configuration is enabled."""
         return details.enabled
@@ -734,15 +684,6 @@ class ConfigHandler:
                 for name, details in item.items()
                 if self._is_enabled(details)
             ]
-
-    def get_dependency_config(self, dependency_type: str, name: str) -> Optional[Dict[str, Any]]:
-        for item in getattr(self.config, dependency_type):
-            if name in item and item[name].enabled:
-                return {
-                    "url": item[name].url,
-                    "capabilities": item[name].capabilities
-                }
-        return None
 
     def get(self, key: str, default: Any = None) -> Any:
         if key in self.DEPENDENCY_KEYS:

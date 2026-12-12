@@ -1,11 +1,6 @@
-"""BrowserStack App Automate: each leased device is a session that BrowserStack allocates from the entry's selector.
+"""BrowserStack App Automate lease provider.
 
-The entry's own ``bstack:options`` hold what BrowserStack documents there: ``deviceName`` and ``osVersion`` (a regex,
-"the first available device that matches"), ``userName`` and ``accessKey``. The plan's parallel sessions are counted
-across the account, so ``free`` reads ``plan.json`` and leaves what other runs use. A session asked for past the plan
-waits in BrowserStack's queue with no answer for up to 15 minutes, and the hub turns away a selector that matches no
-device or a full queue with HTTP 200 and no session, so the pool asks only for a free device and checks the selector
-against the device list before any session starts.
+Checks ``plan.json`` and the device list up front because BrowserStack queues over-plan sessions for up to 15 min and rejects bad selectors with HTTP 200 and no session.
 """
 import copy
 import re

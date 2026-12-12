@@ -20,9 +20,6 @@ class Tn3270Screen(EncodedScreenshotSource):
     NAME = "tn3270_screen"
     REQUIRED_DRIVER_TYPE = "tn3270"
 
-    def __init__(self, driver: Optional[Any] = None) -> None:
-        self.driver = driver
-
     def _require_driver(self) -> Any:
         return utils.require_driver(self.driver, "Tn3270Screen")
 

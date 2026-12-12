@@ -14,11 +14,7 @@ _MatchResult = tuple[Literal[True], tuple[int, int], tuple[tuple[int, int], tupl
 
 
 class _IndexMiss:
-    """Distinct matches exist but ``index`` selects none: definitive not-found.
-
-    Callers must not fall back to SIFT, which has no ``index`` notion and
-    would return its single best match -- a false positive.
-    """
+    """Sentinel when matches exist but ``index`` selects none, preventing a SIFT false positive."""
 
     __slots__ = ()
 
@@ -207,20 +203,11 @@ def _pick(hits: list[_Hit], index: int | None) -> _Hit | _IndexMiss | None:
 
 
 class TemplateMatchingHelper(ImageInterface):
-    """Detect a reference template inside a frame.
-
-    ``cv2.matchTemplate`` runs coarse-to-fine: first at the template's own
-    size, then over ``scale_range`` on contrast-equalised images. The SIFT +
-    FLANN + RANSAC fallback (rotation invariant) runs only when both find
-    nothing. The fallback reuses one feature-capped
-    SIFT and one FLANN matcher per helper and releases large intermediates
-    promptly, keeping per-call memory bounded under concurrent load.
-    """
+    """Detect a reference template via coarse-to-fine ``cv2.matchTemplate``, with SIFT + FLANN + RANSAC fallback."""
 
     _DEFAULT_SIFT_NFEATURES = 2000
 
     def __init__(self, config=None):
-        """Initialize from a config dict; raises ValueError when it is None."""
         self.config = config
         if config is None:
             raise ValueError("Configuration must be provided.")
@@ -293,16 +280,9 @@ class TemplateMatchingHelper(ImageInterface):
         self, frame: np.ndarray, template: np.ndarray, confidence_level: float,
         index: int | None, prepared: _PreparedTemplate | None = None,
     ) -> _MatchResult | _IndexMiss | None:
-        """Locate ``template`` in ``frame`` via normalised cross-correlation.
+        """Locate ``template`` via normalised cross-correlation; returns match, ``None``, or ``_INDEX_MISS``.
 
-        Returns the match tuple on success, ``None`` when nothing clears
-        ``confidence_level`` (caller may fall back to SIFT), or ``_INDEX_MISS``
-        when distinct matches exist but ``index`` selects none. ``index=None``
-        takes the strongest match; an integer takes the n-th distinct match in
-        reading order. The first pass matches at the template's own size; only
-        when it finds nothing does a second pass sweep ``scale_range``. That
-        pass runs on contrast-equalised images, which keeps the many trial
-        scales from lifting look-alike icons over the bar.
+        The scale-sweep pass runs on contrast-equalised images so trial scales do not lift look-alike icons over the bar.
         """
         th, tw = template.shape[:2]
         if th == 0 or tw == 0:
@@ -390,11 +370,7 @@ class TemplateMatchingHelper(ImageInterface):
         confidence_level: float, min_inliers: int,
         prepared: _PreparedTemplate | None = None,
     ) -> tuple[int, int, tuple[int, int], tuple[int, int]]:
-        """SIFT + FLANN + RANSAC homography.
-
-        Returns ``(center_x, center_y, top_left, bottom_right)``; raises
-        ``RuntimeError`` on a miss (legacy contract).
-        """
+        """SIFT + FLANN + RANSAC homography; raises ``RuntimeError`` on miss (legacy contract)."""
         sift = self._get_sift()
         flann = self._get_flann()
 
@@ -469,16 +445,7 @@ class TemplateMatchingHelper(ImageInterface):
     def find_element(
         self, input_data, image, index=None, confidence_level=0.85, min_inliers=10
     ):
-        """Match a template in a frame: matchTemplate fast path, SIFT fallback.
-
-        ``index`` selects the n-th distinct match top-to-bottom, left-to-right;
-        ``None`` selects the strongest. Returns
-        ``(True, center, (top_left, bottom_right))``, or ``None`` when distinct
-        matches exist but ``index`` selects none of them -- not-found, never a
-        SIFT false positive. ``confidence_level`` is a correlation threshold
-        here (higher = stricter) but a Lowe ratio factor in ``_sift_match``
-        (higher = more lenient).
-        """
+        """Match a template via ``matchTemplate`` with SIFT fallback; ``confidence_level`` is correlation here and Lowe ratio in SIFT."""
         if input_data is None:
             raise ValueError("Input data is None.")
         prepared = self._get_prepared_template(image)
@@ -504,11 +471,7 @@ class TemplateMatchingHelper(ImageInterface):
         return True, (center_x, center_y), (top_left, bottom_right)
 
     def assert_elements(self, input_data, elements, rule="any"):
-        """Locate each template in the frame per ``rule`` ("any"/"all").
-
-        Returns ``(True, annotated_frame)`` on success; raises ``RuntimeError``
-        when the rule is not satisfied.
-        """
+        """Locate each template per ``rule`` ("any"/"all"); returns ``(True, annotated_frame)`` or raises ``RuntimeError``."""
         annotated_frame = input_data.copy()
         found_status = dict.fromkeys(elements, False)
 
@@ -556,11 +519,7 @@ class TemplateMatchingHelper(ImageInterface):
         confidence_level=0.85,
         min_inliers=10,
     ) -> tuple[Literal[True], tuple[int, int], list[tuple[int, int]]]:
-        """Match ``reference_data`` in ``input_data``; apply pixel ``offset`` to the center.
-
-        Returns ``(True, (x, y), [top_left, bottom_right])``; raises
-        ``RuntimeError`` when no match is found.
-        """
+        """Match ``reference_data`` and apply pixel ``offset`` to center; raises ``RuntimeError`` on miss."""
         if offset is None:
             offset = [0, 0]
 

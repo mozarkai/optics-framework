@@ -16,11 +16,7 @@ class MissingExtraError(RuntimeError):
 
 
 def reinstall_guidance() -> tuple[str, ...]:
-    """Reinstall advice for the environment actually in use.
-
-    A broken install is precisely the case where a hardcoded ``pip install`` is
-    most likely to be wrong: uv and pipx environments have no pip to run, and a
-    manager-owned one would discard the reinstall on its next sync."""
+    """Environment-specific reinstall commands (never hardcoded ``pip install`` for uv/pipx/manager venvs)."""
     env = detect()
     package = "optics-framework"
     if env.kind is EnvKind.TOOL:

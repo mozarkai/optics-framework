@@ -21,12 +21,10 @@ _RESPONSE_TOOL = "respond"
 
 
 class AnthropicLLM(LLMInterface):
-    """
-    Claude via the ``anthropic`` SDK, on the Claude API, Amazon Bedrock or Google Vertex AI.
+    """Claude via the ``anthropic`` SDK (Claude API, Bedrock, or Vertex AI).
 
-    Structured output is a forced call to a single tool whose input schema is the response
-    schema. Forced tool use works on every platform and Claude model, which native JSON
-    output does not yet.
+    Uses a forced single-tool call for structured output because native JSON
+    output does not yet work on every platform and Claude model.
     """
 
     def __init__(self, config: dict[str, Any] | None = None):

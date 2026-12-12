@@ -75,17 +75,11 @@ class LLMInterface(ABC):
         *,
         temperature: Optional[float] = None,
     ) -> str:
-        """
-        Return the model's text response.
+        """Return the model's text response.
 
-        :param prompt: The user prompt.
-        :param images: Optional raw image bytes (PNG/JPEG). Kept as bytes (not base64 or
-                       numpy) so the interface stays SDK-agnostic.
-        :param system: Optional system instruction.
-        :param response_schema: Optional JSON schema. When provided the engine forces JSON
-                                output and the returned string is a JSON document.
-        :param temperature: Optional sampling temperature override.
-        :return: The model response text (a JSON document when ``response_schema`` is set).
+        ``images`` are raw encoded image bytes (PNG/JPEG, not base64 or numpy) so the
+        interface stays SDK-agnostic. When ``response_schema`` (a JSON schema) is
+        provided, the engine forces JSON output and returns a JSON document string.
         """
         raise NotImplementedError
 
@@ -98,12 +92,10 @@ class LLMInterface(ABC):
         *,
         temperature: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """
-        Convenience wrapper: call :meth:`generate` in JSON mode and parse the result.
+        """Convenience wrapper: call :meth:`generate` in JSON mode and parse the result.
 
         Concrete (non-abstract) so every engine inherits consistent JSON handling.
-
-        :raises OpticsError: ``Code.E0801`` if the model returns undecodable JSON.
+        Raises ``OpticsError`` (``Code.E0801``) if the model returns undecodable JSON.
         """
         text = self.generate(
             prompt,

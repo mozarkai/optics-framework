@@ -15,24 +15,6 @@ from optics_framework.common.page_masking import masked_appium_source
 
 class AppiumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
-    """
-    Appium Find Element Class
-    """
-
-    driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
-    tree: Optional[Any]
-    root: Optional[Any]
-
-    def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Appium Find Element Class.
-        Args:
-            driver: The Appium driver instance (should be passed explicitly).
-            config: Optional config dictionary for extensibility.
-        """
-        self.driver = driver
-        self.tree = None
-        self.root = None
 
     def _require_driver(self) -> WebDriver:
         if self.driver is None:
@@ -42,24 +24,8 @@ class AppiumFindElement(ElementSourceInterface):
             return self.driver.driver
         return self.driver
 
-    def capture(self) -> None:
-        """
-        Capture the current screen state.
-
-        Returns:
-            None
-        """
-        internal_logger.exception('Appium Find Element does not support capturing the screen state.')
-        raise NotImplementedError('Appium Find Element does not support capturing the screen state.')
-
-
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
-        # Fetch the current UI tree (page source) from the Appium driver.
+        """Return ``(page_source, timestamp)`` for the current screen."""
         self._require_driver()
         self.tree, page_source = masked_appium_source(self.driver, str(utils.appium_page_source(self.driver)))
         timestamp = utils.get_timestamp()
@@ -68,26 +34,6 @@ class AppiumFindElement(ElementSourceInterface):
         else:
             self.root = None
         return str(page_source), str(timestamp)
-
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        """
-        Get all interactive elements from the current page source.
-
-        Args:
-            filter_config: Optional list of filter types (not used for this implementation).
-
-        Returns:
-            list: A list of interactive elements (buttons, links, etc.) found in the page source.
-        """
-        # Debug, not exception: the strategy chain screens this source out of the
-        # extraction path by capability, so reaching here is a caller's direct use --
-        # not a failure worth an ERROR-level traceback on a per-call hot path.
-        internal_logger.debug(
-            'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
-        )
-        raise NotImplementedError(
-            'Appium Find Element does not support getting interactive elements. Please use AppiumPageSource for this functionality.'
-        )
 
     def can_locate(self, element: str) -> bool:
         element_type = utils.determine_element_type(element)
@@ -111,15 +57,7 @@ class AppiumFindElement(ElementSourceInterface):
         return AppiumBy.ACCESSIBILITY_ID, text
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
-        """
-        Find the specified element on the current page.
-
-        Args:
-            element: The element to find on the page.
-
-        Returns:
-            The found element object if found, None otherwise.
-        """
+        """Return the located WebElement handle, or ``None`` for unsupported element types (such as images); raises when a supported locator misses."""
         driver = self._require_driver()
         element_type = utils.determine_element_type(element)
 
@@ -171,21 +109,12 @@ class AppiumFindElement(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """
-        Return bounding boxes for each element using WebElement location and size.
-        Compatible with Android (UIAutomator2) and iOS (XCUITest); both expose
-        W3C location/size/rect on the WebElement.
-        """
         return utils.bboxes_from_webelements(self.locate, elements)
 
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """
-        Return bounding box for an already-located Appium WebElement.
-        Uses location/size or rect first (Android and iOS); falls back to
-        get_attribute("bounds") (Android) or get_attribute("rect") (iOS).
-        """
+        """Bounding box for an Appium WebElement, falling back to Android ``bounds`` or iOS ``rect``."""
         bbox = utils.bbox_from_webelement_like(element)
         if bbox is not None:
             return bbox
@@ -208,10 +137,7 @@ class AppiumFindElement(ElementSourceInterface):
         self, elements: List[str], timeout: int, rule: str,
         check_fn: Callable[[str], bool], error_desc: str, not_found_desc: str,
     ):
-        """Shared polling loop backing assert_elements/assert_elements_visible.
-
-        Only the per-element check (presence vs. visibility) and error text differ.
-        """
+        """Shared polling loop for ``assert_elements`` and ``assert_elements_visible``."""
         if rule not in ["any", "all"]:
             raise OpticsError(Code.E0403, message="Invalid rule. Use 'any' or 'all'.")
 
@@ -231,34 +157,13 @@ class AppiumFindElement(ElementSourceInterface):
         )
 
     def assert_elements(self, elements: List[str], timeout: int = 10, rule: str = "any"):
-        """
-        Assert that elements are present based on the specified rule.
-
-        Args:
-            elements (list): List of elements to locate.
-            timeout (int): Maximum time to wait for elements.
-            rule (str): Rule to apply ("any" or "all").
-            polling_interval (float): Interval between retries in seconds.
-
-        Returns:
-            bool: True if the assertion passes.
-
-        Raises:
-            Exception: If elements are not found based on the rule within the timeout.
-        """
         return self._assert_elements_common(
             elements, timeout, rule, self.locate,
             error_desc="element assertion", not_found_desc="Elements not found",
         )
 
     def _is_within_screen_bounds(self, located: Any) -> bool:
-        """True if `located`'s bounding box intersects the viewport or one of the app's windows.
-
-        `.is_displayed()` alone doesn't check this on Appium (confirmed on both Android and
-        iOS: an element scrolled well off-screen still reports displayed=True), the same class
-        of gap Selenium's `is_displayed()` has -- closed there via a getBoundingClientRect() vs.
-        viewport check. This is the Appium equivalent, using bounds and the app areas instead of JS.
-        """
+        """True if ``located``'s bounds intersect the screen; Appium's ``is_displayed()`` stays True when scrolled off-screen."""
         try:
             bbox = self.get_bbox_for_element(located)
             if bbox is None:
@@ -271,15 +176,7 @@ class AppiumFindElement(ElementSourceInterface):
             return False
 
     def _is_located_and_displayed(self, element: str) -> bool:
-        """True only if `element` both locates, is currently displayed, and is within the
-        current screen bounds.
-
-        `locate()` alone only proves the element exists in the accessibility tree --
-        Appium's find_element does not filter on visibility, so an element scrolled
-        off-screen (but still present in the hierarchy dump) locates successfully too.
-        `.is_displayed()` alone isn't enough either -- it doesn't account for scroll position,
-        so it's paired with `_is_within_screen_bounds` below.
-        """
+        """True only if ``element`` locates, is displayed, and intersects screen bounds (``find_element`` ignores visibility)."""
         try:
             located = self.locate(element)
             return bool(
@@ -303,17 +200,7 @@ class AppiumFindElement(ElementSourceInterface):
         return [check(element) for element in elements]
 
     def assert_elements_visible(self, elements: List[str], timeout: int = 10, rule: str = "any"):
-        """
-        Assert that elements are currently displayed on screen (not merely present in the
-        accessibility tree) based on the specified rule.
-
-        Works identically for Android (UiAutomator2) and iOS (WebDriverAgent) -- both pair
-        WebElement.is_displayed() with a bounding-box-vs-window-size intersection check, since
-        is_displayed() alone doesn't account for scroll position on either platform.
-
-        Raises:
-            TimeoutError: If elements are not visible based on the rule within the timeout.
-        """
+        """Assert that elements are displayed and within screen bounds based on ``rule`` (``"any"`` or ``"all"``); raises ``TimeoutError`` on timeout."""
         return self._assert_elements_common(
             elements, timeout, rule, self._is_located_and_displayed,
             error_desc="element visibility assertion", not_found_desc="Elements not visible",

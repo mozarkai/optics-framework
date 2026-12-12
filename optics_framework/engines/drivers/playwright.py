@@ -260,8 +260,7 @@ class Playwright(DriverInterface):
         internal_logger.info("[Playwright] Driver initialized")
 
     def _setting(self, key, default):
-        """A driver setting from config.yaml's `capabilities`, where
-        `optics configure` puts it, or from the top level of the driver entry."""
+        """Driver setting from ``capabilities`` or the top level of the driver entry."""
         capabilities = self.config.get("capabilities") or {}
         if key in capabilities:
             return capabilities[key]
@@ -298,15 +297,9 @@ class Playwright(DriverInterface):
         return int(self._setting("settle_timeout_ms", self.DEFAULT_SETTLE_TIMEOUT_MS)) / 1000
 
     def wait_for_page_settled(self) -> None:
-        """Wait, at most ``settle_timeout_ms``, until the page stops navigating and its
-        DOM stops changing.
+        """Wait up to ``settle_timeout_ms`` until navigation and DOM mutations stop; capping out is not an error.
 
-        ``goto`` returns at ``domcontentloaded``, before a single-page app renders or
-        runs its client-side redirects, so a snapshot taken straight after it can see
-        an empty shell or hit a page mid-navigation. Appium's page source already waits
-        for UI idle and Selenium's ``get`` waits for load; this gives Playwright reads
-        the same footing. Reaching the cap is not an error: a page that never goes
-        quiet (a live stream, a ticking clock) is read as it is.
+        ``goto`` returns at ``domcontentloaded`` before SPAs render or redirect, unlike Appium idle and Selenium ``get``.
         """
         budget_s = self._settle_timeout_s()
         if budget_s <= 0 or self.page is None:
@@ -331,10 +324,6 @@ class Playwright(DriverInterface):
                 return
             await asyncio.sleep(self.SETTLE_POLL_S)
         internal_logger.debug("[Playwright] Page still changing after %.1fs; reading it anyway", budget_s)
-
-    # =====================================================
-    # APP / SESSION
-    # =====================================================
 
     def connect(self) -> None:
         self.launch_app()
@@ -462,11 +451,9 @@ class Playwright(DriverInterface):
                 await response.dispose()
 
     async def _allow_page_copies(self):
-        """Headless Chromium refuses the copy a page makes on a click; grant write only there.
+        """Grant ``clipboard-write`` on headless Chromium only, which refuses page-initiated copies on click.
 
-        A headed, Electron, or ``url`` session shares the machine's clipboard. Granting
-        ``clipboard-write`` at start would let any secure page overwrite it without the
-        click gesture, and would bypass ``refuse_host_clipboard`` (keywords only).
+        Headed/Electron/remote sessions share the host clipboard and must not let pages overwrite it or bypass ``refuse_host_clipboard``.
         """
         if self._setting("browser", "chromium") != "chromium" or self.uses_host_clipboard():
             return
@@ -824,21 +811,15 @@ class Playwright(DriverInterface):
         raise OpticsError(Code.E0102, message)
 
     async def _launch_other_app_async(self, app_name: str, event_name=None):
-        """
-        Launch another app in a new tab (not a new window).
-        Creates a new page in the existing browser context.
-        """
+        """Open ``app_name`` in a new tab of the existing browser context."""
         try:
             if self._context is None:
-                # If no context exists, initialize browser first
                 internal_logger.info("[Playwright] No existing context, initializing browser")
                 await self._launch_app_async(None, event_name=event_name)
 
-            # Create a new page (tab) in the existing context
             internal_logger.debug("[Playwright] Creating new tab for %s", app_name)
             self.page = await self._context.new_page()
 
-            # Navigate to the new URL
             if app_name:
                 internal_logger.debug("[Playwright] Navigating to %s", app_name)
                 await self._navigate_to(app_name)
@@ -862,10 +843,7 @@ class Playwright(DriverInterface):
         )
 
     async def _navigate_to(self, url: str):
-        """
-        Navigate to a URL with configurable timeout and wait condition.
-        If navigation times out but the URL is reached, continue with a warning.
-        """
+        """Navigate to ``url``; warn and continue if navigation times out after the URL is already reached."""
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
 
@@ -996,37 +974,16 @@ class Playwright(DriverInterface):
     def get_app_version(self) -> str:
         return "get_app_version not supported for Playwright"
 
-
     def _normalize_locator(self, element):
-        """
-        Normalize a selector string for Playwright locator.
-
-        If element is already a Playwright locator object, return it as-is.
-        If element is a string and is an XPath, prefix it with 'xpath='.
-        Otherwise, return the string as-is.
-
-        Args:
-            element: String selector or Playwright locator object
-
-        Returns:
-            String selector (with xpath= prefix if needed) or locator object
-        """
-        # If it's already a locator object, return as-is
+        """Prefix raw XPath strings with ``xpath=``; pass existing locators and other selectors through."""
         if not isinstance(element, str):
             return element
 
-        # Check if it's an XPath selector
         element_type = utils.determine_element_type(element)
-        if element_type == "XPath":
-            # If it doesn't already have the xpath= prefix, add it
-            if not element.lower().startswith("xpath="):
-                return f"xpath={element}"
+        if element_type == "XPath" and not element.lower().startswith("xpath="):
+            return f"xpath={element}"
 
         return element
-
-    # =====================================================
-    # PRESS / CLICK
-    # =====================================================
 
     @network_action
     def press_element(self, element: str, repeat: int = 1, event_name=None):
@@ -1223,10 +1180,6 @@ class Playwright(DriverInterface):
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
 
-    # =====================================================
-    # TEXT INPUT
-    # =====================================================
-
     @network_action
     def enter_text(self, text, event_name=None):
         self.run(self._type(self.page.keyboard, text))
@@ -1326,10 +1279,6 @@ class Playwright(DriverInterface):
         normalized = self._normalize_locator(element)
         return self.page.locator(normalized) if isinstance(normalized, str) else normalized
 
-    # =====================================================
-    # LONG PRESS / DRAG
-    # =====================================================
-
     def long_press(self, target: Any, seconds: float, event_name=None):
         self._refuse_touch("long press")
         self.run(
@@ -1396,9 +1345,7 @@ class Playwright(DriverInterface):
         return super().supports(capability)
 
     def _has_touch(self) -> bool:
-        """Whether the page takes touches: the open context's answer, else that of the ``device`` profile it
-        will open with, so a caller that asks before ``launch_app``, as an MCP session does when it lists its
-        keywords, gets the same answer."""
+        """Whether the page takes touches, checking the configured ``device`` profile before launch so MCP keyword lists agree."""
         if self._context is not None:
             return self._touch
         device = self._setting("device", None)
@@ -1427,10 +1374,6 @@ class Playwright(DriverInterface):
                 "Use a profile without a touch screen, or a phone through Appium.",
             )
 
-    # =====================================================
-    # SCROLL / SWIPE
-    # =====================================================
-
     @network_action
     def swipe(self, x, y, direction, swipe_length, event_name=None):
         self.run(self._swipe_async(x, y, direction, swipe_length))
@@ -1452,15 +1395,10 @@ class Playwright(DriverInterface):
 
     @network_action
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name=None):
-        """
-        Playwright-safe swipe_element:
-        Translates swipe into scroll on the element's nearest scrollable container.
-        """
-
+        """Translate swipe into scroll on the element's nearest scrollable container."""
         if not self.page:
             raise RuntimeError(self.PAGE_NOT_INITIALIZED_MSG)
 
-        # 🔒 Web rule: swipe == scroll
         try:
             self.run(
                 self._swipe_element_async(
@@ -1482,7 +1420,6 @@ class Playwright(DriverInterface):
 
         delta_x, delta_y = self._scroll_delta(direction, swipe_length)
 
-        # Scroll nearest scrollable parent
         await locator.evaluate(
             """(el, [x, y]) => {
                 const horizontal = x !== 0;
@@ -1519,11 +1456,6 @@ class Playwright(DriverInterface):
         for _ in range(2):
             self.run(self._scroll_by(delta_y, delta_x))
             self.run(self.page.wait_for_timeout(120))
-
-
-    # =====================================================
-    # GETTERS / TERMINATION
-    # =====================================================
 
     @network_action
     def go_back(self, event_name=None):
@@ -1673,11 +1605,9 @@ class Playwright(DriverInterface):
         return not self._setting("headless", False)
 
     def get_clipboard_text(self) -> str:
-        """The text on the clipboard of the browser, as the page would paste it."""
         return self.run(self._clipboard_async(write=False))
 
     def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
-        """Put ``text`` on the clipboard of the browser, for the page to paste."""
         self.run(self._clipboard_async(write=True, text=text))
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
@@ -1707,10 +1637,7 @@ class Playwright(DriverInterface):
         return reply.get("text", "")
 
     async def _grant_clipboard(self, permissions: list[str]) -> None:
-        """Let the page's site use the clipboard; a ``file:`` page has no site, so the grant covers the whole context.
-
-        ``about:`` and ``data:`` pages are not granted (they are not secure contexts); the evaluate step reports insecure.
-        """
+        """Grant clipboard permissions for the page's origin (context-wide for ``file:``; skipped for insecure ``about:``/``data:``)."""
         url = urlsplit(self.page.url)
         if url.scheme in ("http", "https"):
             origin = f"{url.scheme}://{url.netloc}"
@@ -1764,9 +1691,6 @@ class Playwright(DriverInterface):
             self._as_locator(element).evaluate(utils.TEXT_OR_VALUE_JS),
             timeout_s=self._call_budget_s(self.element_timeout_s()),
         )
-
-    def force_terminate_app(self, app_name: str, event_name=None):
-        self._unsupported("force_terminate_app")
 
     def terminate(self):
         extra = self.DRIVER_EXIT_S
@@ -1929,21 +1853,9 @@ class Playwright(DriverInterface):
 
     @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript in the current browser context.
-
-        :param script: The JavaScript code to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        """
         return self.run(self._execute_script_async(script, *args, event_name=event_name))
 
     async def _execute_script_async(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """Async helper for execute_script."""
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
 
@@ -1952,7 +1864,7 @@ class Playwright(DriverInterface):
 
         try:
             result = await self._evaluate(script, args)
-            internal_logger.debug(f"[Playwright] Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"[Playwright] Executed script: {script[:100]}...")
             internal_logger.debug(f"[Playwright] Script execution result: {result}")
 
             return result

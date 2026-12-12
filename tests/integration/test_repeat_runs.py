@@ -44,7 +44,7 @@ def _write_csv(path, headers, rows):
 
 
 def _project(path, mode, cases, modules):
-    config = 'save_captures: false\nhalt_duration: 0\n'
+    config = 'save_captures: false\n'
     if mode == 'pool':
         config += 'devices:\n'
         for name, width in [('Wide', 1024), ('Narrow', 480)]:

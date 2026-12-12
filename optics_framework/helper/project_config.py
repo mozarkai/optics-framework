@@ -1,25 +1,4 @@
-"""Interactive builder for a project-specific ``config.yaml``.
-
-Asks the beginner only about the platform they picked (a Selenium user never
-sees an Appium question), then renders a fully commented config file that keeps
-the explanatory comments of the ``_STARTER_CONFIG`` template in
-``initialize.py`` — which is why the output is built as text rather than
-serialised from a model with ``yaml.dump``.
-
-Answers schema (normalised):
-  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-chrome" | "web-selenium" | "bluetooth" | "mainframe"
-  mainframe:      tn3270_url, tn3270_model, tn3270_codepage, tn3270_lu_name
-  android:        device_name, platform_name, app_package, app_activity,
-                  appium_url
-  ios:            device_name, platform_name, bundle_id, appium_url
-  desktop:        platform_name (Mac | Linux | Windows), app, appium_url
-  web-selenium:   selenium_url
-  web-playwright: browser, headless (bool)
-  web-chrome:     chrome_profile (a selector from `optics chrome status`; blank for the default browser)
-  bluetooth:      ble_platform, ble_serial, width, height, ble_screen (camera | usb | none),
-                  camera_url
-  common:         ocr (bool), log_level (str, default "INFO")
-"""
+"""Interactive ``config.yaml`` builder; rendered as text rather than ``yaml.dump`` to preserve explanatory comments."""
 import os
 import sys
 from pathlib import Path
@@ -32,8 +11,6 @@ from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.engines.vision_models.ocr_models import preferred_local_engine
 from optics_framework.helper.onboarding import blank_line
 
-# Every platform maps to exactly ONE action driver; that driver owns the
-# matching ``<driver>_*`` elements sources.
 _DRIVER_BY_PLATFORM = {
     "android": "appium",
     "ios": "appium",
@@ -83,8 +60,7 @@ def _this_desktop() -> str:
 
 
 def _quote(value: object) -> str:
-    """Render a value as a double-quoted YAML scalar (embedded quotes folded
-    to singles so the generated file always stays parseable)."""
+    """Render a double-quoted YAML scalar, folding embedded quotes to singles."""
     return '"' + str(value).replace("\\", "\\\\").replace('"', "'") + '"'
 
 
@@ -177,9 +153,6 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
             default="com.example.app.MainActivity")
         answers["appium_url"] = _ask_appium_url()
     elif platform == "ios":
-        # iOS launches apps by bundle identifier — appPackage/appActivity are
-        # Android-only capabilities and would be ignored (or rejected) by
-        # XCUITest.
         answers["device_name"] = _ask(
             "Device or simulator name", default="iPhone 15")
         answers["platform_name"] = _ask(
@@ -421,13 +394,7 @@ def _vision_sections(answers: dict) -> list[str]:
 
 
 def render_project_config(answers: dict) -> str:
-    """Render the commented ``config.yaml`` TEXT for the given answers.
-
-    Pure function — no prompts, no filesystem. Missing keys fall back to the
-    same example values the interactive flow suggests. Exactly one driver plus
-    its matching elements sources end up ``enabled: true`` (plus the
-    ``answers["ocr_engine"]`` OCR engine when ``answers["ocr"]``); every other entry stays listed
-    but disabled so the file doubles as a reference."""
+    """Purely render commented ``config.yaml`` text with one platform enabled and other entries disabled as reference."""
     platform = answers.get("platform")
     if platform not in _DRIVER_BY_PLATFORM:
         platform = "android"
@@ -453,13 +420,7 @@ def enables_platform(config_path: str, platform: str) -> bool:
 
 
 def write_project_config(folder: str, text: str) -> str:
-    """Write ``text`` with the project's ``name`` to ``<folder>/config.yaml``
-    (creating ``folder`` if needed) and return the written path.
-
-    The name is the one the replaced config.yaml held, else the folder's name,
-    so the report keeps it wherever the project is unpacked. Overwrites
-    unconditionally — the caller owns any confirm-before-overwrite UX (see
-    ``quickstart.py``, which asks before clobbering a template)."""
+    """Unconditionally write ``<folder>/config.yaml``, preserving any existing ``name:`` (else the folder name)."""
     path = os.path.join(folder, "config.yaml")
     safe_fs.write_text(path, _with_name(text, _project_name(path)))
     return path

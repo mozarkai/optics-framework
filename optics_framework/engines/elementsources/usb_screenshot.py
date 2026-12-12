@@ -13,7 +13,6 @@ from optics_framework.common.error import Code, OpticsError
 
 CAPTURE_TIMEOUT_S = 20
 LIST_TIMEOUT_S = 15
-CAPTURE_ONLY = "usb_screenshot only takes screenshots"
 
 
 class Capabilities(BaseModel):
@@ -57,15 +56,6 @@ class UsbScreenshot(EncodedScreenshotSource):
         if self.serial is None:
             self.serial = only_device(self.platform)
         return self.platform.capture(self.serial)
-
-    def locate(self, element, index=None) -> tuple:
-        raise NotImplementedError(CAPTURE_ONLY)
-
-    def assert_elements(self, elements, timeout=30, rule="any") -> None:
-        raise NotImplementedError(CAPTURE_ONLY)
-
-    def get_interactive_elements(self, filter_config=None, compact=False) -> list:
-        raise NotImplementedError(CAPTURE_ONLY)
 
 
 def usb_platform(name: Optional[str]) -> UsbPlatform:
