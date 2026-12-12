@@ -463,16 +463,19 @@ class Appium(DriverInterface):
                 caps = {}
         return caps or self.capabilities or {}
 
+    @classmethod
+    def _platform_capability(cls, caps: dict[str, Any]) -> Any:
+        return caps.get(cls.CAP_PLATFORM_NAME) or caps.get(cls.CAP_APPIUM_PLATFORM_NAME)
+
+    @classmethod
+    def _platform_capability_any_case(cls, caps: dict[str, Any]) -> Any:
+        """``platformName`` as a session start reads it: the two standard keys first, then the key in any letter case."""
+        platform = cls._platform_capability(caps)
+        return platform or next((value for key, value in caps.items() if key.lower() == cls.KEY_PLATFORMNAME), platform)
+
     def _active_platform(self) -> str:
         """Normalized platformName from live or configured capabilities."""
-        caps = self._session_capabilities()
-        platform = caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)
-        if not platform:
-            for key, value in caps.items():
-                if key.lower() == self.KEY_PLATFORMNAME:
-                    platform = value
-                    break
-        return normalize_platform(platform)
+        return normalize_platform(self._platform_capability_any_case(self._session_capabilities()))
 
     def native_ui_platform(self) -> str | None:
         """``android`` or ``ios`` in a native phone session; None on TVs and in iOS browser or web view sessions."""
@@ -540,7 +543,7 @@ class Appium(DriverInterface):
         app_activity: Optional[str],
     ) -> None:
         if app_package:
-            platform = caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)
+            platform = self._platform_capability(caps)
             profile = get_profile(platform) if platform else None
             if profile is not None:
                 for cap_key in profile.app_id_caps:
@@ -676,7 +679,7 @@ class Appium(DriverInterface):
         return permissions if isinstance(permissions, dict) else {}
 
     def _is_android(self, caps: dict[str, Any]) -> bool:
-        return normalize_platform(caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)) == ANDROID
+        return normalize_platform(self._platform_capability(caps)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
         """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
@@ -953,15 +956,9 @@ class Appium(DriverInterface):
             ) from e
 
     def _get_platform_and_options(self, all_caps: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
-        platform = all_caps.get(self.CAP_PLATFORM_NAME) or all_caps.get(self.CAP_APPIUM_PLATFORM_NAME)
-
+        platform = self._platform_capability_any_case(all_caps)
         if not platform:
-            for key in all_caps:
-                if key.lower() == self.KEY_PLATFORMNAME:
-                    platform = all_caps[key]
-                    break
-            if not platform:
-                raise OpticsError(Code.E0104, message=f"'{self.CAP_PLATFORM_NAME}' capability is required.")
+            raise OpticsError(Code.E0104, message=f"'{self.CAP_PLATFORM_NAME}' capability is required.")
 
         internal_logger.debug(f"Appium Server URL: {self.appium_server_url}")
         internal_logger.debug(f"All capabilities from config: {redact_secret_values(all_caps)}")
@@ -1013,12 +1010,7 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
-        platform = (
-            self.capabilities.get(self.CAP_PLATFORM_NAME)
-            or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
-            or ""
-        )
-        platform_lower = str(platform).strip().lower()
+        platform_lower = normalize_platform(self._platform_capability(self.capabilities))
 
         if platform_lower == self.PLATFORM_ANDROID:
             return self._get_android_app_version(app_package_override=app_package)
@@ -1340,7 +1332,7 @@ class Appium(DriverInterface):
         if not (unit := _swipe_unit(direction)):
             return
         end = (x_coor + unit[0] * swipe_length, y_coor + unit[1] * swipe_length)
-        platform = self.capabilities.get(self.CAP_PLATFORM_NAME) or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
+        platform = self._platform_capability(self.capabilities)
         # Standard driver.swipe() is flaky on iOS, so pause before moving for consistent results.
         hold_s, move_ms = (0.4, 250) if str(platform).lower() == self.PLATFORM_IOS else (None, 1000)
         self._run_touch_swipe((x_coor, y_coor), end, hold_s=hold_s, move_ms=move_ms, event_name=event_name)
@@ -2270,10 +2262,7 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-        platform = (
-                self.capabilities.get(self.CAP_PLATFORM_NAME)
-                or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
-        )
+        platform = self._platform_capability(self.capabilities)
 
         if not platform:
             raise OpticsError(
