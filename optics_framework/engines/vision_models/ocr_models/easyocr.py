@@ -17,16 +17,17 @@ class EasyOCRHelper(TextInterface):
         """
         Initializes the EasyOCR reader.
 
-        :param config: Configuration dict containing language and execution_output_path.
+        :param config: The engine's config.yaml entry. ``capabilities.language`` is one EasyOCR language code, such as
+            ``hi``, or a list of them, such as ``["ch_sim", "en"]``; it defaults to ``en``.
         :type config: dict
 
         :raises RuntimeError: If EasyOCR fails to initialize.
         """
-        # Extract parameters from config or use defaults
-        language = config.get("language", "en") if config else "en"
+        language = ((config or {}).get("capabilities") or {}).get("language") or "en"
+        languages = [language] if isinstance(language, str) else list(language)
 
         try:
-            self.reader = easyocr.Reader([language])
+            self.reader = easyocr.Reader(languages)
             # internal_logger.debug(f"EasyOCR initialized with language: {language}")
         except Exception as e:
             internal_logger.error(f"Failed to initialize EasyOCR: {e}")
