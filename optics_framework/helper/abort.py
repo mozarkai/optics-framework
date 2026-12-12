@@ -43,9 +43,12 @@ def abort_with_panel(lines: list[str], code: str | None = None, status: int = 1)
 
 
 def show_start_panel(lines: list[str], code: str | None = None) -> None:
-    """Print ``lines`` as plain text in a red "Cannot start" panel on stderr, titled with ``code`` when given.
+    """Print ``lines`` in a red "Cannot start" panel on stderr, titled with ``code`` when given.
 
-    Imports ``rich`` lazily so a broken install missing ``rich`` still prints guidance.
+    rich is imported lazily: when the install is broken enough that rich
+    itself is missing, the caller must still get the guidance, not a
+    second traceback. Lines are rendered as plain text, not markup, since
+    they carry test names, paths and exception messages verbatim.
     """
     text = _masked("\n".join(lines))
     try:

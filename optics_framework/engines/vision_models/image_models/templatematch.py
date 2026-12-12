@@ -329,9 +329,21 @@ class TemplateMatchingHelper(ImageInterface):
     def _distinct_peaks(
         res: np.ndarray, confidence_level: float, tw: int, th: int
     ) -> list[tuple[int, int]]:
-        """Qualifying correlation peaks, one per instance, in reading order.
+        """Qualifying correlation peaks, one per matched instance, in reading order.
 
-        Caps candidates to stay linear on flat plateaus and suppresses per-axis so wide/short templates do not merge stacked hits.
+        ``matchTemplate`` correlates strongly across a neighbourhood of every
+        true match, so the qualifying pixels are collapsed to one point per
+        instance: a vectorised local-maximum filter first, then greedy
+        suppression of anything within half a template of an already-kept peak.
+        Suppression consults a boolean map and only the highest-scoring
+        ``_PEAK_CANDIDATE_CAP`` local maxima enter the greedy pass, keeping the
+        cost linear in candidates when degenerate frames correlate into huge
+        plateaus of qualifying pixels. The radii are per-axis, so a
+        wide-and-short template does not merge
+        instances stacked vertically. Survivors are ordered top-to-bottom,
+        left-to-right so ``index`` selects the n-th match *on screen*, the same
+        way the OCR engines interpret it. Instances closer than half a
+        template on an axis still merge, so ``index`` counts visual groups.
         """
         dx, dy = max(1, tw // 2), max(1, th // 2)
         neighbourhood = np.ones((2 * dy + 1, 2 * dx + 1), np.uint8)

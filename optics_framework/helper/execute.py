@@ -832,8 +832,10 @@ class BaseRunner:
             self._run_on(args.device)
         self._load_popup_rules()
 
+        # Load templates after config is set
         self._load_templates()
 
+        # Ensure logging is configured before any test execution
         initialize_handlers(self.config)
 
         self._ignore_devices_without_a_block()
@@ -1198,7 +1200,10 @@ def run_until_stopped(coroutine):
 
 
 def ignore_stops() -> None:
-    """Ignore stop signals in the main thread so shutdown cleanup is not interrupted."""
+    """Ignore every stop from now on, in the main thread: a run that ends as stopped would only be cut short by one.
+
+    For the cleanup of a stopped run, and for a command whose process ends with its stop. An in-process caller of
+    ``run_project`` gets its own handlers back from ``stops``."""
     if threading.current_thread() is threading.main_thread():
         for stop in _STOP_SIGNALS:
             signal.signal(stop, signal.SIG_IGN)

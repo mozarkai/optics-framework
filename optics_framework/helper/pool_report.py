@@ -1,4 +1,8 @@
-"""Self-contained ``report.html`` for a pool run, built from escaped ``junit_output.xml`` data."""
+"""``report.html`` of a pool run: each test case by device, what differs between devices, and each device's timeline.
+
+One file with nothing to fetch, so it opens from a CI artifact as it does on the machine that ran. Every text comes
+from the run's ``junit_output.xml``, whose messages are already masked, and is escaped here.
+"""
 import base64
 import glob
 from fnmatch import fnmatchcase

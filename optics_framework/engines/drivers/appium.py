@@ -673,7 +673,9 @@ class Appium(DriverInterface):
         return normalize_platform(caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
-        """On Android, hold app launch until permissions are applied; returns ``None`` if ``autoLaunch`` is off or ``autoWebview`` is on."""
+        """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
+        first. Returns the package and activity to start afterwards, or None when nothing is held: a caller that
+        turned ``autoLaunch`` off launches the app itself, and ``autoWebview`` needs the app open as the session starts."""
         package = caps.get(self.CAP_APP_PACKAGE_LEGACY) or caps.get(self.CAP_APP_PACKAGE)
         auto_launch = caps.get("autoLaunch", caps.get("appium:autoLaunch", True))
         if not self._configured_permissions() or not self._is_android(caps) or not package or not auto_launch or _starts_in_web(caps):
@@ -1019,6 +1021,7 @@ class Appium(DriverInterface):
         return str(self.capabilities.get("appVersion", "unknown"))
 
     def _get_android_device_serial(self) -> Optional[str]:
+        # Prefer the serial set by UiAutomator2 in session capabilities after connection
         if self.driver is not None:
             session_serial = self.driver.capabilities.get(self.CAP_SESSION_DEVICE_UDID)
             if session_serial:
