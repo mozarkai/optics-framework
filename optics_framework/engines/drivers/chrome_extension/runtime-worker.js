@@ -1055,12 +1055,11 @@ function frameOffsetResolver(tabId, parents) {
     const index = await executeContent(tabId, frameId, 'frameIndex');
     return executeContent(tabId, parentId, 'childFrameBox', [index]);
   };
-  const offsetOf = async (frameId) => {
-    if (offsets.has(frameId)) return offsets.get(frameId);
+  const resolveOffset = async (frameId) => {
     const parentId = parents.get(frameId);
     const parentOffset = parentId === undefined || parentId < 0 ? null : await offsetOf(parentId);
     const box = parentOffset && await childBox(parentId, frameId);
-    const offset = box
+    return box
       ? {
         x: parentOffset.x + box.x * parentOffset.scaleX,
         y: parentOffset.y + box.y * parentOffset.scaleY,
@@ -1070,8 +1069,16 @@ function frameOffsetResolver(tabId, parents) {
         view: viewThrough(parentOffset.view, box),
       }
       : null;
-    offsets.set(frameId, offset);
-    return offset;
+  };
+  const offsetOf = (frameId) => {
+    if (offsets.has(frameId)) return offsets.get(frameId);
+    // Share the in-flight promise, so parallel callers do not measure the same ancestors again.
+    const pending = resolveOffset(frameId).catch((error) => {
+      offsets.delete(frameId);
+      throw error;
+    });
+    offsets.set(frameId, pending);
+    return pending;
   };
   return offsetOf;
 }
