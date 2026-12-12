@@ -433,6 +433,7 @@ class Config(BaseModel):
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
+    capture_policy: Literal["always", "on_failure", "off"] = "always"
     remote_caller: bool = False
     json_path: Optional[str] = None
     log_level: str = "INFO"
@@ -605,7 +606,7 @@ class Config(BaseModel):
     @property
     def capture_dir(self) -> Optional[str]:
         """Where screenshots, page sources and other screen captures go; None when captures are off."""
-        return self.execution_output_path if self.save_captures else None
+        return self.execution_output_path if self.save_captures and self.capture_policy != "off" else None
 
     def get(self, key: str, default: Any = None) -> Any:
         """
