@@ -59,11 +59,17 @@ _DOMAIN_SAMPLE = {
 }
 _PLATFORM_SAMPLE = {
     **_DOMAIN_SAMPLE, "android": "android", "ios": "ios",
-    "web-playwright": "browser", "web-selenium": "browser",
+    "web-playwright": "browser", "web-chrome": "browser_profile", "web-selenium": "browser",
 }
 
-# The engine a domain or platform installs, when it is not itself a `setup` bundle.
-_INSTALL_TOKEN = {"desktop": "appium", "web-playwright": "playwright", "web-selenium": "selenium"}
+# The engine a domain installs, when the domain is not itself a `setup` bundle.
+_INSTALL_TOKEN = {"desktop": "appium"}
+# A web platform installs only its own engine; the chrome driver drives an installed browser and needs none.
+_PLATFORM_ENGINE: dict[str, str | None] = {
+    "web-playwright": "playwright",
+    "web-selenium": "selenium",
+    "web-chrome": None,
+}
 
 # Each accepted --platform value maps to (domain, explicit_config_platform).
 _PLATFORM_TARGETS: dict[str, tuple[str, str | None]] = {
@@ -72,6 +78,7 @@ _PLATFORM_TARGETS: dict[str, tuple[str, str | None]] = {
     "ios": ("mobile", "ios"),
     "web": ("web", None),
     "web-playwright": ("web", "web-playwright"),
+    "web-chrome": ("web", "web-chrome"),
     "web-selenium": ("web", "web-selenium"),
     "desktop": ("desktop", "desktop"),
     "bluetooth": ("bluetooth", "bluetooth"),
@@ -87,7 +94,7 @@ _TEMPLATE_PLATFORMS = {
     "lg_tv": "webos",
     "samsung_tv": "tizen",
     "browser": "web-playwright",
-    "browser_profile": "web-playwright",
+    "browser_profile": "web-chrome",
     "electron": "web-playwright",
     "two_browsers": "web-playwright",
     "ble_camera": "bluetooth",
@@ -218,6 +225,8 @@ def run_quickstart(options: QuickstartOptions | None = None) -> None:
     onboarding.welcome(first_run=onboarding.is_first_run())
     if domain is None:
         domain = "mobile" if opts.yes else _ask_domain()
+    if specific_platform is None and not opts.yes:
+        specific_platform = project_config.ask_platform(domain)
 
     if opts.template is not None and not opts.yes:
         resolved_template = _confirm_template_conflict(resolved_template, domain, specific_platform)
@@ -245,9 +254,9 @@ def run_quickstart(options: QuickstartOptions | None = None) -> None:
         onboarding.print_next_steps(project_path, configured=True)
 
 
-def _install_token(domain: str, platform: str | None) -> str:
-    if platform in _INSTALL_TOKEN:
-        return _INSTALL_TOKEN[platform]
+def _install_token(domain: str, platform: str | None) -> str | None:
+    if platform in _PLATFORM_ENGINE:
+        return _PLATFORM_ENGINE[platform]
     return _INSTALL_TOKEN.get(domain, domain)
 
 
@@ -368,8 +377,8 @@ def _ask_domain() -> str:
         default="mobile")
 
 
-def _offer_engine_install(token: str, *, yes: bool = False) -> None:
-    """Offer to pip-install the engines the chosen domain (or one engine name) needs.
+def _offer_engine_install(token: str | None, *, yes: bool = False) -> None:
+    """Offer to pip-install the engines a ``setup`` token (a domain bundle or one engine name) names; None offers nothing.
 
     The domain doubles as a ``setup`` bundle token ("mobile"/"web"), so engine
     resolution keeps a single source of truth in setup.py's bundles — this
@@ -378,6 +387,8 @@ def _offer_engine_install(token: str, *, yes: bool = False) -> None:
     A failed install never aborts the wizard. ``install_extras`` already
     explains an environment that refuses the install and names the command that
     would work there, so this only adds that the wizard is carrying on."""
+    if token is None:
+        return
     resolved_token = _INSTALL_TOKEN.get(token, token)
     requests, invalid = resolve_engines([resolved_token])
     if invalid or not requests:  # defensive: the domain is a fixed bundle token
@@ -400,7 +411,7 @@ def _offer_engine_install(token: str, *, yes: bool = False) -> None:
 def _choose_start(domain: str, *, platform: str | None = None) -> str | None:
     """Sample to start from, or None for a blank project.
 
-    Offering the domain's own sample as a yes/no keeps the common path to one
+    Offering the platform's own sample as a yes/no keeps the common path to one
     keystroke; the full list is shown only to whoever declines it."""
     sample = _default_sample(domain, platform)
     if sample and sample in initialize.available_templates():
@@ -440,20 +451,19 @@ def _should_keep_template_config(
         return False
     if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE:
         return True
-    # Under --yes no custom answers are typed, so keep the sample's working config
-    # unless the user explicitly asked for Selenium over the Playwright browser sample.
+    # A config of another driver than the platform chosen above would need an engine this run did not install.
+    fits = platform is None or project_config.enables_platform(config_path, platform)
+    if not fits:
+        return False
+    # Under --yes no custom answers are typed, so keep the sample's working config.
     if yes:
-        return not (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
+        return True
     # Interactively, a device or desktop sample pins one machine's app and server, so
     # default to overwriting with the user's own answers; the browser and mainframe samples run as shipped.
-    overwrite_default = (
-        domain not in ("web", "mainframe")
-        or (platform == "web-selenium" and template in _SELENIUM_COMPATIBLE_TEMPLATES)
-    )
     onboarding.blank_line()
     return not Confirm.ask(
         f"'{template}' ships its own working config.yaml. Overwrite it "
-        "with your own answers?", default=overwrite_default)
+        "with your own answers?", default=domain not in ("web", "mainframe"))
 
 
 def _enabled_text_engines(config: dict) -> list[str]:

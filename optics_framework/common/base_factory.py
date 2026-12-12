@@ -1,26 +1,21 @@
-from typing import Type, Dict, Optional, TypeVar, Generic, List, cast
+from typing import Type, Dict, Optional, TypeVar, Generic, List
 from types import ModuleType
 import importlib
 import pkgutil
 import inspect
-from pydantic import BaseModel, ConfigDict, Field
-from optics_framework.common.instance_fallback import InstanceFallback
+from pydantic import BaseModel, Field
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import OpticsError, Code
 
 T = TypeVar("T")
-S = TypeVar("S")
 
 
 class GenericFactory(Generic[T]):
-    class ModuleRegistry(BaseModel, Generic[S]):
-        """Tracks registered module paths and their instances."""
+    class ModuleRegistry(BaseModel):
+        """Tracks registered module paths."""
         module_paths: Dict[str, str] = Field(default_factory=dict)
-        instances: Dict[str, S] = {}
 
-        model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    _registry: ModuleRegistry[T] = ModuleRegistry()
+    _registry: ModuleRegistry = ModuleRegistry()
 
     @classmethod
     def register_package(cls, package: str) -> None:
@@ -62,9 +57,14 @@ class GenericFactory(Generic[T]):
 
     @staticmethod
     def _locate_implementation(module: ModuleType, interface: Type[T]) -> Optional[Type[T]]:
-        """Locates a class in the module that implements the given interface."""
-        for _, obj in inspect.getmembers(module, inspect.isclass):
-            if obj is not interface and issubclass(obj, interface) and not inspect.isabstract(obj):
+        """The engine of ``module``: a class it defines, or names in ``__all__`` as an alias module does.
+
+        A class a module only imports is another module's engine: by a helper module's name it would run with none of
+        the checks made for its own name."""
+        exported = getattr(module, "__all__", ())
+        for name, obj in inspect.getmembers(module, inspect.isclass):
+            its_own = obj.__module__ == module.__name__ or name in exported
+            if its_own and issubclass(obj, interface) and not inspect.isabstract(obj):
                 return obj
         return None
 
@@ -105,56 +105,9 @@ class GenericFactory(Generic[T]):
                 if k in sig.parameters:
                     kwargs[k] = v
         instance = implementation(**kwargs)
-        cls._registry.instances[name] = instance
         internal_logger.debug(
             f"Instantiated {implementation.__name__} from {module_path}"
         )
-        return instance
-
-    @classmethod
-    def create_instance(cls, name: List[dict], interface: Type[T], package: str) -> T:
-        """Creates or retrieves instances from a list of config dicts."""
-        if not isinstance(name, list):
-            raise OpticsError(Code.E0503, message="Name must be a list of config dicts")
-        return cls._create_fallback(name, interface, package)
-
-    @classmethod
-    def _create_or_retrieve(cls, config_dict: dict, interface: Type[T], package: str) -> T:
-        """Creates a new instance or retrieves a cached one for the given config dict."""
-        if not isinstance(config_dict, dict):
-            raise OpticsError(Code.E0503, message="Each item must be a dict of {name: config}")
-        key = next(iter(config_dict.keys()))
-        config = config_dict[key]
-        name = key
-        if name in cls._registry.instances:
-            internal_logger.debug(f"Returning cached instance for: {name}")
-            return cls._registry.instances[name]
-
-        if name not in cls._registry.module_paths:
-            cls._load_module(name, package)
-
-        try:
-            module_path = cls._registry.module_paths[name]
-        except KeyError as exc:
-            raise OpticsError(Code.E0601, message=f"Unknown module requested: '{name}' in package '{package}'") from exc
-
-        module = importlib.import_module(module_path)
-        implementation = cls._locate_implementation(module, interface)
-        if not implementation:
-            raise OpticsError(Code.E0603, message=f"No implementation found in '{module_path}' for {interface.__name__}")
-
-        sig = inspect.signature(implementation.__init__)
-        try:
-            if 'config' in sig.parameters:
-                instance = implementation(config=config)
-            else:
-                instance = implementation()
-        except TypeError as e:
-            internal_logger.warning(f"TypeError when passing config to {implementation.__name__}: {e}. Retrying without config.")
-            instance = implementation()
-        cls._registry.instances[name] = instance
-        internal_logger.debug(
-            f"Instantiated {implementation.__name__} from {module_path}")
         return instance
 
     @classmethod
@@ -186,19 +139,3 @@ class GenericFactory(Generic[T]):
             else:
                 normalized.append(str(item))
         return normalized
-
-    @classmethod
-    def _create_fallback(cls, name: List[dict], interface: Type[T], package: str) -> T:
-        """Creates a fallback instance from a list of config dicts."""
-        instances = []
-        for config_dict in name:
-            if not isinstance(config_dict, dict):
-                continue
-            instances.append(cls._create_or_retrieve(config_dict, interface, package))
-        return cast(T, InstanceFallback(instances))
-
-    @classmethod
-    def clear_instances(cls) -> None:
-        """Clears all cached instances."""
-        cls._registry.instances.clear()
-        internal_logger.debug("Cleared instance cache.")

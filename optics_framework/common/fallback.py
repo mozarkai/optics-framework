@@ -21,6 +21,11 @@ _more_to_try: ContextVar[bool] = ContextVar("fallback_more_to_try", default=Fals
 _active_ladder: ContextVar["_Ladder | None"] = ContextVar("fallback_active_ladder", default=None)
 
 
+def combinations(candidates: Sequence[Sequence[Any]]) -> Iterator[Combo]:
+    """The combinations a run tries, in order and at most ``MAX_ATTEMPTS``."""
+    return islice(product(*candidates), MAX_ATTEMPTS)
+
+
 def more_to_try() -> bool:
     """True while the running combination is not the ladder's last, so a keyword that would report a miss as a value raises it instead."""
     return _more_to_try.get()
@@ -121,7 +126,7 @@ class _Ladder:
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
 
     def __iter__(self) -> Iterator[Combo]:
-        for combo in islice(product(*self.candidates), MAX_ATTEMPTS):
+        for combo in combinations(self.candidates):
             self.tried += 1
             yield combo
 

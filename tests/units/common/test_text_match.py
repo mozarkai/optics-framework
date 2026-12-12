@@ -1,4 +1,7 @@
 """find_text: where a text locator appears among OCR detections, the same for every engine."""
+import random
+import string
+
 import pytest
 
 from optics_framework.common.text_match import TextMatch, find_text
@@ -78,3 +81,51 @@ def test_find_text(detections, text, strict, found):
 ])
 def test_find_text_does_not_join_separate_controls(text):
     assert find_text(GALAXY_S22, text, strict=True) == []
+
+
+def word_box(left, top, text):
+    return detection(text, left, top, left + len(text) * 10, top + 20)
+
+
+@pytest.mark.parametrize(("detections", "text"), [
+    pytest.param([word_box(20, 18, "Pay"), word_box(60, 22, "now"), word_box(700, 10, "9:41")], "Pay now",
+                 id="a line whose boxes differ by a few pixels, beside a higher box in another column"),
+    pytest.param([word_box(520, 14, "uzewi"), word_box(230, 21, "beon"), word_box(20, 25, "kphkgjk mpfhps skpyx")],
+                 "kphkgjk mpfhps skpyx beon", id="a line that reaches its higher end word from the left"),
+    pytest.param([word_box(520, 13, "oxxnue"), word_box(20, 22, "gsz gebixa"), word_box(190, 26, "jecfqc"),
+                  word_box(130, 26, "ovfgj")], "gsz gebixa ovfgj jecfqc", id="a line whose last box sorts before the middle one"),
+    pytest.param([detection("Pay", 0, 0, 30, 20), detection("now", 40, 0, 70, 20), detection("Cancel", 0, 30, 60, 50),
+                  detection("I", 80, 5, 100, 45)], "Pay now", id="a line beside a box as tall as it and the line below"),
+    pytest.param([detection("AB", 20, 0, 80, 44), detection("Online now", 90, 24, 190, 44), detection("John Smith", 90, 0, 190, 20)],
+                 "Smith Online", id="two stacked lines wrapped beside an avatar"),
+    pytest.param([detection("Hello", 0, 2, 50, 22), detection(",", 52, 16, 56, 24), detection("world", 62, 0, 112, 20),
+                  detection("9:41", 300, -4, 340, 16)], "Hello, world", id="a comma box below its line's middle"),
+])
+def test_find_text_keeps_a_line_whole_beside_another_column(detections, text):
+    assert find_text(detections, text, strict=True)
+
+
+def test_find_text_finds_every_phrase_of_jittered_lines_beside_another_column():
+    """Seeded version of the fuzz in #1722: one to three wrapped lines split at random word
+    boundaries, each box moved up to 5 px, beside an unrelated column."""
+    rng = random.Random(1722)
+
+    def column(left, top):
+        words, boxes = [], []
+        for line in range(rng.randint(1, 3)):
+            written = ["".join(rng.choices(string.ascii_lowercase, k=rng.randint(2, 7))) for _ in range(rng.randint(1, 5))]
+            words += written
+            x, start = left, 0
+            while start < len(written):
+                end = rng.randint(start + 1, len(written))
+                text = " ".join(written[start:end])
+                boxes.append(word_box(x, top + line * 30 + rng.uniform(-5, 5), text))
+                x, start = x + len(text) * 10 + 10, end
+        return words, boxes
+
+    for _ in range(500):
+        words, boxes = column(20, 20)
+        boxes += column(520, 20 + rng.uniform(-10, 10))[1]
+        rng.shuffle(boxes)
+        phrases = [" ".join(words[a:b]) for a in range(len(words)) for b in range(a + 1, len(words) + 1)]
+        assert [p for p in phrases if not find_text(boxes, p, strict=True)] == [], boxes

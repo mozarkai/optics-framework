@@ -34,42 +34,8 @@ ID_PREFIX = "id:"
 TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
-# Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
-# Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
-VISIBLE_RECTS_JS = """
-(els, onScreen) => els.map((el) => {
-    const rect = el.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-    const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden') return null;
-    let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-    if (!onScreen) return [left, top, right, bottom];
-    if (style.opacity === '0') return null;
-    // An absolute or fixed box escapes the overflow of every ancestor below the box it is positioned in.
-    const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
-        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
-            .some((value) => value && value !== 'none')
-        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
-        || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
-    let position = style.position;
-    for (let node = el.parentElement; node; node = node.parentElement) {
-        const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
-        if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
-        position = nodeStyle.position;
-        if (nodeStyle.overflow === 'visible') continue;
-        const clip = node.getBoundingClientRect();
-        [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
-        [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
-    }
-    top = Math.max(top, 0);
-    left = Math.max(left, 0);
-    bottom = Math.min(bottom, window.innerHeight);
-    right = Math.min(right, window.innerWidth);
-    return bottom > top && right > left ? [left, top, right, bottom] : null;
-})
-"""
-VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS.strip()})(els, onScreen).map((part) => part !== null)"
+# The Chrome extension can load only files of its own folder, so the one rule for what a page shows is there.
+# Per element it gives [left, top, right, bottom] of what shows, or null; onScreen also clips to the viewport and to overflow ancestors.
 @dataclass(frozen=True)
 class VarRef:
     """One ``${name}`` in a text; ``escaped`` means it was written ``$${name}``, a literal."""
@@ -486,6 +452,10 @@ def xpath_problem(xpath: str) -> Optional[str]:
 
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
+    step = frame_step(element)
+    if step:
+        inner = resolve_locator(step[1])
+        return element if inner == step[1] else f"{FRAME_PREFIX}{step[0]} >> {inner}"
     stripped = element.strip()
     if not stripped.lower().startswith(ID_PREFIX):
         return element
@@ -1015,6 +985,64 @@ def strip_sensitive_prefix(value: str) -> str:
 def without_prefix(element: str, prefix: str) -> str:
     """``element`` less a leading ``prefix``, matched in any letter case."""
     return element[len(prefix):] if element.lower().startswith(prefix.lower()) else element
+
+
+def strip_prefix(element: str, prefix: str) -> str | None:
+    """``element`` less a leading ``prefix`` matched in any letter case, or ``None`` when it does not start with it."""
+    return element[len(prefix):] if element[: len(prefix)].lower() == prefix.lower() else None
+
+
+def unquote(value: str) -> str | None:
+    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
+
+
+# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
+FRAME_PREFIX = "frame="
+FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
+
+
+def frame_step(element: str) -> tuple[str, str] | None:
+    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
+
+    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
+    escapes only inside quotes.
+    """
+    rest = strip_prefix(element, FRAME_PREFIX)
+    quote, escaped = None, False
+    for i, ch in enumerate(rest or ""):
+        if escaped:
+            escaped = False
+        elif quote:
+            escaped = ch == "\\"
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif rest.startswith(">>", i):
+            return _frame_and_inner(element, rest[:i].strip(), rest[i + 2:].strip())
+    return None
+
+
+def _frame_and_inner(element: str, frame: str, inner: str) -> tuple[str, str]:
+    if not frame or not inner:
+        raise OpticsError(Code.E0205, message=f"'{element}' leaves out the iframe or the element; write it as frame=<iframe> >> <element>.")
+    # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+    return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), inner
+
+
+def require_driver(driver: Any, source: str) -> Any:
+    """``driver``, or E0101 when the element ``source`` was built without one."""
+    if driver is None:
+        raise OpticsError(Code.E0101, message=f"{source} has no driver; enable the driver it reads in config.yaml.")
+    return driver
+
+
+def strict_element_match(driver: Any) -> bool:
+    """Whether the project of ``driver``'s session asks for exact-only matching (Config.strict_element_match)."""
+    try:
+        return bool(driver.event_sdk.config_handler.config.strict_element_match)
+    except AttributeError:
+        return False
 
 
 def save_interactable_elements(elements, output_dir):

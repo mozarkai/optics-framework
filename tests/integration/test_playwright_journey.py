@@ -485,6 +485,16 @@ def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_dropdown_caption_chooses_in_the_select_it_labels(tmp_path):
+    project = _project(tmp_path, [
+        f"Launch App,{(FIXTURE / 'state.html').as_uri()}",
+        "Select Dropdown Option,Size,Large",
+        "Get Text,css=#size,store_as=chosen",
+        "Assert Equality,${chosen},Large",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_suite_acts_inside_nested_iframes(tmp_path):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / 'frames.html').as_uri()}",
@@ -585,7 +595,7 @@ def remote_headless_chromium(tmp_path, full_chromium):
         port = probe.getsockname()[1]
     browser = subprocess.Popen(
         [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
-         f"--user-data-dir={tmp_path / 'remote-profile'}", "about:blank"],
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "--use-mock-keychain", "--password-store=basic", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -1883,6 +1893,8 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
     ("Clipped by transform", False),
     ("Clipped by content visibility", False),
     ("Clipped by will change contain", False),
+    ("Tall under a sideways clip", True),
+    ("Inside a boxless parent", True),
 ])
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
     project = _project(tmp_path, [

@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
@@ -25,7 +25,13 @@ from playwright.async_api import (
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
-from optics_framework.common.caller_policy import refuse_private_driver_url, resolve_remote_cdp_url
+from optics_framework.common.caller_policy import (
+    BrowserNetworkGuard,
+    refuse_local_resource,
+    refuse_private_driver_url,
+    refuse_private_navigation,
+    resolve_remote_cdp_url,
+)
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
@@ -38,8 +44,8 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
-from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.drivers.electron_app import ElectronApp
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 
 
@@ -56,6 +62,13 @@ _ARGUMENTS_RE = re.compile(r"\barguments\b")
 _STRING_LITERAL_RE = re.compile(r"(['\"`])(?:\\.|(?!\1)[^\\])*\1", re.DOTALL)
 _LABEL_CONTROL_JS = "el => { const label = el.closest('label'); return label ? label.control : null; }"
 _TAKES_FILES_JS = "el => [el, el.control].some(f => f instanceof HTMLInputElement && f.type === 'file')"
+# A label leads to its select unless the page hides it; a transparent one over a styled box still opens the native list.
+_SELECT_JS = """el => {
+    const labelled = el.closest('label')?.control;
+    const box = labelled?.getBoundingClientRect();
+    const shown = box?.width > 0 && box.height > 0 && getComputedStyle(labelled).visibility !== 'hidden';
+    return [el, shown ? labelled : null].find(f => f?.localName === 'select') || null;
+}"""
 _CONSOLE_LEVELS = {"error": "error", "assert": "error", "warning": "warning", "debug": "debug", "trace": "debug"}
 # The only field in the nearest container that holds one; none when that container holds several.
 _NEARBY_FIELD_JS = """(el, selector) => {
@@ -180,7 +193,7 @@ class Playwright(DriverInterface):
 
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
-        "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until", "profile",
+        "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until",
         "protocol", "settle_timeout_ms", "storage_state", "trace_on_failure", "user_data_dir", "viewport",
     })
 
@@ -220,13 +233,14 @@ class Playwright(DriverInterface):
         self.event_sdk = event_sdk
         if not isinstance(self._setting("trace_on_failure", False), bool):
             raise OpticsError(Code.E0501, message="trace_on_failure must be true or false.")
+        if self._setting("profile", None):
+            raise OpticsError(Code.E0501, message=PROFILE_MOVED, hint=PROFILE_MIGRATION_HINT)
 
         self._pw = None
         self._browser = None
         self._context = None
         self.page: Optional[Page] = None
         self._touch = False
-        self._profile_copy: pathlib.Path | None = None
         self._electron: ElectronApp | None = None
         self._dialog_answer: tuple[bool, str | None] = (False, None)
         self._dialog_message: str | None = None
@@ -240,6 +254,8 @@ class Playwright(DriverInterface):
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._logs = SessionLog()
+        self._network_guard: BrowserNetworkGuard | None = None
+        self._blocked_navigation: str | None = None
 
         internal_logger.info("[Playwright] Driver initialized")
 
@@ -369,24 +385,81 @@ class Playwright(DriverInterface):
         if unknown:
             internal_logger.warning("[Playwright] Ignoring capabilities it does not use: %s", ", ".join(unknown))
         remote = self._remote()
-        local_only = next((key for key in ("profile", "user_data_dir") if self._setting(key, None)), None)
-        if remote and local_only:
-            raise OpticsError(Code.E0501, f"{local_only} applies to a browser Optics launches, not to a remote one in url")
+        user_data = self._setting("user_data_dir", None)
+        if remote and user_data:
+            raise OpticsError(Code.E0501, "user_data_dir applies to a browser Optics launches, not to a remote one in url")
         self._pw = await async_playwright().start()
         browser_type = getattr(self._pw, self._setting("browser", "chromium"))
         if self._setting("app", None):
             await self._open_electron(browser_type)
         elif remote:
             await self._open_remote(browser_type, remote)
-        elif local_only:
+        elif user_data:
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
             await self._open_new_context(await self._launch_browser(browser_type))
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
+        if self._is_remote_caller():
+            await self._context.route("**/*", self._guard_remote_route)
         await self._allow_page_copies()
         self._follow_pages()
         await self._start_failure_trace()
+
+    def _session_config(self) -> Any:
+        return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
+
+    def _is_remote_caller(self) -> bool:
+        return getattr(self._session_config(), "remote_caller", False) is True
+
+    def _blocked_message(self) -> str | None:
+        return self._blocked_navigation or (self._network_guard.last_blocked if self._network_guard else None)
+
+    def _record_blocked_navigation(self, route, message: str) -> None:
+        if self.page is not None and route.request.is_navigation_request() and route.request.frame == self.page.main_frame:
+            self._blocked_navigation = message
+
+    async def _guard_remote_route(self, route) -> None:
+        """Abort private/local navigations, iframes and subresources in remote sessions."""
+        url = route.request.url
+        if url == self._CLIPBOARD_CLEAR_URL or url.lower() == "about:blank" or url.startswith(("data:", "blob:")):
+            await route.continue_()
+            return
+        config = self._session_config()
+        try:
+            refuse_local_resource(config, url)
+            await asyncio.to_thread(refuse_private_navigation, config, url)
+        except OpticsError as exc:
+            self._record_blocked_navigation(route, exc.message)
+            await route.abort("blockedbyclient")
+            return
+        if self._network_guard is None and route.request.is_navigation_request():
+            await self._guard_unguarded_redirect(route, url, config)
+            return
+        await route.continue_()
+
+    async def _guard_unguarded_redirect(self, route, url: str, config: Any) -> None:
+        """For WebKit and remote CDP/WS contexts without the SOCKS5 guard, verify 3xx redirect targets before fulfilling."""
+        try:
+            response = await route.fetch(max_redirects=0, timeout=self._navigation_timeout_ms())
+        except PlaywrightError:
+            await route.abort("failed")
+            return
+        try:
+            location = response.headers.get("location") if 300 <= response.status < 400 else None
+            if location:
+                target = urljoin(url, location)
+                try:
+                    refuse_local_resource(config, target)
+                    await asyncio.to_thread(refuse_private_navigation, config, target)
+                except OpticsError as exc:
+                    self._record_blocked_navigation(route, exc.message)
+                    await route.abort("blockedbyclient")
+                    return
+            await route.fulfill(response=response)
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                await response.dispose()
 
     async def _allow_page_copies(self):
         """Headless Chromium refuses the copy a page makes on a click; grant write only there.
@@ -530,8 +603,8 @@ class Playwright(DriverInterface):
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
 
-    def _launch_options(self, channel: str | None = None) -> dict:
-        channel = channel or self._setting("channel", None)
+    def _launch_options(self) -> dict:
+        channel = self._setting("channel", None)
         # Playwright's own launch timeout (180 s) outlasts the launch budget, so a stuck start would never fail here.
         options = {"timeout": self._connect_timeout_ms(), **({"channel": channel} if channel else {})}
         if self._setting("browser", "chromium") != "chromium":
@@ -542,25 +615,11 @@ class Playwright(DriverInterface):
         }
 
     async def _open_persistent(self, browser_type):
-        """Launch with a user data directory: ``user_data_dir`` as is, or a copy of the local ``profile``."""
+        """Launch with an explicit ``user_data_dir`` directory."""
         if self._setting("storage_state", None):
-            raise OpticsError(Code.E0501, "storage_state applies to a new context; a profile or user_data_dir has its own")
+            raise OpticsError(Code.E0501, "storage_state applies to a new context; user_data_dir has its own")
         options = self._launch_options()
         user_data = self._setting("user_data_dir", None)
-        choice = self._setting("profile", None)
-        if choice:
-            if user_data:
-                raise OpticsError(Code.E0501, "Set profile or user_data_dir, not both")
-            profile = playwright_profiles.find_profile(str(choice), self._setting("channel", ""))
-            self._profile_copy = pathlib.Path(tempfile.mkdtemp(prefix="optics-profile-"))
-            playwright_profiles.copy_sign_in_state(profile, self._profile_copy)
-            user_data = self._profile_copy
-            options = self._launch_options(profile.channel)
-            options["args"] = [*options.get("args", []), f"--profile-directory={profile.directory}"]
-            # Playwright's mock keychain cannot decrypt the copied cookies; the OS keychain can.
-            options["ignore_default_args"] = [
-                *options.get("ignore_default_args", []), "--use-mock-keychain", "--password-store=basic",
-            ]
         internal_logger.info("[Playwright] Launching browser with a user data directory")
         self._context = await browser_type.launch_persistent_context(
             str(pathlib.Path(user_data).expanduser()), headless=self._setting("headless", False),
@@ -571,7 +630,7 @@ class Playwright(DriverInterface):
 
     async def _open_electron(self, browser_type):
         """Start the Electron app in ``app`` and drive its windows over CDP."""
-        clash = next((k for k in ("url", "profile", "device", "storage_state", "channel") if self._setting(k, None)), None)
+        clash = next((k for k in ("url", "device", "storage_state", "channel") if self._setting(k, None)), None)
         if clash:
             raise OpticsError(Code.E0501, f"{clash} applies to a browser, not to the Electron app in app")
         if self._setting("browser", "chromium") != "chromium":
@@ -615,13 +674,31 @@ class Playwright(DriverInterface):
     def _headless_chromium(self) -> bool:
         return bool(self._setting("headless", False)) and self._setting("browser", "chromium") == "chromium"
 
+    async def _attach_network_guard(self, options: dict) -> dict:
+        """Route locally-launched remote Chromium/Firefox traffic through a SOCKS5 guard so redirects and DNS rebinding cannot reach private hosts."""
+        browser_name = self._setting("browser", "chromium")
+        if not self._is_remote_caller() or browser_name not in ("chromium", "firefox"):
+            return options
+        if self._network_guard is None:
+            self._network_guard = BrowserNetworkGuard()
+            await self._network_guard.start()
+        guarded = dict(options)
+        guarded["proxy"] = {"server": self._network_guard.server_url}
+        if browser_name == "chromium":
+            guarded["args"] = [*guarded.get("args", []), "--proxy-bypass-list=<-loopback>"]
+        else:
+            prefs = dict(guarded.get("firefox_user_prefs") or {})
+            prefs["network.proxy.allow_hijacking_localhost"] = True
+            guarded["firefox_user_prefs"] = prefs
+        return guarded
+
     async def _launch_browser(self, browser_type) -> Optional[str]:
         """Launch the browser; return the user agent its contexts take, or None to keep its own.
 
         Headless Chromium runs as new headless, whose client hints do not say HeadlessChrome, when it shows a page
         within ``connect_timeout_ms``; on macOS it at times starts and never answers, so the headless shell runs then.
         """
-        options = self._launch_options()
+        options = await self._attach_network_guard(self._launch_options())
         if not self._headless_chromium():
             self._browser = await browser_type.launch(headless=self._setting("headless", False), **options)
             return None
@@ -794,10 +871,15 @@ class Playwright(DriverInterface):
 
         timeout_ms = self._navigation_timeout_ms()
         wait_until = self._setting("navigation_wait_until", "domcontentloaded")
+        self._blocked_navigation = None
+        if self._network_guard is not None:
+            self._network_guard.last_blocked = None
 
         try:
             await self.page.goto(url, timeout=timeout_ms, wait_until=wait_until)
         except PlaywrightTimeoutError as e:
+            if blocked := self._blocked_message():
+                raise OpticsError(Code.E0501, blocked) from None
             current_url = self.page.url or ""
             if current_url and url in current_url:
                 internal_logger.warning(
@@ -808,6 +890,10 @@ class Playwright(DriverInterface):
                 )
                 return
             raise OpticsError(Code.E0102, str(e), cause=e)
+        except PlaywrightError:
+            if blocked := self._blocked_message():
+                raise OpticsError(Code.E0501, blocked) from None
+            raise
 
     def window_titles(self) -> list[str]:
         return [title for _, title in self.run(self._titled_pages())]
@@ -959,13 +1045,17 @@ class Playwright(DriverInterface):
 
     async def _select_option_async(self, element: Any, option: str, event_name: Optional[str]) -> bool:
         """An HTML select draws its options outside the page, so they cannot be pressed."""
-        locator = self._as_locator(element)
-        if await locator.evaluate("el => el.tagName") != "SELECT":
-            return False
+        found = await self._as_locator(element).evaluate_handle(_SELECT_JS)
         try:
-            await locator.select_option(label=option, timeout=self.element_timeout_s() * 1000)
+            select = found.as_element()
+            if select is None:
+                return False
+            await select.select_option(label=option, timeout=self.element_timeout_s() * 1000)
         except PlaywrightTimeoutError as exc:
             raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                await found.dispose()
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
         return True
@@ -1784,8 +1874,10 @@ class Playwright(DriverInterface):
             await self._release_resources()
 
     async def _release_resources(self):
-        browser, pw, copy, electron = self._browser or self._context, self._pw, self._profile_copy, self._electron
-        self.page = self._context = self._browser = self._pw = self._profile_copy = self._electron = None
+        browser, pw, electron = self._browser or self._context, self._pw, self._electron
+        guard, self._network_guard = self._network_guard, None
+        self.page = self._context = self._browser = self._pw = self._electron = None
+        self._blocked_navigation = None
         self._downloads = []
         self._network.clear()
         self._started.clear()
@@ -1794,8 +1886,8 @@ class Playwright(DriverInterface):
         try:
             await self._close_browser(browser)
         finally:
-            if copy is not None:
-                shutil.rmtree(copy, ignore_errors=True)
+            if guard is not None:
+                await guard.stop()
             if electron is not None:
                 # Closing the CDP connection leaves the app running.
                 try:

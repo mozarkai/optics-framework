@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import subprocess  # nosec B404
 import sys
+import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from prompt_toolkit.application import create_app_session
@@ -84,6 +87,18 @@ def set_home(monkeypatch, path) -> None:
     play and tests silently assert against it."""
     monkeypatch.setenv("HOME", str(path))
     monkeypatch.setenv("USERPROFILE", str(path))
+
+
+def wait_until(check: Callable[[], Any], *, timeout: float = 5.0, what: str = "condition") -> Any:
+    """Poll ``check`` until it returns a truthy value; fail with ``what`` after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            pytest.fail(f"timed out after {timeout:g}s waiting for {what}")
+        time.sleep(0.05)
 
 
 @pytest.fixture

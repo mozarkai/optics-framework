@@ -86,6 +86,7 @@ class TestQuickstartNonInteractive:
         [
             ("web", "playwright", ["selenium", "playwright"], None),
             ("web-playwright", "playwright", ["playwright"], None),
+            ("web-chrome", "chrome", None, None),
             ("web-selenium", "selenium", ["selenium"], None),
             ("ios", "appium", ["appium"], "bundleId"),
             ("desktop", "appium", ["appium"], "automationName"),
@@ -105,7 +106,10 @@ class TestQuickstartNonInteractive:
         project = tmp_path / f"proj-{platform}"
         config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
         assert _enabled_drivers(config) == [expected_driver]
-        assert stub_side_effects.calls["install"][0] == expected_install
+        if expected_install is None:
+            assert stub_side_effects.calls["install"] == []
+        else:
+            assert stub_side_effects.calls["install"][0] == expected_install
         if expected_cap_key is not None:
             entry = next(item[expected_driver] for item in config["driver_sources"] if expected_driver in item)
             assert expected_cap_key in entry["capabilities"]
@@ -114,6 +118,7 @@ class TestQuickstartNonInteractive:
         ("platform", "expected_driver", "expected_cap_key"),
         [
             ("web", "playwright", "browser"),
+            ("web-chrome", "chrome", None),
             ("android", "appium", "appPackage"),
             ("ios", "appium", "bundleId"),
             ("desktop", "appium", "automationName"),
@@ -133,7 +138,8 @@ class TestQuickstartNonInteractive:
         config = yaml.safe_load((project / "config.yaml").read_text(encoding="utf-8"))
         assert _enabled_drivers(config) == [expected_driver]
         entry = next(item[expected_driver] for item in config["driver_sources"] if expected_driver in item)
-        assert expected_cap_key in entry["capabilities"]
+        if expected_cap_key is not None:
+            assert expected_cap_key in entry["capabilities"]
         assert (project / "test_cases" / "test_cases.csv").read_text(encoding="utf-8").strip() == "test_case,test_step"
         assert (project / "modules" / "modules.csv").is_file()
 
@@ -307,6 +313,8 @@ class TestQuickstartNonInteractive:
             (["--yes", "--platform", "web-selenium", "--template", "electron"], "does not match"),
             (["--yes", "--platform", "web-selenium", "--template", "browser_profile"], "does not match"),
             (["--yes", "--platform", "web-selenium", "--template", "two_browsers"], "does not match"),
+            (["--yes", "--platform", "web-chrome", "--template", "browser"], "does not match"),
+            (["--yes", "--platform", "web-playwright", "--template", "browser_profile"], "does not match"),
             (["--yes", "--platform", "mainframe", "--template", "android"], "does not match"),
             (["--yes", "--name", "   "], "cannot be empty"),
         ],
@@ -326,10 +334,11 @@ class TestQuickstartNonInteractive:
 class TestQuickstartPartialInteractive:
     def test_explicit_flags_skip_only_their_own_prompts(self, tmp_path, monkeypatch, typed, stub_side_effects):
         # Remaining prompts when --platform web --name demo --path <tmp> are passed:
-        # 1. Install engines? -> n
-        # 2. Start from 'browser' example? -> y
-        # 3. Overwrite shipped config.yaml? -> n
-        typed("n", "y", "n")
+        # 1. Which web platform? -> default (web-playwright)
+        # 2. Install engines? -> n
+        # 3. Start from 'browser' example? -> y
+        # 4. Overwrite shipped config.yaml? -> n
+        typed("", "n", "y", "n")
         monkeypatch.setattr(cli.sys, "argv", [
             "optics", "quickstart", "--platform", "web", "--name", "demo", "--path", str(tmp_path),
         ])

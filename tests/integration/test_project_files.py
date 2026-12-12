@@ -60,6 +60,13 @@ def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):
     assert "'element'" in junit
 
 
+def test_a_later_value_the_run_cannot_use_fails(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven'],text=${greeting}\n")
+    assert dry_run(project).returncode != 0
+    junit = (project / "execution_output" / "junit_output.xml").read_text()
+    assert "greeting" in junit
+
+
 def test_quoted_csv_headers_are_discovered(project, dry_run):
     (project / "test_cases.csv").write_text('"test_case","test_step"\nAdd,Press Seven\n')
     (project / "modules.csv").write_text(

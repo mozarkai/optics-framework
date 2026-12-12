@@ -33,6 +33,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
+from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
 from optics_framework.api.keywords import Keywords, build_keywords
 from optics_framework.common import utils
@@ -685,12 +686,13 @@ class Optics:
         )
 
     @keyword("Launch Other App")
+    @renamed_params(bundleid="app_name")
     @fallback_params
-    def launch_other_app(self, bundleid: fallback_str, event_name: Optional[fallback_str] = None) -> None:
+    def launch_other_app(self, app_name: fallback_str, event_name: Optional[fallback_str] = None) -> None:
         """Launch another application."""
         if not self.app_management:
             raise ValueError(INVALID_SETUP)
-        self.app_management.launch_other_app(app_name=cast(str, bundleid), event_name=cast(Optional[str], event_name))
+        self.app_management.launch_other_app(app_name=cast(str, app_name), event_name=cast(Optional[str], event_name))
 
     @keyword("Start Appium Session")
     @fallback_params
@@ -1460,6 +1462,7 @@ class Optics:
         )
 
     @keyword("Assert Presence")
+    @renamed_params(timeout_str="timeout")
     @fallback_params
     def assert_presence(
         self,
@@ -1474,13 +1477,14 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.verifier.assert_presence(
             elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
+            timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
             fail=fail,
         )
 
     @keyword("Assert Visibility")
+    @renamed_params(timeout_str="timeout")
     @fallback_params
     def assert_visibility(
         self,
@@ -1495,7 +1499,7 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.verifier.assert_visibility(
             elements=cast(str, elements),
-            timeout_str=cast(str, timeout),
+            timeout=cast(str, timeout),
             rule=cast(str, rule),
             event_name=cast(Optional[str], event_name),
             fail=fail,
@@ -1619,22 +1623,24 @@ class Optics:
         return self.verifier.get_screen_elements()
 
     @keyword("Invoke API")
+    @renamed_params(api="api_identifier")
     @fallback_params
-    def invoke_api(self, api: fallback_str) -> Any:
+    def invoke_api(self, api_identifier: fallback_str) -> Any:
         """Invoke a REST API endpoint."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.invoke_api(cast(str, api))
+        return self.flow_control.invoke_api(cast(str, api_identifier))
 
     @keyword("Read Data")
+    @renamed_params(element="input_element", file_path="source")
     @fallback_params
     def read_data(
-        self, element: str, source: fallback_str, query: fallback_str = ""
+        self, input_element: str, source: fallback_str, query: fallback_str = ""
     ) -> Any:
-        """Read data from a specified source; ``element`` names where it is stored, so a held ``${name}`` stays as written."""
+        """Read data from a specified source; ``input_element`` names where it is stored, so a held ``${name}`` stays as written."""
         if not self.flow_control:
             raise ValueError(INVALID_SETUP)
-        return self.flow_control.read_data(element, cast(str, source), cast(str, query))
+        return self.flow_control.read_data(input_element, cast(str, source), cast(str, query))
 
     @keyword("Run Loop")
     def run_loop(self, target: str, *args: str) -> Any:
