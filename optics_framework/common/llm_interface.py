@@ -1,5 +1,6 @@
 import json
 import os
+import math
 from abc import ABC, abstractmethod
 from typing import Optional, List, Dict, Any
 
@@ -23,10 +24,10 @@ def request_timeout_s(caps: dict[str, Any]) -> float:
     value = caps.get("timeout_s", 60.0)
     try:
         timeout = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         timeout = 0.0
-    if timeout <= 0:
-        raise OpticsError(Code.E0601, message=f"capabilities.timeout_s must be a positive number, got {value!r}.")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise OpticsError(Code.E0601, message=f"capabilities.timeout_s must be a finite positive number, got {value!r}.")
     return timeout
 
 
