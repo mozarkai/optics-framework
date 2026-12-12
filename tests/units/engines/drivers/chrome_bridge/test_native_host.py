@@ -69,11 +69,9 @@ def test_native_host_exits_on_stdin_eof(broker, client):
         chrome.hello("host-eof-0001")
         wait_until(lambda: "host-eof-0001" in connected_ids(client), what="the host to register")
         chrome.proc.stdin.close()
-        try:
-            chrome.proc.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            pytest.fail("the native host kept running 2 s after Chrome closed its stdin")
+        chrome.proc.wait(timeout=2.0)
         wait_until(lambda: not client.connections(), timeout=2.0, what="the broker to drop the connection")
+        assert chrome.proc.returncode is not None
 
 
 def test_native_host_keeps_the_browser_the_extension_reports(broker, client):
