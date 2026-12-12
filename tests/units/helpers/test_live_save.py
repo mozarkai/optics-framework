@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
 
@@ -41,6 +42,44 @@ def test_duplicate_test_case_name_raises_conflict(c):
     with pytest.raises(SaveConflictError) as exc:
         c.save("Shared TC", "mod_b")
     assert ("test case", "Shared TC") in exc.value.conflicts
+
+
+@pytest.mark.parametrize(
+    "test_case,module",
+    [
+        ("!!!", "mod"),
+        ("TC", "@@@"),
+        ("Pay Now!", "mod"),
+        ("Pay Now?", "mod"),
+        ("TC", "Café Login"),
+        ("TC", "login/button"),
+    ],
+)
+def test_invalid_names_are_refused(c, test_case, module):
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save(test_case, module)
+    assert exc.value.code == Code.E0501
+    assert "Invalid name" in str(exc.value)
+    assert "will not silently drop" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "test_case,module,expected_tc,expected_mod",
+    [
+        ("Pay Now", "mod_a", "Pay Now", "mod_a"),
+        ("TC", "login_button", "TC", "login_button"),
+        ("TC", "A-B", "TC", "A-B"),
+        ("  spaced  ", "mod", "spaced", "mod"),
+    ],
+)
+def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, expected_mod):
+    c.recorded = [("launch_app", [])]
+    result = c.save(test_case, module)
+    assert result.test_case == expected_tc
+    assert result.module_name == expected_mod
+    assert _rows(result.modules_path)[0]["module_name"] == expected_mod
+    assert _rows(result.test_cases_path)[0]["test_case"] == expected_tc
 
 
 def _seed_elements_csv(tmp_path, content: str) -> str:
