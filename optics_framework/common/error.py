@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Dict, Optional, Any
 from pydantic import BaseModel
-from rich import get_console
-from rich.panel import Panel
-from rich.text import Text
 from optics_framework.common import test_context
-from optics_framework.common.logging_config import internal_logger
 
 
 class Category(StrEnum):
@@ -363,64 +358,6 @@ class OpticsError(Exception):
     def __str__(self) -> str:
         return f"{self.code}: {self.summary}"
 
-    def log(self, logger=None, level=None, extra=None, use_rich: bool | None = None):
-        """Print the error as a rich panel, or log it when ``logger``, ``level`` or ``extra`` is given."""
-        if use_rich is None:
-            use_rich = logger is None and level is None and extra is None
-        code_prefix = str(self.code)[0] if self.code else "E"
-        resolved_level = self._resolve_log_level(level, code_prefix)
-        log_msg, log_extra = self._build_log_message(extra)
-        if use_rich:
-            self._print_rich(log_msg, code_prefix)
-        else:
-            self._log_with_logger(logger, resolved_level, log_msg, log_extra)
-
-    def _resolve_log_level(self, level, code_prefix):
-        if level is not None:
-            return level
-        if code_prefix == "W":
-            return logging.WARNING
-        return logging.ERROR
-
-    def _build_log_message(self, extra):
-        log_msg = f"[{self.code}] {self.summary}"
-        log_extra = {
-            "code": str(self.code),
-            "category": str(self.category),
-            "status": self.status_code,
-            "details": self.details,
-            "meta": self.meta,
-        }
-        if extra:
-            log_extra.update(extra)
-        return log_msg, log_extra
-
-    def _print_rich(self, log_msg, code_prefix):
-        try:
-            console = get_console()
-            code_color = "red" if code_prefix in ("E", "X") else "yellow"
-            body = Text(self.summary, style="bold")
-            if self.hint:
-                body.append(f"\n{self.hint}")
-            if self.details:
-                body.append(f"\n{self.details}", style="dim")
-            console.print(Panel(body, title=str(self.code), title_align="left", border_style=code_color))
-        except ImportError:
-            print(log_msg)
-            if self.details:
-                print(f"Details: {self.details}")
-
-    def _log_with_logger(self, logger, level, log_msg, log_extra):
-        logger = logger or internal_logger
-        if logger:
-            logger.log(level, log_msg, extra=log_extra)
-        else:
-            print(log_msg)
-            if self.details:
-                print(f"Details: {self.details}")
-            if self.meta:
-                print(f"Meta: {self.meta}")
-
     def to_payload(
         self, include_status: bool = False, meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
@@ -510,28 +447,6 @@ def undefined_element(name: str) -> OpticsError:
     )
 
 
-def register_error(spec: ErrorSpec) -> None:
-    """Register or override an ErrorSpec at runtime.
-
-    This allows CLI or application code to add domain-specific error codes.
-    """
-    ERROR_REGISTRY[spec.code] = spec
-
-
-def from_code(
-    code: str, message: Optional[str] = None, details: Optional[Any] = None
-) -> OpticsError:
-    """Create an OpticsError from a known code; message/details override defaults."""
-    return OpticsError(code, message=message, details=details)
-
-
-def raise_code(
-    code: str, message: Optional[str] = None, details: Optional[Any] = None
-) -> None:
-    """Convenience to raise an OpticsError created from code."""
-    raise from_code(code, message=message, details=details)
-
-
 __all__ = [
     "Category",
     "ElementNotFound",
@@ -540,10 +455,7 @@ __all__ = [
     "Explanation",
     "OpticsError",
     "explain",
-    "from_code",
     "plain",
-    "raise_code",
-    "register_error",
     "undefined_element",
     "ErrorPayload",
 ]
