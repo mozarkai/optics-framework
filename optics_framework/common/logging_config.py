@@ -357,19 +357,6 @@ class LogCaptureBuffer(logging.Handler):
         return self.records
 
 
-class LoggerContext:
-    def __init__(self, session_id: str):
-        self.session_id = session_id
-        self.original_execution_logger = execution_logger
-        self.original_internal_logger = internal_logger
-
-    def __enter__(self) -> tuple[logging.Logger, logging.Logger]:
-        return self.original_execution_logger, self.original_internal_logger
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        pass
-
-
 def create_file_handler(path, log_level, formatter=None, use_sensitive=False):
     handler = RotatingFileHandler(
         path, maxBytes=10 * 1024 * 1024, backupCount=10)
@@ -519,5 +506,4 @@ def restore_console_logs():
 
 __all__ = ["internal_logger", "execution_logger",
            "reconfigure_logging", "quiet_console_logs", "restore_console_logs", "console_logs_to_stderr",
-           "decouple_console_logs", "drain_console_logs",
-           "LoggerContext"]
+           "decouple_console_logs", "drain_console_logs"]
