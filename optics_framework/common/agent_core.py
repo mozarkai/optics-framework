@@ -17,6 +17,7 @@ from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
+from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.logging_config import (
     is_secret_name,
     is_secret_value,
@@ -244,6 +245,9 @@ def as_fail(exc: BaseException, keyword: str = "", tried: Sequence[str] = ()) ->
     """``exc`` as a Fail whose text names what ``keyword`` tried."""
     if isinstance(exc, Fail):
         return exc
+    if is_dead_session_error(exc):
+        _, message = error_parts(exc)
+        return Fail("session_lost", "the driver session ended.", code=Code.E0106, message=message, hint=error_hint(exc))
     code, message = error_parts(exc)
     kind = error_kind(code)
     where = " | ".join(tried) or keyword
@@ -859,8 +863,10 @@ class AgentSession:
             self._focus = Focus()  # a keyword run outside this session cleared the screen and may have moved focus
         try:
             elements = await self.read(png)
-        except OpticsError as exc:
-            raise as_fail(exc) from exc
+        except Exception as exc:
+            if isinstance(exc, OpticsError) or is_dead_session_error(exc):
+                raise as_fail(exc) from exc
+            raise
         return None if elements is None else self.refs.snapshot(elements, max_rows=max_rows, query=query)
 
     async def _after(self, p: Prepared, typed: str, error: Fail | None, before: Snapshot | None) -> Snapshot | None:

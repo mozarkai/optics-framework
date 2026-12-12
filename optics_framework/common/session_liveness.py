@@ -65,11 +65,26 @@ def is_dead_session_error(exc: BaseException | None) -> bool:
     return False
 
 
-def raise_if_session_dead(exc: BaseException) -> None:
+def as_dead_session_error(exc: BaseException | None) -> OpticsError | None:
     if isinstance(exc, OpticsError) and exc.code == Code.E0106:
-        raise exc
+        return exc
     if is_dead_session_error(exc):
-        raise OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=exc) from exc
+        return OpticsError(Code.E0106, message=DEAD_SESSION_MESSAGE, cause=exc)
+    return None
 
 
-__all__ = ["DEAD_SESSION_MESSAGE", "is_dead_session_error", "is_webdriver_server_unreachable", "raise_if_session_dead"]
+def raise_if_session_dead(exc: BaseException) -> None:
+    dead = as_dead_session_error(exc)
+    if dead is not None:
+        if dead is exc:
+            raise dead
+        raise dead from exc
+
+
+__all__ = [
+    "DEAD_SESSION_MESSAGE",
+    "as_dead_session_error",
+    "is_dead_session_error",
+    "is_webdriver_server_unreachable",
+    "raise_if_session_dead",
+]
