@@ -15,6 +15,21 @@ from optics_framework.common.models import ElementData
 _LOCATOR_PREFIXES = {"text", "css", "xpath", "field", "label", "pos", "region", "value", "key"}
 
 
+def split_store_as_params(params: Any) -> Tuple[Any, Optional[str]]:
+    """Split and validate ``store_as`` off list or dict keyword params."""
+    if isinstance(params, dict):
+        if utils.STORE_AS not in params:
+            return params, None
+        written = params[utils.STORE_AS]
+        if not isinstance(written, str):
+            raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
+        return {name: value for name, value in params.items() if name != utils.STORE_AS}, utils.store_name(written)
+    clean, store_as = utils.split_store_as(params)
+    if store_as is not None:
+        utils.require_store_name(store_as)
+    return clean, store_as
+
+
 def readable_signature(method: Callable) -> Optional[inspect.Signature]:
     """The keyword's signature, or None when Python cannot read it (``str``, ``max``); such a keyword takes any params."""
     try:
