@@ -13,9 +13,10 @@ from urllib.parse import urlsplit
 
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 
-from optics_framework.common import expression
+from optics_framework.common import expression, http_secrets
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.logging_config import mask_secret_values, mask_secrets
+from optics_framework.common.http_message import media_type
+from optics_framework.common.logging_config import mask_secrets
 
 BODY_LIMIT = 1_000_000
 _BUFFER_BYTES = 20_000_000
@@ -114,10 +115,6 @@ def _safe_url(url: str) -> str:
     ).geturl()
 
 
-def _media_type(header: str) -> str:
-    return header.partition(";")[0].strip().lower()
-
-
 def _body_skip_reason(response: RawResponse) -> str | None:
     if response.redirected:
         return "redirect"
@@ -129,7 +126,7 @@ def _body_skip_reason(response: RawResponse) -> str | None:
             return "too large"
         if length == "0":
             return "empty"
-    content_type = _media_type(headers.get("content-type", ""))
+    content_type = media_type(headers.get("content-type", ""))
     if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
         return "binary"
     return None
@@ -144,7 +141,7 @@ def _decode(raw: bytes, content_type: str) -> Any:
             text = raw.decode(named[1] if named else "utf-8", errors="replace")
         except (LookupError, ValueError):
             text = raw.decode("utf-8", errors="replace")
-    if "json" in _media_type(content_type):
+    if "json" in media_type(content_type):
         with suppress(ValueError, RecursionError):
             return json.loads(text)
     return text
@@ -299,17 +296,6 @@ class NetworkCapture:
         )
 
 
-def _diagnostic_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            mask_secrets(str(key)): _diagnostic_value(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_diagnostic_value(item) for item in value]
-    return mask_secret_values(value)
-
-
 def prepare_response_assertion(path: str, condition: str | None):
     with suppress(JsonPathLexerError, JsonPathParserError):
         parsed = expression.jsonpath_parse(path)
@@ -363,7 +349,7 @@ def check_response_body(
     value = _response_value(response, path, parsed)
     if condition and not _condition_matches(condition, value):
         shown = mask_secrets(
-            json.dumps(_diagnostic_value(value), default=str, ensure_ascii=False)
+            json.dumps(http_secrets.mask_json(value), default=str, ensure_ascii=False)
         )
         message = mask_secrets(
             f"The response failed '{condition}' at JSONPath '{path}': the value is "

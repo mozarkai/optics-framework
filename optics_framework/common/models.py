@@ -300,6 +300,7 @@ class ElementData(BaseModel):
 
 class RequestDefinition(BaseModel):
     method: str
+    # Text, as a header is: an API file's are read as written (data_reader.load_api_yaml), so 1.10 stays 1.10.
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)

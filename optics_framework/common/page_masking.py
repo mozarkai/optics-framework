@@ -3,6 +3,8 @@ from typing import Any, Tuple
 
 from lxml import etree  # type: ignore
 
+from optics_framework.common.logging_config import MASK
+
 # A framework that writes the typed value back to the attribute (React does for a controlled input) puts the
 # password in the HTML, so every web source reads a page through masked_page. Match autocomplete="*-password"
 # too so a "show password" toggle that switches type="text" still keeps the value masked.
@@ -12,14 +14,13 @@ _FILLED_PASSWORDS = (
     "contains(translate(@autocomplete, 'PASWORD', 'pasword'), 'password')"
     "][@value != '']"
 )
-MASKED_VALUE = "****"
 
 
 def mask_passwords(tree: Any) -> bool:
     """Replace the value of each filled password field of ``tree`` with ``****``; whether there was one."""
     fields = tree.xpath(_FILLED_PASSWORDS)
     for field in fields:
-        field.set("value", MASKED_VALUE)
+        field.set("value", MASK)
     return bool(fields)
 
 

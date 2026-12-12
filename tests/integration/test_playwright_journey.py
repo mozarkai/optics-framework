@@ -1527,7 +1527,7 @@ class _Shop(BaseHTTPRequestHandler):
         elif route == "/api/null":
             self._send_json(200, None)
         elif route == "/api/private":
-            self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER]})
+            self._send_json(200, {"data": [{SECRET_KEY: SECRET_VALUE}, SECRET_NUMBER, {"pin": "0042", "otp_length": 6}, "@: a marked note"]})
         elif route == "/api/slow":
             threading.Event().wait(0.5)
             self._send_json(200, {"n": 0, "items": []})
@@ -1774,12 +1774,14 @@ def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp
         _step("Enter Text", "Search", "@:" + SECRET_VALUE),
         _step("Enter Text", "Search", "@:" + str(SECRET_NUMBER)),
         _step("Execute Script", "fetch('/api/private').then(response => response.text())"),
-        "Wait For Response,/api/private,path=$.data,condition=len($) == 2,store_as=private_response",
+        "Wait For Response,/api/private,path=$.data,condition=len($) == 4,store_as=private_response",
         _step("Execute Script", "fetch('/api/private').then(response => response.text())"),
-        "Wait For Response,/api/private,path=$.data,condition=len($) == 3",
+        "Wait For Response,/api/private,path=$.data,condition=len($) == 5",
     ])
     assert run_project(project, use_printer=False) is False
-    assert "the value is [{\"****\": \"****\"}, ****]" in _failure(project)
+    # A secret number is shown as masked text, so the value stays JSON. A secret-named key hides its value, a name that
+    # describes a secret (its length) does not, and a value marked secret is hidden whole.
+    assert 'the value is [{"****": "****"}, "****", {"pin": "****", "otp_length": 6}, "@:****"]' in _failure(project)
     report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
     for secret in (SECRET_KEY, SECRET_VALUE, str(SECRET_NUMBER)):
         assert secret not in report

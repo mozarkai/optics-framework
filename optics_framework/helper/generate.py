@@ -12,14 +12,13 @@ from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
-from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
-from optics_framework.common.logging_config import is_secret_entry, is_secret_name
+from optics_framework.common.logging_config import is_secret_entry, mask_secret_url_params
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
@@ -1068,8 +1067,8 @@ _URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
 _URL_PASSWORD = re.compile(
     rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
 )
-_QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
+_PARAM_VALUE = re.compile(
+    rf"(?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+"
 )
 
 
@@ -1114,17 +1113,15 @@ def _mask_url_secrets(text: str) -> str:
     def mask_val(val: str) -> str:
         return val if _is_pure_env_ref(val) else _redact_secret_value(val)
 
-    def mask_query(match: re.Match[str]) -> str:
-        if not is_secret_name(unquote(match.group(2))):
-            return match.group(0)
-        secret, suffix = _split_trailing_env_braces(text[: match.start()], match.group(3))
-        return f"{match.group(1)}{mask_val(secret)}{suffix}"
+    def mask_query(value: re.Match[str]) -> str:
+        secret, suffix = _split_trailing_env_braces(value.string[: value.start()], value.group())
+        return f"{mask_val(secret)}{suffix}"
 
     text = _URL_PASSWORD.sub(
         lambda m: f"{m.group(1)}{mask_val(m.group(0)[len(m.group(1)):-1])}@",
         text,
     )
-    return _QUERY_PARAM.sub(mask_query, text)
+    return mask_secret_url_params(text, _PARAM_VALUE, mask_query)
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:
