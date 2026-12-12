@@ -680,9 +680,10 @@ class Playwright(DriverInterface):
         return guarded
 
     async def _launch_browser(self, browser_type) -> Optional[str]:
-        """Launch the browser and return the context user agent, or ``None`` to keep its own.
+        """Launch the browser; return the user agent its contexts take, or None to keep its own.
 
-        Falls back from new headless Chromium to the headless shell on timeout because new headless can hang on macOS.
+        Headless Chromium runs as new headless, whose client hints do not say HeadlessChrome, when it shows a page
+        within ``connect_timeout_ms``; on macOS it at times starts and never answers, so the headless shell runs then.
         """
         options = await self._attach_network_guard(self._launch_options())
         if not self._headless_chromium():
@@ -1274,7 +1275,8 @@ class Playwright(DriverInterface):
         await (await self._field_for(locator)).fill("")
 
     def _as_locator(self, element):
-        """Return a Playwright ``Locator`` for a selector string, or pass an existing ``Locator`` through."""
+        """A locator for a selector string. Element sources already return a
+        Locator, which must not be wrapped in page.locator() again."""
         normalized = self._normalize_locator(element)
         return self.page.locator(normalized) if isinstance(normalized, str) else normalized
 
@@ -1652,10 +1654,11 @@ class Playwright(DriverInterface):
         self._clipboard_origins.add(origin)
 
     async def _clear_clipboard(self) -> bool:
-        """Empty the clipboard after clipboard keywords and return whether it succeeded.
+        """Empty the clipboard when a clipboard keyword used it, and say whether it is empty.
 
-        Headed browsers share the host clipboard, so keyword-touched content must not outlive the session; page-only copies are untouched.
-        """
+        A headed browser shares the computer's clipboard, so what a keyword set or read, a secret too, must not outlive
+        the session. Only the keywords trigger this; once one has, it empties whatever is on the clipboard then, a page's
+        later copy included. A session whose only copies are the page's own leaves the clipboard as any browser does."""
         if not (self._clipboard_used and self._context):
             return True
         # The session's page may be insecure or gone; this page is secure, served here and never fetched.

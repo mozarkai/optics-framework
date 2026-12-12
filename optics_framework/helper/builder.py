@@ -1,4 +1,8 @@
-"""Test builder page served by ``optics serve`` and pure text-transform project-edit routes."""
+"""The test builder page that ``optics serve`` serves, and the project edit it saves through.
+
+The page keeps the project on the machine of the person using it: their browser opens the folder and writes the
+files. The server only turns the text it is sent into new text, so a caller never makes it read or write a path.
+"""
 import asyncio
 import json
 from pathlib import Path

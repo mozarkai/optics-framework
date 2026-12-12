@@ -1496,6 +1496,9 @@ def live_main(folder_path: Optional[str] = None) -> None:
             tui.run()
     finally:
         controller.teardown()
+    # Post-quit, the user is back on the real terminal. Surface the per-session
+    # log path (always written) and the suppressed-stderr log (only if non-empty)
+    # so they can tail either when something needs investigating.
     if live_log_path:
         print(f"Session log: {live_log_path}", file=sys.stderr)
     try:

@@ -1,6 +1,13 @@
-"""Classify interpreter ownership and plan safe engine installs/upgrades.
+"""Where an engine install is allowed to write.
 
-Uses stdlib signals only (no subprocesses) so ``abort`` can import this when dependencies fail to load.
+*Can* we write here and *may* we are independent questions: uv tool and pipx
+environments ship no pip, lock-managed project venvs undo anything installed
+behind their manager's back, and PEP 668 base interpreters refuse outright — and
+the environments without pip are disproportionately the ones that forbid
+mutation, so "fall back to uv when pip is missing" answers the wrong one.
+
+Classification uses stdlib signals only, no subprocesses, so ``abort`` can
+import this while the rest of the package is still failing to load.
 """
 import configparser
 import os

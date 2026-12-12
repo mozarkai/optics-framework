@@ -91,10 +91,16 @@ class _DeviceRun(ExecuteRunner):
 
 
 class _Stops:
-    """Translate pool stop-pipe messages or EOF into a signal on the main thread (waking blocking I/O; SIGINT on Windows).
+    """Stop this device when the pool asks, over a pipe of its own, or when the pool is gone.
 
-    Delivers once the worker is running; a second stop interrupts an in-progress connect immediately.
-    """
+    A thread waits on the pipe and stops the main thread with a real signal, which wakes a keyword's sleep, a driver's
+    socket read or the wait for the pool's answer, as a stop from the terminal does. ``_thread.interrupt_main`` only
+    marks the handler as due, so it would run when the blocking call returns. On Windows, only SIGINT wakes a wait of
+    the main thread, so a stop there is SIGINT whatever stopped the pool; the pool's exit code keeps the real signal.
+
+    A pipe that closes while the device runs means the pool ended without a stop, so the device stops as SIGTERM stops
+    it. A stop waits until the device runs (its first event), as the pool's does: one still connecting gets it then.
+    The pool sends a connecting device only its second stop, and that one ends the connect at once."""
 
     def __init__(self, link: Connection):
         self.link = link

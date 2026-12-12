@@ -1083,6 +1083,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "playwright"
 
     def __init__(self, driver: Optional[Any] = None):
+        # 🔑 DO NOT validate here
         self.driver = driver
         self.page = None
         self.tree = None

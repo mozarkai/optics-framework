@@ -126,7 +126,16 @@ def ask_platform(domain: str | None = None) -> str:
 
 
 def prompt_project_config(domain: str | None = None, platform: str | None = None) -> dict:
-    """Prompt for platform (filtered by ``domain``), platform-specific fields, and shared OCR/logging settings in stable order."""
+    """Ask the beginner about their target, one platform at a time.
+
+    When ``domain`` is given (quickstart already knows whether the user picked
+    mobile or web), the platform question only offers that domain's platforms —
+    so a mobile user can never pick an engine they didn't install.
+    ``domain=None`` (standalone ``optics configure``) offers all platforms.
+
+    Question order (stable — callers' tests rely on it): platform (unless
+    ``platform`` is given), then only that platform's fields, then the shared
+    OCR / log-level questions."""
     platform = platform or ask_platform(domain)
     answers: dict = {"platform": platform}
     if platform == "desktop":
