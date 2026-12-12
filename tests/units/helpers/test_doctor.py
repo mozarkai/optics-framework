@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -50,6 +51,49 @@ def _write_config(tmp_path, answers=None, raw=None) -> str:
     with open(os.path.join(folder, "config.yaml"), "w", encoding="utf-8") as fh:
         fh.write(text)
     return folder
+
+
+@pytest.mark.parametrize(("settings", "download", "status", "detail"), [
+    ([{"capabilities": {"headless": True}}], "chromium_headless_shell-456", "ok", "Chromium headless shell download found"),
+    ([{"headless": True}], "chromium_headless_shell-456", "warn", "Chromium build is not downloaded"),
+    ([{"capabilities": {"headless": True}}], "chromium_headless_shell-455", "warn", "Chromium build is not downloaded"),
+    ([{"capabilities": {"headless": True}}], "chromium-123", "ok", "Chromium download found"),
+    ([{"capabilities": {"headless": False}}], "chromium_headless_shell-456",
+     "warn", "Chromium build is not downloaded"),
+    ([{"capabilities": {"headless": True, "channel": "chromium"}}], "chromium_headless_shell-456",
+     "warn", "Chromium build is not downloaded"),
+    ([{"capabilities": {"headless": True}}, {"capabilities": {"headless": False}}],
+     "chromium_headless_shell-456", "warn", "Chromium build is not downloaded"),
+    ([{"capabilities": {"headless": True}}, {"url": "ws://grid.test/playwright"}],
+     "chromium_headless_shell-456", "ok", "Chromium headless shell download found"),
+], ids=["shell only", "ignored top-level headless", "stale shell", "full Chromium", "headed",
+        "explicit channel", "mixed devices", "headless and remote"])
+def test_doctor_checks_the_chromium_build_the_project_can_use(tmp_path, monkeypatch, settings, download, status, detail):
+    playwright = pytest.importorskip("playwright")
+    package = tmp_path / "playwright"
+    manifest = package / "driver" / "package" / "browsers.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"browsers": [
+        {"name": "chromium", "revision": "123"},
+        {"name": "chromium-headless-shell", "revision": "456"},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(playwright, "__file__", str(package / "__init__.py"))
+    cache = tmp_path / "browsers"
+    (cache / download).mkdir(parents=True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(cache))
+    stacks = [{"driver_sources": [{"playwright": {"enabled": True, **entry}}]} for entry in settings]
+    project = {"elements_sources": [{"playwright_find_element": {"enabled": True}}]}
+    if len(stacks) == 1:
+        project.update(stacks[0])
+    else:
+        project["devices"] = dict(zip(("LOCAL", "OTHER"), stacks, strict=True))
+    folder = _write_config(tmp_path, raw=json.dumps(project))
+
+    report = doctor.diagnose(folder)
+    row = next(row for row in dict(report.sections)["Web"] if row.name == "playwright browser")
+
+    assert row.status == status
+    assert detail in row.detail
 
 
 class TestValidateProject:
