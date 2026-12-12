@@ -12,7 +12,8 @@ import asyncio
 import warnings
 import hashlib
 import threading
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
@@ -724,11 +725,31 @@ def _max_sessions_per_caller() -> Optional[int]:
     return int(raw)
 
 
-def _caller_session(session_id: str) -> Optional[Session]:
-    """The session, unless another caller started it or the start call of its device: to a caller, that session does not exist."""
+def _http_error(error: OpticsError) -> HTTPException:
+    return HTTPException(status_code=error.status_code, detail=error.to_payload(include_status=True))
+
+
+@contextmanager
+def _as_http() -> Iterator[None]:
+    try:
+        yield
+    except OpticsError as e:
+        raise _http_error(e) from e
+
+
+def _require_session(session_id: str) -> Session:
+    """The session, unless it does not exist or another caller started it: to a caller, both answer 404."""
     session = session_manager.get_session(session_id)
     if session is None or (_REST_REQUEST.get() and _session_owners.get(session.group.session_id) != current_caller()):
-        return None
+        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)  # NOSONAR routes declare 404 via _KEYWORD_RESPONSES
+    return session
+
+
+def _step_session(session_id: str) -> Session:
+    """The session a step may run on: it exists and is not the ID of a start call with devices."""
+    session = _require_session(session_id)
+    with _as_http():
+        _one_device(session)
     return session
 
 
@@ -949,7 +970,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         raise session_limit_reached(e.limit) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        raise _http_error(e) from e
     except Exception as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
@@ -1040,14 +1061,6 @@ def _one_device(session: Session) -> None:
             "send this to the session of one of them, as the start call listed them."))
 
 
-def _refuse_devices_call(session: Session) -> None:
-    """``_one_device`` for an endpoint that maps no error itself."""
-    try:
-        _one_device(session)
-    except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-
-
 async def _setup_request_template_overrides(
     session: Session, template_images: Optional[Dict[str, str]]
 ) -> List[str]:
@@ -1082,7 +1095,7 @@ async def _handle_execution_failure(
         message=f"{keyword}: {plain(e)}"
     ).model_dump())
     if isinstance(e, OpticsError):
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
+        raise _http_error(e) from e
     raise HTTPException(status_code=500, detail=f"{MSG_EXECUTION_FAILED} {plain(e)}") from e
 
 
@@ -1098,9 +1111,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
 
     if request.mode != MODE_KEYWORD or not request.keyword:
         raise HTTPException(status_code=400, detail=MSG_ONLY_KEYWORD_MODE_SUPPORTED)  # NOSONAR delete_session turns this into a 500
@@ -1172,9 +1183,7 @@ async def upload_template(session_id: str, body: TemplateUploadRequest):
     Upload a template image for the session. The name can be used in execute
     params (e.g. element) for vision-based keywords. Overwrites if name exists.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
     try:
         raw = _decode_template_base64(body.image_base64)
     except Exception as e:
@@ -1233,18 +1242,14 @@ async def replace_session_modules(session_id: str, body: SessionModulesUpdate):
     Replace the modules the session can run, and add the elements they name. A popup rule that runs a module
     reads them on every check, so the next step already uses them. Empty text removes the modules.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
     sharing = _sharing(session)
-    try:
+    with _as_http():
         modules, elements = _read_session_modules(body.modules_csv or "", body.elements_csv)
         # Through a device where there is one: it refuses a name that a device's values hold.
         store = sharing[-1].elements
         if isinstance(store, ElementData):
             store.elements.update(elements.elements)
-    except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     if body.modules_csv is not None:
         for member in sharing:
             member.modules = modules
@@ -1263,13 +1268,9 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     Replace the session's popup rules. The popup guard reads them on every check,
     so the next step already uses the new list. An empty list turns popup handling off.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    try:
+    session = _require_session(session_id)
+    with _as_http():
         rules = parse_popup_rules(body.popup_rules)
-    except OpticsError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
     for sharing in _sharing(session):
         sharing.config.popup_rules = rules
     return {"popup_rules": len(rules)}
@@ -1288,10 +1289,7 @@ async def update_appium_settings(session_id: str, body: AppiumSettingsUpdate):
     Change Appium settings of the running session, for example the iOS
     ``autoClickAlertSelector`` that answers system alerts as they appear.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    _refuse_devices_call(session)
+    session = _step_session(session_id)
     driver = session.driver.active_instance if session.driver else None
     update = getattr(driver, "update_appium_settings", None)
     if update is None:
@@ -1317,9 +1315,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     object: either { "api": { "collections": ... } } or the api content at root.
     Replaces session API data (same semantics as Add API keyword).
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
     try:
         api_data = _parse_api_data_to_model(body)
     except ValueError as e:
@@ -1374,9 +1370,7 @@ async def get_driver_session_id(session_id: str):
 )
 async def get_session_variables(session_id: str):
     """Return the session's ``${variable}`` namespace: name -> ordered values."""
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
     elements = session.elements
     return {"variables": elements.elements if isinstance(elements, ElementData) else {}}
 
@@ -1447,11 +1441,7 @@ async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
     """
-    session = _caller_session(session_id)
-    if not session:
-        internal_logger.error(f"Session not found for event streaming: {session_id}")
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    _refuse_devices_call(session)
+    session = _step_session(session_id)
     internal_logger.info(f"Starting event stream for session {session_id}")
     return EventSourceResponse(event_generator(session))
 
@@ -1466,11 +1456,7 @@ async def stream_workspace(
     Stream workspace data (screenshot, elements, optionally source) for the specified session using Server-Sent Events (SSE).
     Only emits updates when workspace data actually changes, reducing load on the driver.
     """
-    session = _caller_session(session_id)
-    if not session:
-        internal_logger.error(f"Session not found for workspace streaming: {session_id}")
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    _refuse_devices_call(session)
+    session = _step_session(session_id)
 
     # Enforce minimum interval to prevent tight loops
     interval_seconds = max(0.5, interval_ms / 1000.0)
@@ -1714,9 +1700,7 @@ async def delete_session(session_id: str):
     """
     Cancel any in-flight keyword, then terminate the session and its driver once.
     """
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
+    session = _require_session(session_id)
     parts = list(session.devices.values()) or [session]
     for part in [session, *session.devices.values()]:
         cancel = getattr(part, "cancel_event", None)
@@ -1737,15 +1721,6 @@ async def delete_session(session_id: str):
             _session_owners.pop(started, None)
     internal_logger.info(f"Terminated session: {session_id}")
     return TerminationResponse()
-
-
-def _step_session(session_id: str) -> Session:
-    """The session a step may run on: it exists and is not the ID of a start call with devices."""
-    session = _caller_session(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
-    _refuse_devices_call(session)
-    return session
 
 
 app.include_router(locator_routes.router(_step_session, _sharing))
