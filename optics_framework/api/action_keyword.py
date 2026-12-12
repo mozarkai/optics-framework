@@ -600,11 +600,12 @@ class ActionKeyword:
 
     def _look_again(self, miss: OpticsError, element: Any, deadline: float) -> bool:
         """Wait for a new frame when only the camera can find ``element``, it saw nothing and time is left."""
-        if miss.code != Code.E0201 or time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if miss.code != Code.E0201 or remaining <= 0:
             return False
         if not isinstance(element, str) or not self.strategy_manager.only_vision_finds(element):
             return False
-        time.sleep(LOCATE_POLL_S)
+        time.sleep(min(LOCATE_POLL_S, remaining))
         drop_held_frames()
         return True
 
