@@ -18,7 +18,7 @@ from optics_framework.common.models import (
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
-from optics_framework.common.utils import STORE_AS_PATTERN, unescape_csv_value
+from optics_framework.common.utils import STORE_AS_PATTERN, parse_json, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -783,7 +783,7 @@ def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:
         with open(file_path, encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = parse_json(f.read(), file_path)
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)

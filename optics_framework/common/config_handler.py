@@ -14,7 +14,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, parse_json, promote_appium_options, server_address
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -222,7 +222,7 @@ class _Resolver:
 def _base_map(reference: Any) -> dict:
     """The JSON object a ``$from`` value names; the keys beside ``$from`` override it."""
     try:
-        base = json.loads(expand_env(reference))
+        base = parse_json(expand_env(reference), f"$from: {_named(reference)}", show_key=False)
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
@@ -231,8 +231,9 @@ def _base_map(reference: Any) -> dict:
 
 
 def _named(reference: Any) -> str:
-    """A ``$from`` value as an error shows it: the reference as written, and never a value written in its place."""
-    return reference if isinstance(reference, str) and env_names(reference) else "a value"
+    """A ``$from`` value as an error shows it: the names of the variables it refers to, never text written in it."""
+    names = env_names(reference) if isinstance(reference, str) else []
+    return ", ".join(f"${name}" for name in dict.fromkeys(names)) or "a value"
 
 
 def _checked(value: Any) -> Any:

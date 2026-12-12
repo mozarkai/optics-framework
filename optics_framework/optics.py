@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
+from optics_framework.common.utils import parse_json, walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
@@ -254,7 +254,7 @@ class Optics:
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
                 return parse_yaml(config_string, "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
