@@ -419,7 +419,7 @@ class Verifier:
 
     def validate_screen(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None) -> bool:
         """
-        Waits for elements and returns whether they appeared, without failing the step.
+        Waits for elements and returns whether they appeared. A lost driver session raises E0106.
 
         Use ``assert_presence`` when a missing element must fail the test.
 
@@ -435,11 +435,13 @@ class Verifier:
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, False, method_name="assert_presence"))
         except OpticsError as e:
+            raise_if_session_dead(e)
             if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
         except Exception as e:
+            raise_if_session_dead(e)
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
         if not found and fallback.more_to_try():

@@ -190,18 +190,16 @@ class TestActionKeywordDeadSession:
         assert caught.value.code == Code.E0106
         assert tried == ["First"]
 
-    def test_detect_and_press_propagates_dead_session_instead_of_passing(self, tmp_path, monkeypatch):
-        _ensure_appium_loaded()
-        phone = Phone([Node("Popup", (50, 50))])
+    def test_detect_and_press_skips_a_missing_popup_but_reports_a_lost_session(self, tmp_path):
+        phone = Phone([])
         action = phone_keywords(phone, tmp_path).action_keyword
 
-        def dead_validate(*_args: Any, **_kwargs: Any) -> bool:
-            raise InvalidSessionIdException("session terminated")
+        action.detect_and_press("Popup", timeout="0")
+        assert phone.taps == []
 
-        monkeypatch.setattr(action.verifier, "validate_screen", dead_validate)
-
+        phone.gone = True
         with pytest.raises(OpticsError) as caught:
-            action.detect_and_press("Popup", timeout="1")
+            action.detect_and_press("Popup", timeout="0")
 
         assert caught.value.code == Code.E0106
 
