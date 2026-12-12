@@ -429,6 +429,8 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
         return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
     try:
         data = load_project_yaml(path) or {}
+    except UnicodeDecodeError:
+        return None, Check(_CONFIG_FILE, "fail", "config.yaml is not valid UTF-8", "Save config.yaml as UTF-8 and re-run.")
     except (yaml.YAMLError, OSError) as exc:
         return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
     if not isinstance(data, dict):
