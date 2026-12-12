@@ -36,21 +36,18 @@ class FakeSession:
         self.test_cases = build_linked_list(test_cases, self.modules)
         self.elements = elements if elements is not None else ElementData()
         self.apis = ApiData()
-        self.config = Config(save_captures=False, halt_duration=0)
+        self.config = Config(save_captures=False)
         self.driver = None
 
 
 class RecordingEvents:
-    """An event manager that keeps what is published and never sends a command."""
+    """An event manager that keeps what is published."""
 
     def __init__(self):
         self.events = []
 
     async def publish_event(self, event):
         self.events.append(event)
-
-    async def get_command(self):
-        return None
 
     def records(self):
         """Each event without its ids and times, which a test cannot know."""

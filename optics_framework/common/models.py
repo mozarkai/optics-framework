@@ -45,7 +45,6 @@ class Node(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     state: State = State.NOT_RUN
-    attempt_count: int = 0
     max_attempts: int = 3
     last_failure_reason: Optional[str] = None
 

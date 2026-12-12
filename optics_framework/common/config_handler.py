@@ -451,7 +451,6 @@ class Config(BaseModel):
     include: Optional[List[str]] = None
     exclude: Optional[List[str]] = None
     event_attributes_json: Optional[str] = None
-    halt_duration: float = 0.1
     ai_self_heal: bool = False
     strict_element_match: bool = False
     ocr_while_waiting: bool = True
