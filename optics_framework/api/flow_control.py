@@ -19,7 +19,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
+from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData, JsonPathAssertion, extract_jsonpath
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
@@ -1648,18 +1648,11 @@ class FlowControl:
         return runner_elements
 
     def _evaluate_jsonpath_assertions(
-    self, data: Any, assertions: list[dict[str, Any]]
+    self, data: Any, assertions: list[JsonPathAssertion]
     ) -> None:
         """Evaluates JSONPath assertions against the response data."""
         for assertion in assertions:
-            path = assertion.get("path")
-            condition = assertion.get("condition")
-            if not path or not condition:
-                internal_logger.warning(
-                    f"Skipping malformed JSONPath assertion: {assertion}"
-                )
-                continue
-
+            path, condition = assertion.path, assertion.condition
             try:
                 found, matched_value = expression.jsonpath_first(data, path)
 
@@ -1685,9 +1678,8 @@ class FlowControl:
 
     def _extract_from_json(self, data: Any, element_name: str, path: str) -> Any:
         """Extracts a value using a JSONPath expression, or the bare ``a.b`` form."""
-        expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
-            matches = jsonpath_parse(expression).find(data)
+            matches = jsonpath_parse(extract_jsonpath(path)).find(data)
         except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:

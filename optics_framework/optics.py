@@ -46,6 +46,7 @@ from optics_framework.common.models import (
     ErrorDefinitions,
     PopupRule,
     merge_popup_rules,
+    parse_api_data,
     parse_popup_rules,
 )
 
@@ -514,12 +515,11 @@ class Optics:
                 data = load_project_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
-            api_data_content = data.get("api", data)
+            apis = parse_api_data(data, api_data)
         elif isinstance(api_data, dict):
-            api_data_content = api_data.get("api", api_data)
+            apis = parse_api_data(api_data)
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        apis = ApiData(**api_data_content)
         for session in self._sessions():
             session.apis = apis
 

@@ -118,9 +118,8 @@ def test_configured_request_timeout_is_honored_end_to_end(tmp_path, backend):
         ("/error", {"expected_status": 200}, "E0410"),
         ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.status", "condition": "$ == 'PAID'"}]}, "E0410"),
         ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.missing", "condition": "$ == 'PAID'"}]}, "E0410"),
-        ("/orders/101", {"expected_status": 200, "jsonpath_assertions": [{"path": "$.[", "condition": "$ == 'PAID'"}]}, "E0503"),
     ],
-    ids=["status mismatch", "jsonpath condition failed", "jsonpath no match", "invalid jsonpath"],
+    ids=["status mismatch", "jsonpath condition failed", "jsonpath no match"],
 )
 def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backend, endpoint, expected_result, expected_code):
     case = _run_api_project(tmp_path, backend, {

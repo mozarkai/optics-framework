@@ -155,6 +155,23 @@ def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, e
     assert (server.commands("quit"), set(expose_api.session_manager.sessions)) == ([("quit",)], before)
 
 
+_TYPO_API = {"collections": {"c": {"name": "C", "base_url": "http://x", "apis": {"a": {
+    "name": "A", "endpoint": "/a", "request": {"method": "GET"}, "expected_result": {"expected_staus": 200}}}}}}
+
+
+@pytest.mark.parametrize("body, named", [
+    ({"collections": "bad"}, "collections"),
+    ({"api": _TYPO_API}, "api.collections.c.apis.a.expected_result.expected_staus"),
+], ids=["wrong type", "misspelled field"])
+def test_add_session_api_invalid_data_returns_400(client, session, body, named):
+    before = session.apis
+    resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
+    assert resp.status_code == 400
+    assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
+    assert named in resp.json()["detail"]
+    assert session.apis is before
+
+
 @pytest.mark.parametrize(("params", "activated"), [
     ({"event_name": "opened"}, "com.example.app"),
     ({}, "com.example.app"),

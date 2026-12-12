@@ -109,8 +109,6 @@ def test_a_passing_call_hands_its_extract_to_the_next_call(tmp_path, backend):
                  id="extract matches nothing"),
     pytest.param(_extract(access_token="user.email"), "E0410", "Extract 'access_token': 'user.email' is null in the response.",
                  id="extract is null"),
-    pytest.param(_extract(access_token="$.token[?"), "E0503", "Extract 'access_token': '$.token[?' is not a valid JSONPath",
-                 id="extract path does not parse"),
 ])
 def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, backend, edit, code, message):
     failure = _run(tmp_path, backend, edit)["Sign in"].find("failure")
