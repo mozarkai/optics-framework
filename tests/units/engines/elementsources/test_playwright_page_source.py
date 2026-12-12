@@ -119,3 +119,15 @@ def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(monkeypatch, frames
 
     assert "Top" in texts
     assert "Inside" not in texts
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u2003"], ids=["nbsp", "em_space"])
+def test_class_xpath_does_not_split_on_unicode_spaces(space):
+    html = f'<html><body><a class="OK" href="/1"></a><a class="{space}OK" href="/2"></a></body></html>'
+    tree = etree.HTML(html)
+    first, second = tree.xpath("//a")
+
+    xpath = pw.WebDomInspector().get_xpath(second)
+
+    assert tree.xpath(xpath) == [second]
+    assert first not in tree.xpath(xpath)
