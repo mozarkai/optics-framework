@@ -745,7 +745,7 @@ class FlowControl:
         if looks_like_json:
             try:
                 json_data = json.loads(env_data, parse_int=str, parse_float=str)
-                internal_logger.debug(f"[READ_DATA] Parsed environment variable as JSON: {json_data}")
+                internal_logger.debug("[READ_DATA] Parsed environment variable as JSON.")
                 # If the parsed JSON is a scalar (not list/dict), return as string
                 if not isinstance(json_data, (list, dict)):
                     return pd.DataFrame(), str(json_data)
@@ -902,7 +902,7 @@ class FlowControl:
 
     def _format_result(self, df):
         result = df.values.tolist()
-        internal_logger.debug(f"[READ_DATA] Resulting data: {result}")
+        internal_logger.debug(f"[READ_DATA] Resulting data: {len(result)} row(s).")
         if len(result) == 1:
             data = result[0]
         else:
