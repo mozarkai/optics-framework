@@ -640,7 +640,8 @@ class FlowControl:
         if isinstance(iterable, str):
             if iterable.lstrip().startswith("["):
                 try:
-                    return parse_json(iterable, f"the values of '{variable}'", code=Code.E0403)
+                    # The runner expands ${name} inside these values before they arrive, so a key may hold a secret.
+                    return parse_json(iterable, f"the values of '{variable}'", code=Code.E0403, show_key=False)
                 except json.JSONDecodeError:
                     internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
             if '|' in iterable:
