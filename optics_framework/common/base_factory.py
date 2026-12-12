@@ -57,9 +57,14 @@ class GenericFactory(Generic[T]):
 
     @staticmethod
     def _locate_implementation(module: ModuleType, interface: Type[T]) -> Optional[Type[T]]:
-        """Locates a class in the module that implements the given interface."""
-        for _, obj in inspect.getmembers(module, inspect.isclass):
-            if obj is not interface and issubclass(obj, interface) and not inspect.isabstract(obj):
+        """The engine of ``module``: a class it defines, or names in ``__all__`` as an alias module does.
+
+        A class a module only imports is another module's engine: by a helper module's name it would run with none of
+        the checks made for its own name."""
+        exported = getattr(module, "__all__", ())
+        for name, obj in inspect.getmembers(module, inspect.isclass):
+            its_own = obj.__module__ == module.__name__ or name in exported
+            if its_own and issubclass(obj, interface) and not inspect.isabstract(obj):
                 return obj
         return None
 
