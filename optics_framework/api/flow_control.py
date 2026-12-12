@@ -494,7 +494,8 @@ class FlowControl:
                 return values
             # Then try JSON parsing
             try:
-                values = parse_json(iterable, f"the values of '{variable}'", code=Code.E0403)
+                # The runner expands ${name} inside these values before they arrive, so a key may hold a secret.
+                values = parse_json(iterable, f"the values of '{variable}'", code=Code.E0403, show_key=False)
                 if not isinstance(values, list):
                     raise OpticsError(Code.E0403, message=f"Iterable '{iterable}' for variable '{variable}' must resolve to a list.")
                 return values
