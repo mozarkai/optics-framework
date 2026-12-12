@@ -441,14 +441,23 @@ def get_execution_queue(test_cases_data: Dict) -> List[Tuple[str, Any, CaseKind]
         categorize_test_cases(test_cases_data)
     )
     queue: List[Tuple[str, Any, CaseKind]] = []
+    used = set(test_cases_data)
+
+    def wrapped(wrapper: Tuple[str, Any], name: str, kind: CaseKind) -> Tuple[str, Any, CaseKind]:
+        alias = f"{wrapper[0]} ({name})"
+        while alias in used:
+            alias += "#"
+        used.add(alias)
+        return alias, wrapper[1], kind
+
     if suite_setup:
         queue.append((*suite_setup, CaseKind.SUITE_SETUP))
     for name, steps in regular_test_cases.items():
         if setup:
-            queue.append((f"{setup[0]} ({name})", setup[1], CaseKind.SETUP))
+            queue.append(wrapped(setup, name, CaseKind.SETUP))
         queue.append((name, steps, CaseKind.TEST))
         if teardown:
-            queue.append((f"{teardown[0]} ({name})", teardown[1], CaseKind.TEARDOWN))
+            queue.append(wrapped(teardown, name, CaseKind.TEARDOWN))
     if suite_teardown:
         queue.append((*suite_teardown, CaseKind.SUITE_TEARDOWN))
     return queue
