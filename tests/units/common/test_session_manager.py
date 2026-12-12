@@ -69,3 +69,36 @@ def test_terminating_session_delivers_pending_events_once(monkeypatch, driver_fa
 
     assert delivered == [{"eventName": "Step completed"}, {"eventName": "Driver closed"}]
     assert manager.get_session(session_id) is None
+
+
+def test_failed_session_preparation_releases_capacity(monkeypatch):
+    from optics_framework.common import session_manager
+
+    manager = SessionManager(limit=1)
+
+    def fail_preparation():
+        raise RuntimeError("Preparation failed")
+
+    config = Config()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            session_manager, "ElementData", fail_preparation
+        )
+        with pytest.raises(RuntimeError, match="Preparation failed"):
+            manager.create_session(
+                config, None, None, None, None,
+                devices=("phone",),
+            )
+
+    assert manager.in_use() == 0
+    assert not manager.sessions
+
+    session_id = manager.create_session(
+        Config(), None, None, None, None
+    )
+    try:
+        assert manager.in_use() == 1
+    finally:
+        manager.terminate_session(session_id)
+
+    assert manager.in_use() == 0
