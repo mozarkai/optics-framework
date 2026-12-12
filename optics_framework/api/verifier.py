@@ -332,10 +332,16 @@ class Verifier:
             elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
 
     def _soft_assert(self, keyword: str, elements: str, fail: bool | str, look: Callable[[], bool]) -> bool:
+        hard = str(fail).strip().lower() != "false"
         try:
-            return self._popup_step(keyword, elements, look)
+            return self._popup_step(keyword, elements, look, capture_failure=hard)
         except OpticsError as e:
-            if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
+            if hard:
+                raise
+            if fallback.more_to_try() and fallback.advances(e):
+                raise
+            if not _is_miss(e):
+                self._capture_assertion_failure(keyword)
                 raise
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
@@ -441,9 +447,12 @@ class Verifier:
         try:
             seconds, rule = int(timeout), checked_rule(rule)
             found = self._popup_step("validate_screen", elements, lambda: self._assert_common(
-                elements, seconds, rule, event_name, False, method_name="assert_presence"))
+                elements, seconds, rule, event_name, False, method_name="assert_presence"), capture_failure=False)
         except OpticsError as e:
-            if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
+            if e.code in _POPUP_ENDS:
+                self._capture_assertion_failure("validate_screen")
+                raise
+            if fallback.advances(e) and fallback.more_to_try():
                 raise
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False

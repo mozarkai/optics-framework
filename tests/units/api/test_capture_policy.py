@@ -148,3 +148,14 @@ def test_screenshot_error_preserves_invisibility_error(tmp_path, fake_time, monk
     assert error.value.code == Code.E0401
     assert attempted == [True]
     assert not list(tmp_path.glob("*.jpg"))
+
+
+@pytest.mark.parametrize("keyword", ["validate_screen", "assert_presence"])
+def test_successful_false_probe_does_not_save_failure(tmp_path, fake_time, keyword):
+    phone = Phone([])
+    verifier = phone_keywords(phone, tmp_path, capture_policy="on_failure", save_captures=True).verifier
+    options = {"fail": False} if keyword == "assert_presence" else {}
+
+    assert getattr(verifier, keyword)("android.widget.Button", "0", **options) is False
+    assert phone.captures == 0
+    assert not list(tmp_path.glob("*.jpg"))

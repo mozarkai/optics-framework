@@ -50,7 +50,7 @@ def build_keywords(
         app_management = session.optics.build(AppManagement)
         verifier = session.optics.build(Verifier)
         verifier._popup_step = action_keyword._assert_step
-        verifier._capture_assertion_failure = action_keyword._capture_assertion_failure
+        verifier._capture_assertion_failure = action_keyword._capture_keyword_failure
         if popups is not None:
             action_keyword._popups = popups
         if heals is not None:

@@ -550,16 +550,16 @@ class ActionKeyword:
         def attempt() -> Any:
             with one_capture_per_source():
                 results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
-                try:
-                    return self._act_until_success(
-                        results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
-                    )
-                except Exception:
-                    if self._capture_policy == "on_failure":
-                        self._save_screenshot_if_available(self._capture_screenshot_safe(), f"{func_name}_failure")
-                    raise
+                return self._act_until_success(
+                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                )
 
-        return self._popup_step(func_name, element, attempt)
+        try:
+            return self._popup_step(func_name, element, attempt)
+        except Exception as error:
+            if not (fallback.more_to_try() and fallback.advances(error)):
+                self._capture_keyword_failure(func_name)
+            raise
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
@@ -652,16 +652,16 @@ class ActionKeyword:
             return self._popup_step(func_name, element, attempt, begin=begin)
         except (OpticsError, AssertionError) as error:
             if capture_failure and not (fallback.more_to_try() and fallback.advances(error)):
-                self._capture_assertion_failure(func_name)
+                self._capture_keyword_failure(func_name)
             raise
 
-    def _capture_assertion_failure(self, func_name: str) -> None:
+    def _capture_keyword_failure(self, func_name: str) -> None:
         if self._capture_policy != "on_failure" or self.capture_output_dir is None:
             return
         try:
             self._save_screenshot_if_available(self._capture_screenshot_safe(), f"{func_name}_failure")
         except Exception as error:
-            internal_logger.warning("Could not save assertion failure screenshot: %s", error)
+            internal_logger.warning("Could not save keyword failure screenshot: %s", error)
 
     def _act_on(
         self, result: Any, act: Callable[[Any], Any], element: Any, func_name: str, allow_covered: bool
