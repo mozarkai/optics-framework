@@ -394,6 +394,8 @@ def test_navigation_timeout_requires_main_frame_navigation(previous_path, commit
         if commit:
             assert driver.launch_app(target) == "PLAYWRIGHT_SESSION"
             assert driver.run(driver.page.title()) == "New document"
+            assert driver.launch_app(target + "#details") == "PLAYWRIGHT_SESSION"
+            assert driver.page.url == target + "#details"
         else:
             with pytest.raises(OpticsError) as error:
                 driver.launch_app(target)

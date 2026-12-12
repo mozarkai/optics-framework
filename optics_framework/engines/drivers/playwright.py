@@ -883,17 +883,18 @@ class Playwright(DriverInterface):
             self._network_guard.last_blocked = None
 
         started = time.monotonic()
-        response = None
+        reached = False
         try:
-            # A same-document history update emits framenavigated but does not return a navigation response.
-            response = await page.goto(url, timeout=timeout_ms, wait_until="commit")
+            # A fragment navigation can reach its target without returning a response.
+            await page.goto(url, timeout=timeout_ms, wait_until="commit")
+            reached = True
             if wait_until != "commit":
                 remaining_ms = max(1, timeout_ms - (time.monotonic() - started) * 1000) if timeout_ms else 0
                 await page.wait_for_load_state(wait_until, timeout=remaining_ms)
         except PlaywrightTimeoutError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
-            if response is not None and url in page.url:
+            if reached and url in page.url:
                 internal_logger.warning(
                     "[Playwright] Navigation timed out (wait_until=%s, timeout_ms=%s) "
                     "but page URL is already set. Continuing.",
