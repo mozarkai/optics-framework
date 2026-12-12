@@ -1907,3 +1907,14 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_indexed_input(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Enter Text,css=input,5550123",
+        "Enter Text,css=input,Ava,index=1",
+        "Assert Text,css=#typed,5550123/Ava/,2",
+    ], config=_browser_config(engine), launch_url=(FIXTURE / "fields.html").as_uri())
+
+    assert run_project(project, use_printer=False) is True
