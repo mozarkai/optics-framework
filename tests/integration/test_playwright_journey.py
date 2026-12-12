@@ -612,6 +612,25 @@ def test_a_press_that_failed_after_clicking_is_not_pressed_again_by_another_stra
     assert ">Clicked 1<" in source.read_text(encoding="utf-8")
 
 
+def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
+    # 3 fields times 10 words is 30 combinations; the ladder tries 20, so it never reaches the third field, the only
+    # one on the page. No shared wait may type into it either.
+    page = tmp_path / "name.html"
+    page.write_text(
+        "<input id='name'><p id='typed'>Typed nothing</p><script>const field = document.getElementById('name');"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 200")
+    project = _project(tmp_path, ["Enter Text,${field},${word}"], config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("field,#gone-1,#gone-2,css=#name" + chr(10) + "word,a,b,c,d,e,f,g,h,i,j" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Typed nothing<" in source.read_text(encoding="utf-8")
+
+
 def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
     # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
     # Sign in. A web lookup cannot keep to the area, so the heading must not end the link's wait.

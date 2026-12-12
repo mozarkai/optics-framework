@@ -160,7 +160,9 @@ def find(
     while True:
         page = driver.page
         try:
-            found, match, count = _first_present(page, elements, exact, index, visible_only, on_screen, driver.run)
+            found, match, count = _first_present(
+                page, looks.tried((element,), elements), exact, index, visible_only, on_screen, driver.run
+            )
         except PlaywrightError:
             if driver.page is page:
                 raise

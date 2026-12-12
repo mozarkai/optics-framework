@@ -1971,7 +1971,10 @@ def _later_values(element: str) -> list[str]:
     """The values after ``element`` in its step's fallback list that a web source can wait for, up to the first one it
     cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. When
     one of them cannot be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value
-    fails on its own try, as it did before."""
+    fails on its own try, as it did before. So does a step whose ladder stops at ``MAX_ATTEMPTS``: a wait must not act
+    on a value the ladder never reaches."""
+    if fallback.capped():
+        return []
     try:
         values = list(fallback.alternatives(element))
     except OpticsError:

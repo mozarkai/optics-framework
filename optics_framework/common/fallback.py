@@ -195,6 +195,13 @@ def note_waited(values: Sequence[Any]) -> None:
         ladder.waited.update(values)
 
 
+def capped() -> bool:
+    """Whether the active step's ladder stops before its last combination (``MAX_ATTEMPTS``), so some of its values
+    are never tried."""
+    ladder = _active_ladder.get()
+    return ladder is not None and ladder.total > ladder.limit
+
+
 def forget_waits() -> None:
     """The screen changed (a popup was dismissed): every value of the active step waits again."""
     ladder = _active_ladder.get()

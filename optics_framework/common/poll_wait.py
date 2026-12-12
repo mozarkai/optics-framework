@@ -6,12 +6,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import TypeVar
 
 from optics_framework.common.logging_config import internal_logger
 
 # Called with the seconds to pause and the seconds left before the deadline; returns True when the lookup should give
 # up because the element was found elsewhere.
 Waiter = Callable[[float, float], bool]
+T = TypeVar("T")
 
 _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 _round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
@@ -138,7 +140,8 @@ def _give_up(interval: float, deadline: float) -> bool:
 class Looks:
     """The pauses of one web lookup. When a screen read ends the wait early, the page gets one more look, so a page
     element that appeared while OCR was reading still wins over the read. A lookup that also looks for ``fallbacks``
-    marks them run out when it waits until its deadline."""
+    marks them run out when it waits until its deadline, and leaves them out of that last look: the read found the
+    element itself, which a later locator must not beat."""
 
     def __init__(self, interval: float, deadline: float, fallbacks: Fallbacks | None = None):
         self._interval, self._deadline, self._last = interval, deadline, False
@@ -156,6 +159,11 @@ class Looks:
             return True
         self._last = True
         return False
+
+    def tried(self, own: T, every: T) -> T:
+        """What the next look tries: ``every`` lookup, the element's and its later locators', or only the element's
+        ``own`` once a screen read ended the wait."""
+        return own if self._last and self._fallbacks is not None else every
 
 
 def found(element: str, locator: str, fallbacks: Fallbacks | None) -> None:

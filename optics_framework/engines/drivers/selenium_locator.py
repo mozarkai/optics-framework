@@ -20,14 +20,15 @@ def find(
 ) -> Any:
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``.
 
-    With ``fallbacks``, each look tries them after ``element``, in order, and the first one present wins."""
+    With ``fallbacks``, each look tries them after ``element``, in order, and the first one present wins. A later
+    locator counts only on the screen, so a hidden node of one (a template, say) does not end the element's wait."""
     webdriver = driver.require_webdriver()
     strict = utils.strict_element_match(driver)
-    elements = poll_wait.in_order(element, fallbacks)
-    queries = [(each, query) for each in elements for query in _queries(each, strict)]
+    own = [(element, query, visible) for query in _queries(element, strict)]
+    later = [(each, query, True) for each in poll_wait.in_order(element, fallbacks)[1:] for query in _queries(each, strict)]
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s, fallbacks)
     while True:
-        found, match = _first_present(webdriver, queries, index, visible)
+        found, match = _first_present(webdriver, looks.tried(own, own + later), index)
         if match is not None:
             poll_wait.found(element, found, fallbacks)
             return match
@@ -35,9 +36,10 @@ def find(
             return None
 
 
-def _first_present(webdriver: Any, queries: list[tuple[str, tuple[str, str]]], index: int, visible: bool) -> tuple[str, Any]:
-    """The locator of the first query with an ``index``-th match, and that match; ``None`` for no match."""
-    for locator, query in queries:
+def _first_present(webdriver: Any, queries: list[tuple[str, tuple[str, str], bool]], index: int) -> tuple[str, Any]:
+    """The locator of the first query with an ``index``-th match (on screen where its flag says so), and that match;
+    ``None`` for no match."""
+    for locator, query, visible in queries:
         matches = _matches(webdriver, query, visible)
         if len(matches) > index:
             return locator, matches[index]
