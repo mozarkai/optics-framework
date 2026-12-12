@@ -154,7 +154,7 @@
       );
       for (let i = 0; i < snap.snapshotLength; i += 1) {
         const node = snap.snapshotItem(i);
-        if (node && node.nodeType === Node.ELEMENT_NODE) out.push(node);
+        if (node?.nodeType === Node.ELEMENT_NODE) out.push(node);
       }
     } catch {
       return [];
@@ -205,7 +205,7 @@
   }
 
   function isPasswordField(el) {
-    if (!el || el.localName !== 'input') return false;
+    if (el?.localName !== 'input') return false;
     const type = (el.type || '').toLowerCase();
     const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
     return type === 'password' || auto.includes('password');
@@ -247,7 +247,7 @@
         .filter(Boolean);
       if (parts.length) return parts.join(' ');
     }
-    if (el.labels && el.labels.length) {
+    if (el.labels?.length) {
       const text = [...el.labels].map((lbl) => normalizeSpace(lbl.innerText || lbl.textContent || '')).filter(Boolean).join(' ');
       if (text) return text;
     }
@@ -343,7 +343,7 @@
   function pathCss(el, fromId) {
     const parts = [];
     let node = el;
-    for (; node && node.nodeType === Node.ELEMENT_NODE && node !== document.body; node = node.parentElement) {
+    for (; node?.nodeType === Node.ELEMENT_NODE && node !== document.body; node = node.parentElement) {
       let part = node.localName;
       if (node.id && fromId) {
         parts.unshift(`#${CSS.escape(node.id)}`);
@@ -365,7 +365,7 @@
     if (isInShadowRoot(el)) return '';
     if (el.id) return `//*[@id=${JSON.stringify(el.id)}]`;
     const parts = [];
-    for (let node = el; node && node.nodeType === Node.ELEMENT_NODE; node = node.parentElement) {
+    for (let node = el; node?.nodeType === Node.ELEMENT_NODE; node = node.parentElement) {
       const tag = node.localName;
       const parent = node.parentElement;
       if (!parent) {
@@ -559,11 +559,11 @@
     return { html: clone.outerHTML, title: document.title, url: location.href, iframes };
   }
 
-  const TOGGLE_ROLES = ['switch', 'checkbox', 'radio', 'menuitemcheckbox', 'menuitemradio'];
+  const TOGGLE_ROLES = new Set(['switch', 'checkbox', 'radio', 'menuitemcheckbox', 'menuitemradio']);
 
   function isToggle(el) {
     if (el.localName === 'input') return el.type === 'checkbox' || el.type === 'radio';
-    return TOGGLE_ROLES.includes((el.getAttribute('role') || '').toLowerCase());
+    return TOGGLE_ROLES.has((el.getAttribute('role') || '').toLowerCase());
   }
 
   // The action names of the screen format that every driver's rows share.
@@ -575,18 +575,73 @@
     return acts;
   }
 
+  const FILTER_TESTS = {
+    interactive: (el) => isClickable(el) || isTypeable(el),
+    buttons: (el) => el.localName === 'button' || (el.getAttribute('role') || '').toLowerCase() === 'button'
+      || (el.localName === 'input' && ['button', 'submit', 'reset'].includes(el.type)),
+    inputs: (el) => isTypeable(el),
+    images: (el) => el.localName === 'img' || (el.getAttribute('role') || '').toLowerCase() === 'img' || el.localName === 'svg',
+    text: (el) => !isClickable(el) && !isTypeable(el) && Boolean(normalizeSpace(el.innerText || '')),
+  };
+
   function matchesFilter(el, filters) {
-    if (!filters || !filters.length || filters.includes('all')) return true;
-    const tag = el.localName;
-    const role = (el.getAttribute('role') || '').toLowerCase();
-    for (const f of filters) {
-      if (f === 'interactive' && (isClickable(el) || isTypeable(el))) return true;
-      if (f === 'buttons' && (tag === 'button' || role === 'button' || (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)))) return true;
-      if (f === 'inputs' && isTypeable(el)) return true;
-      if (f === 'images' && (tag === 'img' || role === 'img' || tag === 'svg')) return true;
-      if (f === 'text' && !isClickable(el) && !isTypeable(el) && normalizeSpace(el.innerText || '')) return true;
+    if (!filters?.length || filters.includes('all')) return true;
+    return filters.some((f) => FILTER_TESTS[f]?.(el));
+  }
+
+  const SKIPPED_TAGS = new Set(['script', 'style', 'noscript', 'html', 'head', 'body', 'meta', 'link']);
+
+  function directTextOf(el) {
+    return [...el.childNodes]
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => normalizeSpace(n.textContent || ''))
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  function wantedByFilter(el, compact, filters, isActionable, isStandaloneText) {
+    if (compact) return isActionable || isStandaloneText;
+    if (filters?.length) return matchesFilter(el, filters);
+    return isActionable || isStandaloneText;
+  }
+
+  function elementRow(el, acts, directText) {
+    const rect = el.getBoundingClientRect();
+    const bounds = {
+      x1: Math.round(rect.left),
+      y1: Math.round(rect.top),
+      x2: Math.round(rect.right),
+      y2: Math.round(rect.bottom),
+    };
+    const pwd = isPasswordField(el);
+    const label = acts.length ? (accessibleText(el) || el.localName) : directText;
+    const css = uniqueCss(el);
+    const xpath = buildXPath(el);
+    const extra = {
+      class: el.getAttribute('role') || el.localName,
+      tag: el.localName,
+    };
+    if (el.id) extra.id = el.id;
+    if (pwd) extra.password = true;
+    if (el.getAttribute('name')) extra.name = el.getAttribute('name');
+    if (el.getAttribute('type')) extra.type = el.getAttribute('type');
+
+    const row = {
+      text: String(label || '').slice(0, 300),
+      bounds,
+      xpath: xpath || (css && `css=${css}`),
+      loc: css ? `css=${css}` : xpath,
+      act: acts,
+      extra,
+    };
+    if (isToggle(el)) row.checked = isChecked(el);
+    if (isOffscreen(rect)) row.offscreen = true;
+    if (pwd) {
+      row.filled = Boolean(el.value);
+    } else if (isTypeable(el) && el.value) {
+      row.value = String(el.value).slice(0, 200);
     }
-    return false;
+    return row;
   }
 
   function getInteractiveElements(options = {}) {
@@ -596,65 +651,15 @@
     const seen = new Set();
 
     for (const el of allElementsDeep(true)) {
-      if (!isVisible(el)) continue;
-      if (['script', 'style', 'noscript', 'html', 'head', 'body', 'meta', 'link'].includes(el.localName)) continue;
-
+      if (!isVisible(el) || SKIPPED_TAGS.has(el.localName)) continue;
       const acts = actionsFor(el);
-      const directText = [...el.childNodes]
-        .filter((n) => n.nodeType === Node.TEXT_NODE)
-        .map((n) => normalizeSpace(n.textContent || ''))
-        .filter(Boolean)
-        .join(' ');
+      const directText = directTextOf(el);
       const isActionable = acts.length > 0;
       const isStandaloneText = !isActionable && Boolean(directText);
-
-      if (compact) {
-        if (!isActionable && !isStandaloneText) continue;
-      } else if (filters && filters.length) {
-        if (!matchesFilter(el, filters)) continue;
-      } else if (!isActionable && !isStandaloneText) {
-        continue;
-      }
-
+      if (!wantedByFilter(el, compact, filters, isActionable, isStandaloneText)) continue;
       if (seen.has(el)) continue;
       seen.add(el);
-
-      const rect = el.getBoundingClientRect();
-      const bounds = {
-        x1: Math.round(rect.left),
-        y1: Math.round(rect.top),
-        x2: Math.round(rect.right),
-        y2: Math.round(rect.bottom),
-      };
-      const pwd = isPasswordField(el);
-      const label = isActionable ? (accessibleText(el) || el.localName) : directText;
-      const css = uniqueCss(el);
-      const xpath = buildXPath(el);
-      const extra = {
-        class: el.getAttribute('role') || el.localName,
-        tag: el.localName,
-      };
-      if (el.id) extra.id = el.id;
-      if (pwd) extra.password = true;
-      if (el.getAttribute('name')) extra.name = el.getAttribute('name');
-      if (el.getAttribute('type')) extra.type = el.getAttribute('type');
-
-      const row = {
-        text: String(label || '').slice(0, 300),
-        bounds,
-        xpath: xpath || (css && `css=${css}`),
-        loc: css ? `css=${css}` : xpath,
-        act: acts,
-        extra,
-      };
-      if (isToggle(el)) row.checked = isChecked(el);
-      if (isOffscreen(rect)) row.offscreen = true;
-      if (pwd) {
-        row.filled = Boolean(el.value);
-      } else if (isTypeable(el) && el.value) {
-        row.value = String(el.value).slice(0, 200);
-      }
-      rows.push(row);
+      rows.push(elementRow(el, acts, directText));
       if (rows.length >= 400) break;
     }
     return {
@@ -805,7 +810,9 @@
     const id = el.id ? `#${el.id}` : '';
     const firstClass = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
     const text = normalizeSpace(el.innerText || el.textContent || '').slice(0, 40);
-    return `${el.localName}${id}${firstClass ? `.${firstClass}` : ''}${text ? ` "${text}"` : ''}`;
+    const classPart = firstClass ? `.${firstClass}` : '';
+    const textPart = text ? ` "${text}"` : '';
+    return `${el.localName}${id}${classPart}${textPart}`;
   }
 
   // A link that wraps onto two lines has two boxes, and the centre of their
@@ -940,7 +947,7 @@
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    if (document.execCommand(text ? 'insertText' : 'delete', false, text)) return;
+    if (document.execCommand(text ? 'insertText' : 'delete', false, text)) return; // NOSONAR: no standard replacement inserts text into the focused editable across browsers.
     if (replace) el.textContent = text;
     else el.append(text);
     el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
@@ -1027,8 +1034,8 @@
     const scaleX = frame.offsetWidth ? rect.width / frame.offsetWidth : 1;
     const scaleY = frame.offsetHeight ? rect.height / frame.offsetHeight : 1;
     return {
-      x: rect.left + (frame.clientLeft + parseFloat(style.paddingLeft)) * scaleX,
-      y: rect.top + (frame.clientTop + parseFloat(style.paddingTop)) * scaleY,
+      x: rect.left + (frame.clientLeft + Number.parseFloat(style.paddingLeft)) * scaleX,
+      y: rect.top + (frame.clientTop + Number.parseFloat(style.paddingTop)) * scaleY,
       scaleX,
       scaleY,
     };

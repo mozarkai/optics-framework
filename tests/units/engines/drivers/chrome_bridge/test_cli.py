@@ -132,12 +132,10 @@ def test_cli_status_marks_paused_profile(broker, cli):
     ("connected", "ok", "Google Chrome (Work)"),
     ("installed", "ok", "auto-launch"),
     ("needs_extension", "warn", "native host launcher missing"),
-    ("nothing", "warn", "no Chromium browser"),
 ])
-def test_doctor_chrome_bridge_row(request, state, status, text):
-    if state != "nothing":
-        entry = None if state == "needs_extension" else EXTENSION_ENTRY
-        seed_profiles(request.getfixturevalue("fake_chrome"), {"Default": ("Work", "w@example.test", entry)})
+def test_doctor_chrome_bridge_row(fake_chrome, state, status, text):
+    entry = None if state == "needs_extension" else EXTENSION_ENTRY
+    seed_profiles(fake_chrome, {"Default": ("Work", "w@example.test", entry)})
     running = start_broker() if state == "connected" else None
     host = FakeExtensionHost(label="Work", profile_email="w@example.test") if running else contextlib.nullcontext()
     try:
@@ -148,6 +146,12 @@ def test_doctor_chrome_bridge_row(request, state, status, text):
             stop_process(running.proc, running.pid)
     assert row.status == status
     assert text in f"{row.detail} {row.hint or ''}"
+
+
+def test_doctor_chrome_bridge_row_without_a_browser():
+    row = next(r for r in doctor.check_web() if r.name == "chrome bridge")
+    assert row.status == "warn"
+    assert "no Chromium browser" in f"{row.detail} {row.hint or ''}"
 
 
 def test_browser_profile_sample_validates():

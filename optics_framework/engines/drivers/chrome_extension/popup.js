@@ -95,4 +95,4 @@ makeDefaultBtn.addEventListener('click', async () => {
   }
 });
 
-void refresh();
+void refresh(); // NOSONAR: popup.js is a classic script; top-level await is not available here.

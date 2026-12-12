@@ -546,11 +546,11 @@ async function setControl(enabled) {
 
 // A run cannot disarm its tabs while the profile is paused, so the pause does.
 async function revokeDialogControl() {
-  for (const [tabId, state] of tabStates) {
-    if (!state.policy && state.windowUntil <= Date.now()) continue;
+  await Promise.all([...tabStates].map(async ([tabId, state]) => {
+    if (!state.policy && state.windowUntil <= Date.now()) return;
     state.windowUntil = 0;
     await applyPolicy(tabId, null).catch(() => {});
-  }
+  }));
 }
 
 async function tabsList() {
@@ -1004,7 +1004,7 @@ async function runPageAction(tabId, frameId, params, action) {
     const outcome = await settleAction(action, watch);
     if (outcome.failure) await rethrowUnlessEnded(outcome.failure, watch);
     if (watch.closed) return closedTabTail(tabId);
-    const value = { ...(outcome.value || {}) };
+    const value = { ...outcome.value };
     if (watch.started && !value.dialog) {
       const dialog = await waitForActionLoad(tabId, watch, params);
       if (dialog) value.dialog = dialog;
@@ -1086,7 +1086,7 @@ async function pointInTopFrame(tabId, frameId, point) {
   for (let id = frameId; id !== 0; id = parents.get(id)) {
     const parentId = parents.get(id);
     const shown = parentId !== undefined && parentId >= 0;
-    at = shown ? await executeContent(tabId, parentId, 'pointThroughFrame', [await executeContent(tabId, id, 'frameIndex'), at]) : null;
+    at = shown ? await executeContent(tabId, parentId, 'pointThroughFrame', [await executeContent(tabId, id, 'frameIndex'), at]) : null; // NOSONAR: each frame step depends on the previous round-trip.
     if (!at) fail('element_gone', `Frame ${frameId} is no longer shown in tab ${tabId}.`);
   }
   return at;
@@ -1136,10 +1136,15 @@ async function pageLocate(params) {
     : async () => TOP_FRAME;
   const elements = [];
   let total = 0;
-  for (const frame of frames) {
+  const settled = await Promise.all(frames.map(async (frame) => {
     const offset = await offsetOf(frame.frameId);
-    if (!offset) continue;
+    if (!offset) return null;
     const result = query.onScreen ? await shownInFrame(tab.id, frame, query, offset.view) : frame.result;
+    return { frame, offset, result };
+  }));
+  for (const item of settled) {
+    if (!item) continue;
+    const { frame, offset, result } = item;
     total += result?.total || 0;
     for (const el of result?.elements || []) elements.push({ ...el, frameId: frame.frameId, rect: shiftRect(el.rect, offset) });
   }
@@ -1154,12 +1159,13 @@ async function pageSource(params) {
   if (frames.length === 1) return top;
   const parents = await frameTree(tab.id);
   const children = [];
-  for (const frame of frames) {
+  const settled = await Promise.all(frames.map(async (frame) => {
     const parentId = parents.get(frame.frameId);
-    if (frame.frameId === 0 || parentId === undefined || parentId < 0) continue;
+    if (frame.frameId === 0 || parentId === undefined || parentId < 0) return null;
     const index = await executeContent(tab.id, frame.frameId, 'frameIndex');
-    children.push({ frameId: frame.frameId, parentId, index, html: frame.result?.html || '', iframes: frame.result?.iframes || [] });
-  }
+    return { frameId: frame.frameId, parentId, index, html: frame.result?.html || '', iframes: frame.result?.iframes || [] };
+  }));
+  children.push(...settled.filter(Boolean));
   return { ...top, frames: children };
 }
 
@@ -1187,11 +1193,12 @@ async function pageInteractive(params) {
   if (frames.length === 1) return top;
   const offsetOf = frameOffsetResolver(tab.id, await frameTree(tab.id));
   const elements = [...top.elements];
-  for (const frame of frames) {
+  const placed = await Promise.all(frames.map(async (frame) => {
     const offset = frame.frameId === 0 ? null : await offsetOf(frame.frameId);
-    if (!offset) continue;
-    for (const row of frame.result?.elements || []) elements.push(placedRow(row, offset, top.viewport));
-  }
+    if (!offset) return [];
+    return (frame.result?.elements || []).map((row) => placedRow(row, offset, top.viewport));
+  }));
+  elements.push(...placed.flat());
   return { ...top, elements: elements.slice(0, 400) };
 }
 
@@ -1466,7 +1473,7 @@ async function captureViaCdp(tabId) {
 function bytesToBase64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    binary += String.fromCodePoint(...bytes.subarray(i, i + 0x8000));
   }
   return btoa(binary);
 }
@@ -1674,8 +1681,8 @@ async function clickAt(tabId, params, { x, y, repeat }) {
   return runPageAction(tabId, 0, params, () => withDebugger(tabId, async (target) => {
     await mouse(target, 'mouseMoved', x, y, { button: 'none' });
     for (let clickCount = 1; clickCount <= repeat; clickCount += 1) {
-      await mouse(target, 'mousePressed', x, y, { button, clickCount });
-      await mouse(target, 'mouseReleased', x, y, { button, clickCount });
+      await mouse(target, 'mousePressed', x, y, { button, clickCount }); // NOSONAR: pointer events must reach the page in order.
+      await mouse(target, 'mouseReleased', x, y, { button, clickCount }); // NOSONAR: pointer events must reach the page in order.
     }
     return { clicked: true, x, y };
   }));
@@ -1734,7 +1741,7 @@ async function cdpDrag(params) {
       for (let i = 1; i <= steps; i += 1) {
         lastX = Math.round(x1 + ((x2 - x1) * i) / steps);
         lastY = Math.round(y1 + ((y2 - y1) * i) / steps);
-        await mouse(target, 'mouseMoved', lastX, lastY, { button: 'left', buttons: 1 });
+        await mouse(target, 'mouseMoved', lastX, lastY, { button: 'left', buttons: 1 }); // NOSONAR: each move depends on the pointer's last position.
       }
     } finally {
       await mouse(target, 'mouseReleased', lastX, lastY, { button: 'left', buttons: 0, clickCount: 1 }).catch(() => {});
@@ -1785,8 +1792,8 @@ const MAC_COMMANDS = { KeyA: 'selectAll', KeyC: 'copy', KeyX: 'cut', KeyV: 'past
 
 function singleCharKey(raw) {
   const upper = raw.toUpperCase();
-  if (/^[A-Z]$/.test(upper)) return [raw, `Key${upper}`, raw, upper.charCodeAt(0)];
-  if (/^[0-9]$/.test(raw)) return [raw, `Digit${raw}`, raw, raw.charCodeAt(0)];
+  if (/^[A-Z]$/.test(upper)) return [raw, `Key${upper}`, raw, upper.codePointAt(0)];
+  if (/^\d$/.test(raw)) return [raw, `Digit${raw}`, raw, raw.codePointAt(0)];
   return [raw, raw, raw, 0];
 }
 
@@ -1850,13 +1857,13 @@ async function pressChord(target, rawKey, modifiers) {
   let bits = 0;
   for (const mod of modifiers) {
     bits |= mod.bit;
-    await cdpSend(target, 'Input.dispatchKeyEvent', { ...keyEvent(mod.key, mod.code, mod.vk, bits), type: 'rawKeyDown' });
+    await cdpSend(target, 'Input.dispatchKeyEvent', { ...keyEvent(mod.key, mod.code, mod.vk, bits), type: 'rawKeyDown' }); // NOSONAR: modifier keys must go down in order.
   }
   const desc = keyDescriptor(rawKey, bits);
   await pressKey(target, desc);
   for (const mod of [...modifiers].reverse()) {
     bits &= ~mod.bit;
-    await cdpSend(target, 'Input.dispatchKeyEvent', { ...keyEvent(mod.key, mod.code, mod.vk, bits), type: 'keyUp' });
+    await cdpSend(target, 'Input.dispatchKeyEvent', { ...keyEvent(mod.key, mod.code, mod.vk, bits), type: 'keyUp' }); // NOSONAR: modifier keys must go up in order.
   }
   return desc.key;
 }
@@ -1898,7 +1905,7 @@ async function cdpType(params) {
         if (watch.gone) break;
         // The caller already has its timeout: a key sent after it would type into whatever the run does next.
         if (Date.now() >= params.deadline) fail('timeout', `cdp.type stopped at its ${params.timeoutMs} ms limit`);
-        await typeCharacter(target, ch);
+        await typeCharacter(target, ch); // NOSONAR: characters must be typed in order.
       }
       return { typed: true, length: [...text].length };
     });
@@ -1920,9 +1927,7 @@ async function frameSessions(tabId, target) {
   };
   chrome.debugger.onEvent.addListener(onAttached);
   try {
-    for (let i = 0; i < sessions.length; i += 1) {
-      await cdpSend(sessions[i], 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
-    }
+    await Promise.all(sessions.map((session) => cdpSend(session, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {})));
   } finally {
     chrome.debugger.onEvent.removeListener(onAttached);
   }
@@ -1930,9 +1935,7 @@ async function frameSessions(tabId, target) {
 }
 
 async function releaseFileChoosers(sessions, pageWasEnabled) {
-  for (const session of sessions) {
-    await cdpSend(session, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-  }
+  await Promise.all(sessions.map((session) => cdpSend(session, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {})));
   if (!pageWasEnabled) await cdpSend(sessions[0], 'Page.disable').catch(() => {});
   await cdpSend(sessions[0], 'Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
 }
@@ -1963,11 +1966,11 @@ async function cdpUploadFiles(params) {
     };
     chrome.debugger.onEvent.addListener(onChooser);
     try {
-      for (const frameSession of sessions) {
+      await Promise.all(sessions.map((frameSession) => {
         const armed = cdpSend(frameSession, 'Page.enable').then(() => cdpSend(frameSession, 'Page.setInterceptFileChooserDialog', { enabled: true }));
         // A frame that left the page opens no chooser.
-        await (frameSession === target ? armed : armed.catch(() => {}));
-      }
+        return frameSession === target ? armed : armed.catch(() => {});
+      }));
       await mouse(target, 'mouseMoved', x, y, { button: 'none' });
       await mouse(target, 'mousePressed', x, y, { button: 'left', clickCount: 1 });
       await mouse(target, 'mouseReleased', x, y, { button: 'left', clickCount: 1 });

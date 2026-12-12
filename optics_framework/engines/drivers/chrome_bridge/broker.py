@@ -324,11 +324,14 @@ class ChromeBridgeBroker:
 
     def _release_lock(self, params: dict[str, Any]) -> dict[str, Any]:
         tab_id, lock_id = _int_param(params, "tabId"), str(params.get("lockId") or "")
-        for key, lock in list(self._locks.items()):
-            if key[1] == tab_id and hmac.compare_digest(lock.lock_id, lock_id):
-                del self._locks[key]
-                return {"released": True}
-        return {"released": False}
+        match = next(
+            (key for key, lock in self._locks.items() if key[1] == tab_id and hmac.compare_digest(lock.lock_id, lock_id)),
+            None,
+        )
+        if match is None:
+            return {"released": False}
+        del self._locks[match]
+        return {"released": True}
 
     def _check_lock(self, instance_id: str, method: str, params: dict[str, Any]) -> None:
         tab_id = params.get("tabId")
@@ -392,10 +395,10 @@ class ChromeBridgeBroker:
     def _drop_instance(self, inst_id: str) -> None:
         self.extensions.pop(inst_id, None)
         gone = RequestError("not_connected", "The browser profile disconnected before it answered.", delivered=True)
-        for req_id, (requester, target_id) in list(self._pending.items()):
-            if target_id == inst_id:
-                del self._pending[req_id]
-                _send_line(requester, _error_reply(req_id, gone))
+        dropped = [req_id for req_id, (_, target_id) in self._pending.items() if target_id == inst_id]
+        for req_id in dropped:
+            requester = self._pending.pop(req_id)[0]
+            _send_line(requester, _error_reply(req_id, gone))
         self._refresh_default()
 
     def _deliver(self, req_id: Any, reply: dict[str, Any]) -> None:
@@ -500,9 +503,8 @@ class ChromeBridgeBroker:
         inst_id = self._instance_of.pop(writer, None)
         if inst_id is not None:
             self._drop_instance(inst_id)
-        for req_id, (requester, _) in list(self._pending.items()):
-            if requester is writer:
-                del self._pending[req_id]
+        for req_id in [req_id for req_id, (requester, _) in self._pending.items() if requester is writer]:
+            del self._pending[req_id]
         if not self._streams:
             self._idle_since = time.monotonic()
 
