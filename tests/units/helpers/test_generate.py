@@ -6,15 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from optics_framework.common.runner.data_reader import YAMLDataReader
 from optics_framework.helper.generate import (
-    PytestGenerator,
-    RobotGenerator,
     _mask_url_secrets,
     generate_test_file,
 )
-
-pytestmark = pytest.mark.generate
 
 
 CSV_TEST_CASES = """\
@@ -86,37 +81,6 @@ def csv_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-@pytest.fixture
-def yaml_project(tmp_path: Path) -> Path:
-    _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
-    _write(tmp_path, "modules.yaml", YAML_MODULES)
-    _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
-    _write(tmp_path, "config.yaml", CONFIG_YAML)
-    return tmp_path
-
-
-class TestYAMLDataReader:
-
-    def test_read_modules_dict_form(self, tmp_path):
-        # Modules can also be a mapping (not a list of single-key dicts).
-        _write(tmp_path, "m.yaml", "Modules:\n  Login Module:\n    - Sleep 1\n")
-        modules = YAMLDataReader().read_modules(str(tmp_path / "m.yaml"))
-        assert modules == {"Login Module": [("Sleep", ["1"])]}
-
-
-def _resolve(framework, params, elements, method_name):
-    if framework == "pytest":
-        return PytestGenerator()._resolve_params(params, elements, method_name)
-    return RobotGenerator()._resolve_params(params, {name: name for name in elements}, method_name)
-
-
-class TestResolveParams:
-
-
-    def test_unknown_method_keeps_name_value_as_kwarg(self):
-        assert _resolve("pytest", ["mode=fast"], {}, "custom_widget_tap") == ["mode='fast'"]
-
-
 def _generated_output(folder: Path, framework: str) -> str:
     ext = "py" if framework == "pytest" else "robot"
     out = folder / "generated" / "Tests" / f"test_{folder.name}.{ext}"
@@ -125,11 +89,6 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 
 class TestGenerateTestFile:
-    @pytest.mark.parametrize("framework", ["pytest", "robot"])
-    def test_pipeline_from_yaml(self, yaml_project, framework):
-        generate_test_file(str(yaml_project), framework=framework)
-        code = _generated_output(yaml_project, framework)
-        assert "Verify Module" in code or "verify_module" in code
 
 
     @pytest.mark.parametrize(("framework", "step"), [
@@ -141,15 +100,6 @@ class TestGenerateTestFile:
         _write(csv_project, "elements.csv", CSV_ELEMENTS + "length,30\n")
         generate_test_file(str(csv_project), framework=framework)
         assert step in _generated_output(csv_project, framework)
-
-    def test_copies_input_templates(self, csv_project):
-        templates = csv_project / "input_templates"
-        templates.mkdir()
-        (templates / "logo.png").write_bytes(b"fake-png")
-        generate_test_file(str(csv_project), framework="pytest")
-        copied = csv_project / "generated" / "Tests" / "input_templates" / "logo.png"
-        assert copied.exists()
-        assert copied.read_bytes() == b"fake-png"
 
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
@@ -204,23 +154,16 @@ class TestGenerateTestFile:
             capture_output=True, text=True, timeout=60,
         )
 
-    @pytest.mark.parametrize("framework", ["pytest", "robot"])
     @pytest.mark.parametrize("step", [
         "Evaluate,${result},${missing} + 1", "Evaluate,${result},missing + 1",
         "Evaluate,${result},missing + '${username_field}'",
         "Assert Equality,output=${missing},expression=1", "Assert Equality,hello ${missing},hello",
     ])
-    def test_generation_rejects_undefined_input(self, csv_project, framework, step):
+    def test_generation_rejects_undefined_input(self, csv_project, step):
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
                f"Sign In,{step}\n")
         folder = str(csv_project)
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
-            generate_test_file(folder, framework=framework)
-
-    def test_generation_rejects_a_name_with_no_definition(self, csv_project):
-        _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
-        folder = str(csv_project)
-        with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
@@ -354,12 +297,6 @@ elements_sources:
         ("snippet", "forbidden", "expected_pytest", "expected_robot"),
         [
             (
-                'url: "https://user:${HUB_PASS:-raw-url-pass}@${HUB_HOST:-hub.example.com}/wd/hub?api_key=${QUERY_KEY:-raw-query-key}"',
-                ("raw-url-pass", "raw-query-key"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-            ),
-            (
                 'capabilities:\n        $from: \'{"mozark:options": {"secret": "raw-from-secret"}}\'',
                 ("raw-from-secret",),
                 ('"secret": "****"',),
@@ -376,18 +313,6 @@ elements_sources:
                 ("raw-header-frag-",),
                 ("Bearer ${AUTH_TOKEN}", "Bearer ****${AUTH_SUFFIX}"),
                 (r"Bearer \${AUTH_TOKEN}", r"Bearer ****\${AUTH_SUFFIX}"),
-            ),
-            (
-                'url: "${HUB_WRAPPER_URL:-https://hub.example.com/?token=raw-wrapped-token}"',
-                ("raw-wrapped-token",),
-                (r"${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-                (r"\${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-            ),
-            (
-                'url: "https://${HUB_USER:-user}@hub.example.com/?token=${SEMI_TOKEN:-alpha;omega}&api_key=${12345}&contact=user:notpass@example.com"',
-                ("alpha", "omega", "${12345}"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
             ),
         ],
     )

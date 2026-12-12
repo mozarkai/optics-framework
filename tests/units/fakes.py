@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
@@ -17,10 +17,12 @@ from optics_framework.common.image_interface import ImageInterface
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.models import ApiData, ElementData, ModuleData
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.strategies import StrategyManager, drop_held_frames, view_held
 from optics_framework.common.text_interface import TextInterface
 from optics_framework.engines.drivers.appium_popup import AppiumScreen
 from optics_framework.helper.execute import build_linked_list
+from optics_framework.optics import Optics, _Target
 
 UNTIMED = ("entity_id", "parent_id", "timestamp", "start_time", "end_time", "elapsed", "logs")
 
@@ -402,7 +404,7 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None, popups=None):
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
@@ -410,7 +412,16 @@ def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, i
     session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     optics.session = session
-    return build_keywords(session)
+    return build_keywords(session, popups=popups)
+
+
+def optics_over(**keyword_objects):
+    """The Optics facade with these keyword objects (``action_keyword``, ``verifier``, ...) in place of those a setup builds."""
+    facade = Optics()
+    parts = {"action_keyword": None, "app_management": None, "verifier": None, "flow_control": None} | keyword_objects
+    session = SimpleNamespace(elements=ElementData())
+    facade._targets[None] = _Target(None, session, SimpleNamespace(**parts), IdleDevices())
+    return facade
 
 
 class FakeTime:

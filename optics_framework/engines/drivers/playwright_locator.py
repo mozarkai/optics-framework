@@ -144,8 +144,8 @@ def _nth_match(
         if not visible_only:
             count = run(locator.count())
             return (locator.nth(index) if count > index else None), count
-        if on_screen and framed:
-            visible = run(_shown_on_page(locator))
+        if framed:
+            visible = run(_shown_on_page(locator, on_screen))
         else:
             flags = run(locator.evaluate_all(utils.VISIBLE_FLAGS_JS, on_screen))
             visible = [i for i, shown in enumerate(flags) if shown]
@@ -156,22 +156,24 @@ def _nth_match(
     return (locator.nth(visible[index]) if len(visible) > index else None), len(visible)
 
 
-async def _shown_on_page(locator: Any) -> list[int]:
-    """Which matches of a locator inside a frame show on the page, through every iframe around them.
+async def _shown_on_page(locator: Any, on_screen: bool) -> list[int]:
+    """Which visible matches of a locator inside a frame have every iframe around them rendered, and on screen show through them.
 
     A match on its own frame's screen can still be clipped by an ancestor of its iframe, or sit below the page's fold.
     """
-    parts = await locator.evaluate_all(utils.VISIBLE_RECTS_JS, True)
+    parts = await locator.evaluate_all(utils.VISIBLE_RECTS_JS, on_screen)
     first = next((i for i, part in enumerate(parts) if part), None)
     if first is None:
         return []
     handle = await locator.nth(first).element_handle(timeout=_HANDLE_TIMEOUT_MS)
+    if handle is None:
+        return []
     try:
         frame = await handle.owner_frame()
     finally:
         await handle.dispose()
     view = await frame_view(frame) if frame is not None else None
-    return [i for i, part in enumerate(parts) if view is not None and view.shows(part)]
+    return [i for i, part in enumerate(parts) if part and view is not None and (not on_screen or view.shows(part))]
 
 
 def find(
@@ -230,8 +232,10 @@ def _first_in_frames(
 ) -> tuple[Any | None, int]:
     """The ``index``-th match counted through the top document and then each frame, and the matches counted."""
     seen = 0
+    named = _frame_step(element.strip()) is not None
     for scope in _frames(page, element, visible_only, run):
-        framed = scope is not page or _frame_step(element.strip()) is not None
+        # A frame found here has a rendered iframe; a named one is checked, and on screen any frame is clipped by its iframes.
+        framed = named or (on_screen and scope is not page)
         options = candidates(scope, element, exact=exact)
         match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
         if match is not None:

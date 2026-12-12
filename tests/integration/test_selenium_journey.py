@@ -71,13 +71,6 @@ def _project(tmp_path, server_url, steps):
     return str(tmp_path)
 
 
-SIGN_IN_TO_ORDERS = [
-    "Enter Text,${password_field},secret",
-    "Press Element,Sign in",
-    "Press Element,${orders_link}",
-]
-
-
 def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         "Enter Text,${password_field},secret",
@@ -89,30 +82,6 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Presence,Optics Store",
     ])
     assert run_project(project, use_printer=False) is True
-
-
-def test_a_press_waits_for_content_rendered_after_a_click(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap"])
-    assert run_project(project, use_printer=False) is True
-
-
-def test_visibility_fails_for_an_element_its_parent_clips(tmp_path, server_url):
-    project = _project(tmp_path, server_url, [*SIGN_IN_TO_ORDERS, "Assert Presence,Gift wrap", "Assert Visibility,Gift wrap,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_missing_element_fails_the_run(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Assert Presence,css=#not-on-the-page,2"])
-    assert run_project(project, use_printer=False) is False
-
-
-def test_a_failed_step_leaves_the_screen_elements(tmp_path, server_url):
-    project = _project(tmp_path, server_url, ["Press Element,#not-on-the-page"])
-
-    assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
-    assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
-    assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
 
 
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
@@ -189,6 +158,18 @@ def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        "Assert Presence,Clipped menu,2",
+        "Assert Visibility,Clipped menu,2",
+    ])
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+    assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):

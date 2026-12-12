@@ -14,6 +14,8 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
+from optics_framework.engines.drivers.ble_popup import OCRPopupScreen
 
 try:
     import airhand
@@ -525,6 +527,17 @@ class BLEDriver(DriverInterface):
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         self._read_screen = read
 
+    def popup_screen(self, source: Optional[str]) -> PopupScreen:
+        if self._read_screen is None:
+            return BlankScreen()
+        frame = self.capabilities.frame
+        try:
+            strict = self.event_sdk.config_handler.config.strict_element_match
+        except AttributeError:
+            strict = False
+        return OCRPopupScreen(self._read(), frame.width, frame.height, platform=self.capabilities.platform,
+                              strict_element_match=strict)
+
     def _open_app(self, app_name: str | None, event_name: str | None) -> None:
         name = (app_name or "").strip()
         if not name:
@@ -573,7 +586,9 @@ class BLEDriver(DriverInterface):
         with _mapped():
             self._type_query(name)
         search = self._read()
-        if search is not None and len(_labels(search, name)) < SEARCH_SHOWS_NAME:
+        if search is None:
+            return False
+        if len(_labels(search, name)) < SEARCH_SHOWS_NAME:
             return method == "drawer_search" and box is None and self._launched_from_search_box(search, name)
         with _mapped():
             self._commit(box)
@@ -627,6 +642,9 @@ class BLEDriver(DriverInterface):
     def _opened(self, before: Optional[list[dict]], method: str, name: str) -> bool:
         time.sleep(APP_OPEN_S)
         after = self._read() if before is not None else None
+        if after is None:
+            internal_logger.info(f"Could not verify '{name}' with {method}: the camera read failed")
+            return False
         if not after:
             internal_logger.info(f"Opened '{name}' with {method}; the camera did not read the screen, so the launch is not checked")
             return True

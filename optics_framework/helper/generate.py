@@ -15,24 +15,37 @@ import json
 from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
-from optics_framework.common.utils import VarRef, substitute_vars, var_refs, whole_var_name
-from optics_framework.common.config_handler import BASE_KEY, env_names, load_project_yaml, mask_env_defaults
+from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
+from optics_framework.common.config_handler import (
+    BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
+)
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
-from optics_framework.common.models import parse_popup_rules
-from optics_framework.helper.execute import merge_project_popup_rules
+from optics_framework.common.error import OpticsError
+from optics_framework.common.models import DeviceStep, parse_popup_rules
+from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.helper.case_selection import select_devices
+from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
+# The texts that the config's bool reads as false.
+_OFF = frozenset({"0", "off", "f", "false", "n", "no"})
+
+
+@lru_cache(maxsize=None)
+def _sdk_method(method_name: str) -> Any:
+    """The Optics SDK method a generated step calls, or None if unknown."""
+    try:
+        from optics_framework.optics import Optics  # deferred: pulls in the vision stack
+    except ImportError:
+        return None
+    return getattr(Optics, method_name, None)
 
 
 @lru_cache(maxsize=None)
 def _sdk_parameters(method_name: str) -> Optional[frozenset]:
     """Parameter names of the Optics SDK method a generated step calls, or None if unknown."""
-    try:
-        from optics_framework.optics import Optics  # deferred: pulls in the vision stack
-    except ImportError:
-        return None
-    method = getattr(Optics, method_name, None)
+    method = _sdk_method(method_name)
     if method is None:
         return None
     try:
@@ -45,11 +58,20 @@ _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_O
 
 
 @lru_cache(maxsize=None)
+def _runner_keyword(method_name: str) -> Any:
+    """The keyword method the runner calls for a step, or None if unknown."""
+    try:
+        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
+    except ImportError:
+        return None
+    return next((getattr(source, method_name) for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+
+
+@lru_cache(maxsize=None)
 def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """The positional parameter names of the runner keyword and of the Optics SDK method a step calls."""
     try:
-        from optics_framework.api.keywords import KEYWORD_SOURCES  # deferred: pulls in the vision stack
-        from optics_framework.optics import Optics
+        from optics_framework.optics import Optics  # deferred: pulls in the vision stack
     except ImportError:
         return (), ()
 
@@ -60,7 +82,7 @@ def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...
             return ()
         return tuple(p.name for p in parameters if p.name != "self" and p.kind in _POSITIONAL)
 
-    runner = next((getattr(source, method_name) for source in KEYWORD_SOURCES if hasattr(source, method_name)), None)
+    runner = _runner_keyword(method_name)
     sdk = getattr(Optics, method_name, None)
     return (names(runner) if runner else ()), (names(sdk) if sdk else ())
 
@@ -96,7 +118,7 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     name, value = match.groups()
     return name, value
 
-_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "element"}
+_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
 
 TestCaseKey = "Test Cases"
 
@@ -205,6 +227,7 @@ class TestFrameworkGenerator(ABC):
 
     def __init__(self, keep_secrets: bool = False):
         self.logger = logging.getLogger(__name__)
+        self._by_name: frozenset[str] = frozenset()
         self.keep_secrets = keep_secrets
 
     @abstractmethod
@@ -214,6 +237,7 @@ class TestFrameworkGenerator(ABC):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         pass
 
@@ -248,22 +272,89 @@ class TestFrameworkGenerator(ABC):
         by_name_from, names = _positions_to_names(method_name, first_named, _sdk_parameters(method_name))
         resolved = []
         for i, arg in enumerate(written):
-            item = _resolve_argument(arg, i, method_name, elements, runtime_names)
+            item = _resolve_argument(arg, i, method_name, elements, runtime_names, self._by_name)
             if by_name_from <= i < first_named:
                 item = replace(item, name=names[i - by_name_from], looks_named=False)
             resolved.append(item)
         return resolved
 
 
+def _stored_names(modules: Modules) -> frozenset[str]:
+    """The names the project's steps keep a value under; the SDK fills their ``${name}`` when the step runs."""
+    names = (split_store_as(params)[1] for steps in modules.values() for _, params in steps)
+    return frozenset(name for name in names if name)
+
+
+def _devices(config: Config) -> Dict[str, Any]:
+    """The devices block of the project's config, or nothing when it has none."""
+    block = config.get("devices")
+    return block if is_devices_block(block) else {}
+
+
+def _device_values(config: Config) -> frozenset[str]:
+    """The names a device of the config holds as its own value."""
+    return frozenset(
+        name
+        for entry in _devices(config).values()
+        if isinstance(entry, dict)
+        for name in entry.get("values") or {}
+    )
+
+
+def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
+    """The ``${name}`` params the SDK fills when the step runs: a value a step stores, and a value of a device."""
+    return _stored_names(modules) | _device_values(config)
+
+
+def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
+    """The copy of ``config``, the project's config.yaml, in the generated pytest file."""
+    sections = {key: config.get(key) or empty for key, empty in _CONFIG_SECTIONS.items()}
+    devices = _written_devices(elements, config)
+    if devices:
+        sections["devices"] = devices
+    return sections
+
+
+def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
+    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value.
+
+    The generated file expands environment references, so an element's ``$`` is written as ``$$``."""
+    devices = _devices(config)
+    lacked = {
+        name for name in _device_values(config)
+        if any(name not in ((entry.get("values") or {}) if isinstance(entry, dict) else {}) for entry in devices.values())
+    }
+    defaults = {name: values for name, values in _element_values(elements).items() if name in lacked}
+    many = sorted(name for name, values in defaults.items() if len(values) > 1)
+    if many:
+        raise ValueError(
+            f"Cannot generate: {', '.join(many)} is a value of a device and an element with more than one value. "
+            "A device value is one text, so give the element one value or another name.")
+    written = {name: values[0].replace("$", "$$") for name, values in defaults.items()}
+    return {
+        identifier: {**entry, "values": {**written, **(entry.get("values") or {})}} if written and isinstance(entry, dict) else entry
+        for identifier, entry in devices.items()
+    }
+
+
+def _element_values(elements: Elements) -> Dict[str, List[str]]:
+    named = {
+        name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
+        for name, value in elements.items()
+    }
+    return {name: values for name, values in named.items() if values}
+
+
 def _written_args(params: list[str], method_name: str) -> list[_Arg]:
     accepted = _sdk_parameters(method_name)
+    renamed = getattr(_sdk_method(method_name), "_renamed_params", {})
     kwargs = [_keyword_argument(param, accepted) for param in params]
     # In `Enter Text text=Email hello`, `text=Email` is the locator.
     first_named = len(params)
     while first_named and kwargs[first_named - 1]:
         first_named -= 1
     return [
-        _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
+        _Arg(kwarg[1], name=renamed.get(kwarg[0], kwarg[0])) if i >= first_named and kwarg
         else _Arg(param, looks_named=bool(kwarg) and accepted is not None)
         for i, (param, kwarg) in enumerate(zip(params, kwargs))
     ]
@@ -298,15 +389,27 @@ def _fallback_parameters(method_name: str) -> tuple[tuple[str, ...], frozenset[s
     return positional, frozenset(_extract_fallback_keys(method))
 
 
+def _read_in_file(method: str, arg: _Arg, position: int) -> bool:
+    """True where the runner fills a ``${name}`` of the step, and neither the SDK method nor the keyword itself does."""
+    keyword = _runner_keyword(method)
+    sdk = _positional_names(method)[1]
+    parameter = arg.name or (sdk[position] if position < len(sdk) else None)
+    if keyword is None or parameter is None or parameter in _fallback_parameters(method)[1]:
+        return False
+    return not getattr(keyword, "_substitutes_own_vars", False) and position not in raw_param_indices(keyword)
+
+
 def _resolve_argument(
     arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str] | None,
+    by_name: frozenset[str] = frozenset(),
 ) -> _Arg:
+    """``arg`` as the generated call passes it; a ``${name}`` of ``by_name`` stays as written where the SDK or the keyword fills it."""
     if _is_output(arg, position, method):
         return arg
 
     runtime_names = runtime_names or set()
     if method == "evaluate":
-        _validate_expression(arg.value, elements, runtime_names)
+        _validate_expression(arg.value, elements, runtime_names | by_name)
         return arg
 
     name = whole_var_name(arg.value)
@@ -314,8 +417,10 @@ def _resolve_argument(
         positional, fallback = _fallback_parameters(method)
         parameter = arg.name or (positional[position] if position < len(positional) else None)
         return _Arg(name, name=arg.name, runtime=True, fallback=parameter in fallback)
+    if name in by_name:
+        return _Arg(name, name=arg.name, runtime=True) if _read_in_file(method, arg, position) else arg
     if name is None:
-        return _resolve_inline_argument(arg, method, elements, runtime_names)
+        return _resolve_inline_argument(arg, position, method, elements, runtime_names, by_name)
     if name not in elements:
         raise ValueError(f"Element '{name}' not found in elements.")
     return _Arg(name, name=arg.name, element=True)
@@ -341,12 +446,15 @@ def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names:
             raise ValueError(f"Element '{node.id}' not found in elements.")
 
 
-def _resolve_inline_argument(arg: _Arg, method: str, elements: Mapping[str, Any], runtime_names: set[str]) -> _Arg:
+def _resolve_inline_argument(
+    arg: _Arg, position: int, method: str, elements: Mapping[str, Any], runtime_names: set[str], by_name: frozenset[str],
+) -> _Arg:
     if method in {"condition", "read_data"}:
         return arg
     refs = tuple(var_refs(arg.value))
-    _validate_refs(refs, elements, runtime_names)
-    if not any(ref.escaped or ref.name.strip() in runtime_names for ref in refs):
+    _validate_refs(refs, elements, runtime_names | by_name)
+    read = runtime_names | by_name if _read_in_file(method, arg, position) else runtime_names
+    if not any(ref.escaped or ref.name.strip() in read for ref in refs):
         return arg
     return _Arg(arg.value, name=arg.name, inline=_inline_parts(arg.value, refs))
 
@@ -374,17 +482,16 @@ def _inline_parts(text: str, refs: Iterable[VarRef]) -> tuple[tuple[str, bool], 
 
 def _session_data(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
     """Seed variables for runtime expressions and modules that popup rules may call."""
-    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in config.get("popup_rules") or [])
+    holders = [config, *(entry for entry in _devices(config).values() if isinstance(entry, dict))]
+    rules = [rule for holder in holders for rule in holder.get("popup_rules") or []]
+    popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in rules)
     if not popup_modules and not elements:
         return {}
-    named = {
-        name: [str(v) for v in (value if isinstance(value, list) else [value]) if v not in (None, "")]
-        for name, value in elements.items()
-    }
     return {
         "modules": {name: [[keyword, list(params)] for keyword, params in steps]
                     for name, steps in modules.items()} if popup_modules else {},
-        "elements": {name: values for name, values in named.items() if values},
+        # The devices block of the generated file holds a device's value, and the SDK adds no element of that name.
+        "elements": {name: values for name, values in _element_values(elements).items() if name not in _device_values(config)},
     }
 
 
@@ -419,13 +526,15 @@ class PytestGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
         runtime_names = _runtime_names(modules)
+        self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
         code_parts = [
             _PYTEST_HEADER,
-            self._generate_config(config),
+            self._generate_config(elements, config),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
             _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
@@ -437,16 +546,18 @@ class PytestGenerator(TestFrameworkGenerator):
                 self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
             )
         code_parts.append("# Test functions\n")
-        for test_case_name, module_names in test_cases.items():
+        devices = _devices(config)
+        for test_case_name, steps in test_cases.items():
             code_parts.append(
                 self._generate_test_function(
-                    names.test(test_case_name), [names.module(m) for m in module_names]
+                    names.test(test_case_name),
+                    [(names.module(step), getattr(step, "device", None) if devices else None) for step in steps],
                 )
             )
         return "\n".join(code_parts)
 
-    def _generate_config(self, config: Config) -> str:
-        sanitized = self._sanitize_config(config)
+    def _generate_config(self, elements: Elements, config: Config) -> str:
+        sections = _written_sections(elements, self._sanitize_config(config))
         return "\n".join(
             [
                 "# Get project path and setup execution output path",
@@ -455,7 +566,7 @@ class PytestGenerator(TestFrameworkGenerator):
                 "os.makedirs(EXECUTION_OUTPUT_PATH, exist_ok=True)",
                 "",
                 "CONFIG = {",
-                *(f"    {key!r}: {_python_literal(sanitized.get(key) or empty)}," for key, empty in _CONFIG_SECTIONS.items()),
+                *(f"    {key!r}: {_python_literal(value)}," for key, value in sections.items()),
                 "    'execution_output_path': EXECUTION_OUTPUT_PATH,",
                 "    'project_path': PROJECT_PATH,",
                 "    'event_attributes_json': os.environ.get('MOZARK_ATTRIBUTES_JSON'),",
@@ -509,13 +620,21 @@ class PytestGenerator(TestFrameworkGenerator):
                 lines.append(f"    {module_funcs[keyword]}(optics)")
                 continue
             method_name = self._method_name(keyword)
-            param_str = ", ".join(self._resolve_params(params, elements, method_name, runtime_names))
-            lines.append(f"    optics.{method_name}({param_str})")
+            clean_params, store_as = split_store_as(params)
+            param_str = ", ".join(self._resolve_params(clean_params, elements, method_name, runtime_names))
+            call = f"optics.{method_name}({param_str})"
+            lines.append(
+                f"    optics.store_element({_python_literal(store_as)}, lambda: {call})" if store_as else f"    {call}"
+            )
         return "\n".join(lines) + "\n"
 
-    def _generate_test_function(self, func_name: str, module_funcs: list[str]) -> str:
+    def _generate_test_function(self, func_name: str, calls: list[tuple[str, Optional[str]]]) -> str:
+        """One test function; a module of a step that names a device gets the handle of that device."""
         lines = [f"def {func_name}(optics):"]
-        lines.extend(f"    {module_func}(optics)" for module_func in module_funcs)
+        lines.extend(
+            f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
+            for module_func, device in calls
+        )
         return "\n".join(lines) + "\n"
 
 
@@ -528,15 +647,17 @@ class RobotGenerator(TestFrameworkGenerator):
         modules: Modules,
         elements: Elements,
         config: Config,
+        of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers()
+        self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
         runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
-            self._generate_test_cases(test_cases),
+            self._generate_test_cases(test_cases, bool(_devices(config))),
             self._generate_keywords(modules, keys, session, runtime_names),
         ]
         return "\n".join(code_parts)
@@ -552,7 +673,7 @@ class RobotGenerator(TestFrameworkGenerator):
             ]
         )
 
-    def _transform_config_structure(self, config: Config) -> Dict[str, Any]:
+    def _transform_config_structure(self, config: Config, elements: Elements) -> Dict[str, Any]:
         """Keep the config sections Optics setup reads, dropping empty optional ones."""
         sanitized = self._sanitize_config(config)
         transformed = {
@@ -568,6 +689,9 @@ class RobotGenerator(TestFrameworkGenerator):
         for key in ("popup_rules", "permissions"):
             if sanitized.get(key):
                 transformed[key] = sanitized[key]
+        devices = _written_devices(elements, sanitized)
+        if devices:
+            transformed["devices"] = devices
         return transformed
 
     def _generate_variables(self, elements: Elements, keys: dict[str, str], config: Config, session: Dict[str, Any]) -> str:
@@ -586,19 +710,25 @@ class RobotGenerator(TestFrameworkGenerator):
                 cell = ""
             lines.append(f"...    {keys[name]}={cell}")
         lines.append("")
-        config_json = json.dumps(_plain(self._transform_config_structure(config)), separators=(',', ':'))
+        config_json = json.dumps(_plain(self._transform_config_structure(config, elements)), separators=(',', ':'))
         lines.extend([f"${{OPTICS_CONFIG_JSON}}=    {_robot_cell(config_json)}", ""])
         if session:
             session_json = json.dumps(_plain(session), separators=(",", ":"))
             lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
         return "\n".join(lines)
 
-    def _generate_test_cases(self, test_cases: TestCases) -> str:
+    def _generate_test_cases(self, test_cases: TestCases, devices: bool) -> str:
         lines = ["*** Test Cases ***"]
-        for test_case_name, module_names in test_cases.items():
+        for test_case_name, steps in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
             lines.append("    [Setup]    Setup Optics")
-            lines.extend(f"    {_robot_cell(str(module_name))}" for module_name in module_names)
+            in_use = None
+            for step in steps:
+                device = getattr(step, "device", None) if devices else None
+                if device != in_use:
+                    lines.append(f"    Use Device    {_robot_cell(device)}")
+                    in_use = device
+                lines.append(f"    {_robot_cell(str(step))}")
             lines.append("    [Teardown]    Quit Optics")
             lines.append("")
         return "\n".join(lines)
@@ -671,8 +801,13 @@ class RobotGenerator(TestFrameworkGenerator):
                 if method == "evaluate" and keyword not in modules:
                     # Robot also has a built-in Evaluate with a different signature.
                     name = "optics_framework.optics.Optics.Evaluate"
-                cells = [_robot_cell(name), *self._resolve_params(params, keys, method, runtime_names, lines)]
-                lines.append("    " + "    ".join(cells))
+                clean_params, store_as = split_store_as(params)
+                cells = [_robot_cell(name), *self._resolve_params(clean_params, keys, method, runtime_names, lines)]
+                if store_as:
+                    lines.append("    ${_stored}=    " + "    ".join(cells))
+                    lines.append(f"    Store Element    {_robot_cell(store_as)}    ${{_stored}}")
+                else:
+                    lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
 
@@ -707,6 +842,8 @@ class FileWriter:
             "pytest" if framework == "pytest" else "robotframework",
             "easyocr",
             "airhand",
+            "tnz>=0.6.8,<0.7",
+            "ebcdic",
             "pytest-tagging",
         ]
         requirements_file = safe_fs.write_text(
@@ -774,11 +911,6 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-# Directories that never hold source project files — skipped when scanning so a
-# recursive walk doesn't pick up generated code, run artefacts or caches.
-_SKIP_SCAN_DIRS = {"__pycache__", "generated", "execution_output"}
-
-
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     """Yield ``(file_path, file_format, content_type)`` for every recognised file.
 
@@ -787,10 +919,7 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     scaffolds) are discovered, not only files sitting at the project root. Caches,
     generated code and run artefacts are skipped.
     """
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [
-            d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")
-        ]
+    for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
             result = detect_file_type(file_path)
@@ -875,6 +1004,62 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
             conflict_sources[key] = os.path.basename(file_path)
 
     return merged_data
+
+
+def _block_problems(config: Config) -> List[str]:
+    """Why code cannot be generated for the devices block of the project, when it cannot."""
+    devices = _devices(config)
+    if BASE_KEY in devices:
+        # The generated file holds each device's values, and $from gives the devices only when a run starts.
+        return [f"config.yaml takes its devices from {BASE_KEY}. Write the devices out in config.yaml to generate code."]
+    invalid = [name for name, entry in devices.items() if not isinstance(entry, dict) or not entry.get("driver_sources")]
+    if invalid:
+        return [f"devices.{name} in config.yaml must be a mapping with driver_sources." for name in invalid]
+    return []
+
+
+def _is_on(details: Any) -> bool:
+    """Whether a driver entry of config.yaml is enabled, as the config reads it: a quoted ``"false"`` is off."""
+    enabled = details.get("enabled") if isinstance(details, dict) else None
+    return bool(enabled) and str(enabled).strip().lower() not in _OFF
+
+
+def _put_on_device(test_cases: TestCases, config: Config, on: List[str]) -> tuple[TestCases, Config]:
+    """The project as ``optics execute --on`` runs it on one device: each step on it, and the SDK opens no other entry."""
+    devices = _devices(config)
+    if not devices:
+        raise ValueError("Cannot generate: --on names a device of the devices block in config.yaml, and it has no such block.")
+    if any(getattr(step, "device", None) for steps in test_cases.values() for step in steps):
+        raise ValueError("Cannot generate: the steps name their devices, so --on has no step to give a device.")
+    try:
+        selected = select_devices(list(devices), on)
+    except OpticsError as error:
+        raise ValueError(f"Cannot generate: {error.message}") from error
+    if len(selected) > 1:
+        raise ValueError(f"Cannot generate: the generated code runs on one device, and --on names {', '.join(selected)}. "
+                         "Generate once for each device, each with its own --output.")
+    device = selected[0]
+    if devices[device].get("lease"):
+        raise ValueError(f"Cannot generate: devices.{device} leases its devices, and only optics execute --on leases one.")
+    steps_on_device = {case: [DeviceStep(step, device) for step in steps] for case, steps in test_cases.items()}
+    on_device = {**config, "devices": {device: devices[device]}}
+    if config.get("elements_sources"):
+        # With one entry left, the SDK cannot tell which shared source is for a driver of the entries taken out.
+        drivers = {name: {driver for source in entry["driver_sources"] for driver, details in source.items() if _is_on(details)}
+                   for name, entry in devices.items()}
+        on_device["elements_sources"] = sources_of_device(config["elements_sources"], drivers, device)
+    return steps_on_device, on_device
+
+
+def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) -> tuple[TestCases, Config]:
+    """The steps and the config that the code is generated for; a ValueError says why it cannot be."""
+    problems = _block_problems(config)
+    if on and not problems:
+        test_cases, config = _put_on_device(test_cases, config, on)
+    problems = problems or device_problems(test_cases, _devices(config))
+    if problems:
+        raise ValueError("Cannot generate: " + " ".join(problems))
+    return test_cases, config
 
 
 # Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
@@ -1006,6 +1191,7 @@ def generate_test_file(
     framework: str = "pytest",
     output_filename: str | None = None,
     keep_secrets: bool = False,
+    on: List[str] | None = None,
 ) -> None:
     """
     Generate a test file from mixed CSV and YAML files in the specified folder.
@@ -1015,6 +1201,7 @@ def generate_test_file(
         framework (str): Target framework ('pytest' or 'robot').
         output_filename (str): Name of the output file (optional).
         keep_secrets (bool): Retain literal secret values instead of redacting them to ``****``.
+        on: The one device of the devices block that a suite whose steps name no device runs on.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -1051,13 +1238,16 @@ def generate_test_file(
 
     # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
+    # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
+    of_other_devices = _device_values(config) - frozenset(elements)
+    test_cases, config = _for_devices(test_cases, config, on)
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
-    code = generator.generate(test_cases, modules, elements, config)
+    code = generator.generate(test_cases, modules, elements, config, of_other_devices)
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)

@@ -58,16 +58,17 @@ runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
 
 ### ble
-- What it does: Drives a phone through a USB HID dongle that pairs with it over Bluetooth as a keyboard and pointer.
+- What it does: Drives a phone, tablet, computer or TV through an ESP32 board on USB that pairs with it over Bluetooth as a keyboard, pointer and touch screen. Flash the board once with `airhand setup`.
 ```yaml
 driver_sources:
   - ble:
       enabled: false  # Set to true when needed
       capabilities:
-        serial: "3F9A21C0"            # the dongle's USB serial number, or use port
+        serial: "0001"                # the board's USB serial number from airhand list, or use port; leave both out for the only board
         platform: android             # android | ios
         frame: {width: 1080, height: 2340}
 ```
+- Remote sessions: `optics serve` and an HTTP `optics mcp` open only a board whose `serial` the server lists in `OPTICS_BLE_SERIALS` (comma-separated), because any CP210x or CH340 device looks like a board.
 ## Element Sources
 Element sources define methods for locating and capturing UI elements.
 
@@ -283,6 +284,63 @@ ocr_while_waiting: true  # on by default; set to false to turn off
 ```bash
 project_path: "./tests"
 ```
+
+## Devices
+- What it does: Lets one test case use several devices. Each entry of the `devices` block is one device. Its key is a name that you choose (letters, digits, `-` and `_`).
+```bash
+elements_sources:
+  - playwright_find_element:
+      enabled: true
+
+devices:
+  first:
+    driver_sources:
+      - playwright:
+          enabled: true
+          capabilities:
+            browser: chromium
+    values:
+      topic: Appium
+  second:
+    driver_sources:
+      - playwright:
+          enabled: true
+          capabilities:
+            browser: chromium
+    values:
+      topic: Selenium
+```
+### Key settings to update:
+
+- Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
+- driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
+- elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
+- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
+- values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
+- Own hardware: Two devices cannot use the same phone, dongle or camera. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), or `camera_index` or `url` (camera_screenshot) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
+- $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name (ignoring case and `-`). The JSON gives each entry as it is: write full paths in it, not `./` paths. `$from` is resolved only when reading `config.yaml` (`optics execute`, `optics dry_run`, `optics live`, `optics doctor`); `optics generate`, the Python/Robot `Optics` SDK, and `optics serve`/MCP refuse `$from`.
+
+### Pool runs, repeats, and builder
+- `optics execute <folder> --on <devices...>`: Runs the suite on each selected device in parallel (one process per device) with a combined `junit_output.xml` and `report.html`. Add `--split` to distribute test cases across the devices, or `--repeat N` to repeat each selected test case `N` times and write `flaky.json` with likely causes.
+- `Wait For Devices` and `Check Across Devices`: Synchronize and assert across parallel `--on` pool devices (`--repeat` cannot be combined with these keywords, and multi-device runs outside `--on` refuse them).
+- `optics serve` exposes `GET /builder` (an interactive page for picking elements, running steps, and saving edits via `POST /v1/project/edits`) and `POST /v1/sessions/{id}/locators` (measures candidate locators across screen changes).
+
+### Device of each step
+The `device` column of `test_cases.csv` sets the device that runs each step. Each step must name a device of the block.
+```bash
+test_case,test_step,device
+Two Readers,Search My Topic,first
+Two Readers,Search My Topic,second
+```
+In a YAML test case, write the step as `- Search My Topic: first`.
+
+All devices share one store. A value that one device keeps with `store_as=name` is `${name}` on each device. A step cannot store a name that is a value of a device.
+
+### Devices that wait
+While one device runs its steps, the other devices wait. A device server can end a session that gets no command, so Optics sends a small command to each device that waits.
+
+- OPTICS_DEVICE_IDLE_S: Environment variable. Time in seconds without a command before Optics sends one to a device that waits (default 240, `0` to send none).
+- OPTICS_SERVE_CLIENT_IDLE_S: Environment variable, for `optics serve` only. When the client of a start call with a `devices` block sends no request for this time in seconds (default 900, `0` for no limit), Optics stops these commands, so the device server can take the devices back. The next request of the client starts them again.
 
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead

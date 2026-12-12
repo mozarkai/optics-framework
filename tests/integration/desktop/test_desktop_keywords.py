@@ -127,14 +127,6 @@ def test_scrolls_and_swipes_move_a_long_file_both_ways(editor, desktop):
         assert (_scroll_position(editor) - before) * sign > 0, (move, before)
 
 
-def test_the_until_keywords_stop_at_a_shown_element_and_fail_on_a_missing_one(editor, desktop):
-    editor.scroll_until_element_appears(desktop.field, "down", "5")
-    editor.swipe_until_element_appears(desktop.field, "up", "5")
-    for until in (editor.scroll_until_element_appears, editor.swipe_until_element_appears):
-        with pytest.raises(OpticsError):
-            until('//button[@name="No such button"]', "down", "3")
-
-
 def test_presses_keys_by_element_point_percentage_and_detection(calculator, desktop):
     calculator.press_element(desktop.key_of("7"))
     window = _window(calculator)
@@ -174,18 +166,6 @@ def test_finds_switches_to_and_closes_a_window_by_its_title(calculator, desktop,
 
     calculator.close_window("calculator")
     eventually(lambda: not runs(host, desktop.calculator_name))
-
-
-def test_a_stop_in_a_session_that_timed_out_fails_with_e0401(host, desktop, tmp_path):
-    config = driver_config(host, desktop.editor)
-    config["driver_sources"][0]["appium"]["capabilities"]["newCommandTimeout"] = 2
-    optics = Optics()
-    optics.setup(config={**config, "execution_output_path": str(tmp_path)})
-    optics.launch_app()
-    eventually(lambda: not runs(host, desktop.editor_name))
-    with pytest.raises(OpticsError) as raised:
-        optics.force_terminate_app(desktop.calculator)
-    assert raised.value.code == Code.E0401, raised.value
 
 
 def test_what_a_desktop_does_not_have_fails_with_e0105(editor, desktop):

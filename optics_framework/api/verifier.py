@@ -9,7 +9,7 @@ from optics_framework.common import fallback, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
-from optics_framework.common.runner.step_params import resolve_scalar_param
+from optics_framework.common.runner.step_params import renamed_params, resolve_scalar_param
 from optics_framework.common.strategies import LocateResult, StrategyManager, _is_vision, checked_rule
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.session_liveness import raise_if_session_dead
@@ -285,24 +285,26 @@ class Verifier:
             self.event_sdk.capture_event(event_name)
         return True
 
-    def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_presence(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts the presence of elements -- anywhere in the page/DOM, visible or not.
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements in seconds.
+        :param timeout: The time to wait for the elements in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_presence"))
 
-    def assert_visibility(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
+    @renamed_params(timeout_str="timeout")
+    def assert_visibility(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
         Asserts that elements are actually rendered/visible on screen right now -- distinct
         from :meth:`assert_presence`, which reports found even for elements that exist in
@@ -310,14 +312,14 @@ class Verifier:
 
         :param elements: Elements separated by "|" to check (Image templates, OCR templates, or XPaths);
             in an XPath or CSS locator, a "|" inside quotes, brackets or parentheses belongs to it.
-        :param timeout_str: The time to wait for the elements to become visible, in seconds.
+        :param timeout: The time to wait for the elements to become visible, in seconds.
         :param rule: The rule for verification ("any" or "all").
         :param event_name: The name of the event associated with the assertion, if any.
         :param fail: If True, raise on failure; if False, return False instead. A suite writes
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout_str), checked_rule(rule)
+        seconds, rule = int(timeout), checked_rule(rule)
         return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
             elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
 
@@ -528,6 +530,8 @@ class Verifier:
         }
         if el.get("loc"):
             entry["loc"] = el["loc"]
+        if el.get("locators"):
+            entry["locators"] = el["locators"]
         if el.get("offscreen"):
             entry["offscreen"] = True
         return entry
@@ -554,6 +558,8 @@ class Verifier:
             if isinstance(el, dict):
                 if "xpath" in el and el["xpath"] is not None:
                     el["xpath"] = utils.escape_csv_value(str(el["xpath"]))
+                if el.get("locators"):
+                    el["locators"] = [utils.escape_csv_value(str(locator)) for locator in el["locators"]]
                 if "text" in el and el["text"] is not None:
                     el["text"] = utils.escape_csv_value(str(el["text"]))
         # Bounds come from the page source in the driver's window coordinate space;
@@ -562,7 +568,7 @@ class Verifier:
         utils.scale_interactive_element_bounds(elements, self.element_source, screenshot_np)
         return elements
 
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> list:
+    def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> list:
         """
         Retrieves a list of interactive elements on the current screen.
 
@@ -570,7 +576,8 @@ class Verifier:
         as \\n, tabs as \\t, etc.) so output can be pasted into elements.csv or similar.
         On Appium sources, element bounds are returned in the screenshot's pixel space.
 
-        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]).
+        :param filter_config: Optional list of filter types (e.g., ["buttons", "inputs"]), or one string
+            naming them, comma-separated (e.g., "buttons,inputs").
         :param compact: When True, return only actionable elements (labels folded in,
             with an ``act`` list) plus standalone visible text (``act: []``), as
             ``{i, label, cls, bounds:[x1,y1,x2,y2], act, rid?, rid_attr?, loc?, offscreen?}`` (``loc``: a web
@@ -580,6 +587,9 @@ class Verifier:
         :return: A list of interactive elements.
         """
         compact = utils.to_bool(compact)
+        if isinstance(filter_config, str):
+            # A test step or MCP call passes a string, which the sources would read one letter at a time.
+            filter_config = [name.strip() for name in filter_config.split(",") if name.strip()]
         screenshot_np = self._safe_capture_screenshot_np() if self._bounds_need_screenshot() else None
         elements = self._collect_interactive_elements(filter_config, screenshot_np, compact=compact)
         if compact:

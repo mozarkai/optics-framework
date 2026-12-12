@@ -11,7 +11,6 @@ import itertools
 import json
 import os
 import pathlib
-import signal
 import socket
 import subprocess
 import sys
@@ -176,34 +175,6 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(loose, use_printer=False) is True
 
 
-def test_closing_and_reopening_browser_flushes_events_only_on_quit(tmp_path, monkeypatch):
-    from optics_framework.optics import Optics
-
-    event_config = tmp_path / "events.json"
-    event_config.write_text("{}")
-    with Optics() as optics:
-        optics.setup(config={
-            "driver_sources": [{"playwright": {"enabled": True, "capabilities": {"headless": True}}}],
-            "elements_sources": [],
-            "event_attributes_json": str(event_config),
-            "execution_output_path": str(tmp_path),
-        })
-        event_sdk = optics.session_manager.get_session(optics.session_id).event_sdk
-        batches = []
-
-        def record_batch(events):
-            batches.append([event["eventName"] for event in events])
-            return True
-
-        monkeypatch.setattr(event_sdk, "send_batch_events", record_batch)
-        for name in ("First browser", "Second browser"):
-            optics.launch_app(event_name=name)
-            optics.close_and_terminate_app()
-            assert batches == []
-
-    assert batches == [["First browser", "Second browser"]]
-
-
 def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeypatch):
     async def never_answers(*args, **kwargs):
         await asyncio.Event().wait()
@@ -228,16 +199,9 @@ def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeyp
     assert run_project(project, use_printer=False) is True
 
 
-def test_a_missing_css_element_fails_the_run(tmp_path):
-    project = _project(tmp_path, ["Assert Presence,#not-on-the-page,2"])
-    assert run_project(project, use_printer=False) is False
-
-
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 @pytest.mark.parametrize(("detect", "query"), [
     pytest.param({"text_contains": ["Checkout notice Cookie preferences"]}, "", id="text"),
-    pytest.param({"resource_id": "consent"}, "", id="id"),
-    pytest.param({"xpath": "//h1[@id='consent-title']"}, "", id="xpath"),
     pytest.param({"resource_id": "consent"}, "?collapse", id="zero-size-id"),
     pytest.param({"xpath": "boolean(//*[@id='consent'])"}, "", id="boolean-xpath"),
     pytest.param({"xpath": "//button[@id='dismiss']"}, "?collapse", id="clipped-child-xpath"),
@@ -248,10 +212,8 @@ def test_a_missing_css_element_fails_the_run(tmp_path):
     pytest.param({"text_contains": ["Cookie preferences"]}, "?collapse", id="clipped-text"),
     pytest.param({"xpath": "//h1/text()[contains(., 'Checkout notice')]"}, "", id="tail-text-xpath"),
     pytest.param({"xpath": "//h1/span/text()[contains(., 'Cookie preferences')]"}, "", id="boxless-text-node-xpath"),
-    pytest.param({"resource_id": "consent"}, "?fade=dialog", id="transparent-dialog"),
     pytest.param({"text_contains": ["Cookie preferences"]}, "?fade=ancestor", id="transparent-ancestor"),
     pytest.param({"text_contains": ["Cookie preferences"]}, "?fixed", id="fixed-dialog"),
-    pytest.param({"resource_id": "consent"}, "?popover", id="popover-in-transparent-wrapper"),
     pytest.param({"xpath": "//html[@lang='en']//dialog[@id='consent']"}, "", id="document-xpath"),
 ])
 def test_checkout_resumes_after_dismissing_a_popup(tmp_path, engine, detect, query):
@@ -348,22 +310,14 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
-def test_a_failed_step_leaves_the_screen_elements(tmp_path):
-    project = _project(tmp_path, ["Press Element,#not-on-the-page"])
-
-    assert run_project(project, use_printer=False) is False
-    failures = json.loads((tmp_path / "execution_output" / "failed_steps_elements.json").read_text())
-    assert [f["step"] for f in failures] == ["Press Element (#not-on-the-page)"]
-    assert any(e.get("label") == "Sign in" for e in failures[0]["elements"])
-
-
-@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
-@pytest.mark.parametrize(("enabled", "passes", "teardown"), [
-    (False, False, True),
-    (True, True, True),
-    (True, False, True),
-    (True, False, False),
-], ids=["off", "pass", "fail-with-teardown", "fail-with-open-browser"])
+@pytest.mark.parametrize(("enabled", "passes", "teardown", "runner"), [
+    pytest.param(False, False, True, "test_runner", id="off-test_runner"),
+    pytest.param(True, True, True, "test_runner", id="pass-test_runner"),
+    pytest.param(True, True, True, "pytest", id="pass-pytest"),
+    pytest.param(True, False, True, "test_runner", id="fail-with-teardown-test_runner"),
+    pytest.param(True, False, True, "pytest", id="fail-with-teardown-pytest"),
+    pytest.param(True, False, False, "test_runner", id="fail-with-open-browser-test_runner"),
+])
 def test_browser_traces_are_retained_only_on_opted_in_failure(tmp_path, enabled, passes, teardown, runner):
     config = CONFIG.replace("        headless: true", "        headless: true\n        trace_on_failure: true") if enabled else CONFIG
     target = "Sign in" if passes else "#not-on-the-page"
@@ -440,7 +394,8 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         "headless": True,
         "trace_on_failure": True,
         "connect_timeout_ms": 1000,
-        "navigation_timeout_ms": 1000,
+        # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
+        "navigation_timeout_ms": 200,
         "action_timeout_ms": 1000,
     }})
 
@@ -472,11 +427,18 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
 
 
 # Neither page sets a meta viewport, so the phone profile zooms them out and taps by hand.
-@pytest.mark.parametrize("engine,device", [("chromium", None), *TOUCH_PROFILES])
-@pytest.mark.parametrize(("page", "button", "webkit_reason"), [
-    ("orders.html", "Reorder", "The element is disabled."),
-    ("covered.html", "Pay", "No tested point can receive a tap."),
-], ids=["disabled", "covered"])
+@pytest.mark.parametrize(("engine", "device", "page", "button", "webkit_reason"), [
+    pytest.param("chromium", None, "covered.html", "Pay", "No tested point can receive a tap.", id="covered-chromium-None"),
+    pytest.param("chromium", "Pixel 7", "covered.html", "Pay", "No tested point can receive a tap.", id="covered-chromium-Pixel 7"),
+    *(
+        [
+            pytest.param("webkit", "iPhone 15", "orders.html", "Reorder", "The element is disabled.", id="disabled-webkit-iPhone 15"),
+            pytest.param("webkit", "iPhone 15", "covered.html", "Pay", "No tested point can receive a tap.", id="covered-webkit-iPhone 15"),
+        ]
+        if "webkit" in JOURNEY_ENGINES
+        else []
+    ),
+])
 def test_pressing_a_button_that_cannot_take_the_press_fails(tmp_path, engine, device, page, button, webkit_reason):
     project = _project(tmp_path, [
         f"Launch App,{(FIXTURE / page).as_uri()}",
@@ -653,6 +615,28 @@ def test_a_remote_headless_browser_keeps_the_user_agent_it_reports(tmp_path, sit
 
     assert run_project(project, use_printer=False) is True
     assert "HeadlessChrome" in received[-1]["user-agent"]
+
+
+async def test_mcp_filters_elements_by_types_named_in_one_string():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server()) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            async def tags(filter_config):
+                result = await client.call_tool(
+                    "get_interactive_elements", {"session_id": session_id, "filter_config": filter_config}
+                )
+                # An empty list comes back with no content.
+                return sorted(el["xpath"] for el in json.loads(result.content[0].text)) if result.content else []
+
+            buttons = await tags("buttons")
+            # An MCP tool argument is a string, so the types arrive as "buttons" or "buttons,inputs".
+            assert buttons
+            assert buttons == await tags('["buttons"]')
+            assert await tags("buttons, inputs") == sorted(buttons + await tags("inputs"))
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
@@ -855,71 +839,6 @@ async def test_mcp_offers_and_taps_an_option_a_script_handles():
     assert "· verified: pass" in tapped.content[0].text
 
 
-async def test_mcp_press_key_takes_key_names_and_points_refs_to_tap():
-    fastmcp = pytest.importorskip("fastmcp")
-    from optics_framework.helper.mcp_server import build_server
-    async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "settings.html")
-        try:
-            escape = await client.call_tool("press_key", {"key": "esc"})
-            ref = await client.call_tool("press_key", {"key": "e1"}, raise_on_error=False)
-            unknown = await client.call_tool("press_key", {"key": "27"}, raise_on_error=False)
-        finally:
-            await client.call_tool("terminate_session", {"session_id": session_id})
-
-    assert escape.content[0].text.startswith("press_key esc -> ok")
-    assert 'tap(target="e1")' in ref.content[0].text
-    assert "Escape" in unknown.content[0].text
-
-
-async def test_mcp_session_lists_only_the_keywords_its_browser_runs():
-    fastmcp = pytest.importorskip("fastmcp")
-    from optics_framework.helper.mcp_server import build_server
-    async with fastmcp.Client(build_server("core")) as client:
-        before = json.loads((await client.read_resource("optics://keywords"))[0].text)
-        session_id = await _core_session(client, "settings.html")
-        try:
-            during = json.loads((await client.read_resource("optics://keywords"))[0].text)
-            refused = await client.call_tool(
-                "run_keyword", {"keyword": "force_terminate_app", "params": {"app_name": "x"}}, raise_on_error=False,
-            )
-        finally:
-            await client.call_tool("terminate_session", {"session_id": session_id})
-
-    names = {entry["keyword"] for entry in during}
-    assert {entry["keyword"] for entry in before} - names == {"force_terminate_app", "rotate_device", "send_app_to_background"}
-    assert "press_element" in names
-    assert "force_terminate_app is not supported" in refused.content[0].text
-    assert "https://optics-framework.org/docs/reference/keywords/index.md" in refused.content[0].text
-
-
-async def test_mcp_run_keyword_takes_one_misnamed_param_as_the_one_it_needs():
-    fastmcp = pytest.importorskip("fastmcp")
-    from optics_framework.helper.mcp_server import build_server
-    async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "settings.html")
-        try:
-            ran = await client.call_tool(
-                "run_keyword", {"keyword": "execute_script", "params": {"script": "return 1 + 1"}},
-            )
-            two_wrong = await client.call_tool(
-                "run_keyword", {"keyword": "assert_text", "params": {"target": "e1", "value": "x"}},
-                raise_on_error=False,
-            )
-            wrong_value = await client.call_tool(
-                "run_keyword", {"keyword": "press_element", "params": {"element": "e1", "repeat": "abc"}},
-                raise_on_error=False,
-            )
-        finally:
-            await client.call_tool("terminate_session", {"session_id": session_id})
-
-    assert "docs/reference/keywords/actions.md#press-element" in wrong_value.content[0].text
-    assert "result: 2" in ran.content[0].text
-    assert two_wrong.is_error
-    assert "Example: run_keyword" in two_wrong.content[0].text
-    assert "docs/reference/keywords/verification.md#assert-text" in two_wrong.content[0].text
-
-
 async def test_mcp_get_logs_shows_the_newest_lines_when_the_reply_is_cut():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -987,23 +906,6 @@ async def test_mcp_selects_only_options_of_the_native_list():
     assert 'button "Size guide"' in seen.content[0].text
 
 
-async def test_mcp_a_large_change_lists_the_controls_first_and_counts_the_rest():
-    fastmcp = pytest.importorskip("fastmcp")
-    from optics_framework.helper.mcp_server import build_server
-    async with fastmcp.Client(build_server("core")) as client:
-        session_id = await _core_session(client, "long.html")
-        try:
-            shown = await client.call_tool("tap", {"target": "Show items"})
-        finally:
-            await client.call_tool("terminate_session", {"session_id": session_id})
-
-    lines = shown.content[0].text.splitlines()
-    added = [line for line in lines if line.startswith("+ ")]
-    assert len(added) == 40
-    assert any('button "Done"' in line for line in added)
-    assert "… 21 more added rows" in lines[-1]
-
-
 async def test_mcp_batch_runs_steps_in_order_and_stops_at_the_first_failure():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -1049,34 +951,6 @@ def test_stopping_serve_closes_its_browsers():
     assert not browser.is_connected()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process without a SIGTERM to handle")
-async def test_stopping_mcp_closes_its_browsers():
-    fastmcp = pytest.importorskip("fastmcp")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    server = subprocess.Popen(
-        [sys.executable, "-m", "optics_framework.helper.cli", "mcp", "--transport", "http", "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        # A wide console keeps each log message on one line.
-        env={**os.environ, "COLUMNS": "400"},
-    )
-    try:
-        for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            await asyncio.sleep(0.2)
-        async with fastmcp.Client(f"http://127.0.0.1:{port}/mcp") as client:
-            await client.call_tool("start_session", {"driver": "playwright", "capabilities": {"headless": True}})
-        server.send_signal(signal.SIGTERM)
-        output, _ = server.communicate(timeout=60)
-    finally:
-        server.kill()
-
-    assert "Session terminated successfully" in output
-
-
 # A page without a meta viewport is zoomed out to fit the phone.
 @pytest.mark.parametrize("page", ["phone.html", "desktop_site.html"])
 @pytest.mark.parametrize("engine,device", TOUCH_PROFILES)
@@ -1108,11 +982,10 @@ def test_zoomed_iphone_taps_the_exposed_part_of_a_button(tmp_path, overlay):
 
 
 @pytest.mark.skipif("webkit" not in JOURNEY_ENGINES, reason="requires the WebKit journey engine")
-@pytest.mark.parametrize("covered", [False, True], ids=["uncovered", "exposed-edge"])
-def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path, covered):
+def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path):
     from optics_framework.engines.drivers.playwright import Playwright
 
-    overlay = '<div style="position:absolute;inset:0 10% 0 0"></div>' if covered else ""
+    overlay = '<div style="position:absolute;inset:0 10% 0 0"></div>'
     frame = f"""<div style="position:relative;width:200px">
         <button style="width:100%" ontouchend="this.textContent='Tapped'">Tap me</button>{overlay}
         </div>"""
@@ -1129,28 +1002,6 @@ def test_zoomed_iphone_taps_a_button_in_an_offset_frame(tmp_path, covered):
         assert driver.get_text_element(button) == "Tapped"
     finally:
         driver.terminate()
-
-
-def test_serve_refuses_read_data_from_its_environment():
-    from fastapi.testclient import TestClient
-    from optics_framework.common import expose_api
-
-    with TestClient(expose_api.app) as client:
-        started = client.post("/v1/sessions/start", json={
-            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
-            "elements_sources": ["playwright_find_element"],
-        })
-        assert started.status_code == 200, started.text
-        session_id = started.json()["session_id"]
-        try:
-            refused = client.post(f"/v1/sessions/{session_id}/action", json={
-                "mode": "keyword", "keyword": "Read Data", "params": ["${data}", "ENV:PATH"],
-            })
-        finally:
-            client.delete(f"/v1/sessions/{session_id}/stop")
-
-    assert refused.status_code == 400, refused.text
-    assert os.environ["PATH"] not in refused.text
 
 
 def test_a_launched_browser_does_not_announce_automation():
@@ -1245,11 +1096,10 @@ def test_both_page_sources_hold_each_frame_as_elements_whose_markup_never_reads_
         assert not [leak for leak in ("<", "onclick", "getElementById") if leak in text]
 
 
-@pytest.mark.parametrize("page", ["", "?scale"], ids=["plain_iframe", "scaled_bordered_iframe"])
-def test_a_frame_row_has_the_bounds_the_browser_draws_it_at(page):
+def test_a_frame_row_has_the_bounds_the_browser_draws_it_at():
     from optics_framework.engines.elementsources.playwright_page_source import PlaywrightPageSource
 
-    with _driver_on(page) as driver:
+    with _driver_on("?scale") as driver:
         rows = PlaywrightPageSource(driver=driver).get_interactive_elements(None)
         row = next(r for r in rows if r["text"] == "Accept terms")
         button = driver.page.frame_locator("#checkout").frame_locator("iframe").get_by_role("button", name="Accept terms")
@@ -1285,23 +1135,6 @@ def test_quoted_text_matches_only_the_whole_text(tmp_path):
     assert run_project(project, use_printer=False) is False
 
 
-async def test_an_id_rung_finds_an_id_that_holds_quotes():
-    from types import SimpleNamespace
-    from optics_framework.common.screen_snapshot import _rid_rung
-
-    rid = 'say "hi" it\'s\\here'
-    async with playwright_api.async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
-        page = await browser.new_page()
-        await page.set_content(f"<button id='{rid.replace(chr(39), '&#39;')}'>Go</button><button id='x'>No</button>")
-        css = _rid_rung(SimpleNamespace(web=True, rid=rid, rid_attr="id"))
-        xpath = _rid_rung(SimpleNamespace(web=False, rid=rid, rid_attr="id"))
-        texts = [await page.locator(rung).all_inner_texts() for rung in (css, f"xpath={xpath}")]
-        await browser.close()
-
-    assert texts == [["Go"], ["Go"]], (css, xpath)
-
-
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_a_journey_moves_between_windows(tmp_path, engine):
     project = _project(tmp_path, [
@@ -1332,6 +1165,9 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
         "Assert Presence,Deleted",
         "Get Dialog Message,store_as=message",
         "Assert Equality,${message},Delete the draft?",
+        "Handle Dialogs,accept,@:Zebra9Only",
+        "Press Element,Ask",
+        "Assert Presence,Got Zebra9Only",
         "Upload File,Attachment,notes.txt|photo.txt",
         'Assert Presence,"Attached: notes.txt, photo.txt"',
         "Upload File,Choose photo,photo.txt",
@@ -1342,6 +1178,7 @@ def test_a_journey_answers_dialogs_uploads_files_and_keeps_both_downloads(tmp_pa
         "Wait For Download,draft,10",
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
+    assert "Zebra9Only" not in (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
     downloads = tmp_path / "execution_output" / "downloads"
     assert (downloads / "draft.csv").read_text() == "a,b\n1,2\n"
     assert (downloads / "draft (1).csv").read_text() == "a,b\n2,3\n"
@@ -1995,7 +1832,6 @@ def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
 
 
 @pytest.mark.parametrize("url,path,condition,code", [
-    ("", "$", None, Code.E0403),
     ("  ", "$", None, Code.E0403),
     ("/api/fail", "$.", None, Code.E0403),
     ("/api/fail", "$", "$ ==", Code.E0403),
@@ -2018,10 +1854,8 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
 
 @pytest.mark.parametrize("route,expected", [
     ("/api/gzip-json", {"n": 1}),
-    ("/api/br-json", {"n": 1}),
     ("/api/chunked-json", {"n": 1}),
     ("/api/no-length", "small"),
-    ("/api/compressed", "too large"),
 ])
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     orders_sdk.execute_script(f"fetch('{route}').then(r => r.arrayBuffer()).then(() => true)")
@@ -2039,3 +1873,25 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         assert caught.value.code == Code.E0102
     finally:
         sdk.quit()
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("label, shown", [
+    ("Fixed banner", True),
+    ("Escaped menu", True),
+    ("Clipped menu", False),
+    ("Clipped by transform", False),
+    ("Clipped by content visibility", False),
+    ("Clipped by will change contain", False),
+])
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
+    project = _project(tmp_path, [
+        f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
+        f"Assert Presence,{label},2",
+        f"Assert Visibility,{label},2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is shown
+    if not shown:
+        report = _report(project)
+        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None

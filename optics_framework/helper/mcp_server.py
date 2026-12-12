@@ -15,18 +15,19 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Annotated, Any, Literal
 
 import cv2
 from fastapi import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from optics_framework import api
 from optics_framework.api.action_keyword import ActionKeyword
-from optics_framework.common import expose_api, keyword_outcome
+from optics_framework.common import expose_api, keyword_outcome, locator_routes, utils
+from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
@@ -52,10 +53,17 @@ from optics_framework.common.agent_core import (
     keyword_params,
     visible_params,
 )
+from optics_framework.common.config_handler import DEVICE_IDENTIFIER
 from optics_framework.common.error import ERROR_REGISTRY, Code, OpticsError
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.factories import ElementSourceFactory
-from optics_framework.common.http_guard import allowed_hosts, cors_origins, http_guards, warn_if_exposed
+from optics_framework.common.http_guard import (
+    allowed_hosts,
+    cors_origins,
+    current_caller,
+    http_guards,
+    warn_if_exposed,
+)
 from optics_framework.common.image_decode import decode_image
 from optics_framework.common.logging_config import (
     decouple_console_logs,
@@ -66,12 +74,13 @@ from optics_framework.common.screen_snapshot import (
     diff,
     Row,
     Snapshot,
+    TargetError,
     read_screen,
     render_diff,
     render_row,
     render_rows,
 )
-from optics_framework.common.models import ElementData
+from optics_framework.common.models import ElementData, invalid_fields
 from optics_framework.common.session_manager import Session
 from optics_framework.engines.drivers import playwright_profiles
 from optics_framework.engines.elementsources import camera_screenshot
@@ -83,7 +92,7 @@ from optics_framework.helper.version import VERSION
 
 # Unrelated to StrategyFactory's locate-strategy priority in strategies.py —
 # this ranks element-source modules, not locate techniques.
-_SOURCE_RANK = {"find_element": 0, "page_source": 1, "web": 2, "screenshot": 3}
+_SOURCE_RANK = {"screen": 0, "find_element": 0, "page_source": 1, "web": 2, "screenshot": 3}
 
 
 def _default_sources_for_driver(driver: str) -> list[str]:
@@ -121,7 +130,7 @@ def _sized_camera(capabilities: dict[str, Any], settings: dict[str, Any] | None 
 try:
     from fastmcp import FastMCP
     from fastmcp.exceptions import ToolError
-    from fastmcp.server.dependencies import get_context, get_http_headers
+    from fastmcp.server.dependencies import get_context, get_http_headers, get_http_request
     from fastmcp.tools import Tool, ToolResult
     from fastmcp.utilities.types import Image
     from mcp.types import TextContent, ToolAnnotations
@@ -130,7 +139,7 @@ try:
 except ImportError as _e:  # pragma: no cover - exercised only without the extra
     FastMCP = None  # type: ignore[assignment,misc]
     ToolError = RuntimeError  # type: ignore[assignment,misc]
-    Tool = ToolResult = Image = TextContent = ToolAnnotations = get_context = get_http_headers = None  # type: ignore[assignment,misc]
+    Tool = ToolResult = Image = TextContent = ToolAnnotations = get_context = get_http_headers = get_http_request = None  # type: ignore[assignment,misc]
     _FASTMCP_IMPORT_ERROR = _e
 
 SERVER_NAME = "Optics MCP"
@@ -152,16 +161,17 @@ _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
 _DRIVER_HINT = (
-    'The driver is appium, playwright, selenium or ble. A desktop app uses driver="appium" with '
+    'The driver is appium, playwright, selenium, ble or tn3270. A desktop app uses driver="appium" with '
     'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
 )
 SERVER_INSTRUCTIONS = (
-    "Drive a desktop app (macOS, Windows, Linux), a phone or a browser with ref-targeted, verified actions.\n"
+    "Drive a desktop app (macOS, Windows, Linux), a phone, a browser or a mainframe terminal with ref-targeted, verified actions.\n"
     "1. `start_session(driver, app=...)` returns a session and the first screen. Web: "
     "`driver=\"playwright\"`, `app=\"<url>\"`; a remote browser's endpoint goes in `url`. "
     "Device: `driver=\"appium\"` with `url` and `capabilities`. For the mobile site, add "
     "`\"device\": \"Pixel 7\"` to `capabilities`. Desktop app: `driver=\"appium\"`, `url`, "
-    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused.\n"
+    "`capabilities={\"platformName\": \"Mac\"}` (or Windows, Linux) and `app=\"Notes\"`; a running app is reused. "
+    "Mainframe: `driver=\"tn3270\"`, `url=\"tn3270://host:port\"` (or `tn3270s://`) with optional `capabilities` (`model`, `codepage`, `lu_name`).\n"
     "2. To sign in on the web, first read `optics://browser-profiles`, ask the user which "
     "profile to use and pass it as `capabilities.profile`. If they pick none, ask them for the "
     "credentials. Never pick a profile or enter a credential they did not give you.\n"
@@ -220,19 +230,12 @@ _TOOLS = {
 }
 
 
-def _env_number(name: str, default: float) -> float:
-    try:
-        return max(float(os.environ.get(name, "") or default), 0.0)
-    except ValueError:
-        return default
-
-
 def _call_timeout_s() -> float:
-    return _env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
+    return env_number(ENV_CALL_TIMEOUT_S, _DEFAULT_CALL_TIMEOUT_S) or _DEFAULT_CALL_TIMEOUT_S
 
 
 def _idle_lease_s() -> int:
-    return int(_env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
+    return int(env_number(ENV_SESSION_IDLE_S, _DEFAULT_IDLE_S))
 
 
 def _require_fastmcp() -> None:
@@ -315,6 +318,7 @@ class _Slot:
     shot: Callable[[], Awaitable[bytes]]
     owner: str = ""
     unsupported: frozenset[str] = frozenset()
+    group: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     busy: bool = False
     running: int = 0
@@ -356,20 +360,45 @@ def _update_line() -> list[str]:
     return [f"Tell the user once: {lines[0]}"] if lines else []
 
 
-def _caller() -> str:
-    """The HTTP MCP session making this call; empty on stdio, which serves one client."""
-    return get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "")
+_UNIDENTIFIED_HTTP_MSG = (
+    "HTTP MCP sessions require an mcp-session-id header or named OPTICS_API_TOKENS to isolate callers."
+)
+
+
+def _in_http_request() -> bool:
+    """True when handling an HTTP MCP request (including a background task from one), False on stdio."""
+    if get_http_request is not None:
+        try:
+            get_http_request()
+            return True
+        except RuntimeError:
+            pass
+    return bool(get_http_headers(include_all=True)) if get_http_headers is not None else False
+
+
+def _caller() -> str | None:
+    """Session owner identity: ``caller:<name>`` for named tokens, ``mcp:<sid>`` for HTTP sessions, ``""`` on stdio, or ``None`` for an unidentified HTTP request."""
+    named = current_caller()
+    if named:
+        return f"caller:{named}"
+    sid = get_http_headers(include={"mcp-session-id"}).get("mcp-session-id", "").strip() if get_http_headers else ""
+    if sid:
+        return f"mcp:{sid}"
+    return None if _in_http_request() else ""
 
 
 def _owned(sid: str) -> _Slot | None:
+    caller = _caller()
+    if caller is None:
+        return None
     slot = _STATES.get(sid)
-    return slot if slot is not None and slot.owner == _caller() else None
+    return slot if slot is not None and slot.owner == caller else None
 
 
-def _reply(lines: list[str], is_error: bool = False, images: Sequence[Any] = ()) -> Any:
-    """A tool result whose text, capped at ``_MAX_TEXT_CHARS``, is the whole reply: a client shows one part only."""
+def _reply(lines: list[str], is_error: bool = False, images: Sequence[Any] = (), cut: bool = True) -> Any:
+    """A tool result whose text, capped at ``_MAX_TEXT_CHARS`` unless ``cut`` is off, is the whole reply: a client shows one part only."""
     text = "\n".join(lines)
-    if len(text) > _MAX_TEXT_CHARS:
+    if cut and len(text) > _MAX_TEXT_CHARS:
         lines = text.split("\n")
         ends = list(itertools.accumulate(len(line) + 1 for line in lines))
         kept = bisect.bisect_right(ends, _MAX_TEXT_CHARS - 80)
@@ -443,9 +472,9 @@ def _with_hints(fail: Fail, action: Action) -> Fail:
     )
 
 
-def _remote(owner: str) -> bool:
-    """An HTTP caller has an MCP session id; a stdio server has one local caller with none."""
-    return bool(owner)
+def _remote(owner: str | None) -> bool:
+    """True for any HTTP caller (including an unidentified one); only a local stdio caller has ``""``."""
+    return owner != ""
 
 
 def _steps_dir() -> pathlib.Path:
@@ -453,11 +482,14 @@ def _steps_dir() -> pathlib.Path:
 
 
 def _saved_file(sid: str) -> pathlib.Path | None:
+    """The steps file of an ID as the server makes one: a UUID, and for the session of a device its identifier after it."""
+    group, dash, device = sid[:36], sid[36:37], sid[37:]
     try:
-        canonical = str(uuid.UUID(sid)) == sid
+        canonical = str(uuid.UUID(group)) == group
     except ValueError:
         return None
-    return _steps_dir() / f"{sid}.json" if canonical else None
+    named = not dash or (dash == "-" and DEVICE_IDENTIFIER.fullmatch(device))
+    return _steps_dir() / f"{sid}.json" if canonical and named else None
 
 
 def _write_private(path: pathlib.Path, data: dict[str, Any]) -> None:
@@ -533,7 +565,10 @@ def _slot_secrets(sid: str, slot: _Slot) -> set[str]:
 
 def _caller_secrets() -> set[str]:
     """Every secret value the caller's sessions, open or ended, have held."""
-    known = {secret for ended in _ENDED.values() if ended.owner == _caller() for secret in ended.secrets}
+    caller = _caller()
+    if caller is None:
+        return set()
+    known = {secret for ended in _ENDED.values() if ended.owner == caller for secret in ended.secrets}
     for sid, slot in _STATES.items():
         if _owned(sid) is slot:
             known |= _slot_secrets(sid, slot)
@@ -569,14 +604,23 @@ async def _end(sid: str, lost: bool = False, why: str = "") -> None:
 async def _sweep() -> None:
     """End other clients' sessions idle past the lease whose lock is free; a caller never loses its own to a pause."""
     lease = _idle_lease_s()
-    if not lease:
+    caller = _caller()
+    if not lease or caller is None:
         return
-    now, caller = time.monotonic(), _caller()
-    idle = [
-        sid for sid, slot in _STATES.items()
-        if slot.owner != caller and now - slot.last_used > lease and not slot.lock.locked() and not slot.busy
-    ]
-    for sid in idle:
+    now = time.monotonic()
+
+    def waits(slot: _Slot) -> bool:
+        return now - slot.last_used > lease and not slot.lock.locked() and not slot.busy
+
+    # The devices of one start call wait together: one of them in use keeps the others.
+    def together(slot: _Slot) -> list[_Slot]:
+        return [other for other in _STATES.values() if other.group == slot.group] if slot.group else [slot]
+
+    def idle(slot: _Slot) -> bool:
+        return slot.owner != caller and all(map(waits, together(slot)))
+
+    # Ending a session waits for its driver, so each pick reads the sessions again: a call that came in that time has its session in use.
+    while (sid := next((sid for sid, slot in _STATES.items() if idle(slot)), None)) is not None:
         internal_logger.info("Ending MCP session %s after %d s idle", sid, lease)
         await _end(sid, why=f"It ended after {lease} s idle.")
 
@@ -588,8 +632,11 @@ def _lease_note() -> str:
 
 
 def _ended_for_caller(sid: str) -> _Ended | None:
-    ended = _ENDED.get(sid) or (None if _remote(_caller()) else _load_saved(sid))
-    return ended if ended is not None and ended.owner == _caller() else None
+    caller = _caller()
+    if caller is None:
+        return None
+    ended = _ENDED.get(sid) or (None if _remote(caller) else _load_saved(sid))
+    return ended if ended is not None and ended.owner == caller else None
 
 
 def _unknown_session(sid: str) -> Fail:
@@ -617,21 +664,25 @@ def _ended_lines(sid: str, steps: dict[str, Any]) -> list[str]:
 
 def _only_session() -> str:
     """The caller's one open session; a caller whose session ended hears which one and where its steps are."""
-    open_ids = sorted(s for s in expose_api.session_manager.sessions if _owned(s) is not None)
+    caller = _caller()
+    if caller is None:
+        raise Fail("invalid_params", _UNIDENTIFIED_HTTP_MSG)
+    open_ids = sorted(s for s in _STATES if _owned(s) is not None and expose_api.session_manager.get_session(s) is not None)
     if len(open_ids) == 1:
         return open_ids[0]
     if open_ids:
         raise Fail("session_required", f"{len(open_ids)} sessions are open: {', '.join(open_ids)}.")
-    ended = [s for s, e in _ENDED.items() if e.owner == _caller()]
+    ended = [s for s, e in _ENDED.items() if e.owner == caller]
     raise _unknown_session(ended[-1]) if ended else Fail("unknown_session", "No session is open.")
 
 
 async def _slot(session_id: str) -> tuple[str, _Slot]:
+    if _caller() is None:
+        raise Fail("invalid_params", _UNIDENTIFIED_HTTP_MSG)
     await _sweep()
-    sessions = expose_api.session_manager.sessions
     sid = (session_id or "").strip() or _only_session()
     slot = _owned(sid)
-    if slot is None or sid not in sessions:
+    if slot is None or expose_api.session_manager.get_session(sid) is None:
         if slot is not None:
             _STATES.pop(sid, None)
         raise _unknown_session(sid)
@@ -683,7 +734,7 @@ async def _guarded(session_id: str, work: Callable[[str, _Slot], Awaitable[Any]]
 async def _driver_read(session: Session, read: Callable[..., Any], *args: Any) -> Any:
     """Read from the driver under the keyword lock, so no keyword runs in the middle of it."""
     async with session.keyword_lock:
-        return await asyncio.to_thread(read, *args)
+        return await asyncio.to_thread(session.on_device, read, *args)
 
 
 def _result(response: expose_api.ExecutionResponse) -> Any:
@@ -712,9 +763,18 @@ async def _new_slot(sid: str) -> _Slot:
         name: fn for name, fn in catalog.items() if runs_on(fn, lambda method: any(d.supports(method) for d in drivers))
     }
     read = partial(_driver_read, session, read_screen, observer)
-    agent = AgentSession(read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT)
+    agent = AgentSession(
+        read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT,
+        protected_elements=session.elements.elements,
+    )
+    # The names the session holds: a typed ${name} of one of them is recorded as it was written.
+    agent.recorder.existing = session.elements.elements
     shot = partial(_driver_read, session, observer.strategy_manager.capture_screenshot_bytes)
-    return _Slot(agent, shot, owner=_caller(), unsupported=frozenset(catalog.keys() - keywords.keys()))
+    unsupported = frozenset(catalog.keys() - keywords.keys())
+    owner = _caller()
+    if owner is None:
+        raise Fail("invalid_params", _UNIDENTIFIED_HTTP_MSG)
+    return _Slot(agent, shot, owner=owner, unsupported=unsupported, group=session.group.session_id if session.device else "")
 
 
 def _head(action: Action, row: Row | None) -> str:
@@ -987,6 +1047,8 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
 
     async def wrapper(**kwargs: Any) -> Any:
         session_id = kwargs.pop("session_id")
+        if _caller() is None:
+            raise ToolError(_UNIDENTIFIED_HTTP_MSG)
         await _sweep()
         slot = _owned(session_id)
         if slot is None:
@@ -1022,12 +1084,37 @@ def _make_keyword_tool(slug: str, params: list[inspect.Parameter]) -> Callable[.
 
 async def _observe(session_id: str, keyword: str, params: dict[str, Any] | None = None) -> Any:
     """Run a read-only observer keyword and return its unwrapped result."""
+    if _caller() is None:
+        raise ToolError(_UNIDENTIFIED_HTTP_MSG)
     if _owned(session_id) is None:
         raise ToolError(str(_unknown_session(session_id)))
     try:
         return _result(await expose_api.run_keyword_endpoint(session_id, keyword, params))
     except HTTPException as exc:
         raise _tool_error(exc) from exc
+
+
+async def _locators(session_id: str, ref: str) -> dict[str, Any]:
+    """The locator report of an observed row, measured at the row's centre on the screen as it is now."""
+    async def report(sid: str, slot: _Slot) -> dict[str, Any]:
+        try:
+            row = slot.session.refs.resolve(ref)
+        except TargetError as exc:
+            raise ToolError(str(exc)) from exc
+        box = (row.window_bounds or row.bounds) if row is not None else None
+        if box is None:
+            raise ToolError(f"{ref} is not a row with a place on the screen; observe, then pass one of its refs.")
+        session = expose_api.session_manager.get_session(sid)
+        if session is None:
+            raise Fail("session_lost", f"Session {sid} is no longer open.")
+        x1, y1, x2, y2 = box
+        body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
+        return await locator_routes.check_locked(session, body, expose_api._sharing(session))
+
+    result = await _guarded(session_id, report)
+    if isinstance(result, ToolResult):
+        raise ToolError(result.content[0].text)
+    return result
 
 
 def _decode_screenshot(result: Any) -> bytes:
@@ -1071,11 +1158,27 @@ def _session_config(
     )
 
 
+def _default_app(driver: str, app: str, url: str, capabilities: dict[str, Any] | None = None) -> str:
+    if driver != "tn3270" or app:
+        return app
+    if url:
+        return url
+    caps = capabilities or {}
+    host = str(caps.get("host") or "").strip()
+    if not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    scheme = "tn3270s" if utils.to_bool(caps.get("use_tls"), False) else "tn3270"
+    port = caps.get("port")
+    return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+
+
 def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[str, Any]:
     """A platform that attaches when the session starts takes the app in the capabilities, unless they name one already."""
     if driver != "appium":
         return capabilities
-    from optics_framework.engines.drivers.appium_platforms import get_profile, promote_appium_options
+    from optics_framework.engines.drivers.appium_platforms import get_profile
 
     capabilities = promote_appium_options(capabilities)
     if not app or any(capabilities.get(key) for key in ("app", "appium:app", "appName", "appium:appName")):
@@ -1085,10 +1188,64 @@ def _session_caps(driver: str, app: str, capabilities: dict[str, Any]) -> dict[s
     return {"app": app} | capabilities if profile is not None and profile.app_at_start else capabilities
 
 
-async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
-    """Create the session, then open ``app`` when one is given; a session that cannot start says where ``setup`` is."""
+class _Device(BaseModel):
+    """What one session drives: the target the call itself names, or one entry of ``devices`` with its ``values``."""
+    model_config = ConfigDict(extra="forbid")
+
+    driver: str = "appium"
+    app: str = ""
+    url: str = ""
+    capabilities: dict[str, Any] = {}
+    elements_sources: list[str | dict[str, Any]] | None = None
+    values: dict[str, str] = {}
+
+    def launched(self) -> "_Device":
+        """This device with the app it opens when it names none: a tn3270 session connects to its url."""
+        return self.model_copy(update={"app": _default_app(self.driver, self.app, self.url, self.capabilities)})
+
+    def over(self, shared: "_Device") -> "_Device":
+        """This entry laid over the call's own values; its capabilities add to the call's."""
+        given = self.model_dump(exclude_unset=True)
+        return shared.model_copy(update={**given, "capabilities": {**shared.capabilities, **self.capabilities}})
+
+    def config(self, **fields: Any) -> tuple[expose_api.SessionConfig, list[str]]:
+        """The start request of this device alone, and where its setup steps are."""
+        capabilities = _session_caps(self.driver, self.app, self.capabilities)
+        config = _session_config(self.driver, self.url, capabilities, self.elements_sources, **fields)
+        return config, _setup_lines(self.driver, capabilities)
+
+
+_DEVICES_NOTE = "Pass session_id on every call. A value kept with store_as on one device is ${name} on each of them."
+
+
+def _devices_config(devices: Mapping[str, _Device], engines: dict[str, Any], **fields: Any) -> tuple[expose_api.SessionConfig, list[str]]:
+    """One start request for all ``devices``, each with the sources it gets when it starts alone."""
+    block, setup = {}, []
+    for name, device in devices.items():
+        config, lines = device.config(**engines)
+        block[name] = {**config.model_dump(include=set(expose_api.SOURCE_KINDS)), "values": device.values}
+        setup += lines
+    return expose_api.SessionConfig(devices=block, **fields), list(dict.fromkeys(setup))
+
+
+async def _shown(sid: str, name: str, device: _Device) -> Any:
+    """The first screen of the new session ``sid``, after its app opened when one is given."""
+    head = [f"session {sid} ({f'{name}, ' if name else ''}{device.driver}){_lease_note()}", *_update_line()]
+    unsupported = sorted(_STATES[sid].unsupported & _reachable().keys())
+    if unsupported:
+        head.append(f"run_keyword cannot run here: {', '.join(unsupported)}")
+    if not device.app:
+        return await _first_look(sid, head)
+    shown = await _act(Action("open", target=device.app, text=device.app), "full", sid)
+    return _reply([*head, shown.content[0].text], is_error=shown.is_error)
+
+
+async def _start(devices: Mapping[str, _Device], config: expose_api.SessionConfig, setup: Sequence[str] = ()) -> Any:
+    """Create the session of each device, then open the app each gives; one that cannot start says where ``setup`` is."""
     try:
-        response = await expose_api.create_session(config)
+        response = await expose_api.start_session(
+            config, env_number(expose_api.ENV_CLIENT_IDLE_S, expose_api.DEFAULT_CLIENT_IDLE_S),
+        )
     except HTTPException as exc:
         code, message = error_parts(exc)
         hint = error_hint(exc)
@@ -1097,24 +1254,59 @@ async def _start(driver: str, app: str, config: expose_api.SessionConfig, setup:
         return _failure_reply(Fail(error_kind(code), message, code=code, hint=hint), setup)
     except ModuleNotFoundError as exc:
         package = (exc.name or "").split(".")[0]
-        return _failure_reply(Fail("unsupported", f"The {driver} driver needs the Python package '{package}'. "
+        drivers = ", ".join(dict.fromkeys(device.driver for device in devices.values()))
+        return _failure_reply(Fail("unsupported", f"The {drivers} driver needs the Python package '{package}'. "
                                    f"Install it with: optics setup --install {package}"))
-    sid = response.session_id
+    return await _opened(devices, response)
+
+
+async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionResponse) -> Any:
+    """A slot for each session the start call made, then the first screen of each."""
+    started = response.devices or {"": response}
     await _sweep()
     try:
-        _STATES[sid] = await _new_slot(sid)
+        for device in started.values():
+            _STATES[device.session_id] = await _new_slot(device.session_id)
     except BaseException:
         # A session without a slot cannot be reached, yet it holds a browser or device until the server stops.
-        await _end(sid)
+        for device in started.values():
+            _STATES.pop(device.session_id, None)
+        await _end(response.session_id)
         raise
-    head = [f"session {sid} ({driver}){_lease_note()}", *_update_line()]
-    unsupported = sorted(_STATES[sid].unsupported & _reachable().keys())
-    if unsupported:
-        head.append(f"run_keyword cannot run here: {', '.join(unsupported)}")
-    if not app:
-        return await _first_look(sid, head)
-    shown = await _act(Action("open", target=app, text=app), "full", sid)
-    return _reply([*head, shown.content[0].text], is_error=shown.is_error)
+    shown = [await _shown(started[name].session_id, name, device) for name, device in devices.items()]
+    if not response.devices:
+        return shown[0]
+    budget = (_MAX_TEXT_CHARS - len(_DEVICES_NOTE) - len(shown)) // len(shown)
+    parts = [_cap_text(reply.content[0].text, budget) for reply in shown]
+    # Each part is cut to its share already; a second cut of the whole would take the session ids of the last devices.
+    return _reply([*parts, _DEVICES_NOTE], is_error=any(reply.is_error for reply in shown), cut=False)
+
+
+def _cap_text(text: str, limit: int) -> str:
+    """As many lines of a device's reply as fit in ``limit``; its header, which holds the session id, always stays."""
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    ends = list(itertools.accumulate(len(line) + 1 for line in lines))
+    kept = bisect.bisect_right(ends, limit - 80)
+    if not kept:
+        return lines[0]
+    return "\n".join([*lines[:kept], f'… {len(lines) - kept} more lines cut; observe(query="…") to find one'])
+
+
+async def _start_each(own: _Device, devices: dict[str, dict[str, Any]], engines: dict[str, Any], fields: dict[str, Any]) -> Any:
+    """Start ``own``, the target the call itself names, or one session for each entry of ``devices`` laid over it."""
+    if _caller() is None:
+        return _failure_reply(Fail("invalid_params", _UNIDENTIFIED_HTTP_MSG))
+    if not devices:
+        own = own.launched()
+        return await _start({"": own}, *own.config(**engines, **fields))
+    try:
+        entries = TypeAdapter(dict[str, _Device]).validate_python(devices)
+    except ValidationError as exc:
+        return _failure_reply(Fail("invalid_params", f"devices: {invalid_fields(exc, devices)}"))
+    each = {name: entry.over(own).launched() for name, entry in entries.items()}
+    return await _start(each, *_devices_config(each, engines, **fields))
 
 
 async def _first_look(sid: str, head: list[str]) -> Any:
@@ -1153,7 +1345,8 @@ def _add_resources(mcp: "FastMCP") -> None:
     @mcp.resource("optics://keywords", mime_type="application/json")
     def keywords_catalog() -> list[dict[str, str]]:
         """The keywords ``run_keyword`` runs as {keyword, params, about}; with one session open, only what it supports."""
-        open_slots = [slot for slot in _STATES.values() if slot.owner == _caller()]
+        caller = _caller()
+        open_slots = [slot for slot in _STATES.values() if caller is not None and slot.owner == caller]
         unsupported = open_slots[0].unsupported if len(open_slots) == 1 else frozenset()
         return [_keyword_row(name, fn) for name, fn in sorted(_reachable().items()) if name not in unsupported]
 
@@ -1198,6 +1391,13 @@ def _add_resources(mcp: "FastMCP") -> None:
         """Captured screen elements for the current screen."""
         return await _observe(session_id, "get_screen_elements")
 
+    @mcp.resource("optics://session/{session_id}/locators/{ref}", mime_type="application/json")
+    async def locators(session_id: str, ref: str) -> dict[str, Any]:
+        """Every locator that can name an observed row (ref e3), and what each finds now, on a reread and
+        after a scroll and back: the same row, another element, or nothing, with its match count. order
+        ranks them, best first. Read it before recording a step on a row with no unique text or id."""
+        return await _locators(session_id, ref)
+
     @mcp.resource("optics://session/{session_id}/logs", mime_type="application/json")
     async def session_logs(session_id: str) -> Any:
         """The app's or browser's newest 200 warning and error log lines as {timestamp, level, source, message}, secrets masked; run_keyword get_logs reads other levels and filters."""
@@ -1206,6 +1406,8 @@ def _add_resources(mcp: "FastMCP") -> None:
     @mcp.resource("optics://session/{session_id}/steps", mime_type="application/json")
     def session_steps(session_id: str) -> dict[str, Any]:
         """The steps this session ran, with the module and element CSV rows to replay them; kept after it ends."""
+        if _caller() is None:
+            raise ToolError(_UNIDENTIFIED_HTTP_MSG)
         slot, ended = _owned(session_id), _ended_for_caller(session_id)
         if slot is not None:
             return _steps(slot.session)
@@ -1221,7 +1423,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     mcp = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=VERSION)
 
     async def start_session(
-        driver: Annotated[str, Field(description="appium, playwright, selenium, ble, ...")] = "appium",
+        driver: Annotated[str, Field(description="appium, playwright, selenium, ble, tn3270")] = "appium",
         app: Annotated[str, Field(description="URL or app id to open.")] = "",
         url: Annotated[str, Field(description="Driver server URL.")] = "",
         capabilities: Annotated[dict[str, Any], Field(
@@ -1242,15 +1444,19 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
+        devices: Annotated[dict[str, dict[str, Any]], Field(description=(
+            'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
+            "elements_sources, adds to capabilities, and gives values: {name: text} it reads as ${name}."
+        ))] = {},  # noqa: B006
     ) -> Any:
-        capabilities = _session_caps(driver, app, capabilities)
-        config = _session_config(
-            driver, url, capabilities, elements_sources, text_detection=text_detection,
-            image_detection=image_detection, project_path=project_path or None, ai_self_heal=ai_self_heal,
-            llm_provider=llm_provider or None, llm_model=llm_model or None, strict_element_match=strict_element_match,
-            ocr_while_waiting=ocr_while_waiting,
-        )
-        return await _start(driver, app, config, _setup_lines(driver, capabilities))
+        own = _Device(driver=driver, app=app, url=url, capabilities=capabilities, elements_sources=elements_sources)
+        engines = {"text_detection": text_detection, "image_detection": image_detection}
+        fields = {
+            "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
+            "llm_model": llm_model or None, "strict_element_match": strict_element_match,
+            "ocr_while_waiting": ocr_while_waiting,
+        }
+        return await _start_each(own, devices, engines, fields)
 
     async def terminate_session(session_id: _SID = "") -> Any:
         try:
@@ -1309,7 +1515,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         return await _act(action, "diff", session_id)
 
     async def press_key(
-        key: Annotated[str, Field(description="back, a key name such as Enter or Escape, a desktop chord such as cmd+s, or an Android KeyEvent number.")],
+        key: Annotated[str, Field(description="back, a key name such as Enter or Escape, a 3270 AID/key such as PF1-PF24, PA1-PA3, or Clear, a desktop chord such as cmd+s, or an Android KeyEvent number.")],
         expect_present: _PRESENT = [], expect_absent: _ABSENT = [],  # noqa: B006
         session_id: _SID = "",
     ) -> Any:
@@ -1361,7 +1567,9 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     ) -> Any:
         report = {"kind": kind, "impact": impact, "task": task, "description": description, "tool": tool,
                   "error": error, "suggestion": suggestion, "client": _client_name()}
-        sent = await asyncio.to_thread(feedback.send, report, "http" if _caller() else "stdio", _caller_secrets())
+        sent = await asyncio.to_thread(
+            feedback.send, report, "http" if _remote(_caller()) else "stdio", _caller_secrets()
+        )
         return _reply([sent])
 
     async def screenshot(session_id: str) -> "Image":

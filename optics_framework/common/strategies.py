@@ -285,6 +285,13 @@ class TextDetectionStrategy(LocatorStrategy):
     def element_source(self) -> ElementSourceInterface:
         return self._element_source
 
+    def _skip_terminal_ocr(self, element: str) -> bool:
+        return bool(
+            self.strategy_manager
+            and self.strategy_manager.has_terminal_source
+            and utils.is_terminal_locator(element)
+        )
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
@@ -368,10 +375,7 @@ class TextDetectionStrategy(LocatorStrategy):
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
-        try:
-            _, results = self.text_detection.detect_text(screenshot)
-        except ValueError:
-            return []
+        _, results = self.text_detection.detect_text(screenshot)
         results = results or []
         strict = self._strict()
         rows = []
@@ -398,19 +402,22 @@ class TextDetectionStrategy(LocatorStrategy):
             return False
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.
+        return utils.determine_element_type(element) != "CSS" and not self._skip_terminal_ocr(element)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        texts = [_ocr_text(element) for element in elements]
-        found = dict.fromkeys(texts, False)
+        texts = [None if self._skip_terminal_ocr(el) else _ocr_text(el) for el in elements]
+        ocr_texts = [t for t in texts if t is not None]
+        if not ocr_texts:
+            return [False] * len(elements), None
+        found = dict.fromkeys(ocr_texts, False)
         _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, texts, found, frame.copy(), self._strict())
-        return [found[text] for text in texts], annotated_frame
+        annotated_frame = match_and_annotate(ocr_results, ocr_texts, found, frame.copy(), self._strict())
+        return [found[t] if t is not None else False for t in texts], annotated_frame
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
@@ -874,6 +881,11 @@ class StrategyManager:
         self.screenshot_strategies = self._build_screenshot_strategies()
         self.pagesource_strategies = self._build_pagesource_strategies()
         self.screen_element_supplements = self._build_screen_element_supplements()
+        self.element_source.when_ended(self._release)
+
+    def _release(self) -> None:
+        self.locator_strategies, self.screen_element_supplements = [], []
+        self.screenshot_strategies, self.pagesource_strategies = set(), set()
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
@@ -1004,6 +1016,8 @@ class StrategyManager:
         return bool(self.element_source.instances)
 
     def require_screen(self) -> None:
+        if self.element_source.session_ended:
+            raise OpticsError(Code.E0106, message="The session that held the element sources has ended.")
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
@@ -1019,7 +1033,7 @@ class StrategyManager:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        strategies = self._locate_strategies(text_only)
+        strategies = self._locate_strategies(text_only, effective_element)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
@@ -1056,15 +1070,28 @@ class StrategyManager:
         probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
         return None, probe.hit
 
+    @property
+    def has_terminal_source(self) -> bool:
+        """True when this session includes a ``tn3270_screen`` element source."""
+        sources = getattr(self.element_source, "instances", None) or (self.element_source,)
+        return any(getattr(src, "NAME", None) == "tn3270_screen" for src in sources)
+
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
-        _, text_only = utils.parse_text_only_prefix(element)
+        effective, text_only = utils.parse_text_only_prefix(element)
         element_type = utils.determine_element_type(element)
-        able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
+        checked = effective if text_only else element
+        able = [
+            s
+            for s in self._locate_strategies(text_only, effective)
+            if s.supports(element_type, s.element_source) and s.can_assert(checked)
+        ]
         return bool(able) and all(_is_vision(s) for s in able)
 
-    def _locate_strategies(self, text_only: bool) -> list:
+    def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         if not text_only:
+            if self.has_terminal_source and utils.is_terminal_locator(effective_element):
+                return [s for s in self.locator_strategies if type(s).__name__ != "TextDetectionStrategy"]
             return self.locator_strategies
         return [s for s in self.locator_strategies if type(s).__name__ != "TextElementStrategy"]
 

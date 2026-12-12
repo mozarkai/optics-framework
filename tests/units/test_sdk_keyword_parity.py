@@ -6,29 +6,21 @@ import re
 import pytest
 
 from optics_framework.api.keywords import KEYWORD_SOURCES
+from optics_framework.common.runner.step_params import public_params
 from optics_framework.helper.generate import generate_test_file
 from optics_framework.optics import Optics
+from tests.units.fakes import optics_over
 
 pytestmark = pytest.mark.white_box
 
 # The runner uses these itself; SDK and Robot users call keywords directly.
 NOT_IN_SDK = {"execute_module", "initialise_setup"}
 
-# Where the SDK names a param differently, the name it takes instead. Tracked in #484.
-SDK_NAME = {
-    ("invoke_api", "api_identifier"): "api",
-    ("launch_other_app", "app_name"): "bundleid",
-    ("read_data", "input_element"): "element",
-    ("read_data", "file_path"): "source",
-    ("assert_presence", "timeout_str"): "timeout",
-    ("assert_visibility", "timeout_str"): "timeout",
-}
-
-# Defaults that differ on purpose or still wait for a decision in #484.
+# Defaults that differ on purpose: a new default would change how long a suite that relies on it waits.
 SDK_DEFAULT = {
     ("detect_and_press", "timeout"): "10",
-    ("assert_presence", "timeout_str"): "60",
-    ("assert_visibility", "timeout_str"): "60",
+    ("assert_presence", "timeout"): "60",
+    ("assert_visibility", "timeout"): "60",
 }
 
 
@@ -51,9 +43,9 @@ def _keywords():
 
 def _params(method):
     return {
-        name: param
-        for name, param in inspect.signature(method).parameters.items()
-        if name != "self" and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        param.name: param
+        for param in public_params(method)
+        if param.name != "self" and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
     }
 
 
@@ -64,16 +56,26 @@ def test_the_sdk_takes_every_param_the_runner_takes_with_its_default(name, metho
     sdk = _params(wrapper)
     sdk_positional = [n for n, p in sdk.items() if p.kind == p.POSITIONAL_OR_KEYWORD]
     for position, (param_name, param) in enumerate(_params(method).items()):
-        sdk_name = SDK_NAME.get((name, param_name), param_name)
-        assert sdk_name in sdk, f"Optics.{name} does not take {sdk_name}"
-        if sdk_name in sdk_positional and (name, param_name) not in SDK_POSITION:
-            assert sdk_positional.index(sdk_name) == position, (
-                f"Optics.{name} takes {sdk_name} by position at {sdk_positional.index(sdk_name)}, "
+        assert param_name in sdk, f"Optics.{name} does not take {param_name}"
+        if param_name in sdk_positional and (name, param_name) not in SDK_POSITION:
+            assert sdk_positional.index(param_name) == position, (
+                f"Optics.{name} takes {param_name} by position at {sdk_positional.index(param_name)}, "
                 f"the runner at {position}; make it keyword-only"
             )
         if param.default is not param.empty:
             expected = SDK_DEFAULT.get((name, param_name), param.default)
-            assert sdk[sdk_name].default == expected, f"Optics.{name}({sdk_name}) defaults to {sdk[sdk_name].default!r}"
+            assert sdk[param_name].default == expected, f"Optics.{name}({param_name}) defaults to {sdk[param_name].default!r}"
+
+
+@pytest.mark.parametrize(("component", "call", "expected"), [
+    pytest.param("app_management", lambda o: o.launch_other_app(bundleid="pkg"), ("launch_other_app", {"app_name": "pkg"}), id="bundleid"),
+    pytest.param("verifier", lambda o: o.assert_presence("//a", timeout_str="5"), ("assert_presence", {"timeout": "5"}), id="timeout_str"),
+])
+def test_an_sdk_call_with_an_old_param_name_still_reaches_the_keyword(component, call, expected):
+    recorder = _Recorder()
+    call(optics_over(**{component: recorder}))
+    keyword, kwargs = expected
+    assert {key: recorder.calls[keyword].get(key) for key in kwargs} == kwargs
 
 
 class _Recorder:
@@ -141,11 +143,12 @@ def _run_robot_step(path, optics):
     pytest.param("action_keyword", "Enter Text", ["${field}", "hi"], {"text": "hi", "aoi_x": "0", "event_name": None}, id="enter_text without AOI"),
     pytest.param("action_keyword", "Get Text", ["${field}", "1", "10", "${top}", "30", "40"], {**AOI, "index": "1"}, id="get_text"),
     pytest.param("app_management", "Launch Other App", ["pkg", "ev"], {"app_name": "pkg", "event_name": "ev"}, id="launch_other_app"),
+    pytest.param("verifier", "Assert Presence", ["${field}", "timeout_str=5"], {"elements": "//input", "timeout": "5"},
+                 id="assert_presence by its old timeout name"),
 ])
 def test_a_generated_step_passes_each_cell_to_the_param_the_runner_binds_it_to(tmp_path, framework, component, keyword, cells, expected):
-    optics = Optics()
     recorder = _Recorder()
-    setattr(optics, component, recorder)
+    optics = optics_over(**{component: recorder})
     path = _generate(tmp_path, keyword, cells, framework)
     (_run_pytest_step if framework == "pytest" else _run_robot_step)(path, optics)
     received = recorder.calls["_".join(keyword.split()).lower()]

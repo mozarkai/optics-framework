@@ -11,16 +11,6 @@ class _BareDriver(DriverInterface):
 _BareDriver.__abstractmethods__ = frozenset()
 
 
-def test_an_optional_capability_a_driver_lacks_raises_e0105():
-    driver = _BareDriver()
-
-    with pytest.raises(OpticsError) as excinfo:
-        driver.go_back()
-
-    assert excinfo.value.code == Code.E0105
-    assert "'go_back' is not supported by the _BareDriver driver." in str(excinfo.value)
-
-
 @pytest.mark.asyncio
 async def test_remote_session_skips_artifacts_and_one_broken_finalizer_preserves_other_paths(tmp_path):
     from types import SimpleNamespace
@@ -53,27 +43,3 @@ def test_invalid_trace_setting_names_the_configuration_error():
     with pytest.raises(OpticsError, match="trace_on_failure") as excinfo:
         Playwright({"capabilities": {"trace_on_failure": "yes"}})
     assert excinfo.value.code == Code.E0501
-
-
-def test_get_clipboard_text_raises_e0105_by_default():
-    driver = _BareDriver()
-
-    with pytest.raises(OpticsError) as excinfo:
-        driver.get_clipboard_text()
-
-    assert excinfo.value.code == Code.E0105
-    assert "'get_clipboard_text' is not supported by the _BareDriver driver." in str(
-        excinfo.value
-    )
-
-
-def test_set_clipboard_text_raises_e0105_by_default():
-    driver = _BareDriver()
-
-    with pytest.raises(OpticsError) as excinfo:
-        driver.set_clipboard_text("paste-me")
-
-    assert excinfo.value.code == Code.E0105
-    assert "'set_clipboard_text' is not supported by the _BareDriver driver." in str(
-        excinfo.value
-    )

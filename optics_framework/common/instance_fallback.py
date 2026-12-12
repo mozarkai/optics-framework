@@ -1,9 +1,11 @@
-from collections.abc import Iterator
+import weakref
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 T = TypeVar("T")
@@ -13,6 +15,8 @@ class InstanceFallback(BaseModel, Generic[T]):
     """Manages fallback instances for dynamic method invocation."""
     instances: List[T] = Field(default_factory=list)
     current_instance: Optional[T] = None
+    session_ended: bool = False
+    on_end: List[weakref.WeakMethod] = Field(default_factory=list, repr=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -41,10 +45,29 @@ class InstanceFallback(BaseModel, Generic[T]):
         try:
             yield
         finally:
-            self.instances = configured
+            if not self.session_ended:
+                self.instances = configured
+
+    def when_ended(self, release: Callable[[], None]) -> None:
+        """Call the bound method ``release`` when the session ends while its object lives, so what that object built from these instances goes too."""
+        self.on_end = [ref for ref in self.on_end if ref() is not None]
+        self.on_end.append(weakref.WeakMethod(release))
+
+    def end_session(self) -> None:
+        """Let go of every instance when what they serve has ended; a call after this raises E0106 instead of passing as a no-op."""
+        self.session_ended = True
+        self.instances = []
+        self.current_instance = None
+        for ref in self.on_end:
+            release = ref()
+            if release is not None:
+                release()
+        self.on_end = []
 
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):
+            if self.session_ended:
+                raise OpticsError(Code.E0106, message=f"'{attr}' was called after its session ended.")
             if not self.instances:
                 internal_logger.warning(
                     f"Attempted to call '{attr}' but no valid instances exist.")

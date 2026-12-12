@@ -22,11 +22,13 @@ from selenium.common.exceptions import InvalidSessionIdException, WebDriverExcep
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.common import agent_core, expose_api, fallback
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EntityType, Event, EventStatus, EventSubscriber, get_event_manager
 from optics_framework.common.models import ElementData, KeywordNode, ModuleData, ModuleNode
 from optics_framework.common.models import TestCaseNode as _TestCaseNode
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.test_runnner import PytestRunner
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.engines.drivers.appium import Appium
@@ -463,6 +465,8 @@ class TestPytestRunnerDeadSession:
             session=session,
             keyword_map={"go_back": kw_func},
             event_manager=em,
+            popup_run=PopupRun(),
+            heals=HealRecord(),
         )
         return session_id, em, runner
 

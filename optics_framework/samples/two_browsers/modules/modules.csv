@@ -1,0 +1,10 @@
+module_name,module_step,param_1,param_2
+Search My Topic,Launch App,https://www.wikipedia.org/
+Search My Topic,Enter Text,${Search_Box},${topic}
+Search My Topic,Press Element,${Search_Button}
+Search My Topic,Assert Presence,${Article_Heading}
+Remember The Article,Get Text,${Article_Heading},store_as=article
+Search The Remembered Article,Launch App,https://www.wikipedia.org/
+Search The Remembered Article,Enter Text,${Search_Box},${article}
+Search The Remembered Article,Press Element,${Search_Button}
+Search The Remembered Article,Assert Presence,${article}

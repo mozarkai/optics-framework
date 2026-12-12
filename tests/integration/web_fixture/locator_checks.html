@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locator checks</title>
+<style>
+  body { font-family: sans-serif; }
+  li { margin: 4px 0; }
+  .spacer { height: 1600px; }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } .light-only { display: none; } }
+</style>
+</head>
+<body>
+  <h1>Checkout</h1>
+  <form>
+    <label for="pw">Password</label>
+    <!-- writes what is typed back to its value attribute, as React does for a controlled input -->
+    <input id="pw" type="password" oninput="this.setAttribute('value', this.value)">
+    <label for="code">Your code</label>
+    <input id="code" type="password" placeholder="Your code" oninput="this.setAttribute('value', this.value)">
+    <label for="entry">Entry</label>
+    <!-- a password field a "show password" toggle switched to type="text" -->
+    <input id="entry" type="text" autocomplete="current-password" oninput="this.setAttribute('value', this.value)">
+    <label for="pin_plain">PIN</label>
+    <input id="pin_plain" type="text" oninput="this.setAttribute('value', this.value)">
+    <button type="button" data-qa="save-draft">Submit</button>
+    <button type="button">Submit</button>
+    <button type="button" class="pay css-9f2k1">Pay now</button>
+    <a href="#help">Pass</a>
+    <button type="button" class="light-only" data-qa="light-theme">Use light theme</button>
+  </form>
+  <ul id="items"></ul>
+  <button type="button" data-qa="buy-hindi">खरीदें</button>
+  <iframe title="Offers" srcdoc="<button type='button' data-qa='in-frame'>Inside frame</button>"></iframe>
+  <div id="host"></div>
+  <p id="fleeting">Replaced after a scroll</p>
+  <div class="spacer"></div>
+  <script>
+    // Each load counts up, so the list order and the generated ids change on a reload, as a re-rendered app's do.
+    const loads = Number(sessionStorage.getItem("loads") || 0) + 1;
+    sessionStorage.setItem("loads", String(loads));
+    document.querySelector(".pay").id = ":r" + loads + ":";
+    const names = ["Blue Mug", "Tea Pot", "Green Cup"];
+    const order = names.map((_, i) => names[(i + loads - 1) % names.length]);
+    const list = document.getElementById("items");
+    for (const name of order) {
+      const item = document.createElement("li");
+      const slug = name.toLowerCase().replace(" ", "-");
+      item.innerHTML = `<span>${name}</span> <button type="button" data-qa="add-${slug}">Add</button>`;
+      list.appendChild(item);
+    }
+    const shadow = document.getElementById("host").attachShadow({ mode: "open" });
+    shadow.innerHTML = '<button type="button" data-qa="in-shadow">Inside shadow</button>';
+    // A re-render that drops the node and puts up another with the same text but no id, as a changed React key does.
+    addEventListener("scroll", () => {
+      const before = document.getElementById("fleeting");
+      const after = document.createElement("p");
+      after.textContent = before.textContent;
+      before.replaceWith(after);
+    }, { once: true });
+  </script>
+</body>
+</html>

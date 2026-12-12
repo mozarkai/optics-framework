@@ -5,13 +5,14 @@ import re
 import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
-from typing import Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
+from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
 from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
     ApiData,
     ApiDefinition,
+    DeviceStep,
     ExpectedResultDefinition,
     PopupRule,
     parse_popup_rules,
@@ -376,12 +377,15 @@ def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
     ]
 
 
-def yaml_steps(written: object) -> list[str]:
-    """A YAML test case's or module's steps, written as a list or as one string; empty items are dropped."""
+def yaml_items(written: object) -> list:
+    """What a YAML test case or module holds, written as a list or as one string."""
     items = [written] if isinstance(written, str) else written
-    if not isinstance(items, list):
-        return []
-    return [str(step).strip() for step in items if step is not None and str(step).strip()]
+    return [item for item in items if item is not None] if isinstance(items, list) else []
+
+
+def yaml_steps(written: object) -> list[str]:
+    """A YAML module's steps, written as a list or as one string; empty items are dropped."""
+    return [step for item in yaml_items(written) if (step := str(item).strip())]
 
 
 def modules_from_rows(rows: list) -> dict:
@@ -488,7 +492,8 @@ class CSVDataReader(DataReader):
             test_case = row.get("test_case", "").strip()
             steps = test_steps(row)
             if test_case and steps:
-                test_cases.setdefault(test_case, []).extend(steps)
+                device = row.get("device", "").strip()
+                test_cases.setdefault(test_case, []).extend(DeviceStep(step, device) if device else step for step in steps)
         return test_cases
 
     def read_modules(
@@ -550,6 +555,24 @@ class CSVDataReader(DataReader):
         return result
 
 
+def _test_case_step(step: Any, where: str) -> str:
+    """A YAML test case step: a module name, or one ``module: device`` pair."""
+    if not isinstance(step, (dict, list)):
+        return str(step).strip()
+    if isinstance(step, dict) and len(step) == 1:
+        module, device = next(iter(step.items()))
+        if isinstance(module, str) and module.strip():
+            if isinstance(device, str) and device.strip():
+                return DeviceStep(module.strip(), device.strip())
+            if isinstance(device, int) and not isinstance(device, bool):
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"{where} has the step {step!r}: put the device in quotes, or YAML does not read it as text.",
+                )
+    raise OpticsError(
+        Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
+
+
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
@@ -580,7 +603,9 @@ class YAMLDataReader(DataReader):
         """
         test_cases = {}
         for name, written in yaml_section(self.read_file(file_path), "test_cases"):
-            name, steps = str(name).strip(), yaml_steps(written)
+            name = str(name).strip()
+            named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in yaml_items(written))
+            steps = [step for step in named if step]
             if name and steps:
                 test_cases[name] = steps
         return test_cases

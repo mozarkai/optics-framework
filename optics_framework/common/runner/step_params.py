@@ -1,4 +1,5 @@
 """How a step's written params become a keyword's arguments: ``${name}`` values, ``key=value`` params and ``store_as``."""
+import functools
 import inspect
 import re
 from collections import Counter
@@ -7,10 +8,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from optics_framework.common import test_context, utils
 from optics_framework.common.error import Code, OpticsError, undefined_element
+from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import ElementData
 
 
-_LOCATOR_PREFIXES = {"text", "css", "xpath"}
+_LOCATOR_PREFIXES = {"text", "css", "xpath", "field", "label", "pos", "region", "value", "key"}
 
 
 def readable_signature(method: Callable) -> Optional[inspect.Signature]:
@@ -23,11 +25,11 @@ def readable_signature(method: Callable) -> Optional[inspect.Signature]:
 
 def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> None:
     """Refuse params the keyword cannot take, before it runs, instead of a TypeError from inside it."""
-    signature = readable_signature(method)
+    signature = declared_signature(method)
     if signature is None:
         return
     try:
-        signature.bind(*positional, **keywords)
+        signature.bind(*positional, **new_names(method, keywords))
     except TypeError as e:
         raise OpticsError(
             Code.E0403, message=f"{name} cannot take these params: {e}", hint=f"Run 'optics list {name}' to see its params."
@@ -244,10 +246,80 @@ def resolve_scalar_param(session: Any, param: str) -> str:
     return str(value[0])
 
 
+def renamed_params(**old_to_new: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Take each old param name as its new one, so a suite or caller that still writes the old name keeps working.
+
+    Callers that bind by signature see the old names as keyword-only params, and a renamed required param as optional,
+    since its old name may fill it. ``declared_signature`` is the keyword's own signature, without them.
+    """
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        declared = inspect.signature(func)
+        warned: set[str] = set()
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            for old in old_to_new.keys() & kwargs.keys() - warned:
+                warned.add(old)
+                internal_logger.warning("%s: the param %s is now called %s.", func.__name__, old, old_to_new[old])
+            kwargs = new_names(wrapper, kwargs)
+            try:
+                declared.bind(*args, **kwargs)
+            except TypeError as e:
+                raise OpticsError(Code.E0403, message=f"{func.__name__} cannot take these params: {e}") from e
+            return func(*args, **kwargs)
+
+        filled = set(old_to_new.values())
+        params = [p.replace(default=None) if p.name in filled and p.default is p.empty else p for p in declared.parameters.values()]
+        variadic = [p for p in params if p.kind is inspect.Parameter.VAR_KEYWORD]
+        aliases = [inspect.Parameter(old, inspect.Parameter.KEYWORD_ONLY, default=None) for old in old_to_new]
+        wrapper.__signature__ = declared.replace(  # type: ignore[attr-defined]
+            parameters=[p for p in params if p not in variadic] + aliases + variadic
+        )
+        wrapper._renamed_params = dict(old_to_new)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        wrapper._declared_signature = declared  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return wrapper
+    return decorator
+
+
+def new_names(method: Callable[..., Any], kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """``kwargs`` with each old param name ``renamed_params`` takes written as its new name."""
+    renamed = getattr(method, "_renamed_params", {})
+    named = {}
+    for key, value in kwargs.items():
+        new = renamed.get(key, key)
+        if new in named:
+            old = next(old for old, name in renamed.items() if name == new and old in kwargs)
+            raise OpticsError(Code.E0403, message=f"{getattr(method, '__name__', method)} takes {old} or {new}, not both.")
+        named[new] = value
+    return named
+
+
+def declared_signature(method: Callable[..., Any]) -> Optional[inspect.Signature]:
+    """The signature a keyword declares, without the old names ``renamed_params`` adds; None when Python cannot read it."""
+    declared = getattr(method, "_declared_signature", None)
+    if declared is None:
+        return readable_signature(method)
+    return declared.replace(parameters=list(declared.parameters.values())[1:]) if inspect.ismethod(method) else declared
+
+
+def public_params(method: Callable[..., Any]) -> list[inspect.Parameter]:
+    """The params a keyword lists: its declared ones, without the old names ``renamed_params`` still takes."""
+    signature = declared_signature(method)
+    return list(signature.parameters.values()) if signature else []
+
+
 def defines_variables(names: Callable[[list[str]], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """``names(params)`` lists the variables a step with these written params sets, so a dry run counts them as defined."""
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         func._defined_variables = names  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        return func
+    return decorator
+
+
+def runs_module(param: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """The step always runs the module ``param`` names, so a dry run checks that module's steps in its place."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        func._runs_module = param  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
 
@@ -316,6 +388,17 @@ def dry_run_value(method: Callable[..., Any] | None, params: list[str], elements
     holds a dry run's placeholder.
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
+    return _known_value(method, param, params, elements, project_names)
+
+
+def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
+    """The module a ``runs_module`` step runs, read as ``dry_run_value`` reads its value; ``None`` when it runs none or only the run knows which."""
+    return _known_value(method, getattr(method, "_runs_module", None), params, elements, project_names)
+
+
+def _known_value(
+    method: Callable[..., Any] | None, param: str | None, params: list[str], elements: ElementData, project_names: Counter[str],
+) -> str | None:
     signature = readable_signature(method) if param is not None else None
     if signature is None:
         return None

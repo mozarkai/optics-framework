@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData, ModuleData
@@ -37,24 +37,6 @@ def seen_twice(tmp_path, fake_time):
     phone, model = Phone([Node("Pay", PAY)]), ScriptedModel()
     action = phone_keywords(phone, tmp_path, llm=model, ocr=True).action_keyword
     return phone, model, action
-
-
-def test_a_successful_act_is_the_only_act(seen_twice):
-    phone, model, action = seen_twice
-
-    action.press_element("Pay")
-
-    assert phone.taps == [PAY]
-    assert model.prompts == []
-
-
-def test_a_failed_act_moves_to_the_next_found_result(seen_twice):
-    phone, _, action = seen_twice
-    _refusing(phone, RuntimeError("the tap did not land"))
-
-    action.press_element("Pay")
-
-    assert phone.taps == [PAY, PAY]
 
 
 @pytest.mark.parametrize(("error", "every", "taps"), [

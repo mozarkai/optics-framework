@@ -23,7 +23,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     register_config_secret,
 )
-from optics_framework.common.runner.step_params import split_params_by_signature
+from optics_framework.common.runner.step_params import new_names, public_params, split_params_by_signature
 from optics_framework.common.screen_snapshot import (
     REDACTED,
     REF_RE,
@@ -317,7 +317,7 @@ def runs_on(fn: Callable[..., Any], supports: Callable[[str], bool]) -> bool:
 
 def keyword_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-    return [p for p in inspect.signature(fn).parameters.values() if p.name != "self" and p.kind not in variadic]
+    return [p for p in public_params(fn) if p.name != "self" and p.kind not in variadic]
 
 
 def visible_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
@@ -359,10 +359,18 @@ def _renamed(params: Mapping[str, Any], free: Sequence[inspect.Parameter]) -> Ma
     return {needed[0] if key == unknown[0] else key: value for key, value in params.items()}
 
 
+def _new_names(fn: Callable[..., Any], params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` under the keyword's current names; a param given by both names is a ValueError, as any bad param."""
+    try:
+        return new_names(fn, dict(params))
+    except OpticsError as exc:
+        raise ValueError(exc.message) from exc
+
+
 def _given_by_name(
     fn: Callable[..., Any], params: Mapping[str, Any], free: list[inspect.Parameter],
 ) -> dict[str, Value]:
-    params = _renamed(params, free)
+    params = _renamed(_new_names(fn, params), free)
     unknown = next((key for key in params if key not in {p.name for p in free}), None)
     if unknown is not None:
         raise ValueError(f'{fn.__name__} has no param "{unknown}"')
@@ -374,7 +382,7 @@ def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[ins
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
-        return dict(inspect.Signature(free).bind_partial(*positional, **keywords).arguments)
+        return dict(inspect.Signature(free).bind_partial(*positional, **_new_names(fn, keywords)).arguments)
     except TypeError as exc:
         raise ValueError(f"{fn.__name__}: {exc}") from exc
 
@@ -446,7 +454,7 @@ def _value(calls: Sequence[Call], table: Mapping[str, str]) -> str:
 
 
 def _is_locator(item: str) -> bool:
-    return utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
+    return utils.is_terminal_locator(item) or utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
 
 
 def _target(refs: RefTable, target: str, act_only: bool = False) -> tuple[Row, Ladder] | None:
@@ -507,17 +515,33 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
                 raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(elements) or 'none'}")
 
 
-def _check_var_slots(calls: Sequence[Call]) -> None:
-    """Refuse a ``${name}`` anywhere but a locator or a VALUE_PARAMS write slot, so no secret reaches a URL or script."""
+def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None) -> None:
+    """Refuse a ``${name}`` (with ``held``, only a name it holds) anywhere but a locator or a VALUE_PARAMS write slot."""
     for call in calls:
         allowed = {*element_params(call.keyword), VALUE_PARAMS.get(call.keyword, "")}
         for name, value in call.params.items():
             items = value if isinstance(value, list) else [value]
-            if name not in allowed and any(next(var_refs(str(item)), None) for item in items):
+            names = (ref.name.strip() for item in items for ref in var_refs(str(item)) if not ref.escaped)
+            if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
                     "use one only in a locator or a typed/clipboard/assert value"
                 )
+
+
+def _without_store_as(params: Mapping[str, Value]) -> tuple[Mapping[str, Value], dict[str, str]]:
+    """``params`` without ``store_as``, which names a value instead of carrying one, and that param as a bare name."""
+    rest = {name: value for name, value in params.items() if name != utils.STORE_AS}
+    if utils.STORE_AS not in params:
+        return rest, {}
+    written = params[utils.STORE_AS]
+    return rest, {utils.STORE_AS: utils.store_name(written if isinstance(written, str) else "")}
+
+
+def _check_store_as(kept: Mapping[str, str], protected: Collection[str]) -> None:
+    target = kept.get(utils.STORE_AS)
+    if target and target in protected:
+        raise _invalid(f'store_as cannot overwrite the caller element "{target}"; choose another name')
 
 
 def _keyword_call(
@@ -531,13 +555,17 @@ def _keyword_call(
     element: Value | None = list(found[1].act) if found else action.target.strip() or None
     names = {action.target.strip(), *((found[0].ref, found[0].label) if found else ())} - {""}
     spec = visible_params(fn)
+    params, kept = action.params, {}
+    if isinstance(params, Mapping):
+        params, kept = _without_store_as(params)
     try:
-        bound = bind(fn, action.params, element, drop_first=names)
+        bound = bind(fn, params, element, drop_first=names)
     except ValueError as exc:
         listed = ", ".join(p.name if p.default is inspect.Parameter.empty else f"{p.name}?" for p in spec)
         raise _invalid(f"{exc}\nParams: {listed or 'none'}") from exc
     # Bound first, so a ref or a timeout given by position, or under a guessed name, is expanded or capped by its param.
     bound, targets = _expand(action.keyword, bound, refs)
+    bound |= kept
     slot = element_slot(spec)
     if found and slot in bound:
         targets[slot] = found
@@ -818,9 +846,11 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, protected_elements: Collection[str] | None = None,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
+        initial = elements if protected_elements is None else protected_elements
+        self._initial_elements: frozenset[str] = frozenset(initial or ())
         self.loop_limit = loop_limit
         self.refs = RefTable()
         self.steps: list[Step] = []
@@ -897,7 +927,12 @@ class AgentSession:
         return snap
 
     def expand_refs(self, keyword: str, params: Mapping[str, Value]) -> dict[str, Value]:
-        return _expand(keyword, params, self.refs)[0]
+        """``params`` of a keyword called by its own name, each ref as its locator; a held ``${name}`` keeps to its slots."""
+        expanded = _expand(keyword, params, self.refs)[0]
+        rest, kept = _without_store_as(expanded)
+        _check_store_as(kept, self._initial_elements)
+        _check_var_slots([Call(keyword, rest)], self.recorder.existing)
+        return expanded
 
     def repeats(self, key: tuple[str, str, str] | None) -> int:
         """How many earlier steps made the same attempt and left the screen unchanged."""
@@ -975,6 +1010,8 @@ class AgentSession:
         # A name this run recorded, such as a marked clipboard value, is as valid as a session one.
         known = None if self.elements is None else self._known_element_names()
         p = prepare(action, self.refs, self.keywords, known)
+        for call in p.calls:
+            _check_store_as(_without_store_as(call.params)[1], self._initial_elements)
         key = self._guard_loop(p)
         named = None
         if p.tried:
@@ -1051,7 +1088,7 @@ class AgentSession:
         checks = []
         for item in locators:
             remaining = str(max(1, math.ceil(deadline - time.monotonic())))
-            look = {"elements": item, "timeout_str": remaining, "rule": "any", "fail": "False"}
+            look = {"elements": item, "timeout": remaining, "rule": "any", "fail": "False"}
             found, _, _ = await self._run("assert_presence", look, (item,))
             checks.append(Check(item, "present", bool(found)))
         return checks

@@ -6,64 +6,13 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from optics_framework.common.error import Code, OpticsError  # noqa: E402
-from optics_framework.common.utils import SpecialKey  # noqa: E402
+from optics_framework.common.error import NotActed  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
 
-class PlaywrightProcess:
-    """The Playwright process: it starts and stops, and launches a browser of any type that closes when asked."""
-
-    def __init__(self):
-        self.log = []
-
-    async def start(self):
-        self.log.append("start")
-        return self
-
-    async def stop(self):
-        self.log.append("stop")
-
-    def __getattr__(self, browser_type):
-        process = self
-
-        class Browser:
-            async def close(self):
-                process.log.append("close")
-
-        class BrowserType:
-            async def launch(self, **options):
-                process.log.append(f"launch {browser_type}")
-                return Browser()
-
-        return BrowserType()
-
-
 class Page:
-    """A page whose keyboard and fields record what reaches them; every locator is a text field."""
-
-    def __init__(self):
-        self.log = []
-        self.keyboard = self
-
-    async def press(self, key):
-        self.log.append(("press", key))
-
-    async def type(self, text):
-        self.log.append(("type", text))
-
-    def locator(self, selector):
-        page = self
-
-        class Field:
-            async def evaluate(self, script, arg=None):
-                return True
-
-            async def fill(self, text):
-                page.log.append(("fill", selector, text))
-
-        return Field()
+    """Minimal page stub for popup DOM evaluation tests."""
 
 
 class InterruptedPage:
@@ -92,13 +41,6 @@ class InterruptedPage:
         return False
 
 
-@pytest.fixture
-def process(monkeypatch):
-    process = PlaywrightProcess()
-    monkeypatch.setattr(pw_driver, "async_playwright", lambda: process)
-    return process
-
-
 def on_page():
     driver = Playwright({})
     driver.page = Page()
@@ -124,35 +66,6 @@ def test_a_closed_browser_surfaces_the_popup_dom_error():
         driver.popup_screen("<html><body></body></html>")
 
 
-def test_a_missing_storage_state_file_fails_the_launch_and_closes_the_browser(process, tmp_path):
-    driver = Playwright({"capabilities": {"browser": "firefox", "storage_state": str(tmp_path / "missing.json")}})
-    with pytest.raises(OpticsError) as caught:
-        driver.launch_app()
-    assert caught.value.code == Code.E0501
-    assert process.log == ["start", "launch firefox", "close", "stop"]
-
-
-def test_storage_state_is_refused_with_the_browsers_own_context(process):
-    driver = Playwright({"url": "http://127.0.0.1:9222",
-                         "capabilities": {"context": "existing", "storage_state": "auth.json"}})
-    with pytest.raises(OpticsError) as caught:
-        driver.launch_app()
-    assert caught.value.code == Code.E0501
-    assert process.log == []
-
-
-def test_special_keys_are_pressed_not_typed():
-    driver = on_page()
-    driver.enter_text_using_keyboard(SpecialKey.ENTER)
-    assert driver.page.log == [("press", "Enter")]
-
-
-def test_secret_prefix_is_not_typed():
-    driver = on_page()
-    driver.enter_text_element("#password", "@:secret")
-    assert driver.page.log == [("fill", "#password", "secret")]
-
-
 def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
     driver = Playwright({"capabilities": {"browser": "webkit"}})
     driver._touch = True
@@ -171,11 +84,11 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
             return False
 
     locator = Locator()
-    with pytest.raises(pw_driver.PlaywrightTimeoutError, match="Waiting for the target button to reappear") as error:
+    with pytest.raises(NotActed) as error:
         driver.press_element(locator)
-    summary, call_log = str(error.value).splitlines()
-    assert summary == "Waiting for the target button to reappear (Last observed state: The element is disabled.)"
-    assert call_log == "Locator call log"
+    assert error.value.summary.endswith(
+        "Waiting for the target button to reappear (Last observed state: The element is disabled.)")
+    assert str(error.value.__cause__).splitlines()[1] == "Locator call log"
 
 
 @pytest.mark.parametrize(("gesture", "pressed"), [

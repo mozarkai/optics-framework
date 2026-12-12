@@ -23,9 +23,9 @@ from optics_framework.common import fallback, keyword_outcome, poll_wait, test_c
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
-    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
+    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -134,7 +134,7 @@ def _keyword_name(func_name: str) -> str:
 def _refuse_covered(located: Any, element: Any, allow_covered: bool) -> None:
     """Fail a web point that something else covers, so the next strategy's result gets a try."""
     if _is_covered(located, allow_covered):
-        raise OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+        raise NotActed(f"'{element}' is covered by another element on the page.")
 
 
 def _bounds_area(bounds: Optional[dict]) -> int:
@@ -310,7 +310,8 @@ class ActionKeyword:
         session_config = builder.session_config
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
-        self._own_popup_run = PopupRun()
+        self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
+        self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
         self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
@@ -332,7 +333,7 @@ class ActionKeyword:
         self._ai_healer: Optional[AISelfHealHandler] = None
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
-        self._last_heal_info: Optional[Dict[str, Any]] = None
+        self._heals = HealRecord()
         self._heal_popup_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
@@ -405,7 +406,7 @@ class ActionKeyword:
     def _log_heal_outcome(self, result: Any, func_name: str, element: Any, args: tuple, value: str | None) -> None:
         """Log the heal result and, on success, record it for reporting.
 
-        Exposes ``_last_heal_info`` with a human-readable ``summary`` and a structured
+        Puts a heal with a human-readable ``summary`` and a structured
         ``suggested_steps`` list that reporting layers (HTTP/MCP) can persist as
         replacement steps. ``suggested_steps`` is the clean replayable recovery, written as CSV steps.
         """
@@ -433,22 +434,17 @@ class ActionKeyword:
             )
         else:
             summary = f"AI self-heal recovered '{func_name}' (goal already satisfied)"
-        self._last_heal_info = {
+        self._heals.put({
             "summary": summary,
             "suggested_steps": [
                 {"keyword": name, "params": list(params)} for name, params in steps
             ],
-        }
+        })
 
     @staticmethod
     def _render_heal_step(keyword: str, params: List[str]) -> str:
         """Human-readable 'keyword param1 param2' line for the summary string."""
         return keyword if not params else f"{keyword} {' '.join(str(p) for p in params)}"
-
-    def _pop_last_heal_info(self) -> Optional[Dict[str, Any]]:
-        """Return and clear the heal info of the most recent call."""
-        info, self._last_heal_info = self._last_heal_info, None
-        return info
 
     # -- Self-heal keyword executor and catalog --------------------------------
 
@@ -654,8 +650,8 @@ class ActionKeyword:
                 return act(result.value), None
         except OpticsError as e:
             raise_if_session_dead(e)
-            if e.code == Code.E0405:
-                raise  # the action ran: another result cannot do better
+            if e.code in (Code.E0403, Code.E0405):
+                raise  # invalid parameters or an action already performed cannot benefit from another result
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             raise_if_session_dead(e)
@@ -699,9 +695,9 @@ class ActionKeyword:
                 break
             result_count += 1
             _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
-            act_ran = act_ran or not _is_covered(result.value, allow_covered)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
+                act_ran = act_ran or not isinstance(error, NotActed)
                 last_exception = error
                 unsupported = unsupported and _unsupported(error)
                 continue
@@ -750,10 +746,10 @@ class ActionKeyword:
 
     def _start_popup_run(self) -> None:
         """A served or live request is one run, so its popup limits and events start empty."""
-        self._own_popup_run = PopupRun()
+        self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
-        return test_context.popup_run.get() or self._own_popup_run
+        return self._popups
 
     def _popup_io(self) -> PopupIO:
         return PopupIO(
@@ -768,6 +764,7 @@ class ActionKeyword:
             screenshot=self._fresh_screenshot,
             save_image=lambda image, name: utils.save_capture_image(image, name, self.capture_output_dir),
             save_text=lambda text, name: utils.save_capture_text(text, name, self.capture_output_dir),
+            key=lambda key: self._popup_driver_call("press_keycode", key),
         )
 
     def _popup_screen(self, source: Optional[str]) -> PopupScreen:
@@ -940,7 +937,7 @@ class ActionKeyword:
         choice = answer.strip().lower()
         if choice not in ("accept", "dismiss"):
             raise OpticsError(Code.E0403, f"answer must be accept or dismiss, not '{answer}'")
-        self.driver.handle_dialogs(choice == "accept", text)
+        self.driver.handle_dialogs(choice == "accept", utils.strip_sensitive_prefix(text))
 
     def get_dialog_message(self) -> Optional[str]:
         """The message of the last dialog that came, or None."""
@@ -1154,7 +1151,7 @@ class ActionKeyword:
 
         self._scroll_dropdown_until_found(element, option, container, float(timeout), event_name=event_name)
 
-    def _find_option_element(self, option: str, timeout_str: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
+    def _find_option_element(self, option: str, timeout: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
         """
         helper for `select_dropdown_option()`
 
@@ -1162,7 +1159,7 @@ class ActionKeyword:
         """
         try:
             return self.verifier.assert_visibility(
-                option, timeout_str=timeout_str, rule="any"
+                option, timeout=timeout, rule="any"
             )
         except OpticsError as e:
             if e.code != Code.E0201:
@@ -1226,7 +1223,7 @@ class ActionKeyword:
             current_hash = self._safe_pagesource_hash()
             remaining = timeout - (time.time() - start_time)
             check_timeout = max(1, min(int(_DROPDOWN_OPTION_CHECK_TIMEOUT), int(remaining)))
-            if self._find_option_element(option, timeout_str=str(check_timeout)):
+            if self._find_option_element(option, timeout=str(check_timeout)):
                 self.press_element(option, event_name=event_name)
                 return
             if previous_hash is not None and current_hash == previous_hash:
@@ -1389,7 +1386,7 @@ class ActionKeyword:
         deadline = time.monotonic() + int(timeout)
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
+                if self.verifier.assert_presence(element, timeout=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
                 if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
@@ -1717,7 +1714,23 @@ class ActionKeyword:
 
         :param duration: The duration of the sleep in seconds.
         """
-        time.sleep(int(duration))
+        seconds = int(duration)
+        if self._cancel_event is None:
+            time.sleep(seconds)
+            return
+        if self._cancel_event.is_set():
+            raise OpticsError(Code.E0401, message="Session was stopped.")
+        if seconds <= 0:
+            time.sleep(seconds)
+            return
+        # Short waits keep Ctrl-C (SIGINT) responsive on Windows Python 3.12/3.13, where a long Event.wait() blocks it.
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._cancel_event.wait(min(remaining, 0.2)):
+                raise OpticsError(Code.E0401, message="Session was stopped.")
 
     def _parse_script_and_args(self, script_or_json: str) -> tuple[str, list]:
         """

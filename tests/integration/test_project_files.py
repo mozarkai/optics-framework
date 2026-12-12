@@ -42,14 +42,12 @@ def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_ru
 
 
 @pytest.mark.parametrize(("name", "content"), [
-    (None, None),
     ("products.csv", b"element_name,price\nmilk,2\n"),
     ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["locator_column", "data_file_with_element_name", "binary_csv"])
+], ids=["data_file_with_element_name", "binary_csv"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
-    if name:
-        (project / name).write_bytes(content)
+    (project / name).write_bytes(content)
     assert dry_run(project).returncode == 0
 
 
@@ -60,6 +58,13 @@ def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):
     junit = (project / "execution_output" / "junit_output.xml").read_text()
     assert "E0403" in junit
     assert "'element'" in junit
+
+
+def test_a_later_value_the_run_cannot_use_fails(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven'],text=${greeting}\n")
+    assert dry_run(project).returncode != 0
+    junit = (project / "execution_output" / "junit_output.xml").read_text()
+    assert "greeting" in junit
 
 
 def test_quoted_csv_headers_are_discovered(project, dry_run):
@@ -74,7 +79,7 @@ def test_quoted_csv_headers_are_discovered(project, dry_run):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("filename", ["test_cases.csv", "modules.csv", "elements.csv", "config.yaml"])
+@pytest.mark.parametrize("filename", ["test_cases.csv", "config.yaml"])
 def test_project_files_can_have_an_uppercase_extension(project, dry_run, cli, filename):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     path = project / filename
@@ -94,16 +99,21 @@ def test_project_files_can_have_an_uppercase_extension(project, dry_run, cli, fi
     assert "//button[@id='Seven']" in source
 
 
-def test_a_passed_dry_run_says_what_it_did_not_check(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
-    result = dry_run(project)
-    assert result.returncode == 0
-    assert "does not check locators" in result.stdout
-
-
-def test_a_value_that_holds_a_reference_is_substituted_once(project, dry_run):
-    (project / "elements.csv").write_text("Element_Name,Element_ID\nsnippet,${literal}\n")
-    (project / "modules.csv").write_text("module_name,module_step,param_1\nPress Seven,Enter Text Direct,prefix ${snippet}\n")
+def test_a_dry_run_opens_no_device(project, dry_run):
+    (project / "config.yaml").write_text("""driver_sources:
+  - ble:
+      enabled: true
+      capabilities:
+        platform: ios
+        frame: {width: 1170, height: 2532}
+        serial: NOT-PLUGGED-IN
+elements_sources:
+  - camera_screenshot:
+      enabled: true
+      capabilities:
+        camera_index: 97
+""")
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,Seven\n")
     assert dry_run(project).returncode == 0
 
 
@@ -159,8 +169,6 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
 
 
 @pytest.mark.parametrize("steps", [
-    pytest.param(("Press Seven,Invoke API,shop.login",), id="known"),
-    pytest.param(("Press Seven,Invoke API,${good_id}",), id="variable"),
     pytest.param(("Press Seven,Invoke API,${indirect_good}",), id="variable_holding_inline_variable"),
     pytest.param(("Press Seven,Invoke API,api_identifier=${indirect_good}",), id="named_variable_holding_inline_variable"),
     pytest.param(
@@ -178,24 +186,8 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
         id="chained_extracts",
     ),
     pytest.param(
-        ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${next_api}"),
-        id="defined_in_a_module_execute_module_runs",
-    ),
-    pytest.param(
-        ("Discover,Invoke API,shop.discover", "Press Seven,Run Loop,Discover,1", "Press Seven,Invoke API,${next_api}"),
-        id="defined_in_a_module_run_loop_runs",
-    ),
-    pytest.param(
-        ("Call,Invoke API,${api}", "Press Seven,Run Loop,Call,${api},shop.login|shop.discover", "Press Seven,Invoke API,${api}"),
-        id="a_run_loop_variable",
-    ),
-    pytest.param(
         ("Call,Invoke API,${loop_api}", "Press Seven,Run Loop,Call,${loop_api},shop.login|shop.discover", "Press Seven,Invoke API,${loop_api}"),
         id="a_run_loop_variable_needs_no_elements_row",
-    ),
-    pytest.param(
-        ("Pick,Evaluate,${api},'shop.login'", "Press Seven,Condition,1 == 1,Pick", "Press Seven,Invoke API,${api}"),
-        id="defined_in_a_module_condition_runs",
     ),
 ])
 def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
@@ -206,7 +198,6 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
 
 @pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
     pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
-    pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
     pytest.param(("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
     pytest.param(
         ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",

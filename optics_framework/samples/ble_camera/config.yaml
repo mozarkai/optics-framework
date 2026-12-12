@@ -1,4 +1,4 @@
-# An airhand dongle taps and types over Bluetooth; a webcam aimed at the phone gives the screen.
+# An ESP32 running airhand taps and types over Bluetooth; a webcam aimed at the phone gives the screen.
 # frame must equal out_width x out_height.
 driver_sources:
   - ble:
