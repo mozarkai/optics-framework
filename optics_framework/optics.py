@@ -27,11 +27,11 @@ from optics_framework.common.config_handler import (
     DependencyConfig,
     config_from,
     is_devices_block,
-    load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
@@ -511,7 +511,7 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
             api_data_content = data.get("api", data)
