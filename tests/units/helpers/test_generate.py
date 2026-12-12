@@ -272,7 +272,8 @@ elements_sources:
         ('{"udid": "phone-one",}', "TEST_SESSION_ENV_VARIABLES is not JSON: "),
         ("udid=phone-one", "TEST_SESSION_ENV_VARIABLES is not JSON: "),
         ('["phone-one"]', "TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON list"),
-    ], ids=["key twice", "trailing comma", "not JSON", "not an object"])
+        ('{"build": ' + "1" * 4301 + "}", "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads"),
+    ], ids=["key twice", "trailing comma", "not JSON", "not an object", "number too long"])
     def test_generated_pytest_refuses_unusable_session_env_variables(self, tmp_path, monkeypatch, value, expected):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)

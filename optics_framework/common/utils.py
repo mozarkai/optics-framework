@@ -1100,6 +1100,12 @@ def load_config(default_config: dict) -> dict:
             f"TEST_SESSION_ENV_VARIABLES is not JSON: {e.msg} at line {e.lineno} column {e.colno}. "
             "Set it to a JSON object of config fields, or unset it to run on the generated config."
         )) from None
+    except ValueError:
+        # Only an integer past Python's digit limit gets here; its text holds no part of the value.
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads. "
+            "Write it as a JSON string, or unset the variable to run on the generated config."
+        )) from None
     if not isinstance(incoming, dict):
         raise OpticsError(Code.E0501, message=(
             f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
