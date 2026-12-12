@@ -175,8 +175,8 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
     return rows
 
 
-def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _chrome_bridge_row(), _selenium_row()]
+def check_web(playwright_browser: str | None = None, *, chromium_shell: bool = False) -> list[Check]:
+    return [_playwright_row(playwright_browser, chromium_shell=chromium_shell), _chrome_bridge_row(), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -338,7 +338,7 @@ def _appium_row(host: str, port: int) -> Check:
     return Check(_APPIUM_SERVER, "ok", f"reachable at {host}:{port}")
 
 
-def _playwright_row(browser: str | None = None) -> Check:
+def _playwright_row(browser: str | None = None, *, chromium_shell: bool = False) -> Check:
     try:
         version("playwright")
     except PackageNotFoundError:
@@ -347,8 +347,10 @@ def _playwright_row(browser: str | None = None) -> Check:
                      "optics setup --install playwright")
     if browser:
         return Check(_PLAYWRIGHT_BROWSER, "ok", f"{browser} configured; no local download needed")
-    if _playwright_chromium_downloaded():
+    if _playwright_downloaded("chromium"):
         return Check(_PLAYWRIGHT_BROWSER, "ok", "Chromium download found")
+    if chromium_shell and _playwright_downloaded("chromium-headless-shell"):
+        return Check(_PLAYWRIGHT_BROWSER, "ok", "Chromium headless shell download found")
     return Check(_PLAYWRIGHT_BROWSER, "warn",
                  "package installed, but its Chromium build is not downloaded",
                  "playwright install chromium  (or: optics setup --install playwright)")
@@ -367,8 +369,8 @@ def _playwright_browser_dirs() -> list[str]:
     ]
 
 
-def _playwright_chromium_revision() -> str | None:
-    """Chromium build the installed Playwright expects, from its own manifest.
+def _playwright_revision(name: str) -> str | None:
+    """Browser build the installed Playwright expects, from its own manifest.
 
     Playwright refuses to launch any build but the one it pins, so a leftover
     download from an earlier version is not a usable browser."""
@@ -380,23 +382,25 @@ def _playwright_chromium_revision() -> str | None:
     except (ImportError, OSError, ValueError):
         return None
     for browser in data.get("browsers", []):
-        if browser.get("name") == "chromium":
+        if browser.get("name") == name:
             revision = browser.get("revision")
             return str(revision) if revision else None
     return None
 
 
-def _playwright_chromium_downloaded() -> bool:
-    revision = _playwright_chromium_revision()
+def _playwright_downloaded(name: str) -> bool:
+    revision = _playwright_revision(name)
+    prefix = f"{name.replace('-', '_')}-"
+    if revision is not None:
+        return any(os.path.isdir(os.path.join(base, f"{prefix}{revision}")) for base in _playwright_browser_dirs())
+    if name != "chromium":
+        return False
     for base in _playwright_browser_dirs():
         try:
             entries = os.listdir(base)
         except OSError:
             continue
-        if revision is None:
-            if any(name.startswith("chromium") for name in entries):
-                return True
-        elif f"chromium-{revision}" in entries:
+        if any(entry.startswith(prefix) for entry in entries):
             return True
     return False
 
@@ -947,6 +951,17 @@ def _brought_browser(cfg: dict) -> str | None:
     return "Electron app" if isinstance(caps, dict) and caps.get("app") else None
 
 
+def _uses_default_headless_chromium(cfg: dict) -> bool:
+    caps = cfg.get("capabilities")
+    caps = caps if isinstance(caps, dict) else {}
+    return caps.get("browser", "chromium") == "chromium" and bool(caps.get("headless")) and not caps.get("channel")
+
+
+def _chromium_shell_suffices(stacks: dict[str, dict]) -> bool:
+    local = [cfg for stack in stacks.values() if (cfg := _drivers(stack).get("playwright")) and not _brought_browser(cfg)]
+    return bool(local) and all(_uses_default_headless_chromium(cfg) for cfg in local)
+
+
 def _split_host_port(url: object) -> tuple[str, int] | None:
     if not isinstance(url, str) or not url.strip():
         return None
@@ -1093,7 +1108,7 @@ def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:
     sections = [
         ("Mobile", check_mobile(host, port) + [_appium_row(*address) for address in others]),
         ("Desktop", list(dict.fromkeys(desktop_rows))),
-        ("Web", check_web(_playwright_browser(stacks))),
+        ("Web", check_web(_playwright_browser(stacks), chromium_shell=_chromium_shell_suffices(stacks))),
         ("Bluetooth", bluetooth),
         ("Screen over USB", usb_only),
         ("Mainframe", mainframe),
