@@ -125,17 +125,19 @@ class EventManager:
         while self._running:
             try:
                 event = await self.event_queue.get()
-                internal_logger.debug(
-                    f"Processing event: {event.model_dump()}")
-                for subscriber_id, subscriber in self.subscribers.items():
+                try:
                     internal_logger.debug(
-                        f"Dispatching to subscriber {subscriber_id}: {subscriber}")
-                    try:
-                        await subscriber.on_event(event)
-                    except Exception as e:
-                        internal_logger.exception(
-                            f"Error in subscriber {subscriber_id}: {e}")
-                self.event_queue.task_done()
+                        f"Processing event: {event.model_dump()}")
+                    for subscriber_id, subscriber in self.subscribers.copy().items():
+                        internal_logger.debug(
+                            f"Dispatching to subscriber {subscriber_id}: {subscriber}")
+                        try:
+                            await subscriber.on_event(event)
+                        except Exception as e:
+                            internal_logger.exception(
+                                f"Error in subscriber {subscriber_id}: {e}")
+                finally:
+                    self.event_queue.task_done()
             except asyncio.CancelledError:
                 internal_logger.debug("Event processing loop cancelled")
                 raise
