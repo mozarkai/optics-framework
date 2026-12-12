@@ -61,11 +61,7 @@ def _remaining(deadline: float) -> float:
 
 
 class CameraScreenshotHttpError(RuntimeError):
-    """Raised when the HTTP screenshot endpoint answers with a non-200 status.
-
-    Carries the status plus the ``code`` / ``message`` of the server's JSON error
-    body. The bearer token is never part of the message.
-    """
+    """Non-200 HTTP screenshot response carrying status/code/message, never the bearer token."""
 
     def __init__(self, status: int, code: str | None, message: str | None):
         self.status = status
@@ -166,9 +162,7 @@ class CapabilitiesConfig(BaseModel):
 
 
 class CameraScreenshot(ElementSourceInterface):
-    """
-    Capture screenshots using a webcam or TCP connection.
-    """
+    """Capture screenshots via a webcam, HTTP endpoint, or raw TCP."""
 
     DEPENDENCY_TYPE = "elements_sources"
     NAME = "camera_screenshot"
@@ -176,7 +170,6 @@ class CameraScreenshot(ElementSourceInterface):
     ACCEPTS_ANY_DRIVER = True
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, driver: Optional[Any] = None) -> None:
-        """Initialize the camera capture with either webcam or TCP connection."""
         if not config:
             internal_logger.error(
                 f"No configuration provided for {self.DEPENDENCY_TYPE}: {self.NAME}"
@@ -190,7 +183,6 @@ class CameraScreenshot(ElementSourceInterface):
             raise OpticsError(Code.E0503, message=f"Invalid camera_screenshot capabilities: {invalid_fields(ve, config.get('capabilities'), 'capabilities')}") from None
         capabilities: CapabilitiesConfig = self.capabilities_model
 
-        # Initialize configuration variables
         self.driver = driver
         self.camera_index: Optional[int] = capabilities.camera_index
         self.out_width: int = capabilities.out_width
@@ -576,10 +568,7 @@ class CameraScreenshot(ElementSourceInterface):
 
     @staticmethod
     def _endpoint_from_env() -> str | None:
-        """Return the controller-injected endpoint, or None when none is set.
-
-        The HTTP URL wins over the legacy raw-TCP port.
-        """
+        """Controller-injected endpoint from env (HTTP URL wins over legacy raw-TCP port), or None."""
         env_url = os.environ.get(ENV_SCREENSHOT_URL)
         if env_url:
             return env_url
@@ -624,7 +613,6 @@ class CameraScreenshot(ElementSourceInterface):
         return bytes(body[:limit])
 
     def take_http_screenshot(self) -> np.ndarray:
-        """Fetch an image from the HTTP screenshot endpoint and decode it."""
         headers = {}
         if self._http_token:
             headers["Authorization"] = f"Bearer {self._http_token}"

@@ -8,18 +8,13 @@ from optics_framework.common.utils import capture_base64_screenshot_bytes
 
 class AppiumScreenshot(EncodedScreenshotSource):
     REQUIRED_DRIVER_TYPE = "appium"
-    """
-    Capture screenshots of the screen using the `mss` library.
-    """
 
     driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
 
     def __init__(self, driver: Optional[Any] = None):
-        """Initialize the Appium Screenshot Class."""
         self.driver = driver
 
     def _require_driver(self) -> WebDriver:
-        # If self.driver is None, raise error first
         if self.driver is None:
             internal_logger.error(
                 "Appium driver is not initialized for AppiumScreenshot."
@@ -27,21 +22,12 @@ class AppiumScreenshot(EncodedScreenshotSource):
             raise RuntimeError(
                 "Appium driver is not initialized for AppiumScreenshot."
             )
-        # If self.driver is a wrapper, extract the raw driver
         if hasattr(self.driver, "driver"):
             return self.driver.driver
         return self.driver
 
     def capture_screenshot_bytes(self) -> bytes:
-        """
-        Return the device screen as native PNG bytes via Appium's base64 endpoint.
-
-        Skips the ``base64 -> decode_image`` decode that
-        :meth:`capture` does, for callers that only need encoded
-        bytes. The retry (shared with :class:`SeleniumScreenshot`) absorbs the
-        truncated-response ("Incorrect padding") base64 failures occasionally seen
-        against busy remote hubs.
-        """
+        """Return native PNG bytes via Appium's base64 endpoint, retrying truncated responses from busy remote hubs."""
         if not getattr(self.driver, "can_native_screenshot", lambda: True)():
             raise OpticsError(Code.E0303, message="This TV cannot take a screenshot through Appium; use camera_screenshot")
         driver = self._require_driver()

@@ -20,13 +20,6 @@ _INNER_TEXT_JS = (
 
 
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
-    """
-    Selenium Page Source Handler Class
-
-    This class is responsible for retrieving and interacting with the page source
-    using Selenium WebDriver.
-    """
-
     REQUIRED_DRIVER_TYPE = "selenium"
 
     driver: Optional[Any]
@@ -34,7 +27,6 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     root: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """Initialize the Selenium Page Source Handler Class."""
         self.driver = driver
         self.tree = None
         self.root = None
@@ -46,15 +38,11 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         return self.driver.require_webdriver()
 
     def capture(self):
-        """
-        Capture the current screen state.
-        """
         msg = 'Selenium Page Source does not support capturing the screen state.'
         internal_logger.exception(msg)
         raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Get the page source of the current page."""
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source
@@ -105,8 +93,6 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """Return bounding boxes for each element using WebElement location and size."""
-
         def locate_safe(element: str) -> Any:
             try:
                 return self.locate(element)
@@ -118,7 +104,6 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """Return bounding box for an already-located WebElement."""
         return utils.bbox_from_webelement_like(element)
 
     def locate_using_index(self) -> None:

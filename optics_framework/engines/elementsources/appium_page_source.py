@@ -15,22 +15,17 @@ APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSou
 
 class AppiumPageSource(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
-    """
-    Appium Find Element Class
-    """
 
     driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
     tree: Optional[Any]
     root: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """Initialize the Appium Page Source Class."""
         self.driver = driver
         self.tree = None
         self.root = None
 
     def _require_webdriver(self) -> WebDriver:
-        # If self.driver is None, raise error first
         if self.driver is None:
             internal_logger.error(
                 APPIUM_NOT_INITIALISED_MSG
@@ -38,22 +33,16 @@ class AppiumPageSource(ElementSourceInterface):
             raise RuntimeError(
                 APPIUM_NOT_INITIALISED_MSG
             )
-        # If self.driver is a wrapper, extract the raw driver
         if hasattr(self.driver, "driver"):
             return self.driver.driver
         raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
 
     def capture(self):
-        """
-        Capture the current screen state.
-
-        return """
         internal_logger.exception('Appium Page Source does not support capturing the screen state.')
         raise NotImplementedError(
             'Appium Page Source does not support capturing the screen state.')
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Get the page source of the current page."""
         ui_helper = self._ui_helper()
         if ui_helper is not None:
             page_source, time_stamp, self.tree = ui_helper.read()
@@ -127,11 +116,6 @@ class AppiumPageSource(ElementSourceInterface):
         return element_type in ("Text",)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
-        """Locate a UI element on the current page using Appium.
-
-        This method determines the type of the element (text, XPath, or image) and attempts
-        to locate it using the Appium driver. Image-based search is not supported.
-        """
         driver = self._require_webdriver()
         element_type = utils.determine_element_type(element)
 
@@ -154,11 +138,6 @@ class AppiumPageSource(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """
-        Return bounding boxes for each element using WebElement location and size.
-        Compatible with Android (UIAutomator2) and iOS (XCUITest); both expose
-        W3C location/size/rect on the WebElement.
-        """
         def locate_safe(element: str) -> Any:
             try:
                 return self.locate(element)
@@ -170,11 +149,7 @@ class AppiumPageSource(ElementSourceInterface):
     def get_bbox_for_element(
         self, element: Any
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-        """
-        Return bounding box for an already-located Appium WebElement.
-        Uses location/size or rect first (Android and iOS); falls back to
-        get_attribute("bounds") (Android) or get_attribute("rect") (iOS).
-        """
+        """Bounding box for an Appium WebElement, falling back to Android ``bounds`` or iOS ``rect``."""
         bbox = utils.bbox_from_webelement_like(element)
         if bbox is not None:
             return bbox
@@ -202,9 +177,7 @@ class AppiumPageSource(ElementSourceInterface):
             internal_logger.error(APPIUM_NOT_INITIALISED_MSG)
             raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
 
-
     def assert_elements(self, elements, timeout=30, rule='any'):
-        """Assert the presence of elements on the current page."""
         self._validate_rule(rule)
         start_time = time.time()
         while time.time() - start_time < timeout:
@@ -212,7 +185,6 @@ class AppiumPageSource(ElementSourceInterface):
                 return True, utils.get_timestamp()
             time.sleep(0.3)
 
-        # Timeout reached
         internal_logger.warning(f"Timeout reached. Rule: {rule}, Elements: {elements}")
         raise TimeoutError(
             f"Timeout reached: Elements not found based on rule '{rule}': {elements}"
@@ -238,7 +210,6 @@ class AppiumPageSource(ElementSourceInterface):
             raise ValueError("Invalid rule. Use 'any' or 'all'.")
 
     def find_xpath_from_text(self, text, strict: bool = False):
-        """Find the XPath of an element based on the text content."""
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             locators = self.driver.ui_helper.get_locator_and_strategy(text, strict=strict)
             if locators:
@@ -269,7 +240,6 @@ class AppiumPageSource(ElementSourceInterface):
             raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
 
     def _validate_tree(self):
-        """Validates that the element tree is initialized."""
         if self.tree is None:
             internal_logger.error("Element tree is not initialized. Cannot perform xpath search.")
             raise RuntimeError("Element tree is not initialized.")
@@ -283,7 +253,6 @@ class AppiumPageSource(ElementSourceInterface):
         return False
 
     def _search_single_text(self, text, strict: bool = False):
-        """Searches for a single text across all strategies."""
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
         internal_logger.debug(f'Searching for text: {text}')
 
@@ -293,7 +262,6 @@ class AppiumPageSource(ElementSourceInterface):
         return False
 
     def ui_text_search(self, texts, rule='any', strict: bool = False):
-        """Checks if any or all given texts exist in the UI tree."""
         self._validate_tree()
         found_texts = set()
 
