@@ -307,6 +307,7 @@ class ActionKeyword:
             self.element_source, self.text_detection, self.image_detection
         )
         session_config = builder.session_config
+        self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
@@ -919,7 +920,7 @@ class ActionKeyword:
         def act(located: Any) -> None:
             self.driver.upload_files(located, files)
             if event_name:
-                self.session.event_sdk.capture_event(event_name)
+                self._event_sdk.capture_event(event_name)
 
         self._locate_and_act(element, "upload_file", act, (paths,), index=index)
 
