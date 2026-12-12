@@ -10,6 +10,11 @@ from optics_framework.common.models import TemplateData
 from optics_framework.common.text_match import find_text
 
 def load_template(element: str, template_data: Optional[TemplateData] = None) -> np.ndarray:
+    """Load a template image from ``template_data`` (required despite its ``None`` default).
+
+    Raises ``ValueError`` if ``template_data`` is None, the template is not found, or reading
+    fails; raises ``OpticsError`` (E0304) if the image is too large or not valid.
+    """
     if template_data is None:
         raise ValueError("Template data is required. Pass it from the session.templates.")
 

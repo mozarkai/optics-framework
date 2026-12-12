@@ -116,6 +116,7 @@ class AppiumPageSource(ElementSourceInterface):
         return element_type in ("Text",)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
+        """Return the located WebElement handle, or ``None`` for images; ``index`` selects among multiple matches and applies only to text locators."""
         driver = self._require_webdriver()
         element_type = utils.determine_element_type(element)
 
@@ -156,6 +157,7 @@ class AppiumPageSource(ElementSourceInterface):
         return utils.bbox_from_appium_attribute_fallback(element)
 
     def assert_elements(self, elements, timeout=30, rule='any'):
+        """Wait up to ``timeout`` seconds for ``elements`` under ``rule`` (``"any"`` or ``"all"``); returns ``(True, timestamp)`` or raises ``TimeoutError``."""
         self._validate_rule(rule)
         start_time = time.time()
         while time.time() - start_time < timeout:
@@ -188,6 +190,7 @@ class AppiumPageSource(ElementSourceInterface):
             raise ValueError("Invalid rule. Use 'any' or 'all'.")
 
     def find_xpath_from_text(self, text, strict: bool = False):
+        """Resolve ``text`` to an XPath; ``strict=True`` considers only exact or suffix matches (raises ``RuntimeError`` if no locator matches)."""
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             locators = self.driver.ui_helper.get_locator_and_strategy(text, strict=strict)
             if locators:
@@ -240,6 +243,7 @@ class AppiumPageSource(ElementSourceInterface):
         return False
 
     def ui_text_search(self, texts, rule='any', strict: bool = False):
+        """Return whether ``texts`` match in the current UI tree under ``rule`` (``"any"`` or ``"all"``); ``strict=True`` disables partial/fuzzy fallback."""
         self._validate_tree()
         found_texts = set()
 

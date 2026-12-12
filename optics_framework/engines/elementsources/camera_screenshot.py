@@ -613,6 +613,12 @@ class CameraScreenshot(ElementSourceInterface):
         return bytes(body[:limit])
 
     def take_http_screenshot(self) -> np.ndarray:
+        """Fetch and decode an image from the HTTP screenshot endpoint.
+
+        Raises ``CameraScreenshotHttpError`` on a non-200 status, ``RuntimeError`` if the request
+        fails, ``TimeoutError`` if the transfer exceeds the capture deadline, or ``OpticsError``
+        (E0304) if the body is too large or not a decodable image.
+        """
         headers = {}
         if self._http_token:
             headers["Authorization"] = f"Bearer {self._http_token}"

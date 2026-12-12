@@ -1153,6 +1153,11 @@ def generate_test_file(
     keep_secrets: bool = False,
     on: List[str] | None = None,
 ) -> None:
+    """Generate a ``'pytest'`` or ``'robot'`` test file from a project's CSV/YAML files.
+
+    Set ``keep_secrets=True`` to retain literal secret values instead of redacting them to ``****``.
+    ``on`` selects the single device from the ``devices`` block for a suite whose steps name no device.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     all_files = find_all_files(folder_path)

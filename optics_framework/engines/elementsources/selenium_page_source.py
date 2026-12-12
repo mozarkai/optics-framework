@@ -43,6 +43,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
+        """Return ``(page_source, timestamp)`` for the current page."""
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source
