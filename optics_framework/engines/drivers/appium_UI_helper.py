@@ -1169,9 +1169,8 @@ class UIHelper:
                 return None
 
         xi, yi, wi, hi = map(_to_int, (x, y, w, h))
-        if None not in (xi, yi, wi, hi):
-            if wi > 0 and hi > 0:
-                return {"x1": xi, "y1": yi, "x2": xi + wi, "y2": yi + hi}
+        if None not in (xi, yi, wi, hi) and wi > 0 and hi > 0:
+            return {"x1": xi, "y1": yi, "x2": xi + wi, "y2": yi + hi}
 
         return None
 
