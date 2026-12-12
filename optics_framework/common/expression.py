@@ -4,12 +4,14 @@ import itertools
 import operator
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
 from jsonpath_ng import parse as jsonpath_parse
 
+from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError, plain
 
 MAX_CHARS = 100_000
@@ -49,6 +51,8 @@ _SEQUENCES = (str, bytes, list, tuple)
 _VALUE = "value"
 # pandas ``query`` reads these as and/or/not before parsing, so they bind looser than comparisons.
 _QUERY_BOOLEANS = {"&": " and ", "|": " or ", "~": "not "}
+SELECT = "select="
+_SELECT_CLAUSE = re.compile(rf"\s*{SELECT}")
 _CONDITION_FUNCTIONS: dict[str, Callable[..., Any]] = {"len": len, "str": str, "int": int, "float": float, "bool": bool}
 
 
@@ -56,16 +60,29 @@ def _refuse(expression: str, reason: str) -> OpticsError:
     return OpticsError(Code.E0406, message=f"Expression '{expression[:200]}' refused: {reason}.")
 
 
+@dataclass
+class _Budget:
+    """What an expression has used of the limits; the filters of one Read Data query share one, as one expression did."""
+
+    whole: str = "it"
+    chars: int = 0
+    nodes: int = 0
+    built: int = 0
+
+
 class _Evaluator:
     allowed = _STRUCTURE | set(_BINARY) | set(_UNARY) | set(_COMPARE)
 
-    def __init__(self, expression: str, names: Any, functions: Mapping[str, Callable[..., Any]], source: str | None = None) -> None:
+    def __init__(
+        self, expression: str, names: Any, functions: Mapping[str, Callable[..., Any]], source: str | None = None,
+        budget: _Budget | None = None,
+    ) -> None:
         self.expression = expression
         self.source = expression if source is None else source
         self.names = names
         self.functions = functions
         self.sizes: dict[int, tuple[Any, int]] = {}
-        self.built = 0
+        self.budget = _Budget() if budget is None else budget
         self.handlers: dict[type, Callable[[Any], Any]] = {
             ast.Constant: lambda node: node.value,
             ast.Name: lambda node: self.name(node.id),
@@ -99,17 +116,19 @@ class _Evaluator:
             raise OpticsError(Code.E0403, message=f"Error evaluating expression '{self.expression}': {plain(e)}", cause=e) from e
 
     def _parse(self) -> ast.Expression:
-        if len(self.source) > MAX_CHARS:
-            raise _refuse(self.expression, f"it is longer than {MAX_CHARS} characters")
+        self.budget.chars += len(self.source)
+        if self.budget.chars > MAX_CHARS:
+            raise _refuse(self.expression, f"{self.budget.whole} is longer than {MAX_CHARS} characters")
         try:
             tree = ast.parse(self.source, mode="eval")
         except (MemoryError, RecursionError) as e:
             raise _refuse(self.expression, "it is nested too deeply") from e
         except (SyntaxError, ValueError) as e:
             raise OpticsError(Code.E0403, message=f"Invalid expression '{self.expression}': {plain(e)}", cause=e) from e
-        for count, node in enumerate(ast.walk(tree)):
-            if count >= MAX_NODES:
-                raise _refuse(self.expression, f"it has more than {MAX_NODES} parts")
+        for node in ast.walk(tree):
+            self.budget.nodes += 1
+            if self.budget.nodes > MAX_NODES:
+                raise _refuse(self.expression, f"{self.budget.whole} has more than {MAX_NODES} parts")
             self._check_node(node)
         return tree
 
@@ -190,9 +209,9 @@ class _Evaluator:
         if self._size(value) > MAX_SIZE:
             raise _refuse(self.expression, f"a value grows past {MAX_SIZE} items")
         # The size memo holds every value it measured, so intermediates count against one budget.
-        self.built += len(value)
-        if self.built > MAX_BUILT:
-            raise _refuse(self.expression, f"it builds more than {MAX_BUILT} items in total")
+        self.budget.built += len(value)
+        if self.budget.built > MAX_BUILT:
+            raise _refuse(self.expression, f"{self.budget.whole} builds more than {MAX_BUILT} items in total")
         return value
 
     def _size(self, value: Any) -> int:
@@ -214,9 +233,9 @@ class _RowFilter(_Evaluator):
 
     allowed = _Evaluator.allowed - {ast.Call}
 
-    def __init__(self, expression: str, frame: pd.DataFrame) -> None:
+    def __init__(self, expression: str, frame: pd.DataFrame, budget: _Budget | None = None) -> None:
         source, self.columns = _rewrite(expression, _QUERY_BOOLEANS)
-        super().__init__(expression, frame, {}, source)
+        super().__init__(expression, frame, {}, source, budget)
 
     def name(self, name: str) -> Any:
         column = self.columns.get(name, name)
@@ -325,37 +344,99 @@ def _rewrite(text: str, swaps: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     # Python reads names in NFKC form, so an alias must not equal any word of the normalized text.
     taken = set(re.findall(r"\w+", unicodedata.normalize("NFKC", text)))
     names = (name for name in (f"_column_{n}" for n in itertools.count()) if name not in taken)
-    quote, escaped, at = "", False, 0
+    at = 0
     while at < len(text):
         char = text[at]
-        if escaped:
-            escaped = False
-        elif quote:
-            escaped = char == "\\"
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "`":
-            at, char = _alias(text, at, aliases, names)
-        elif char in swaps:
-            char = swaps[char]
-        out.append(char)
-        at += 1
+        if char not in "'\"`":
+            out.append(swaps.get(char, char))
+            at += 1
+            continue
+        end = _closing(text, at)
+        if char == "`":
+            if end is None:
+                raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
+            alias = next(names)
+            aliases[alias] = text[at + 1:end - 1]
+            out.append(alias)
+        else:
+            end = end or len(text)
+            out.append(text[at:end])
+        at = end
     return "".join(out), aliases
 
 
-def _alias(text: str, at: int, aliases: dict[str, str], names: Iterator[str]) -> tuple[int, str]:
-    close = text.find("`", at + 1)
-    if close < 0:
-        raise OpticsError(Code.E0403, message=f"Invalid expression '{text}': a backtick-quoted name is not closed.")
-    alias = next(names)
-    aliases[alias] = text[at + 1:close]
-    return close, alias
+def _closing(text: str, start: int) -> int | None:
+    """The end of the literal or backtick-quoted name opened at ``start``, or ``None`` when nothing closes it."""
+    quote, at = text[start], start + 1
+    while at < len(text):
+        if text[at] == quote:
+            return at + 1
+        at += 2 if text[at] == "\\" and quote != "`" else 1
+    return None
 
 
-def filter_rows(frame: pd.DataFrame, expression: str) -> pd.DataFrame:
-    """The rows of ``frame`` a pandas-style ``query`` filter keeps, without pandas' Python evaluation."""
-    mask = _RowFilter(expression, frame).run()
-    if not isinstance(mask, pd.Series) or mask.dtype != bool:
-        raise OpticsError(Code.E0403, message=f"Invalid query expression: {expression}. A filter must compare a column, e.g. status == 'active'.")
-    return frame[mask]
+def filter_rows(frame: pd.DataFrame, filters: list[str]) -> pd.DataFrame:
+    """The rows of ``frame`` that every pandas-style ``query`` filter keeps, without pandas' Python evaluation.
+
+    Each filter is read on its own, so an ``or`` in one never reaches into the next, and all of them share one
+    expression's limits. A filter that names no column (a toggle such as ``'on' == 'on'``) keeps every row or
+    none, as long as another filter compares a column.
+    """
+    keep = pd.Series(True, index=frame.index)
+    budget = _Budget("the query")
+    compared = False
+    for text in filters:
+        mask = _RowFilter(text, frame, budget).run()
+        if pd.api.types.is_bool(mask):
+            keep &= bool(mask)
+            continue
+        if not isinstance(mask, pd.Series) or mask.dtype != bool:
+            raise _not_a_filter(text)
+        compared = True
+        keep &= mask
+    if filters and not compared:
+        raise _not_a_filter("; ".join(filters))
+    return frame[keep]
+
+
+def _not_a_filter(text: str) -> OpticsError:
+    return OpticsError(Code.E0403, message=f"Invalid query expression: {text}. A filter must compare a column, e.g. status == 'active'.")
+
+
+def query_clauses(query: str) -> list[str]:
+    """The ``;``-separated clauses of a Read Data query.
+
+    A ``;`` inside a quoted value, a backtick-quoted name or a ``${name}`` belongs to it; a ``${`` inside a quoted
+    value opens nothing. A ``select=`` clause names columns as written, so a quote in it opens nothing.
+    """
+    if len(query) > MAX_CHARS:
+        raise _refuse(query, f"it is longer than {MAX_CHARS} characters")
+    last_brace = query.rfind("}")
+    clauses, start = [], 0
+    while start <= len(query):
+        end = _clause_end(query, start, last_brace)
+        if clause := query[start:end].strip():
+            clauses.append(clause)
+        start = end + 1
+    return clauses
+
+
+def _clause_end(text: str, start: int, last_brace: int) -> int:
+    """The ``;`` that ends the clause starting at ``start``, or the end of ``text``."""
+    quotes = "" if _SELECT_CLAUSE.match(text, start) else "'\"`"
+    at = start
+    while at < len(text) and text[at] != ";":
+        if text[at] in quotes:
+            at = _closing(text, at) or len(text)
+        else:
+            at = _reference_end(text, at, last_brace) or at + 1
+    return at
+
+
+def _reference_end(text: str, at: int, last_brace: int) -> int | None:
+    """The end of the ``${name}`` that starts at ``at``, or ``None`` when none does; ``last_brace`` keeps the scan linear."""
+    if not text.startswith("${", at) or last_brace <= at + 2:
+        return None
+    close = text.find("}", at + 2)
+    ref = next(utils.var_refs(text[at:close + 1]), None)
+    return at + ref.end if ref is not None and ref.start == 0 else None
