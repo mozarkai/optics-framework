@@ -100,12 +100,14 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
         ({"popup_rules": [_SWIPE]}, None, ["popup_rules['Rate Us'].action.type", "'swipe'"]),
         ({"permissions": {"telepathy": "allow"}}, None, ["Unknown permission 'telepathy'"]),
         ({}, [_SWIPE], ["popup_rules.json", "popup_rules['Rate Us'].action.type", "'swipe'"]),
-    ], ids=["unknown action", "permission name", "rules file"])
+        ({}, "[" + json.dumps(_RULE)[:-1] + ', "action": {"type": "back"}}]',
+         ["popup_rules.json: 'action' is written twice in one object"]),
+    ], ids=["unknown action", "permission name", "rules file", "rules file key twice"])
     def test_the_error_names_the_bad_field_and_value(self, tmp_path, monkeypatch, capsys, config, rules_file, expected):
         monkeypatch.setenv("COLUMNS", "400")
         _make_project(tmp_path, _APPIUM_CONFIG + (yaml.safe_dump(config) if config else ""))
         if rules_file is not None:
-            (tmp_path / "popup_rules.json").write_text(json.dumps(rules_file))
+            (tmp_path / "popup_rules.json").write_text(rules_file if isinstance(rules_file, str) else json.dumps(rules_file))
         folder = str(tmp_path)
         with pytest.raises(SystemExit) as stopped:
             execute_module.run_project(folder, use_printer=False)

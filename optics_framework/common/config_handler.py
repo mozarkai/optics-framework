@@ -222,7 +222,7 @@ class _Resolver:
 def _base_map(reference: Any) -> dict:
     """The JSON object a ``$from`` value names; the keys beside ``$from`` override it."""
     try:
-        base = json.loads(expand_env(reference))
+        base = parse_json(expand_env(reference), f"$from: {_named(reference)}", show_key=False)
     except (TypeError, json.JSONDecodeError):
         base = None
     if not isinstance(base, dict):
@@ -231,8 +231,9 @@ def _base_map(reference: Any) -> dict:
 
 
 def _named(reference: Any) -> str:
-    """A ``$from`` value as an error shows it: the reference as written, and never a value written in its place."""
-    return reference if isinstance(reference, str) and env_names(reference) else "a value"
+    """A ``$from`` value as an error shows it: the names of the variables it refers to, never text written in it."""
+    names = env_names(reference) if isinstance(reference, str) else []
+    return ", ".join(f"${name}" for name in dict.fromkeys(names)) or "a value"
 
 
 def _checked(value: Any) -> Any:
@@ -777,3 +778,28 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
+    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
+    repeated: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj and not repeated:
+                repeated.append(key)
+            obj[key] = value
+        return obj
+    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
+    parsed = json.loads(text, object_pairs_hook=once, **options)
+    if repeated:
+        key = f"'{repeated[0]}'" if show_key else "a key"
+        raise OpticsError(code, message=(
+            f"{name}: {key} is written twice in one object; only the last would be read. "
+            "Rename one, or merge them into one entry."
+        ))
+    return parsed
