@@ -1421,7 +1421,8 @@ def build_server(toolset: str | None = None) -> "FastMCP":
     toolset = _toolset(toolset)
     mcp = FastMCP(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=VERSION)
 
-    async def start_session(  # NOSONAR: the MCP tool schema is the public contract; each argument is one tool field.
+    # The MCP tool schema is the public contract; each argument is one tool field.
+    async def start_session(  # NOSONAR
         driver: Annotated[str, Field(description="appium, playwright, chrome, selenium, ble, tn3270")] = "appium",
         app: Annotated[str, Field(description="URL or app id to open.")] = "",
         url: Annotated[str, Field(description="Driver server URL.")] = "",
