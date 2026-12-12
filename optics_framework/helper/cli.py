@@ -730,13 +730,8 @@ class EngineInstaller(Command):
             EngineInstallerApp().run()
 
 
-def main():
-    """
-    Main entry point for the Optics Framework CLI.
-
-    This function sets up the argument parser, registers all commands, parses the
-    command-line arguments, and dispatches the appropriate command function.
-    """
+def build_parser() -> argparse.ArgumentParser:
+    """The ``optics`` parser with every command registered."""
     parser = argparse.ArgumentParser(prog="optics", description="Optics Framework CLI")
 
     # Handle the --version argument directly on the main parser
@@ -770,8 +765,13 @@ def main():
     ]
     for cmd in commands:
         cmd.register(subparsers)
+    return parser
 
-    args = parser.parse_args()
+
+def main():
+    """Main entry point for the Optics Framework CLI: parses the command-line
+    arguments with ``build_parser()`` and dispatches the command they name."""
+    args = build_parser().parse_args()
     notify = bool(sys.stderr and sys.stderr.isatty()) and args.command not in _OWN_NOTICE
     if notify:
         updates.refresh_in_background("cli")

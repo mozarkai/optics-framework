@@ -84,13 +84,20 @@ _optics_completions() {
 
         mcp)
           _arguments \
+            '1::action:(install)' \
             '--transport=[Transport]:transport:(${transports[@]})' \
-            '--host=[Host address]' \
-            '--port=[Port number]' \
+            '--host=[Host address]:host:' \
+            '--port=[Port number]:port:' \
+            '--toolset=[Tools to offer]:toolset:(core full)' \
             '--help[-h]'
           ;;
 
         dry_run|dry-run|execute)
+          local -a execute_only
+          [[ $words[1] == execute ]] && execute_only=(
+            '--split[With --on, share the test cases out across the devices]'
+            '--repeat=[Run each test case N times]:times:'
+          )
           _arguments \
             '1:project_folder:_files -/' \
             '--runner=[Runner]:runner:(${runners[@]})' \
@@ -100,6 +107,7 @@ _optics_completions() {
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
             '*--on=[Devices of the devices block]:device:' \
+            $execute_only \
             '--help[-h]'
           ;;
 
@@ -119,6 +127,7 @@ _optics_completions() {
             '1:project_folder:_files -/' \
             '--output=[Output file name]::output_file:_files' \
             '--framework=[Framework]:framework:(${frameworks[@]})' \
+            '--keep-secrets[Keep literal secrets in the generated config]' \
             '--on=[Device of the devices block]:device:' \
             '--help[-h]'
           ;;
@@ -142,8 +151,9 @@ _optics_completions() {
 
         serve)
           _arguments \
-            '--host=[Host address]' \
-            '--port=[Port number]' \
+            '--host=[Host address]:host:' \
+            '--port=[Port number]:port:' \
+            '--workers=[Number of worker processes]:workers:' \
             '--help[-h]'
           ;;
 
@@ -176,23 +186,36 @@ _optics_paths() {
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
 }
 
+# Also leaves _optics_selection=1 when the scan ends inside an --include/--exclude/--on list.
 _optics_has_project() {
   local i word selection=0 positional=0
+  _optics_selection=0
   for ((i=2; i<COMP_CWORD; i++)); do
     word=${COMP_WORDS[i]}
     [[ $positional == 1 ]] && return 0
     case $word in
-      --) positional=1 ;;
-      --runner|--framework|--output)
+      --) positional=1; selection=0 ;;
+      --runner|--framework|--output|--repeat)
         ((i++))
         [[ ${COMP_WORDS[i]} == = ]] && ((i++))
         selection=0
         ;;
-      --include|--exclude|--on|--include=*|--exclude=*|--on=*) selection=1 ;;
+      --include|--exclude|--on)
+        # An attached value (Bash splits `--on=pixel` into `--on`, `=`, `pixel`) is the option's
+        # only value, so the next word is the project again.
+        if [[ ${COMP_WORDS[i+1]} == = ]]; then
+          ((i+=2))
+          selection=0
+        else
+          selection=1
+        fi
+        ;;
+      --include=*|--exclude=*|--on=*) selection=0 ;;
       -*) selection=0 ;;
       *) [[ $selection == 0 ]] && return 0 ;;
     esac
   done
+  _optics_selection=$selection
   return 1
 }
 
@@ -246,19 +269,25 @@ _optics_completions() {
     mcp)
       if [[ $prev == "--transport" ]]; then
         _optics_words "stdio http"
+      elif [[ $prev == "--toolset" ]]; then
+        _optics_words "core full"
       else
-        _optics_words "--transport --host --port -h --help"
+        _optics_words "install --transport --host --port --toolset -h --help"
       fi
       ;;
 
     dry_run|dry-run|execute)
+      local run_options="--runner --output --use-printer --no-use-printer --include --exclude --on"
+      [[ ${COMP_WORDS[1]} == execute ]] && run_options+=" --split --repeat"
       if [[ $prev == "--runner" ]]; then
         _optics_words "$runner_options"
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
+      elif [[ $prev == "--repeat" ]]; then
+        :  # a count: nothing to offer
       elif [[ $cur == -* ]] || _optics_has_project; then
-        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude --on -h --help"
-      elif [[ $prev != "--include" && $prev != "--exclude" && $prev != "--on" ]]; then
+        _optics_words "$run_options -h --help"
+      elif [[ $_optics_selection == 0 ]]; then
         _optics_paths -d
       fi
       ;;
@@ -280,7 +309,7 @@ _optics_completions() {
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
       elif [[ $cur == -* ]] || _optics_has_project; then
-        _optics_words "--framework --output --on -h --help"
+        _optics_words "--framework --output --keep-secrets --on -h --help"
       else
         _optics_paths -d
       fi
@@ -312,7 +341,7 @@ _optics_completions() {
       ;;
 
     serve)
-      _optics_words "--host --port -h --help"
+      _optics_words "--host --port --workers -h --help"
       ;;
 
     *)
