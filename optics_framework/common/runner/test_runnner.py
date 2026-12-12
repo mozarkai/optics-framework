@@ -49,7 +49,6 @@ from optics_framework.common.models import (
 from optics_framework.common.events import (
     EntityType,
     EventStatus,
-    CommandType,
     Event,
     redact_event,
 )
@@ -585,39 +584,14 @@ class TestRunner(Runner):
         )
         await queue_event(event, self.event_manager)
 
-    async def _process_commands(
-        self, node: KeywordNode, parent: Optional[ModuleNode]
-    ) -> bool:
-        retry = False
-        command = await self.event_manager.get_command()
-        if command:
-            if command.command == CommandType.RETRY and command.entity_id == node.id:
-                node.state = State.RETRYING
-                node.attempt_count += 1
-                retry = True
-            elif (
-                command.command == CommandType.ADD
-                and parent
-                and command.parent_id == parent.id
-            ):
-                new_node = KeywordNode(
-                    name=command.params[0] if command.params else "NewKeyword",
-                    params=command.params[1:] if command.params else [],
-                )
-                new_node.next = node.next
-                node.next = new_node
-        return retry
-
     async def _execute_keyword(
         self,
         keyword_node: KeywordNode,
         module_node: ModuleNode,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
     ) -> bool:
         capture_handler = LogCaptureBuffer()
         execution_logger.addHandler(capture_handler)
-        should_retry = False
         try:
             keyword_result = self._find_result(
                 test_case_result.name, module_node, keyword_node.id
@@ -654,20 +628,10 @@ class TestRunner(Runner):
                 method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
                 store_as=store_as,
             )
-            if result is not None:
-                return result
-
-            await asyncio.sleep(self.config.halt_duration)
-            should_retry = await self._process_commands(keyword_node, module_node)
+            return bool(result)
         finally:
             execution_logger.removeHandler(capture_handler)
             await self._publish_popup_events(keyword_node, module_node)
-
-        if should_retry:
-            return await self._execute_keyword(
-                keyword_node, module_node, test_case_result, extra
-            )
-        return False
 
     async def _publish_popup_events(self, keyword_node: KeywordNode, module_node: ModuleNode) -> None:
         popups = self.popup_run.drain()
@@ -959,7 +923,7 @@ class TestRunner(Runner):
             if dry_run:
                 passed = await self._dry_run_step(current, module_node, test_case_result)
             else:
-                passed = await self._execute_keyword(current, module_node, test_case_result, extra)
+                passed = await self._execute_keyword(current, module_node, test_case_result)
             if not passed:
                 return False
             current = current.next
