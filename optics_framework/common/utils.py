@@ -452,6 +452,10 @@ def xpath_problem(xpath: str) -> Optional[str]:
 
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
+    step = frame_step(element)
+    if step:
+        inner = resolve_locator(step[1])
+        return element if inner == step[1] else f"{FRAME_PREFIX}{step[0]} >> {inner}"
     stripped = element.strip()
     if not stripped.lower().startswith(ID_PREFIX):
         return element
@@ -1015,10 +1019,15 @@ def frame_step(element: str) -> tuple[str, str] | None:
         elif ch in "\"'":
             quote = ch
         elif rest.startswith(">>", i):
-            frame = rest[:i].strip()
-            # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
-            return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), rest[i + 2:].strip()
+            return _frame_and_inner(element, rest[:i].strip(), rest[i + 2:].strip())
     return None
+
+
+def _frame_and_inner(element: str, frame: str, inner: str) -> tuple[str, str]:
+    if not frame or not inner:
+        raise OpticsError(Code.E0205, message=f"'{element}' leaves out the iframe or the element; write it as frame=<iframe> >> <element>.")
+    # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+    return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), inner
 
 
 def require_driver(driver: Any, source: str) -> Any:
