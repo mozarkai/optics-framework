@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from optics_framework.common.models import TemplateData
+from optics_framework.engines.vision_models.image_models.remote_oir import RemoteImageDetection
 from optics_framework.engines.vision_models.image_models.templatematch import (
     TemplateMatchingHelper,
 )
@@ -63,6 +64,38 @@ class TestFindElement:
             return helper
 
         return _make
+
+    def test_image_engines_select_the_same_copy(self, rng, templated, monkeypatch):
+        template = noise(rng, 15, 21, 3)
+        frame = noise(rng, 100, 140, 3)
+        local = templated("icon.png", template)
+        remote = RemoteImageDetection({"templates": local.templates})
+
+        # Service order differs from both confidence and reading order.
+        spots = [(10, 5, 0.7), (5, 60, 0.9), (80, 30, 1.0), (30, 30, 0.85)]
+        for x, y, weight in spots:
+            patch = cv2.addWeighted(template, weight, noise(rng, *template.shape), 1 - weight, 0)
+            paste(frame, patch, y, x)
+        scores = cv2.matchTemplate(
+            cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+            cv2.cvtColor(template, cv2.COLOR_BGR2GRAY),
+            cv2.TM_CCOEFF_NORMED,
+        )
+        detections = [
+            {"bbox": [[x, y], [x + 21, y + 15]], "confidence": float(scores[y, x]), "center": (0, 0)}
+            for x, y, _ in spots
+        ]
+        monkeypatch.setattr(remote, "detect_images", lambda *_: detections)
+
+        expected = {None: (90, 37), 0: (40, 37), 1: (90, 37), 2: (15, 67), 3: None, -1: None}
+        for index, center in expected.items():
+            match = local.find_element(frame, "icon.png", index=index)
+            assert (match[1] if match else None) == center
+            assert remote.find_element(frame, "icon.png", index=index) == match
+
+        # A service may round the two strongest scores to the same value.
+        detections[1]["confidence"] = detections[2]["confidence"]
+        assert remote.find_element(frame, "icon.png")[1] == (90, 37)
 
     def test_index_miss_returns_none_not_sift_false_positive(self, rng, templated):
         template = noise(rng, 16, 24, 3)
