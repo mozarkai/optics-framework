@@ -1,10 +1,4 @@
-"""Full-screen interactive terminal UI for ``optics live``.
-
-Built on ``prompt_toolkit``'s full-screen :class:`Application` (alternate screen
-buffer, redrawn in place) — like Claude Code, vim or lazygit, not a scrolling REPL.
-A persistent input box and status bar are pinned at the bottom; executed actions
-accumulate in a scrollable history pane above that auto-scrolls to the newest entry.
-"""
+"""Full-screen ``prompt_toolkit`` terminal UI for ``optics live``."""
 
 import asyncio
 import functools
@@ -51,10 +45,7 @@ _STATUS_HINT = f"{_STATUS_HINT_BASE} · Ctrl-N AI mode"
 _STATUS = "class:status"
 MAX_QUEUED_COMMANDS = 20
 
-# Style class for secondary / muted text, reused across history and overlays.
 _META = "class:meta"
-
-# Style class for in-progress / AI-mode indicators, reused across history and overlays.
 _RUNNING = "class:running"
 
 # Popup body bounds; the terminal is the real bound, these only cap it.
@@ -141,8 +132,7 @@ _STYLE = Style.from_dict(
 
 
 def _wrap_to_width(text: str, width: int) -> list[str]:
-    """Split ``text`` into the display rows it occupies, measured in terminal
-    cells (wide characters count double) so the count matches what is drawn."""
+    """Split ``text`` into display rows measured in terminal cells (wide chars count double)."""
     rows: list[str] = []
     for line in text.split("\n"):
         if get_cwidth(line) <= width or not line.strip():
@@ -179,13 +169,7 @@ def _clamp(value: int, maximum: int) -> int:
 
 @dataclass(frozen=True)
 class _PopupLayout:
-    """The wrapped popup text plus the viewport arithmetic that scrolls it.
-
-    ``visible`` is the number of content rows shown per page — the whole text
-    when it fits, otherwise one row is reserved so the scroll indicator stays
-    visible. ``max_scroll`` is the furthest the scroll offset can go (0 when
-    nothing is cut off).
-    """
+    """Wrapped popup lines plus scrolling viewport bounds (reserves one row for the scroll indicator when scrollable)."""
 
     lines: list[str]
     visible: int
@@ -262,20 +246,16 @@ class LiveTUI:
         self._discard_armed: Optional[str] = None
         self._known_devices: List[str] = []
 
-        # Natural-language mode: when on, the whole input box is treated as English and
-        # routed through the LLM agent. Off by default — keyword-first flow is unchanged.
         self._nl_mode = False
         self._nl_running = False
         self._nl_abort = False
 
-        # Overlay = navigable selection list (keyword browser / device picker).
         self.overlay_title = ""
         self.overlay_items: List[Tuple[str, str]] = []
         self.overlay_index = 0
         self.overlay_on_select: Optional[Callable[[str], None]] = None
         self.overlay_active = False
 
-        # Popup = static read-only text (help / elements), scrolled by row offset.
         self.popup_title = ""
         self.popup_text = ""
         self.popup_active = False
@@ -289,8 +269,6 @@ class LiveTUI:
         )
         self.app = self._build_application()
 
-    # -- History rendering --------------------------------------------------------
-
     def _render_history(self) -> StyleAndTextTuples:
         fragments: StyleAndTextTuples = []
         if not self.entries:
@@ -301,7 +279,6 @@ class LiveTUI:
 
     @staticmethod
     def _render_entry(result: ActionResult) -> StyleAndTextTuples:
-        # Muted "thinking" line emitted between agent steps.
         if result.nl_thinking:
             return [("class:ghost", f"     thinking: {result.raw}\n")]
 
@@ -313,7 +290,6 @@ class LiveTUI:
             "INFO": ("class:info", "•"),
         }
         style, icon = icon_map.get(result.status, ("class:info", "•"))
-        # Agent-driven keyword results are indented as children under their instruction.
         icon_lead = "   " if result.nl_child else " "
         detail_lead = "       " if result.nl_child else "     "
         out: StyleAndTextTuples = [
@@ -342,8 +318,6 @@ class LiveTUI:
         text = "".join(t for _s, t in self._render_history())
         return Point(x=0, y=max(0, text.count("\n")))
 
-    # -- Ghost text ---------------------------------------------------------------
-
     def _ghost_text(self) -> str:
         text = self.input_buffer.text
         if not text or text.startswith("/") or self._nl_mode:
@@ -354,15 +328,13 @@ class LiveTUI:
         signature = self.controller.keyword_signature(parts[0].lower())
         if signature is None:
             return ""
-        hint_tokens = signature.split(" ")[1:]  # drop the keyword name itself
+        hint_tokens = signature.split(" ")[1:]
         typed_params = len(parts) - 1
         remaining = hint_tokens[typed_params:]
         if not remaining:
             return ""
         lead = "" if text.endswith(" ") else " "
         return lead + " ".join(remaining)
-
-    # -- Status bar ---------------------------------------------------------------
 
     def _render_status(self) -> StyleAndTextTuples:
         device = self.controller.active_target()
@@ -380,8 +352,6 @@ class LiveTUI:
             ("class:status.sep", "  ·  "),
             (_STATUS, hint),
         ]
-
-    # -- Overlay (selection list) -------------------------------------------------
 
     def _render_overlay(self) -> StyleAndTextTuples:
         fragments: StyleAndTextTuples = []
@@ -422,8 +392,6 @@ class LiveTUI:
         self.popup_active = True
         self.overlay_active = False
 
-    # -- Popup (scrollable static text) -------------------------------------------
-
     def _popup_viewport(self) -> tuple[int, int]:
         """Rows/columns of popup body the current terminal can actually show."""
         size = get_app().output.get_size()
@@ -453,15 +421,12 @@ class LiveTUI:
         ]
 
     def _scroll_popup(self, delta: int) -> None:
-        """Scroll the popup by ``delta`` rows, clamped to the content."""
         layout = self._popup_layout()
         self.popup_scroll = _clamp(self.popup_scroll + delta, layout.max_scroll)
 
     def _scroll_popup_page(self, direction: int) -> None:
         """Scroll the popup by one viewport in ``direction`` (-1 up, 1 down)."""
         self._scroll_popup(direction * self._popup_layout().visible)
-
-    # -- Layout / application -----------------------------------------------------
 
     def _build_application(self) -> Application:
         history_window = Window(
@@ -559,8 +524,6 @@ class LiveTUI:
         if self._nl_mode:
             return [(_RUNNING, f"{device}ai › ")]
         return [("class:cmd", f"{device}› ")]
-
-    # -- Key bindings -------------------------------------------------------------
 
     def _on_enter(self) -> None:
         buf = self.input_buffer
@@ -676,8 +639,6 @@ class LiveTUI:
             self._request_quit()
 
         return kb
-
-    # -- Command handling ---------------------------------------------------------
 
     def _append(self, result: ActionResult) -> None:
         self.entries.append(result)
@@ -799,8 +760,6 @@ class LiveTUI:
         app.create_background_task(task())
         app.invalidate()
 
-    # -- Natural-language mode ----------------------------------------------------
-
     def _toggle_nl_mode(self) -> None:
         if self._nl_running:
             self._info("Can't switch modes while a natural-language run is active (Ctrl-X to abort).")
@@ -864,7 +823,7 @@ class LiveTUI:
             if step.kind == NLStepKind.KEYWORD and step.result is not None:
                 entry = step.result
                 entry.nl_child = True
-            else:  # thinking / note
+            else:
                 entry = ActionResult(raw=step.text, status=ActionStatus.INFO, nl_thinking=True)
 
             def _apply() -> None:
@@ -974,7 +933,7 @@ class LiveTUI:
         if arg:
             self._switch_device(arg)
             return
-        devices = self.controller.list_devices()  # list of (udid, platform)
+        devices = self.controller.list_devices()
         if not devices:
             self._info("No connected devices found (adb / idevice_id).")
             return
@@ -1097,8 +1056,6 @@ class LiveTUI:
         get_app().exit()
         return True
 
-    # -- Keyword browser ----------------------------------------------------------
-
     def _open_keyword_browser(self) -> None:
         items = [(kw, kw) for kw in self.controller.keyword_names()]
         self.open_overlay("Keywords (Enter to pick)", items, self._pick_keyword)
@@ -1107,8 +1064,6 @@ class LiveTUI:
     def _pick_keyword(self, keyword: str) -> None:
         self.input_buffer.text = keyword + " "
         self.input_buffer.cursor_position = len(self.input_buffer.text)
-
-    # -- Run ----------------------------------------------------------------------
 
     def _auto_init_device(self, serial: str, app) -> None:
         """Switch to a freshly connected device and launch the app (best effort)."""
@@ -1157,8 +1112,6 @@ class LiveTUI:
             self._info(f"Session log: {log_path}")
         if getattr(self.controller, "has_driver", True):
             self._run_keyword_async("launch_app")
-        # adb hot-plug auto-init only applies to Android Appium sessions; iOS devices
-        # are still listed/switchable via /device.
         if self.controller.supports_adb_hotplug():
             self._start_device_monitor()
 

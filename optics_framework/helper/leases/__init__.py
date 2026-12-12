@@ -1,12 +1,4 @@
-"""Where the devices of a pool run come from: an entry of the devices block names one device, or leases its devices
-from a provider, such as a device cloud, that grants each one a session on its WebDriver hub.
-
-A provider is a module of this package named as ``lease.provider`` says, with a ``PROVIDER`` class. The pool asks it,
-from its own process, whether the entry can be served at all (``check``), how many devices may start now (``free``),
-the capabilities of each device it starts (``grant``), and to end a session a device's process left open (``release``).
-A provider's refusal is an ``OpticsError`` with its own code, so the pool tells a full plan from a selector that
-matches nothing, or credentials the provider turned down.
-"""
+"""Device-lease provider interface and dynamic loader for pooled runs."""
 import base64
 import importlib
 import math
@@ -106,8 +98,7 @@ class WebDriverProvider(Provider):
             internal_logger.warning("Could not confirm release of session %s (HTTP %s).", session_id, status)
 
     def http(self, method: str, url: str, body: Optional[dict] = None) -> tuple[int, Any]:
-        """``method`` on ``url``: the status and the parsed JSON body, or the text when it is not JSON. A provider
-        that cannot be reached is status 0."""
+        """Send ``method`` to ``url`` and return ``(status, parsed_json_or_text)``, with status 0 when unreachable."""
         parsed = urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise OpticsError(Code.E0501, message=f"Provider URL must be http:// or https://, got '{url}'.")
