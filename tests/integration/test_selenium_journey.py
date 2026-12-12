@@ -100,6 +100,17 @@ def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, se
     assert failure.get("code") == "E0201"
     failures = json.loads((output / "failed_steps_elements.json").read_text())
     assert any(element.get("label") == "Size guide" for element in failures[0]["elements"])
+    (failure_shot,) = output.glob("*-failure_Shop.jpg")
+    assert failure_shot.read_bytes().startswith(b"\xff\xd8")
+    (failure_html,) = output.glob("*-failure_Shop.html")
+    failure_source = failure_html.read_text(encoding="utf-8")
+    assert "Form state" in failure_source
+    assert "Size guide" in failure_source
+    (end_shot,) = output.glob("*-end_of_run.jpg")
+    assert end_shot.read_bytes().startswith(b"\xff\xd8")
+    end_source = (output / "page_sources_log.html").read_text(encoding="utf-8")
+    assert "Form state" in end_source
+    assert "Size guide" in end_source
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite(server_url, monkeypatch):
