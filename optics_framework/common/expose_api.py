@@ -14,17 +14,16 @@ import hashlib
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple, NamedTuple
+from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
-from optics_framework.common.execution import (
-    ExecutionEngine,
-    ExecutionParams,
-)
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.execution import KeywordParams, run_keyword_method
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.logging_config import (
     holding_logs_for_secret, internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
 )
@@ -32,7 +31,7 @@ from optics_framework.common.http_guard import add_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import fallback, locator_routes
+from optics_framework.common import locator_routes
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
@@ -42,11 +41,10 @@ from optics_framework.common.caller_policy import (
     refuse_tn3270_remote_target,
 )
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
-from optics_framework.common.runner.event_stream import OutputMode
 from optics_framework.common.runner.keyword_register import keyword_not_found
-from optics_framework.common.runner.step_params import declared_signature, new_names, public_params
+from optics_framework.common.runner.step_params import public_params, split_store_as_params
 from optics_framework.common import utils
-from optics_framework.common.utils import _is_list_type, encode_numpy_to_base64, env_number, redact_url
+from optics_framework.common.utils import encode_numpy_to_base64, env_number, redact_url
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED
 from optics_framework.api import Verifier
 from optics_framework.api.keywords import KEYWORD_SOURCES, build_keywords
@@ -98,7 +96,6 @@ MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
-RUNNER_TYPE_KEYWORD = "keyword"
 STATUS_RUNNING = "RUNNING"
 STATUS_SUCCESS = "SUCCESS"
 STATUS_FAIL = "FAIL"
@@ -958,62 +955,6 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         raise HTTPException(status_code=500, detail=f"{MSG_SESSION_CREATION_FAILED} {plain(e)}") from e
 
 
-def _normalize_param_value(name: str, val: str | List[str], is_list_param: bool = False) -> List[str]:
-    """
-    Normalize a parameter value to a list of strings.
-    Similar to _normalize_fallback_values in optics.py.
-
-    Args:
-        name: Parameter name for error messages
-        val: Parameter value (str or List[str])
-        is_list_param: Whether this parameter is expected to be a list type
-
-    Returns:
-        List[str]: Normalized list of strings. If is_list_param is True and val is a list,
-                   returns a list containing a JSON-serialized version of the list.
-
-    Raises:
-        ValueError: If list is empty
-        TypeError: If value is not str or List[str]
-    """
-    if val is None:
-        return []
-    if isinstance(val, list):
-        if not val:
-            raise ValueError(f"Empty list not allowed for parameter '{name}'")
-        if not all(isinstance(x, str) for x in val):
-            raise TypeError(f"Parameter '{name}' must be List[str], got mixed types")
-
-        # If this is a list parameter, serialize it as JSON so it's treated as a single value
-        if is_list_param:
-            return [json.dumps(val)]
-        return val
-    if isinstance(val, str):
-        return [val]
-    raise TypeError(f"Parameter '{name}' must be str or List[str], got {type(val)}")
-
-
-class _NamedParamsContext(NamedTuple):
-    """Holds normalized named-param state for fallback execution."""
-
-    normalized_param_lists: List[List[str]]
-    provided_param_names: List[str]
-    all_param_names: List[str]
-    param_defaults: Dict[str, Any]
-
-
-def _keyword_execution_params(session_id: str, keyword: str, param_list: List[Any]) -> ExecutionParams:
-    """Build ExecutionParams for a single keyword run."""
-    return ExecutionParams(
-        session_id=session_id,
-        mode=MODE_KEYWORD,
-        keyword=keyword,
-        params=param_list,
-        runner_type=RUNNER_TYPE_KEYWORD,
-        output=OutputMode.NONE,
-    )
-
-
 def _decode_template_base64(value: str) -> bytes:
     """Decode base64 image bytes; supports raw base64 or data URL (data:...;base64,...)."""
     s = value.strip()
@@ -1050,98 +991,6 @@ def _safe_template_filename(name: str) -> str:
     return f"{stem}-{digest}"
 
 
-def _build_named_param_context(
-    method: Callable[..., Any], params: Dict[str, str | List[str]]
-) -> _NamedParamsContext:
-    """Normalize named params and build context for fallback combos."""
-    params = new_names(method, params)
-    sig = declared_signature(method) or inspect.signature(method)
-    all_param_names = [
-        p.name
-        for p in sig.parameters.values()
-        if p.name != "self" and p.kind != inspect.Parameter.KEYWORD_ONLY
-    ]
-    normalized_param_lists: List[List[str]] = []
-    provided_param_names: List[str] = []
-    param_defaults: Dict[str, Any] = {}
-    for param_name in all_param_names:
-        param = sig.parameters[param_name]
-        is_list_param = _is_list_type(param.annotation)
-        if param_name in params:
-            normalized_param_lists.append(
-                _normalize_param_value(param_name, params[param_name], is_list_param)
-            )
-            provided_param_names.append(param_name)
-        elif param.default != inspect.Parameter.empty:
-            param_defaults[param_name] = param.default
-        else:
-            raise ValueError(f"Required parameter '{param_name}' not provided in named params")
-    return _NamedParamsContext(
-        normalized_param_lists=normalized_param_lists,
-        provided_param_names=provided_param_names,
-        all_param_names=all_param_names,
-        param_defaults=param_defaults,
-    )
-
-
-def _build_positional_normalized(
-    params: List[str | List[str]]
-) -> List[List[str]]:
-    """Normalize positional params to list-of-lists for fallback combos."""
-    return [_normalize_param_value(f"param_{i}", p) for i, p in enumerate(params)]
-
-
-def _combo_to_positional_named(
-    combo: tuple,
-    ctx: _NamedParamsContext,
-) -> List[Any]:
-    """One named-param combo as positional args in method order; a param the caller left out keeps the keyword's own default."""
-    values = {**ctx.param_defaults, **dict(zip(ctx.provided_param_names, combo))}
-    return [values[name] for name in ctx.all_param_names]
-
-
-async def _try_combos_named(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    ctx: _NamedParamsContext,
-) -> Any:
-    """Try the named-param combos in order; return the first success."""
-    element_pool = dict(zip(ctx.provided_param_names, ctx.normalized_param_lists)).get("element", ())
-
-    async def attempt(combo: tuple) -> Any:
-        if len(element_pool) > 1:
-            fallback.bind_alternatives("element", element_pool)
-        args = _combo_to_positional_named(combo, ctx)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, args))
-
-    return await fallback.run_async(ctx.normalized_param_lists, attempt, f"keyword '{keyword}'")
-
-
-async def _try_combos_positional(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    normalized_param_lists: List[List[str]],
-    method: Callable[..., Any] | None = None,
-) -> Any:
-    """Try the positional combos in order; return the first success."""
-    first_param = (
-        next((p.name for p in inspect.signature(method).parameters.values() if p.name != "self"), None)
-        if method
-        else None
-    )
-    first_pool = next(iter(normalized_param_lists), ())
-    element_pool = first_pool if first_param == "element" and len(first_pool) > 1 else ()
-
-    async def attempt(combo: tuple) -> Any:
-        if element_pool:
-            fallback.bind_alternatives("element", element_pool)
-        return await engine.execute(_keyword_execution_params(session_id, keyword, list(combo)))
-
-    return await fallback.run_async(normalized_param_lists, attempt, f"keyword '{keyword}'")
-
-
 def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
     """Refuse ``Read Data`` ``ENV:NAME``: the server has no caller authentication, so
     honouring it would return any server environment variable to whoever asks."""
@@ -1156,29 +1005,10 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
         raise OpticsError(Code.E0501, "Read Data ENV: is only available to project runs, not API callers")
 
 
-_Params = List[str | List[str]] | Dict[str, str | List[str]]
-
-
 def _raw_places(method: Callable[..., Any]) -> set[int | str]:
     """The params a keyword reads as written: their positions, and their names for a params map."""
     raw = utils.raw_param_indices(method)
     return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
-
-
-def _split_request_store_as(params: _Params) -> tuple[_Params, str | None]:
-    """Split ``store_as`` off list or dict request params, validating its name when given."""
-    if isinstance(params, dict):
-        if utils.STORE_AS not in params:
-            return params, None
-        rest = {name: value for name, value in params.items() if name != utils.STORE_AS}
-        written = params[utils.STORE_AS]
-        if not isinstance(written, str):
-            raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
-        return rest, utils.store_name(written)
-    clean, store_as = utils.split_store_as(params)
-    if store_as is not None:
-        utils.require_store_name(store_as)
-    return clean, store_as
 
 
 def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
@@ -1186,7 +1016,7 @@ def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
     return found if isinstance(value, list) or len(found) != 1 else found[0]
 
 
-def _with_held_values(session: Session, method: Callable[..., Any], params: _Params) -> _Params:
+def _with_held_values(session: Session, method: Callable[..., Any], params: KeywordParams) -> KeywordParams:
     """``params`` with each ``${name}`` the session holds replaced; any other ``${...}`` stays, as do the params of a keyword that reads ``${name}`` itself."""
     elements = session.elements
     if getattr(method, "_substitutes_own_vars", False):
@@ -1216,23 +1046,6 @@ def _refuse_devices_call(session: Session) -> None:
         _one_device(session)
     except OpticsError as e:
         raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
-
-
-async def _execute_keyword_with_fallback(
-    engine: ExecutionEngine,
-    session_id: str,
-    keyword: str,
-    params: _Params,
-    method: Callable[..., Any],
-) -> Any:
-    """Execute a keyword via ExecutionEngine, trying its params' fallback values as the CSV runner does."""
-    if isinstance(params, dict):
-        ctx = _build_named_param_context(method, params)
-        if ctx.normalized_param_lists:
-            return await _try_combos_named(engine, session_id, keyword, ctx)
-        params = []
-    fallback.check_arity(method, len(params), keyword)
-    return await _try_combos_positional(engine, session_id, keyword, _build_positional_normalized(params), method)
 
 
 async def _setup_request_template_overrides(
@@ -1294,7 +1107,6 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     if isinstance(session.elements, ElementData):
         use_secrets(session.elements.secrets)
 
-    engine = ExecutionEngine(session_manager)
     execution_id = str(uuid.uuid4())
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
@@ -1306,20 +1118,20 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         ).model_dump())
 
         _one_device(session)
-        keywords = build_keywords(session)
-        keywords.action_keyword._start_popup_run()
+        heals = HealRecord()
+        keywords = build_keywords(session, popups=PopupRun(), heals=heals)
 
         keyword_slug = "_".join(request.keyword.split()).lower()
         method = keywords.keyword_map.get(keyword_slug)
 
         if not method:
             raise keyword_not_found(request.keyword, keywords.keyword_map)
-        params, store_as = _split_request_store_as(request.params)
+        params, store_as = split_store_as_params(request.params)
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
             with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
-                result = await _execute_keyword_with_fallback(engine, session_id, request.keyword, params, method)
+                result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
 
