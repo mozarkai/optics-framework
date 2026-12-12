@@ -1,8 +1,8 @@
 import json
 import os
 import re
-from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from collections.abc import Iterator, Mapping
+from typing import Annotated, Any, Dict, List, Literal, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -16,7 +16,8 @@ from optics_framework.common.models import PopupRule, invalid_fields, require_un
 from optics_framework.common.permissions import Permissions
 from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
 
-_ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
+# A reference's start: ``$$``, ``${NAME}``, ``${NAME:-`` (its default runs to the next ``}``) or ``$NAME``.
+_ENV_HEAD = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?:(\})|:-)|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
 _OUTPUT_PATH_FIELDS = frozenset({"project_path", "execution_output_path", "log_path", "json_path"})
 _VERBATIM_FIELDS = frozenset({"popup_rules"})
@@ -40,14 +41,70 @@ DEVICE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MAX_YAML_NODES = 1_000_000
 
 
+class EnvReference(NamedTuple):
+    written: str
+    start: int
+    end: int
+    name: str | None  # None for ``$$``, a literal ``$``
+    default: str | None
+
+
+class EnvReferences:
+    """The environment references in one text. A ``${NAME:-`` is one only when a ``}`` comes after it, before any
+    character that ``stops`` (a regex character class body) names; each search for that ``}`` starts where the last
+    one ended, so a text with thousands of ``${NAME:-`` and no ``}`` is still read once, where a regex reads the rest
+    of the text again at each one."""
+
+    def __init__(self, text: str, stops: str = "") -> None:
+        self.text = text
+        self._close = re.compile(f"[}}{stops}]")
+        self._searched = (0, -1)
+
+    def __iter__(self) -> Iterator[EnvReference]:
+        pos = 0
+        while (start := self.text.find("$", pos)) >= 0:
+            if reference := self.at(start):
+                yield reference
+                pos = reference.end
+            else:
+                pos = start + 1
+
+    def at(self, start: int) -> EnvReference | None:
+        """The reference that starts at ``start``, if one does."""
+        head = _ENV_HEAD.match(self.text, start)
+        if not head:
+            return None
+        braced, closed, bare = head.groups()
+        end, default = head.end(), None
+        if braced and not closed:
+            close = self._close_from(end)
+            if close is None:
+                return None
+            end, default = close + 1, self.text[end:close]
+        return EnvReference(self.text[start:end], start, end, braced or bare, default)
+
+    def _close_from(self, pos: int) -> int | None:
+        since, found = self._searched
+        if not since <= pos <= found:
+            close = self._close.search(self.text, pos)
+            found = close.start() if close else len(self.text)
+            self._searched = (pos, found)
+        return found if self.text.startswith("}", found) else None
+
+
 def expand_env(value: str) -> str:
     """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+    parts: list[str] = []
+    pos = 0
+    for reference in EnvReferences(value):
+        parts += (value[pos:reference.start], _env_value(reference))
+        pos = reference.end
+    return "".join(parts) + value[pos:]
 
 
 def env_names(value: str) -> list[str]:
     """The NAMEs of the environment references in ``value``."""
-    return [braced or bare for braced, _default, bare in _ENV_REFERENCE.findall(value) if braced or bare]
+    return [reference.name for reference in EnvReferences(value) if reference.name]
 
 
 class ProjectYamlError(OpticsError, yaml.YAMLError):
@@ -250,16 +307,15 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
-    if reference.group(0) == "$$":
+def _env_value(reference: EnvReference) -> str:
+    name = reference.name
+    if name is None:
         return "$"
-    braced, default, bare = reference.groups()
-    name = braced or bare
-    value = os.environ.get(name) or default
+    value = os.environ.get(name) or reference.default
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"The config uses {reference.written}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value
@@ -763,17 +819,16 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     rest = value[len(prefix):]
     parts: list[str] = []
     pos = 0
-    for match in _ENV_REFERENCE.finditer(rest):
-        if match.start() > pos:
+    for reference in EnvReferences(rest):
+        if reference.start > pos:
             parts.append(mask)
-        braced, default, bare = match.groups()
-        if braced and default and default != mask:
-            parts.append(f"${{{braced}:-{mask}}}")
-        elif braced or bare:
-            parts.append(match.group(0))
+        if reference.default and reference.default != mask:
+            parts.append(f"${{{reference.name}:-{mask}}}")
+        elif reference.name:
+            parts.append(reference.written)
         else:
             parts.append(mask)
-        pos = match.end()
+        pos = reference.end
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)

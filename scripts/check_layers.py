@@ -14,7 +14,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("run context", ("common.test_context",)),
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
-        "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
+        "common.google_credentials", "common.caller_policy", "common.http_secrets", "common.instance_fallback", "common.optics_home",
         "common.xpath_index", "common.poll_wait", "common.text_match", "common.processes", "helper.version", "helper.abort", "helper.environment",
     )),
     ("utils", ("common.utils",)),

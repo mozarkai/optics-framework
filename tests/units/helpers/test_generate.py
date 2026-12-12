@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -188,6 +189,11 @@ driver_sources:
           Authorization: "Bearer raw-bearer-token"
           X-Hub-Key: "${HUB_KEY}"
         api_key_env: HUB_API_KEY
+text_detection:
+  - googlevision:
+      enabled: true
+      capabilities:
+        credentials_path: /keys/service-account.json
 elements_sources:
   - appium_find_element:
       enabled: true
@@ -203,6 +209,7 @@ elements_sources:
         assert "${HUB_TOKEN}" in code
         assert "${HUB_KEY}" in code
         assert "HUB_API_KEY" in code
+        assert "/keys/service-account.json" in code
         assert "resolve_config_file" in code
         assert "Redacted secret value(s)" in caplog.text
 
@@ -265,6 +272,31 @@ elements_sources:
         namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
         exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
         assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
+
+    def test_a_url_of_unclosed_references_generates_in_one_read(self, tmp_path):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        url = "https://hub.example.com/?token=raw-token" + "${a:-" * 8000
+        _write(
+            tmp_path,
+            "config.yaml",
+            f"""\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "{url}"
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        started = time.perf_counter()
+        generate_test_file(str(tmp_path), framework="pytest")
+        assert time.perf_counter() - started < 2
+        code = _generated_output(tmp_path, "pytest")
+        assert "https://hub.example.com/?token=****" in code
+        assert "raw-token" not in code
 
     def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
@@ -416,6 +448,27 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "https://app.example.com/cb#access_token=raw-token&state=${STATE}&expires_in=3600",
+            "https://app.example.com/cb#access_token=****&state=${STATE}&expires_in=3600",
+        ),
+        ("https://h/#tab=1?token=raw-token", "https://h/#tab=1?token=****"),
+        ("${BASE:-https://h/#tab=1}?token=raw-token", "${BASE:-https://h/#tab=1}?token=****"),
+        ("https://h/#x=${A:-?token=raw-token}", "https://h/#x=${A:-?token=****}"),
+        ("https://h/?q=1#f=${A:-x&password=raw-pass}", "https://h/?q=1#f=${A:-x&password=****}"),
+        ("${U:-https://h/#cb=${P:-z?api_key=raw-key}}", "${U:-https://h/#cb=${P:-z?api_key=****}}"),
+        ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
+        # A parameter after the } that closes a default is read on its own; a ${ that opens no default closes nothing.
+        ("${U:-https://h/?token=raw-token}?password=raw-pass", "${U:-https://h/?token=****}?password=****"),
+        ("https://h/?x=${oops&token=raw}token", "https://h/?x=${oops&token=****"),
+        # A user's default may hold ?, # and /, and stands for the user when its variable is unset.
+        ("https://${U:-a?token=raw-token}:raw-pass@h/", "https://${U:-a?token=****}:****@h/"),
+        ("https://${U:-a/b}:raw-pass@h/", "https://${U:-a/b}:****@h/"),
+        ("https://${AUTH:-user:raw-pass}@h/", "https://${AUTH:-user:****}@h/"),
+        ("https://${CREDS:-user:raw-pass@h?page=1}", "https://${CREDS:-user:****@h?page=1}"),
+        ("https://${GH:-raw-token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
+        # A ; ends a value only where another parameter starts.
+        ("https://h/?token=alpha;omega&page=1", "https://h/?token=****&page=1"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):

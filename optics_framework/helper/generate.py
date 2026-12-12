@@ -1,4 +1,5 @@
 import ast
+import bisect
 import re
 import os
 import inspect
@@ -12,14 +13,13 @@ from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
-from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import (
-    BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
+    BASE_KEY, EnvReferences, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
-from optics_framework.common.logging_config import is_secret_entry, is_secret_name
+from optics_framework.common.logging_config import is_secret_entry, mask_secret_url_params
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
@@ -1062,15 +1062,15 @@ def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) ->
     return test_cases, config
 
 
-# Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
-_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-[^}/\s'\"?#\r\n]*)?\}"
-_URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
-_URL_PASSWORD = re.compile(
-    rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
-)
-_QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
-)
+# A user's ${NAME:-default} may stand for a whole user:pass@host/path, so only whitespace or a quote ends it.
+_USERINFO_DEFAULT_STOPS = r"\s'\""
+_QUERY_DEFAULT_STOPS = r"\r\n"
+_USERINFO_TEXT = re.compile(r"[^/\s:@'\"?#$]*")
+_PASSWORD_TEXT = re.compile(r"[^/\s'\"?#]+")
+_QUERY_VALUE_MARK = re.compile(r"[$&;\s'\"<>#{}]")
+# What opens a default, what closes one, and what is neither: ``$$`` and a whole ``${NAME}``.
+_DEFAULT_MARK = re.compile(r"\$\$|\$\{[A-Za-z_]\w*(?::-|\})|\}")
+_NEXT_PARAMETER = re.compile(r";[^=&;?#\s'\"<>]+=")
 
 
 def _is_pure_env_ref(value: str) -> bool:
@@ -1083,48 +1083,169 @@ def _redact_secret_value(value: str) -> str:
     return mask_env_defaults(value) if env_names(value) else "****"
 
 
-def _has_open_env_ref(prefix_text: str) -> bool:
-    """True when ``prefix_text`` leaves an unclosed ``${...`` env reference open."""
-    open_refs = 0
-    for marker in re.findall(r"\$\$|\$\{|\}", prefix_text):
-        if marker == "${":
-            open_refs += 1
-        elif marker == "}" and open_refs:
-            open_refs -= 1
-    return open_refs > 0
+def _skip_reference(text: str, pos: int, references: EnvReferences) -> str:
+    """What a value takes at the ``$`` at ``pos``: a whole reference, else ``${`` or ``$`` as text."""
+    reference = references.at(pos)
+    if reference:
+        return reference.written
+    return "${" if text.startswith("${", pos) else "$"
 
 
-def _split_trailing_env_braces(prefix_text: str, value: str) -> tuple[str, str]:
-    """Keep trailing ``}`` characters that close an outer ``${VAR:-...}`` wrapper out of a matched secret."""
-    if not _has_open_env_ref(prefix_text):
-        return value, ""
-    depth = 0
-    for pos, ch in enumerate(value):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            if depth == 0:
-                return value[:pos], value[pos:]
-            depth -= 1
-    return value, ""
+class _Userinfos:
+    """Where each URL userinfo in one text stops: at its ``:`` before a password, its ``@`` or any other end. A
+    ``${NAME:-default}`` in the user is one piece. Scans that reach a ``$`` another scan passed take its answer, so a
+    text of ``${A:-://}`` read from each of its schemes is still read once."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._references = EnvReferences(text, _USERINFO_DEFAULT_STOPS)
+        self._stops: dict[int, int] = {}
+
+    def __iter__(self) -> Iterator[tuple[int, int | None, int]]:
+        """Each userinfo's start, its ``:`` (``None`` without a password) and its ``@``."""
+        text = self._text
+        pos = 0
+        while (scheme := text.find("://", pos)) >= 0:
+            pos = scheme + 1
+            user = scheme + 3
+            stop = self._stop(user)
+            if text.startswith("@", stop) and stop > user:
+                yield user, None, stop
+                pos = stop
+            elif text.startswith(":", stop):
+                password = _PASSWORD_TEXT.match(text, stop + 1)
+                at = text.rfind("@", stop + 2, password.end()) if password else -1
+                if at > stop:
+                    yield user, stop, at
+                    pos = at
+
+    def _stop(self, pos: int) -> int:
+        text = self._text
+        passed: list[int] = []
+        while True:
+            pos = _USERINFO_TEXT.match(text, pos).end()
+            if not text.startswith("$", pos):
+                break
+            if pos in self._stops:
+                pos = self._stops[pos]
+                break
+            passed.append(pos)
+            pos += len(_skip_reference(text, pos, self._references))
+        self._stops.update(dict.fromkeys(passed, pos))
+        return pos
+
+
+def _with_defaults(text: str) -> tuple[str, list[int], list[int]]:
+    """``text`` with each ``${NAME:-default}`` replaced by its default, where in ``text`` each character is, and
+    where each default starts and ends, in turn."""
+    view: list[str] = []
+    where: list[int] = []
+    bounds: list[int] = []
+    pos = 0
+    for reference in EnvReferences(text):
+        if reference.default is not None:
+            default = reference.end - 1 - len(reference.default)
+            view += (text[pos:reference.start], reference.default)
+            where += [*range(pos, reference.start), *range(default, reference.end - 1)]
+            bounds += (default, reference.end - 1)
+            pos = reference.end
+    view.append(text[pos:])
+    where += range(pos, len(text))
+    return "".join(view), where, bounds
+
+
+def _runs(indices: list[int]) -> Iterator[tuple[int, int]]:
+    """``indices``, ascending, as the ranges of consecutive ones."""
+    start = previous = indices[0]
+    for index in indices[1:]:
+        if index != previous + 1:
+            yield start, previous + 1
+            start = index
+        previous = index
+    yield start, previous + 1
+
+
+def _mask_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    parts: list[str] = []
+    done = 0
+    for start, end in spans:
+        parts += (text[done:start], _redact_secret_value(text[start:end]))
+        done = end
+    return "".join(parts) + text[done:]
+
+
+def _mask_url_passwords(text: str) -> str:
+    """``text`` with each URL's userinfo password masked, read as written and with each ``${NAME:-default}`` in place
+    of its reference, as the URL is when ``NAME`` is unset: ``https://${AUTH:-user:pass}@host`` has a password. A user
+    that only a default holds with its ``@``, as in ``https://${GH:-token@github.com}``, is masked too, since a token
+    is often written there; ``https://${USER:-me}@host`` keeps it."""
+    text = _mask_spans(text, [(colon + 1, at) for _user, colon, at in _Userinfos(text) if colon is not None])
+    view, where, bounds = _with_defaults(text)
+
+    def in_default(index: int) -> bool:
+        return bisect.bisect_right(bounds, index) % 2 == 1
+
+    spans: list[tuple[int, int]] = []
+    for user, colon, at in _Userinfos(view):
+        if colon is not None:
+            spans += _runs(where[colon + 1:at])
+        elif in_default(where[at]) and not in_default(where[user - 1]):
+            *_, (start, end) = _runs(where[user:at + 1])
+            if end - 1 > start:
+                spans.append((start, end - 1))
+    return _mask_spans(text, spans)
+
+
+class _QueryValueEnd:
+    """Where a secret parameter's value ends in generated code, for the calls ``mask_secret_url_params`` makes on one
+    text, left to right. A value runs to ``&``, ``#``, whitespace, a quote, ``<>`` or a ``;`` that starts another
+    ``name=`` (``;page=1`` stays, ``alpha;omega`` is one value) and takes whole ``${NAME:-default}`` references,
+    whatever their default holds. A parameter inside a ``${NAME:-`` default also ends at the ``}`` that closes it, so
+    the ``}`` stays and a parameter after it is read on its own."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._references = EnvReferences(text, _QUERY_DEFAULT_STOPS)
+        self._counted = self._open = 0
+
+    def __call__(self, start: int) -> int:
+        text = self._text
+        in_default = self._opens_before(start)
+        depth = 0
+        pos = start
+        while mark := _QUERY_VALUE_MARK.search(text, pos):
+            pos, char = mark.start(), mark.group()
+            if char == "$":
+                taken = _skip_reference(text, pos, self._references)
+                depth += taken.count("{") - taken.count("}")
+                pos += len(taken)
+                continue
+            if char == "}" and in_default and not depth:
+                return pos
+            if char == ";" and not _NEXT_PARAMETER.match(text, pos):
+                pos += 1
+                continue
+            if char not in "{}":
+                return pos
+            depth = depth + 1 if char == "{" else max(depth - 1, 0)
+            pos += 1
+        return len(text)
+
+    def _opens_before(self, start: int) -> bool:
+        """Whether more ``${NAME:-`` than ``}`` come before ``start``, counting from where the last call stopped."""
+        for mark in _DEFAULT_MARK.finditer(self._text, self._counted, start):
+            if mark.group().endswith(":-"):
+                self._open += 1
+            elif mark.group() == "}" and self._open:
+                self._open -= 1
+        self._counted = start
+        return self._open > 0
 
 
 def _mask_url_secrets(text: str) -> str:
     """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references."""
-    def mask_val(val: str) -> str:
-        return val if _is_pure_env_ref(val) else _redact_secret_value(val)
-
-    def mask_query(match: re.Match[str]) -> str:
-        if not is_secret_name(unquote(match.group(2))):
-            return match.group(0)
-        secret, suffix = _split_trailing_env_braces(text[: match.start()], match.group(3))
-        return f"{match.group(1)}{mask_val(secret)}{suffix}"
-
-    text = _URL_PASSWORD.sub(
-        lambda m: f"{m.group(1)}{mask_val(m.group(0)[len(m.group(1)):-1])}@",
-        text,
-    )
-    return _QUERY_PARAM.sub(mask_query, text)
+    text = _mask_url_passwords(text)
+    return mask_secret_url_params(text, _QueryValueEnd(text), _redact_secret_value)
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:
