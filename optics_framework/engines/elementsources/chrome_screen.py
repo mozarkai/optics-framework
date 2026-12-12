@@ -53,9 +53,6 @@ class ChromeScreen(EncodedScreenshotSource):
     REQUIRED_DRIVER_TYPE = "chrome"
     polls_for_element = True
 
-    def __init__(self, driver: Any | None = None) -> None:
-        self.driver = driver
-
     def _require_driver(self) -> Any:
         return utils.require_driver(self.driver, "ChromeScreen")
 
