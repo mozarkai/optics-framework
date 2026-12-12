@@ -724,7 +724,7 @@ async function fileChanged(name, expected) {
   }
 }
 
-async function putBack(planned, name) {
+async function putBack(planned, name, handles) {
   const known = state.files.get(name);
   let current;
   try {
@@ -736,7 +736,7 @@ async function putBack(planned, name) {
   }
   // A new file exists empty from its creation, before its write shows. An editor's text is anything else:
   // keep it and say so rather than overwrite it.
-  if (current !== planned.files[name] && !(known === undefined && current === "")) {
+  if (current !== planned.files[name] && !(known === undefined && !handles.has(name) && current === "")) {
     throw new Error(`${name} changed while the save was rolling back`);
   }
   if (known) return writeText(known.handle, planned.before.get(name));
@@ -759,7 +759,7 @@ async function writeFiles(planned) {
       handles.set(name, handle);
     }, Promise.resolve());
   } catch (error) {
-    const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name))))
+    const kept = (await Promise.allSettled(changed.map((name) => putBack(planned, name, handles))))
       .flatMap((result, index) => (result.status === "rejected" ? [changed[index]] : []));
     if (!kept.length) throw error;
     throw new Error(`${error.message}. These files were not rolled back: ${kept.join(", ")}; open the project again and check them.`);

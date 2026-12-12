@@ -13,6 +13,7 @@ The full-screen terminal UI lives in :mod:`optics_framework.helper.live_tui`.
 import os
 import re
 import csv
+import io
 import sys
 import time
 import difflib
@@ -31,7 +32,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, test_context, utils
+from optics_framework.common import fallback, keyword_outcome, test_context, utils, safe_fs
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -915,9 +916,8 @@ class LiveController:
                 raise SaveConflictError(conflicts)
 
         step_count = len(self.recorded)
-        self._append_module_csv(modules_path, mod)
-        self._append_test_case_csv(test_cases_path, tc, mod)
-        elements_path = self._write_elements()
+        planned, snapshots, elements_path = self._plan_recording_save(modules_path, test_cases_path, tc, mod)
+        safe_fs.write_files(self.folder_path, planned, snapshots)
 
         artifacts_path: Optional[str] = None
         if os.path.isdir(self._artifacts_dir) and os.listdir(self._artifacts_dir):
@@ -942,6 +942,78 @@ class LiveController:
             appended_module=module_exists,
             appended_test_case=test_case_exists,
         )
+
+    @staticmethod
+    def _csv_snapshot(path: str) -> str | None:
+        """Read exact text and line endings for conflict-aware project writes."""
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as stream:
+                return stream.read()
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def _render_csv(header: list[str], rows: list[dict[str, str]]) -> str:
+        stream = io.StringIO(newline="")
+        writer = csv.DictWriter(stream, fieldnames=header, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows({col: (row.get(col) or "") for col in header} for row in rows)
+        return stream.getvalue()
+
+    def _plan_module_csv(self, path: str, module_name: str) -> str:
+        rows = self._read_rows(path)
+        for func_name, params in self.recorded:
+            row = {"module_name": module_name, "module_step": keyword_to_title(func_name)}
+            for index, value in enumerate(params, start=1):
+                row[f"param_{index}"] = escape_csv_value(value)
+            rows.append(row)
+        header = dict.fromkeys(["module_name", "module_step"])
+        for row in rows:
+            header.update(dict.fromkeys(key for key in row if key))
+        return self._render_csv(list(header), rows)
+
+    def _plan_test_case_csv(self, path: str, test_case: str, module_name: str) -> str:
+        rows = [{**row, "test_step": step} for row in self._read_rows(path) for step in test_steps(row)]
+        step = {"test_case": test_case, "test_step": module_name, **({"device": self.device} if self.device else {})}
+        if not any(all((row.get(col) or "").strip() == value for col, value in step.items()) for row in rows):
+            rows.append(step)
+        header = dict.fromkeys(["test_case", "test_step"])
+        for row in rows:
+            header.update(dict.fromkeys(key for key in row if key and not key.startswith("test_step#")))
+        return self._render_csv(list(header), rows)
+
+    def _plan_elements_csv(self, existing: str | None, elements_path: str, before: str | None) -> str:
+        text = "Element_Name,Element_ID\r\n" if before is None else before
+        present = self._existing_element_names(elements_path)
+        only = None if existing is not None else self._agent_elements
+        rows = [(escape_csv_value(name), escape_csv_value(value))
+                for name, value in self._elements_to_save(present, only)]
+        if not rows:
+            return text
+        terminator = "\r\n" if text.endswith("\r\n") else "\n"
+        stream = io.StringIO(newline="")
+        if text and not text.endswith(("\r", "\n")):
+            stream.write(terminator)
+        csv.writer(stream, lineterminator=terminator).writerows(rows)
+        return text + stream.getvalue()
+
+    def _plan_recording_save(
+        self, modules_path: str, test_cases_path: str, test_case: str, module_name: str
+    ) -> tuple[dict[str, str], dict[str, str | None], str]:
+        """Plan all three CSVs in memory before writing any file."""
+        self.ensure_elements_loaded()
+        existing = self._find_elements_csv()
+        elements_path = existing or os.path.join(self.folder_path, "elements", "elements.csv")
+        paths = (modules_path, test_cases_path, elements_path)
+        if len({os.path.normcase(os.path.abspath(path)) for path in paths}) != len(paths):
+            raise OpticsError(Code.E0501, "Module, test-case, and element CSV destinations must be distinct.")
+        before = {path: self._csv_snapshot(path) for path in paths}
+        planned = {
+            modules_path: self._plan_module_csv(modules_path, module_name),
+            test_cases_path: self._plan_test_case_csv(test_cases_path, test_case, module_name),
+            elements_path: self._plan_elements_csv(existing, elements_path, before[elements_path]),
+        }
+        return planned, before, elements_path
 
     @staticmethod
     def _sanitize_name(name: str) -> str:
