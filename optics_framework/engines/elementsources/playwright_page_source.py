@@ -13,11 +13,6 @@ from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
 
-
-PLAYWRIGHT_NOT_INITIALISED_MSG = (
-    "Playwright driver is not initialized for PlaywrightPageSource."
-)
-
 # Compact web inspector (get_interactive_elements(compact=True)). HTML carries no
 # clickable/editable attributes, so actionable nodes are inferred from tag/role/type.
 WEB_TAP_TAGS = frozenset({"button", "summary", "label"})
@@ -1084,10 +1079,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
     def __init__(self, driver: Optional[Any] = None):
         # 🔑 DO NOT validate here
-        self.driver = driver
+        super().__init__(driver)
         self.page = None
-        self.tree = None
-        self.root = None
         self._frames: List[Tuple[Any, Any]] = []
         self._shown = None  # the ShownFrame being inspected; None for the top document
 
@@ -1128,14 +1121,6 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
 
         self.page = self.driver.page
         return self.page
-
-    def capture(self):
-        internal_logger.exception(
-            "PlaywrightPageSource does not support screen capture."
-        )
-        raise NotImplementedError(
-            "PlaywrightPageSource does not support screen capture."
-        )
 
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page."""

@@ -16,15 +16,6 @@ APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSou
 class AppiumPageSource(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
 
-    driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
-    tree: Optional[Any]
-    root: Optional[Any]
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.tree = None
-        self.root = None
-
     def _require_webdriver(self) -> WebDriver:
         if self.driver is None:
             internal_logger.error(
@@ -36,11 +27,6 @@ class AppiumPageSource(ElementSourceInterface):
         if hasattr(self.driver, "driver"):
             return self.driver.driver
         raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
-
-    def capture(self):
-        internal_logger.exception('Appium Page Source does not support capturing the screen state.')
-        raise NotImplementedError(
-            'Appium Page Source does not support capturing the screen state.')
 
     def get_page_source(self) -> Tuple[str, str]:
         ui_helper = self._ui_helper()

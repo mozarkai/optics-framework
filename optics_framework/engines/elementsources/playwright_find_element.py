@@ -21,10 +21,7 @@ _RECT_SCRIPT = """els => {
 class PlaywrightFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "playwright"
     polls_for_element = True
-
-    def __init__(self, driver: Optional[Any] = None):
-        self.driver = driver
-        self.page = None
+    page: Optional[Any] = None
 
     def _require_page(self):
         if self.driver is None or not hasattr(self.driver, "page"):
@@ -35,14 +32,6 @@ class PlaywrightFindElement(ElementSourceInterface):
         self.page = self.driver.page
         return self.page
 
-    def capture(self) -> None:
-        internal_logger.exception(
-            "PlaywrightFindElement does not support capture()"
-        )
-        raise NotImplementedError(
-            "PlaywrightFindElement does not support capture()"
-        )
-
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page."""
         page = self._require_page()
@@ -52,14 +41,6 @@ class PlaywrightFindElement(ElementSourceInterface):
         for _, document in frames:
             mask_passwords(document)
         return (html_with_frames(page, tree, frames) if frames else html), str(timestamp)
-
-    def get_interactive_elements(self, filter_config: Optional[List[str]] = None) -> List[Any]:
-        internal_logger.exception(
-            "PlaywrightFindElement does not support get_interactive_elements()"
-        )
-        raise NotImplementedError(
-            "PlaywrightFindElement does not support get_interactive_elements()"
-        )
 
     def _element_timeout_s(self) -> float:
         timeout = getattr(self.driver, "element_timeout_s", None)
