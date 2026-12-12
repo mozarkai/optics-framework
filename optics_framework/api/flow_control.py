@@ -1191,20 +1191,23 @@ class FlowControl:
 
         # Parse and apply expression
         expr = expression.lower()
-        if expr.startswith("+"):
-            number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date += timedelta(days=number)
-            else:
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-        elif expr.startswith("-"):
-            number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date -= timedelta(days=number)
-            else:
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
+        if expr[:1] in ("+", "-"):
+            match = re.fullmatch(r"([+-])\s*(\d+)\s+days?", expr)
+            if not match:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Unsupported expression format: {expression}",
+                    hint="Use '+N days', '-N days', 'today' or 'now'.",
+                )
+            try:
+                days = int(match.group(2))
+                base_date += timedelta(days=days if match.group(1) == "+" else -days)
+            except (OverflowError, ValueError) as e:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Date expression goes out of the supported date range: {expression}",
+                    hint="Use a smaller number of days.",
+                ) from e
         elif expr in ("today", "now"):
             pass  # No change
         else:
