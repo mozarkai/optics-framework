@@ -106,11 +106,6 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     ) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
         return utils.bbox_from_webelement_like(element)
 
-    def locate_using_index(self) -> None:
-        msg = 'Selenium Page Source does not support locating elements using index.'
-        internal_logger.error(msg)
-        raise NotImplementedError(msg)
-
     def assert_elements(self, elements: list, timeout: int = 30, rule: str = 'any') -> None:
         self._require_webdriver()
         selenium_locator.wait_for(self.driver, elements, timeout, rule)

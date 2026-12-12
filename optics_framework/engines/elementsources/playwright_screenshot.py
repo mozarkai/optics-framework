@@ -57,11 +57,3 @@ class PlaywrightScreenshot(EncodedScreenshotSource):
         raise NotImplementedError(
             "PlaywrightScreenshot does not support locating elements."
         )
-
-    def locate_using_index(self):
-        internal_logger.exception(
-            "PlaywrightScreenshot does not support locating elements using index."
-        )
-        raise NotImplementedError(
-            "PlaywrightScreenshot does not support locating elements using index."
-        )

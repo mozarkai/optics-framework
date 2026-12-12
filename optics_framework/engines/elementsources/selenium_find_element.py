@@ -62,8 +62,3 @@ class SeleniumFindElement(ElementSourceInterface):
 
     def check_elements(self, elements: list[str], visible: bool = False) -> list[bool]:
         return selenium_locator.check(self.driver, elements, visible)
-
-    def locate_using_index(self) -> None:
-        msg = 'Selenium Find Element does not support locating elements using index.'
-        internal_logger.error(msg)
-        raise NotImplementedError(msg)

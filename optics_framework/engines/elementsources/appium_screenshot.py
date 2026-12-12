@@ -46,7 +46,3 @@ class AppiumScreenshot(EncodedScreenshotSource):
     def locate(self, element, index=None) -> tuple:
         internal_logger.exception("AppiumScreenshot does not support locating elements.")
         raise NotImplementedError("AppiumScreenshot does not support locating elements.")
-
-    def locate_using_index(self):
-        internal_logger.exception("AppiumScreenshot does not support locating elements using index.")
-        raise NotImplementedError("AppiumScreenshot does not support locating elements using index.")
