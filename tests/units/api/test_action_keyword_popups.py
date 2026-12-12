@@ -42,6 +42,15 @@ def seen(events, *keys):
 
 
 class TestPressElement:
+    def test_successful_popup_retry_does_not_save_action_failure(self, tmp_path, fake_time):
+        phone = Phone(app(), rate_us())
+        action = phone_keywords(phone, tmp_path, rules=[rule()], capture_policy="on_failure").action_keyword
+
+        action.press_element("Balance card")
+
+        assert phone.taps == [MAYBE_LATER, CARD]
+        assert not list(tmp_path.glob("*press_element_failure.jpg"))
+
     def test_a_popup_that_hides_the_element(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())
         keywords(phone, rule()).action_keyword.press_element("Balance card")
