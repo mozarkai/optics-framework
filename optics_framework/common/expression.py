@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pandas as pd
+from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common.error import Code, OpticsError, plain
 
@@ -129,9 +130,11 @@ class _Evaluator:
         return self.names[name]
 
     def unary(self, op: ast.unaryop, value: Any) -> Any:
-        return _UNARY[type(op)](value)
+        number = None if isinstance(op, ast.Not) else _number(value)
+        return _UNARY[type(op)](value if number is None else number)
 
     def binary(self, op: ast.operator, left: Any, right: Any) -> Any:
+        left, right = _as_numbers(left, right)
         self._check_cost(op, left, right)
         result = _BINARY[type(op)](left, right)
         if isinstance(result, int) and result.bit_length() > MAX_INT_BITS:
@@ -259,6 +262,19 @@ class _RowFilter(_Evaluator):
         return _COMPARE[type(op)](left, right)
 
 
+def _as_numbers(left: Any, right: Any) -> tuple[Any, Any]:
+    """Both operands as numbers when each is one or reads as one, else as they are."""
+    numbers = (_number(left), _number(right))
+    return (left, right) if None in numbers else numbers
+
+
+def _number(value: Any) -> int | float | None:
+    """A number, or the ``number`` text carries when it reads as one (a Condition's stored ``"2"``)."""
+    if isinstance(value, str):
+        return getattr(value, "number", None)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _numeric(value: Any) -> bool:
     if isinstance(value, pd.Series):
         return pd.api.types.is_numeric_dtype(value)
@@ -268,6 +284,30 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
+    """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
+    matches = jsonpath_parse(path).find(data)
+    return (True, matches[0].value) if matches else (False, None)
+
+
+def validate_condition(condition: str) -> None:
+    """Check the assertion grammar before a response is claimed."""
+    source, _ = _rewrite(condition, {"$": _VALUE})
+    evaluator = _Evaluator(condition, {_VALUE: None}, _CONDITION_FUNCTIONS, source)
+    tree = evaluator._parse()
+    # The evaluator permits positional calls to these builtins only.
+    arities = {"len": (1, 1), "str": (0, 3), "int": (0, 2), "float": (0, 1), "bool": (0, 1)}
+    calls = set()
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        calls.add(call.func)
+        minimum, maximum = arities[call.func.id]
+        if not minimum <= len(call.args) <= maximum:
+            raise OpticsError(Code.E0403, message=f"Invalid argument count for {call.func.id}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node not in calls:
+            evaluator.name(node.id)
 
 
 def check_condition(condition: str, value: Any) -> Any:

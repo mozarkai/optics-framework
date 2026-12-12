@@ -11,13 +11,33 @@ _optics_paths() {
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
 }
 
+_optics_has_project() {
+  local i word selection=0 positional=0
+  for ((i=2; i<COMP_CWORD; i++)); do
+    word=${COMP_WORDS[i]}
+    [[ $positional == 1 ]] && return 0
+    case $word in
+      --) positional=1 ;;
+      --runner|--framework|--output)
+        ((i++))
+        [[ ${COMP_WORDS[i]} == = ]] && ((i++))
+        selection=0
+        ;;
+      --include|--exclude|--on|--include=*|--exclude=*|--on=*) selection=1 ;;
+      -*) selection=0 ;;
+      *) [[ $selection == 0 ]] && return 0 ;;
+    esac
+  done
+  return 1
+}
+
 _optics_completions() {
   local cur prev words cword
   _init_completion || return
 
-  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate setup serve mcp completion"
+  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate chrome setup serve mcp upgrade completion"
 
-  local template_options="android android_tv ble_camera ble_usb browser browser_profile ios lg_tv mac_cloud mac_local mobile_web samsung_tv windows_cloud"
+  local template_options="android android_tv ble_camera ble_usb browser browser_profile electron ios lg_tv mac_cloud mac_local mainframe mobile_web samsung_tv two_browsers windows_cloud"
   local runner_options="test_runner pytest"
   # Only the two-space-indented lines are engine keys; category headers are not
   # indented, so this needs no per-header filter.
@@ -69,8 +89,12 @@ _optics_completions() {
     dry_run|dry-run|execute)
       if [[ $prev == "--runner" ]]; then
         _optics_words "$runner_options"
-      else
-        _optics_words "--runner --use-printer --no-use-printer --include --exclude -h --help"
+      elif [[ $prev == "--output" ]]; then
+        _optics_words "auto tree plain jsonl none"
+      elif [[ $cur == -* ]] || _optics_has_project; then
+        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude --on -h --help"
+      elif [[ $prev != "--include" && $prev != "--exclude" && $prev != "--on" ]]; then
+        _optics_paths -d
       fi
       ;;
 
@@ -86,15 +110,14 @@ _optics_completions() {
       ;;
 
     generate)
-      _optics_words "-h --help"
       if [[ $prev == "--framework" ]]; then
         _optics_words "pytest robot"
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
-      elif [[ $prev == "--project_path" ]]; then
-        _optics_paths -d
+      elif [[ $cur == -* ]] || _optics_has_project; then
+        _optics_words "--framework --output --on -h --help"
       else
-        : # keep the default --help completion set above
+        _optics_paths -d
       fi
       ;;
 
@@ -107,6 +130,20 @@ _optics_completions() {
           _optics_words "--install --list -h --help"
           ;;
       esac
+      ;;
+
+    chrome)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        _optics_words "setup status default where uninstall -h --help"
+      elif [[ ${COMP_WORDS[2]} == "setup" && $prev == "--browser" ]]; then
+        _optics_words "chrome chrome-beta chrome-for-testing chromium brave msedge"
+      elif [[ ${COMP_WORDS[2]} == "setup" ]]; then
+        _optics_words "--browser --no-wait --no-open -h --help"
+      elif [[ ${COMP_WORDS[2]} == "status" ]]; then
+        _optics_words "--json -h --help"
+      else
+        _optics_words "-h --help"
+      fi
       ;;
 
     serve)

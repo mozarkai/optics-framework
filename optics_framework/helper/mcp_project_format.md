@@ -20,6 +20,12 @@ One row per (test case, module) in run order; `test_step` holds a MODULE name
     Set Alarm,Open Clock
     Set Alarm,Create Alarm
 
+A project for several devices adds a `device` column: each row names the device
+of the `devices` block of config.yaml that runs the module.
+    test_case,test_step,device
+    Book Ride,Sign In,rider
+    Book Ride,Accept Ride,driver
+
 ## modules/modules.csv  — columns: module_name,module_step,param_1,param_2,...
 One row per step. `module_step` is a keyword's display name (Title Case of the
 tool/keyword name: `press_element` -> "Press Element"; full catalog at the
@@ -150,6 +156,13 @@ the environment.
             headers:
               Authorization: Bearer ${GRID_TOKEN}
 
+## The user's own browser (chrome)
+The user's own signed-in Chrome, Brave or Edge uses `driver_sources: chrome` and `elements_sources: chrome_screen` (`capabilities: {profile, browser, tab}`, where `profile` is a row's `selector` from `optics://browser-profiles`); the user runs `optics chrome setup` once.
+
+## Mainframe (TN3270)
+Mainframe 3270 terminals use `driver_sources: tn3270` and `elements_sources: tn3270_screen` (`url: "tn3270://host:port"` or `"tn3270s://host:port"`, with `capabilities: {model, codepage, lu_name}`).
+Supported locators: `field=<caption_or_label>`, `label=<label>`, `pos=row,col`, `region=r1,c1,r2,c2`, `value=<text>`, `key=<Exit|PF3>`, `//field[...]`, and `//key[...]`. Non-display password fields are masked from XML, CRT screenshots, and `region=`/`value=` reads. Popup rules support `action: {type: key, target: ENTER}`.
+
 ## Control flow & data (author these into modules; the runner executes them)
 A module step is any keyword from the `optics://keywords` catalog — including the
 control-flow/data keywords that only run under the CSV runner, not as a live
@@ -183,6 +196,23 @@ caption, id or locator has a secret word such as password or PIN, is written as
 its own element with the value `<redacted>`. Before you run the suite, write the
 value as `@:value` or set it with `Read Data,${name},ENV:NAME`. A `check` with
 `absent` items has no keyword form and is left out.
+
+## Several devices
+A session that `start_session` started with `devices` gives one steps resource for
+each device. To write one suite from them, give config.yaml a `devices` block and
+each test case row its device:
+    devices:
+      rider:
+        driver_sources:
+          - appium: {enabled: true, url: "<driver server url>", capabilities: {}}
+        values: {phone_number: "5550100"}
+      driver:
+        driver_sources:
+          - appium: {enabled: true, url: "<driver server url>", capabilities: {}}
+A top-level `driver_sources` entry must not be enabled beside the block; the other
+top-level sections are for every device, and an entry can set its own. A step reads
+a value of its device as `${phone_number}`, and a value that one device keeps with
+`store_as=name` is `${name}` on every device.
 
 ## Escaping
 CSV values containing commas are quoted by the writer; a literal newline, tab or

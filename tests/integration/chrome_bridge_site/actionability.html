@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Actionability</title></head>
+<body>
+<button id="disabled" disabled onclick="window.clicked = 'disabled'">Disabled action</button>
+<div style="position:relative;width:200px;height:60px">
+  <button id="covered" style="width:200px;height:60px" onclick="window.clicked = 'covered'">Covered action</button>
+  <div id="overlay" style="position:absolute;inset:0;background:rgba(0,0,0,.5)"></div>
+</div>
+<button id="normal">Normal action</button>
+<script>
+window.events = [];
+for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+  document.getElementById("normal").addEventListener(type, () => window.events.push(type));
+}
+</script>
+</body></html>

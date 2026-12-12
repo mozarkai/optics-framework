@@ -81,8 +81,8 @@ def extract_visible_text(page_source: str) -> str:
 
 
 def describe_detected_error(error: Dict) -> str:
-    """One detected error as ``code | severity | match_string | description``, leaving out empty parts."""
-    parts = (error["error_code"], error.get("severity", ""), error.get("match_string", ""), error.get("description", ""))
+    """One detected error as ``code | severity | match_string | description``, leaving out empty parts; the device that shows it comes first."""
+    parts = (error.get("device", ""), error["error_code"], error.get("severity", ""), error.get("match_string", ""), error.get("description", ""))
     return " | ".join(filter(None, parts))
 
 

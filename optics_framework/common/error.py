@@ -35,6 +35,8 @@ class Code(StrEnum):
     E0104 = "E0104"
     E0105 = "E0105"
     E0106 = "E0106"
+    E0107 = "E0107"
+    E0108 = "E0108"
     W0104 = "W0104"
 
     # Element location issue
@@ -64,6 +66,7 @@ class Code(StrEnum):
     E0407 = "E0407"
     E0408 = "E0408"
     E0409 = "E0409"
+    E0410 = "E0410"
 
     # Config/File issues
     E0501 = "E0501"
@@ -94,13 +97,14 @@ class Code(StrEnum):
 
 
 class ErrorSpec(BaseModel):
-    """A known code: its default message, category, HTTP status and the next step a person can take."""
+    """A known code: its default message, category, HTTP status, the next step a person can take and the site page about it."""
 
     code: Code
     default_message: str
     category: Category
     default_status: int = 500
     hint: Optional[str] = None
+    docs: Optional[str] = None
     meta: Optional[Dict[str, Any]] = None
 
     model_config = {
@@ -123,6 +127,10 @@ _SPECS = (
      "Use a different keyword on this platform."),
     (Code.E0106, Category.DRIVER, 500, "The driver session ended",
      "The device or the driver server stopped the session. Examine the device, then run again."),
+    (Code.E0107, Category.DRIVER, 503, "No device of the provider was free in time",
+     "Other runs use the plan's parallel sessions. Raise lease.wait_s in config.yaml, or run when they are free."),
+    (Code.E0108, Category.DRIVER, 400, "The provider has no device that the entry asks for",
+     "Widen the device selector of the entry in config.yaml to devices the provider lists."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
     (Code.E0201, Category.ELEMENT, 404, "The element is not on the screen", _NOT_FOUND_HINT),
     (Code.X0201, Category.ELEMENT, 500, "The element was not found with any of its locators", _NOT_FOUND_HINT),
@@ -156,6 +164,8 @@ _SPECS = (
     (Code.E0407, Category.KEYWORD, 409, "Popup keeps coming back", None),
     (Code.E0408, Category.KEYWORD, 409, "Popup stopped the step", None),
     (Code.E0409, Category.KEYWORD, 409, "Popup dismissed, the step looks for its element again", None),
+    (Code.E0410, Category.KEYWORD, 422, "The API response does not match its definition",
+     "Read the response in api_details.log in the execution output, then correct the API definition or the backend."),
     (Code.E0501, Category.CONFIG, 400, "A required setting or file is missing",
      "Correct config.yaml, or add the missing file."),
     (Code.X0502, Category.CONFIG, 500, "Could not read a file", None),
@@ -179,8 +189,12 @@ _SPECS = (
      "Add the element to the elements file of the project."),
 )
 
+_DOCS = {Code.E0501: "docs/reference/config.md", Code.E0503: "docs/reference/config.md"}
+
 ERROR_REGISTRY: Dict[str, ErrorSpec] = {
-    code: ErrorSpec(code=code, category=category, default_status=status, default_message=message, hint=hint)
+    code: ErrorSpec(
+        code=code, category=category, default_status=status, default_message=message, hint=hint, docs=_DOCS.get(code),
+    )
     for code, category, status, message, hint in _SPECS
 }
 
@@ -485,6 +499,13 @@ class ElementNotFound(OpticsError):
         if not errors or not all(isinstance(e, ElementNotFound) and e.specific is None for e in errors):
             return None
         return ElementNotFound.describe(tuple(locator for e in errors for locator in e.locators))
+
+
+class NotActed(OpticsError):
+    """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
+
+    def __init__(self, message: str, cause: Optional[BaseException] = None):
+        super().__init__(Code.E0201, message=message, cause=cause)
 
 
 def undefined_element(name: str) -> OpticsError:

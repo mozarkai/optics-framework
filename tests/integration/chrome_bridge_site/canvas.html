@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Canvas Page</title></head>
+<body style="margin:0">
+<canvas id="c" width="600" height="200"></canvas>
+<script>
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 600, 200);
+ctx.fillStyle = "#000"; ctx.font = "bold 48px sans-serif"; ctx.fillText("CANVASWORD", 40, 110);
+window.canvasClicks = 0;
+c.addEventListener("click", () => window.canvasClicks++);
+</script>
+</body></html>
