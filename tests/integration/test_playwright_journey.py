@@ -631,6 +631,42 @@ def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
     assert ">Typed nothing<" in source.read_text(encoding="utf-8")
 
 
+def test_a_wait_for_another_match_index_does_not_cut_the_next_wait_short(tmp_path):
+    # The ladder tries #a at index 1, then at index 0, before #b. Only one #a ever shows, 5 s after the page loads: the
+    # index-1 try must not cut the index-0 try's wait for #a short, as a shared wait with #b would.
+    page = tmp_path / "late.html"
+    page.write_text(
+        "<p id='done'>Not pressed</p><script>setTimeout(() => { const a = document.createElement('button');"
+        " a.id = 'a'; a.textContent = 'A'; a.onclick = () => { document.getElementById('done').textContent = 'Pressed'; };"
+        " document.body.append(a); }, 5000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${late},1,0,0,${at}", "Assert Presence,Pressed"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("late,css=#a,css=#b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_value_is_not_pressed_before_the_elements_other_index(tmp_path):
+    # One #a and two .b buttons, tried at index 1 and then 0. The ladder presses #a at index 0 before it tries .b, so
+    # no shared wait may find the second .b while it looks for the second #a.
+    page = tmp_path / "buttons.html"
+    page.write_text(
+        "<p id='pressed'>None</p><script>const shown = document.getElementById('pressed');"
+        " for (const [id, cls, name] of [['a', '', 'A'], ['', 'b', 'B1'], ['', 'b', 'B2']]) {"
+        " const button = Object.assign(document.createElement('button'), {textContent: name});"
+        " if (id) button.id = id; if (cls) button.className = cls;"
+        " button.onclick = () => { shown.textContent = 'Pressed ' + name; }; document.body.append(button); }</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${button},1,0,0,${at}", "Assert Presence,Pressed A"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("button,css=#a,css=.b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
     # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
     # Sign in. A web lookup cannot keep to the area, so the heading must not end the link's wait.

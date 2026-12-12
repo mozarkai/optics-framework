@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from optics_framework.common import poll_wait
 from optics_framework.engines.drivers import selenium_locator
+from tests.units.fakes import FakeTime
 
 
 class Page:
@@ -52,3 +53,26 @@ def test_a_later_locator_does_not_win_the_look_after_a_screen_read_found_the_ele
 
     assert match is None
     assert fallbacks.answer is None
+
+
+def test_later_locators_start_no_query_past_the_deadline(monkeypatch):
+    # Each query costs a second, so a sweep of the element and 20 absent later locators costs 21 s. The second sweep
+    # starts at about 21 s, with 4 s left of a 25 s timeout: it must stop at the deadline, not run 21 s more.
+    clock = FakeTime()
+    monkeypatch.setattr(selenium_locator, "time", clock)
+    monkeypatch.setattr(poll_wait, "time", clock)
+    page = Page({})
+    find_elements = page.find_elements
+
+    def slow(by, value):
+        clock.sleep(1.0)
+        return find_elements(by, value)
+
+    page.find_elements = slow
+    later = tuple(f"css=#gone-{n}" for n in range(20))
+
+    match, fallbacks = _find(page, "css=#total", later, timeout_s=25.0)
+
+    assert match is None
+    assert fallbacks.ran_out
+    assert clock.now < 25.0 + 2

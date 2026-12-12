@@ -1912,7 +1912,7 @@ class _StepWait:
 
     def _screen_changed(self) -> None:
         """Forget what the waits so far saw: the step's notes, and this try's own look-once and run-out state. The
-        later locators are worked out again, without any value the step may no longer act on."""
+        later locators get a fresh wait."""
         fallback.forget_waits()
         self.once = False
         self._noted = False
@@ -1971,9 +1971,10 @@ def _later_values(element: str) -> list[str]:
     """The values after ``element`` in its step's fallback list that a web source can wait for, up to the first one it
     cannot (an image, say): that value keeps its own try, so a web value after it never wins before it is tried. When
     one of them cannot be resolved (an undefined ``${name}`` inside it), this try looks only for ``element``; that value
-    fails on its own try, as it did before. So does a step whose ladder stops at ``MAX_ATTEMPTS``: a wait must not act
-    on a value the ladder never reaches."""
-    if fallback.capped():
+    fails on its own try, as it did before. So does a step whose ladder tries its values in another order than a wait
+    would (``fallback.shares_wait``): a wait must not act on a value before the combinations the ladder tries first, or
+    on one it never reaches."""
+    if not fallback.shares_wait():
         return []
     try:
         values = list(fallback.alternatives(element))

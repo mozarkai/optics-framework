@@ -87,9 +87,12 @@ def checks_kept_short() -> bool:
 
 
 def check_ms(timeout_ms: float) -> float:
-    """How long an act's checks before it sends anything may wait, given its own ``timeout_ms``."""
+    """How long an act's checks before it sends anything may wait, given its own ``timeout_ms`` (0 for no limit,
+    as Playwright reads it)."""
     budget = _check_budget.get()
-    return timeout_ms if budget is None else min(timeout_ms, budget * 1000)
+    if budget is None:
+        return timeout_ms
+    return budget * 1000 if timeout_ms <= 0 else min(timeout_ms, budget * 1000)
 
 
 def in_order(element: str, fallbacks: Fallbacks | None) -> tuple[str, ...]:
@@ -123,25 +126,25 @@ def round_missed() -> None:
         check()
 
 
-def _give_up(interval: float, deadline: float) -> bool:
-    """After a poll that missed: True once ``deadline`` (``time.monotonic``) has passed or the waiter found the element;
-    otherwise pause and return False. Without a waiter the pause is ``interval``, as before; a waiter's pause stops at
-    the deadline."""
+def _give_up(interval: float, deadline: float) -> str | None:
+    """After a poll that missed: ``"deadline"`` once ``deadline`` (``time.monotonic``) has passed, ``"found"`` when
+    the waiter found the element (even if checking its find took it past the deadline); otherwise pause and return
+    None. Without a waiter the pause is ``interval``, as before; a waiter's pause stops at the deadline."""
     left = deadline - time.monotonic()
     if left <= 0:
-        return True
+        return "deadline"
     waiter = _waiter.get()
     if waiter is None:
         time.sleep(interval)
-        return False
-    return waiter(min(interval, left), left)
+        return None
+    return "found" if waiter(min(interval, left), left) else None
 
 
 class Looks:
     """The pauses of one web lookup. When a screen read ends the wait early, the page gets one more look, so a page
     element that appeared while OCR was reading still wins over the read. A lookup that also looks for ``fallbacks``
-    marks them run out when it waits until its deadline, and leaves them out of that last look: the read found the
-    element itself, which a later locator must not beat."""
+    marks them run out when it waits until its deadline. After a screen read ended the wait, the last look leaves
+    them out: the read found the element itself, which a later locator must not beat."""
 
     def __init__(self, interval: float, deadline: float, fallbacks: Fallbacks | None = None):
         self._interval, self._deadline, self._last = interval, deadline, False
@@ -151,9 +154,10 @@ class Looks:
         """After a look that missed: True when the lookup should return nothing."""
         if self._last:
             return True
-        if not _give_up(self._interval, self._deadline):
+        ended = _give_up(self._interval, self._deadline)
+        if ended is None:
             return False
-        if time.monotonic() >= self._deadline:
+        if ended == "deadline":
             if self._fallbacks is not None:
                 self._fallbacks.ran_out = True
             return True
@@ -164,6 +168,10 @@ class Looks:
         """What the next look tries: ``every`` lookup, the element's and its later locators', or only the element's
         ``own`` once a screen read ended the wait."""
         return own if self._last and self._fallbacks is not None else every
+
+    @property
+    def deadline(self) -> float:
+        return self._deadline
 
 
 def found(element: str, locator: str, fallbacks: Fallbacks | None) -> None:

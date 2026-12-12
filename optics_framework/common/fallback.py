@@ -195,11 +195,15 @@ def note_waited(values: Sequence[Any]) -> None:
         ladder.waited.update(values)
 
 
-def capped() -> bool:
-    """Whether the active step's ladder stops before its last combination (``MAX_ATTEMPTS``), so some of its values
-    are never tried."""
+def shares_wait() -> bool:
+    """Whether a try of the active step may look for the values after its own in the same wait: only when one param
+    has several values and the ladder tries them all. Another param with several values (an index, say) varies faster,
+    so the ladder tries the element's other combinations before the next element value; past ``MAX_ATTEMPTS`` it never
+    tries some values at all."""
     ladder = _active_ladder.get()
-    return ladder is not None and ladder.total > ladder.limit
+    if ladder is None:
+        return False
+    return ladder.total <= ladder.limit and sum(len(values) > 1 for values in ladder.candidates) <= 1
 
 
 def forget_waits() -> None:
