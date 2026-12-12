@@ -286,10 +286,15 @@ def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, 
     return _Evaluator(expression, names, functions or {}).run()
 
 
+def jsonpath_matches(data: Any, path: str) -> list[Any]:
+    """Every value JSONPath ``path`` matches in ``data``, in document order."""
+    return [match.value for match in jsonpath_parse(path).find(data)]
+
+
 def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
     """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
-    matches = jsonpath_parse(path).find(data)
-    return (True, matches[0].value) if matches else (False, None)
+    matches = jsonpath_matches(data, path)
+    return (True, matches[0]) if matches else (False, None)
 
 
 def validate_condition(condition: str) -> None:

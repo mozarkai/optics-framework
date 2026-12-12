@@ -188,6 +188,11 @@ driver_sources:
           Authorization: "Bearer raw-bearer-token"
           X-Hub-Key: "${HUB_KEY}"
         api_key_env: HUB_API_KEY
+text_detection:
+  - googlevision:
+      enabled: true
+      capabilities:
+        credentials_path: /keys/service-account.json
 elements_sources:
   - appium_find_element:
       enabled: true
@@ -203,6 +208,7 @@ elements_sources:
         assert "${HUB_TOKEN}" in code
         assert "${HUB_KEY}" in code
         assert "HUB_API_KEY" in code
+        assert "/keys/service-account.json" in code
         assert "resolve_config_file" in code
         assert "Redacted secret value(s)" in caplog.text
 
@@ -416,6 +422,16 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "https://app.example.com/cb#access_token=raw-token&state=${STATE}&expires_in=3600",
+            "https://app.example.com/cb#access_token=****&state=${STATE}&expires_in=3600",
+        ),
+        ("https://h/#tab=1?token=raw-token", "https://h/#tab=1?token=****"),
+        ("${BASE:-https://h/#tab=1}?token=raw-token", "${BASE:-https://h/#tab=1}?token=****"),
+        ("https://h/#x=${A:-?token=raw-token}", "https://h/#x=${A:-?token=****}"),
+        ("https://h/?q=1#f=${A:-x&password=raw-pass}", "https://h/?q=1#f=${A:-x&password=****}"),
+        ("${U:-https://h/#cb=${P:-z?api_key=raw-key}}", "${U:-https://h/#cb=${P:-z?api_key=****}}"),
+        ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
