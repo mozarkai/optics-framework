@@ -468,15 +468,6 @@ class UIHelper:
             raise OpticsError(Code.E0403, message="The page source is empty.")
         return tree, page_source
 
-    def find_xpath_from_text(self, text):
-        locators = self.get_locator_and_strategy(text)
-        if locators:
-            strategy = locators["strategy"]
-            locator = locators["locator"]
-            xpath = self.get_view_locator(strategy=strategy, locator=locator)
-            return xpath
-        return None
-
     def _xpath_match_steps(self, xpath: str, strict: bool) -> list[tuple[str, Callable[[str], str | None]]]:
         steps = [("exact", self.find_exact)]
         if _is_exact_only_xpath(xpath):
@@ -902,72 +893,6 @@ class UIHelper:
         except Exception as e:
             internal_logger.debug(f"Error parsing bounds: {bounds} - {e}")
             return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
-
-    def get_bounding_box_for_xpath(self, xpath):
-        self.get_page_source()
-        if not xpath:
-            internal_logger.debug("Invalid Xpath, bounding box cannot be fetched.")
-            return None
-
-        attributes = self.get_element_attributes_by_xpath(xpath)
-        internal_logger.debug(attributes)
-
-        try:
-            if attributes:
-                if "bounds" in attributes:
-                    bounds = attributes["bounds"]
-                    bounds = bounds.strip("[]").split("][")
-                    top_left = tuple(map(int, bounds[0].split(",")))
-                    bottom_right = tuple(map(int, bounds[1].split(",")))
-
-                    internal_logger.debug(
-                        f"Bounding box for element with xpath '{xpath}': {top_left}, {bottom_right}"
-                    )
-                    return (top_left, bottom_right)
-
-                elif all(k in attributes for k in ["x", "y", "width", "height"]):
-                    x = int(attributes["x"])
-                    y = int(attributes["y"])
-                    width = int(attributes["width"])
-                    height = int(attributes["height"])
-
-                    top_left = (x, y)
-                    bottom_right = (x + width, y + height)
-
-                    internal_logger.debug(
-                        f"Bounding box calculated for element with xpath '{xpath}': {top_left}, {bottom_right}"
-                    )
-                    return (top_left, bottom_right)
-
-                else:
-                    internal_logger.debug(
-                        f"Required attributes (x, y, width, height) not found in element attributes: {attributes}"
-                    )
-                    return None
-            else:
-                internal_logger.debug(
-                    f"Element with xpath '{xpath}' not found or attributes unavailable."
-                )
-                return None
-
-        except Exception as e:
-            internal_logger.debug(
-                f"Error calculating bounding box for xpath '{xpath}': {str(e)}"
-            )
-            return None
-
-    def get_element_attributes_by_xpath(self, xpath):
-        tree = self.tree
-
-        try:
-            elements = tree.xpath(xpath)
-            if elements:
-                return dict(elements[0].attrib)
-            else:
-                internal_logger.debug(f"No element found with XPath: {xpath}")
-                return None
-        except etree.XPathSyntaxError as e:
-            internal_logger.debug(f"Invalid XPath syntax: {xpath} - Error: {str(e)}")
 
     @staticmethod
     def _class_of(node: etree.Element) -> str:

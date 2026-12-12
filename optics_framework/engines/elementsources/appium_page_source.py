@@ -155,28 +155,6 @@ class AppiumPageSource(ElementSourceInterface):
             return bbox
         return utils.bbox_from_appium_attribute_fallback(element)
 
-    def locate_using_index(self, element, index, strategy=None) -> Optional[Any]:
-        if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
-            locators = self.driver.ui_helper.get_locator_and_strategy_using_index(
-                element, index, strategy, strict=utils.strict_element_match(self.driver)
-            )
-            if locators:
-                strategy = locators['strategy']
-                locator = locators['locator']
-                xpath = self.driver.ui_helper.get_view_locator(strategy=strategy, locator=locator)
-                try:
-                    element_obj = self._require_webdriver().find_element(AppiumBy.XPATH, xpath)
-                except NoSuchElementException:
-                    return None
-                except Exception as e:
-                    internal_logger.exception("Error finding element by index: %s: %s", xpath, e)
-                    return None
-                return element_obj
-            return None
-        else:
-            internal_logger.error(APPIUM_NOT_INITIALISED_MSG)
-            raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
-
     def assert_elements(self, elements, timeout=30, rule='any'):
         self._validate_rule(rule)
         start_time = time.time()

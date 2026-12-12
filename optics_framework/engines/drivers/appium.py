@@ -1295,17 +1295,6 @@ class Appium(DriverInterface):
         return self.driver
 
     @supported_on(*POINTER)
-    def click_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        timestamp = self.event_sdk.get_current_time_for_events()
-        try:
-            element.click()
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-                internal_logger.debug(f"Clicked on element: {element} at {timestamp}")
-        except Exception as e:
-            internal_logger.debug(e)
-
-    @supported_on(*POINTER)
     def tap_at_coordinates(self, x: int, y: int, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         timestamp = self.event_sdk.get_current_time_for_events()
@@ -2037,21 +2026,6 @@ class Appium(DriverInterface):
             self.press_coordinates(x, y, event_name=event_name)
 
     @supported_on(*POINTER)
-    def press_xpath_using_coordinates(self, xpath: str, event_name: Optional[str] = None) -> None:
-        if self.ui_helper is None:
-            raise OpticsError(Code.E0101, message="UIHelper is not initialized.")
-        bbox = self.ui_helper.get_bounding_box_for_xpath(xpath)
-        if bbox:
-            (x1, y1), (x2, y2) = bbox
-            x_centre = (x1 + x2) // 2
-            y_centre = (y1 + y2) // 2
-            self.tap_at_coordinates(x_centre, y_centre, event_name=event_name)
-        else:
-            internal_logger.debug(
-                f"Bounding box not found for element with xpath: {xpath}"
-            )
-
-    @supported_on(*POINTER)
     def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
         x, y = self._gesture_point(target)
         actions = self._pointer_actions()
@@ -2094,19 +2068,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-
-    def appium_find_element(self, element: str) -> Optional[Any]:
-        element_type: str = utils.determine_element_type(element)
-        if self.driver is None:
-            internal_logger.error(self.NOT_INITIALIZED)
-            return None
-        if element_type == "XPath":
-            return self.driver.find_element(AppiumBy.XPATH, element)
-        elif element_type == "Text":
-            return self.driver.find_element(AppiumBy.ACCESSIBILITY_ID, element)
-        else:
-            internal_logger.error(f"Unknown element type: {element_type}")
-            return None
 
     def _is_deeplink(self, value: str) -> bool:
         return isinstance(value, str) and "://" in value
