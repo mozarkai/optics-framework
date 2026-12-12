@@ -223,26 +223,6 @@ class Runner:
             steps.append({**step, "params": [refs.get(p, named_refs.get(p, p)) for p in params]})
         return steps
 
-    def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must provide concrete logic for executing test cases."""
-        pass
-
-    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to run all test cases, or with ``cases`` only those it yields."""
-        pass
-
-    async def dry_run_test_case(self, test_case: str) -> Optional[TestCaseResult]:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must provide logic for dry-running test cases."""
-        pass
-
-    async def dry_run_all(self) -> None:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to dry-run all test cases."""
-        pass
-
 
 async def queue_event(event: Event, event_manager) -> None:
     """Queue an event for async processing."""
@@ -427,16 +407,6 @@ class TestRunner(Runner):
             test_state.keys(),
             sum(len(m.modules) for m in test_state.values())
         )
-
-    def _extra(
-        self, test_case: str, module: str = "N/A", keyword: str = "N/A"
-    ) -> Dict[str, str]:
-        return {
-            "test_case": test_case,
-            "test_module": module,
-            "keyword": keyword,
-            "session_id": self.session_id,
-        }
 
     def resolve_param(self, param: str) -> str:
         var_name = utils.whole_var_name(param)
@@ -838,7 +808,6 @@ class TestRunner(Runner):
         self,
         module_node: ModuleNode,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
         dry_run: bool,
     ) -> bool:
         self._use_device(module_node.device)
@@ -862,7 +831,7 @@ class TestRunner(Runner):
             module_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        passed = await self._run_module_steps(module_node, module_result, test_case_result, extra, dry_run)
+        passed = await self._run_module_steps(module_node, module_result, test_case_result, dry_run)
         module_node.state = State.COMPLETED_PASSED if passed else State.COMPLETED_FAILED
         await self._send_event(
             EntityType.MODULE,
@@ -885,7 +854,6 @@ class TestRunner(Runner):
         module_node: ModuleNode,
         module_result: ModuleResult,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
         dry_run: bool,
     ) -> bool:
         if not self._step_resolves(module_node.name):
@@ -896,7 +864,6 @@ class TestRunner(Runner):
             return False
         current = module_node.keywords_head
         while current:
-            extra["keyword"] = current.name
             if dry_run:
                 passed = await self._dry_run_step(current, module_node, test_case_result)
             else:
@@ -913,7 +880,6 @@ class TestRunner(Runner):
         self._clear_failure()
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
-        extra = self._extra(test_case)
         test_case_result = self._init_test_case(test_case)
         current = self.test_cases
         while current and current.name != test_case:
@@ -958,9 +924,7 @@ class TestRunner(Runner):
 
         module_current = current.modules_head
         while module_current:
-            if not await self._process_module(
-                module_current, test_case_result, extra, dry_run
-            ):
+            if not await self._process_module(module_current, test_case_result, dry_run):
                 current.state = State.COMPLETED_FAILED
                 await self._send_event(
                     EntityType.TEST_CASE,
