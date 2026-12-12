@@ -46,9 +46,10 @@ class TestExecuteScript:
     def test_a_key_written_twice_in_the_json_form_is_refused_before_anything_runs(self, keywords):
         phone, action = keywords()
         with pytest.raises(OpticsError) as refused:
-            action.execute_script('{"script": "return arguments[0]", "args": ["a"], "script": "return 1"}')
+            action.execute_script('{"script": "return 1", "token-9f2a": 1, "token-9f2a": 2}')
         assert refused.value.code == Code.E0403
-        assert "Execute Script's JSON form: 'script' is written twice" in refused.value.message
+        assert "Execute Script's JSON form: a key is written twice" in refused.value.message
+        assert "token-9f2a" not in refused.value.message
         assert phone.scripts == []
 
 
