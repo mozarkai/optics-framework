@@ -5,8 +5,8 @@ from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
-from optics_framework.common.logging_config import internal_logger, register_marked_secret, secret_of
-from optics_framework.common.error import OpticsError, Code, plain, undefined_element
+from optics_framework.common.logging_config import register_marked_secret, secret_of
+from optics_framework.common.error import OpticsError, Code
 
 # State Enum
 class State(str, Enum):
@@ -74,27 +74,6 @@ class ModuleNode(Node):
                 current = current.next
             current.next = keyword
 
-    def remove_keyword(self, keyword_name: str):
-        current = self.keywords_head
-        previous = None
-        while current:
-            if current.name == keyword_name:
-                if previous:
-                    previous.next = current.next
-                else:
-                    self.keywords_head = current.next
-                return
-            previous = current
-            current = current.next
-
-    def get_keyword(self, keyword_name: str) -> Optional['KeywordNode']:
-        current = self.keywords_head
-        while current:
-            if current.name == keyword_name:
-                return current
-            current = current.next
-        return None
-
 
 class TestCaseNode(Node):
     modules_head: Optional[ModuleNode] = None
@@ -117,27 +96,6 @@ class TestCaseNode(Node):
                 current = current.next
             current.next = module
 
-    def remove_module(self, module_name: str):
-        current = self.modules_head
-        previous = None
-        while current:
-            if current.name == module_name:
-                if previous:
-                    previous.next = current.next
-                else:
-                    self.modules_head = current.next
-                return
-            previous = current
-            current = current.next
-
-    def get_module(self, module_name: str) -> Optional['ModuleNode']:
-        current = self.modules_head
-        while current:
-            if current.name == module_name:
-                return current
-            current = current.next
-        return None
-
 
 # Data Models
 class ModuleData(BaseModel):
@@ -146,10 +104,6 @@ class ModuleData(BaseModel):
 
     def add_module_definition(self, name: str, definition: List[tuple[str, List[str]]]):
         self.modules[name] = definition
-
-    def remove_module_definition(self, name: str):
-        if name in self.modules:
-            del self.modules[name]
 
     def get_module_definition(self, name: str) -> Optional[List[tuple[str, List[str]]]]:
         return self.modules.get(name)
@@ -245,40 +199,6 @@ class ElementData(BaseModel):
         vals = self.elements.get(name)
         return vals[0] if vals else None
 
-    def resolve_with_fallback(
-        self,
-        name: str,
-        resolver: Callable[[str], Any],
-        on_error: Optional[Callable[[Exception, str], None]] = None,
-        max_attempts: Optional[int] = None,
-    ) -> Any:
-        """Try resolving each stored value for `name` using `resolver` until one succeeds."""
-        values = self.get_element(name)
-        if not values:
-            raise undefined_element(name)
-
-        attempts = 0
-        cap = max_attempts if (max_attempts is not None) else len(values)
-        last_exc: Optional[Exception] = None
-        for v in values:
-            if attempts >= cap:
-                break
-            attempts += 1
-            try:
-                return resolver(v)
-            except Exception as e:
-                last_exc = e
-                if on_error:
-                    try:
-                        on_error(e, v)
-                    except Exception:
-                        internal_logger.debug("on_error callback raised an exception", exc_info=True)
-                # continue to next value
-
-        # exhausted
-        last = f": {plain(last_exc)}" if last_exc is not None else ""
-        raise OpticsError(Code.X0201, f"None of the {attempts} values of {name} worked{last}", cause=last_exc)
-
 
 class RequestDefinition(BaseModel):
     method: str
@@ -318,27 +238,10 @@ class ApiCollection(BaseModel):
     def add_api(self, api: ApiDefinition):
         self.apis[api.name] = api
 
-    def remove_api(self, api_name: str):
-        if api_name in self.apis:
-            del self.apis[api_name]
-
-    def get_api(self, api_name: str) -> Optional[ApiDefinition]:
-        return self.apis.get(api_name)
-
 
 class ApiData(BaseModel):
     global_defaults: Dict[str, Any] = Field(default_factory=dict)
     collections: Dict[str, ApiCollection] = Field(default_factory=dict)
-
-    def add_collection(self, collection: ApiCollection):
-        self.collections[collection.name] = collection
-
-    def remove_collection(self, collection_name: str):
-        if collection_name in self.collections:
-            del self.collections[collection_name]
-
-    def get_collection(self, collection_name: str) -> Optional[ApiCollection]:
-        return self.collections.get(collection_name)
 
 
 class TemplateData(BaseModel):
@@ -347,10 +250,6 @@ class TemplateData(BaseModel):
 
     def add_template(self, name: str, path: str):
         self.templates[name] = path
-
-    def remove_template(self, name: str):
-        if name in self.templates:
-            del self.templates[name]
 
     def get_template_path(self, name: str) -> Optional[str]:
         return self.templates.get(name)

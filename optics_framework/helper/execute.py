@@ -526,18 +526,6 @@ def populate_module_nodes(
                 module_node.add_keyword(keyword_node)
 
 
-def load_api_data(file_path: str) -> ApiData:
-    """Loads API data from a YAML file and validates it."""
-    if not os.path.exists(file_path):
-        raise OpticsError(Code.E0501, message=f"API specification file not found: {file_path}")
-    try:
-        return ApiData(**load_project_yaml(file_path))
-    except yaml.YAMLError as e:
-        raise OpticsError(Code.E0503, message=f"Error parsing YAML file: {e}", details={"exception": str(e)})
-    except Exception as e:
-        raise OpticsError(Code.E0503, message=f"Invalid API data structure: {e}", details={"exception": str(e)})
-
-
 def _tag_case_owners(cases: list[tuple[str, Any, CaseKind]]) -> list[tuple[tuple[str, Any, CaseKind], str]]:
     owners = iter(name for name, _, kind in cases if kind is CaseKind.TEST)
     owner = ""

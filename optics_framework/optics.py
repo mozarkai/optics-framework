@@ -24,7 +24,6 @@ from optics_framework.common import fallback
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.config_handler import (
     ConfigHandler,
-    DependencyConfig,
     config_from,
     is_devices_block,
     load_project_yaml,
@@ -284,42 +283,6 @@ class Optics:
                 message=f"Invalid configuration format: {e}",
                 details={"exception": str(e)},
             )
-
-    def _create_dependency_config(
-        self, config_dict: Dict[str, Any]
-    ) -> DependencyConfig:
-        """
-        Convert a dictionary to a DependencyConfig instance.
-
-        Args:
-            config_dict: Dictionary containing configuration (enabled, url, capabilities).
-
-        Returns:
-            DependencyConfig: Validated configuration object.
-        """
-        return DependencyConfig(
-            enabled=config_dict.get("enabled", True),
-            url=config_dict.get("url"),
-            capabilities=config_dict.get("capabilities", {}),
-        )
-
-    def _process_config_list(
-        self, config_list: List[Dict[str, Any]]
-    ) -> List[Dict[str, DependencyConfig]]:
-        """
-        Convert a list of configuration dictionaries to a list of DependencyConfig dictionaries.
-
-        Args:
-            config_list: List of configuration dictionaries.
-
-        Returns:
-            List of dictionaries with DependencyConfig values.
-        """
-        return [
-            {key: self._create_dependency_config(value)}
-            for item in config_list
-            for key, value in item.items()
-        ]
 
     @keyword("Setup")
     def setup(

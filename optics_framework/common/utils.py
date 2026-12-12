@@ -20,7 +20,6 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
-from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -566,18 +565,6 @@ def compute_hash(xml_string):
     """Computes the SHA-256 hash of the XML string."""
     return hashlib.sha256(xml_string.encode('utf-8')).hexdigest()
 
-def detect_change(frame1, frame2, threshold=0.95):
-    """
-    Returns True if the 2 frames have differences above threshold.
-    Can be used to detect screen transitions.
-    """
-    if frame1 is None or frame2 is None:
-        return True
-    gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
-    gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
-    score, _ = ssim(gray1, gray2, full=True)
-    return score < threshold
-
 def warn_if_ambiguous(element: str, count: int, index: int) -> None:
     if count > 1:
         execution_logger.warning(
@@ -743,14 +730,6 @@ def is_black_screen(image):
     black_threshold = 1
     return average_colour < black_threshold
 
-def annotate_element(frame, centre_coor, bbox):
-    # Annotation: Draw the bounding box around the text
-    cv2.rectangle(frame, bbox[0], bbox[1], (0, 255, 0), 2)
-
-    # Draw a small circle at the center of the bounding box (optional)
-    cv2.circle(frame, centre_coor, 5, (0, 0, 255), -1)
-    return frame
-
 # Genuine interactivity signals. NOTE: "enabled" is deliberately excluded —
 # virtually every Android node carries enabled="true" (including pure layout
 # wrappers), so treating it as "interesting" would defeat condensation. It
@@ -762,7 +741,6 @@ _PS_SHOWN_FLAGS = ("clickable", "scrollable", "long-clickable", "checked", "sele
 # Text-bearing attribute names across platforms (Android, iOS, web).
 _TEXT_ATTRS = ("text", "content-desc", "name", "label", "value", "title", "alt")
 _ID_ATTRS = ("resource-id", "id", "accessibility-id")
-_BOUNDS_ATTRS = ("bounds",)  # Android-style "[x1,y1][x2,y2]"
 _RECT_ATTRS = ("x", "y", "width", "height")  # iOS-style separate attributes
 
 
