@@ -121,10 +121,7 @@ def _nth_match(
 
 
 async def _shown_on_page(locator: Any, on_screen: bool) -> list[int]:
-    """Which visible matches of a locator inside a frame have every iframe around them rendered, and on screen show through them.
-
-    A match on its own frame's screen can still be clipped by an ancestor of its iframe, or sit below the page's fold.
-    """
+    """Visible matches of a framed locator whose enclosing iframes render (and show through when ``on_screen``)."""
     parts = await locator.evaluate_all(VISIBLE_RECTS_JS, on_screen)
     first = next((i for i, part in enumerate(parts) if part), None)
     if first is None:
@@ -179,10 +176,7 @@ def count(driver: Playwright, element: str, *, exact: bool = False) -> int:
 
 
 def _frames(page: Any, element: str, visible_only: bool, run: Callable) -> list[Any]:
-    """Where to look for ``element``: the top document, then each frame, unless ``frame=`` names one.
-
-    A visible match must have a rendered iframe, so frames whose iframe is hidden are left out of a visible lookup.
-    """
+    """Top document and frames to search (skipping frames with hidden iframes when ``visible_only``), unless ``frame=`` names one."""
     if utils.frame_step(element.strip()):
         return [page]
     # An absent element costs a lookup per frame, so a page full of ad frames polls slower.
@@ -234,8 +228,7 @@ _NOWHERE = (0.0, 0.0, 0.0, 0.0)
 
 @dataclass(frozen=True)
 class FrameView:
-    """Where a frame's viewport starts on the page, how much one of its CSS pixels spans there, and the region of the
-    page it shows through once every iframe around it is clipped. A rotated or skewed iframe maps as unrotated."""
+    """Frame viewport offset, CSS pixel scale, and clipped visible region on the page (unrotated)."""
 
     x: float = 0.0
     y: float = 0.0

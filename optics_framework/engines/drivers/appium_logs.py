@@ -37,11 +37,7 @@ def appium_record(kind: str, entry: dict[str, Any]) -> LogRecord:
 
 
 def device_log_level(kind: str, line: str) -> Optional[str]:
-    """The level a raw ``logcat``, ``syslog`` or ``crashlog`` line carries, or None when it shows none.
-
-    It knows nothing of Appium, so a reader that gets the lines another way, such as ``adb logcat -v threadtime``,
-    parses them the same.
-    """
+    """Log level of a raw ``logcat``, ``syslog``, or ``crashlog`` line (independent of Appium), or ``None``."""
     if kind == "crashlog":
         return "error"
     pattern, levels = (_LOGCAT, _LOGCAT_LEVELS) if kind == "logcat" else (_SYSLOG, _SYSLOG_LEVELS)
@@ -50,14 +46,9 @@ def device_log_level(kind: str, line: str) -> Optional[str]:
 
 
 class AppLogcat:
-    """Keeps the logcat lines of one app: those its processes write, and those another process writes naming it,
-    such as ActivityManager's, but not the Appium server's, whose replies name it in every page source.
+    """Filter logcat to one app's PIDs (from ActivityManager start/crash lines) and mentions, excluding Appium server replies.
 
-    Logcat holds every app on the device, and on a real one other apps write hundreds of lines a minute, enough to
-    push a crash out of the newest lines Get Logs returns. The app's process ids come from the lines ActivityManager
-    writes when it starts one ("Start proc 7823:in.app/u0a190") and from a crash report ("Process: in.app, PID:
-    7823"). Until one of them has been seen, such as when the session attached to an app already running, every
-    line is kept, since none can be told apart.
+    Other apps flood device logcat enough to push crashes out; until a PID is seen, all lines are kept.
     """
 
     def __init__(self, package: str):
@@ -67,8 +58,7 @@ class AppLogcat:
         self._pids: set[str] = set()
 
     def lines(self, records: list[LogRecord]) -> list[LogRecord]:
-        """The app's lines of one read; a process id learned anywhere in it counts for the whole read, so the
-        "FATAL EXCEPTION" line of a crash is kept although the line naming its process comes after it."""
+        """App lines from one read, applying any PID learned in the batch so preceding ``FATAL EXCEPTION`` lines stay."""
         for record in records:
             found = self._started.search(record["message"])
             if found:

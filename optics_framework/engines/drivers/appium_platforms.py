@@ -1,11 +1,4 @@
-"""Platform profiles for the Appium driver.
-
-Each device family (Android, iOS, TV) differs in options class, app-id capability
-names, and keycode delivery. This module holds those differences as data
-(PlatformProfile) so the driver stays free of platform branching logic.
-
-Adding a new TV: register a PlatformProfile, update config defaults, ship a sample.
-"""
+"""Platform profiles for the Appium driver (options class, app-id caps, keycode delivery)."""
 from __future__ import annotations
 
 import functools
@@ -18,11 +11,10 @@ from appium.options.common.base import AppiumOptions
 
 from optics_framework.common.error import OpticsError, Code
 
-# --- canonical platform keys (normalized `platformName`) --------------------
 ANDROID = "android"
 IOS = "ios"
-TIZEN = "tizentv"   # Samsung Tizen TV  (platformName: TizenTV)
-WEBOS = "lgtv"      # LG webOS TV       (platformName: LGTV)
+TIZEN = "tizentv"
+WEBOS = "lgtv"
 
 MAC = "mac"
 WINDOWS = "windows"
@@ -36,7 +28,6 @@ DESKTOP = (MAC, WINDOWS, LINUX)
 #: Platforms with a pointer and a native element tree.
 POINTER = MOBILE + DESKTOP
 
-# --- keycode delivery strategies --------------------------------------------
 KEYCODE_ANDROID_INT = "android_int"   # driver.press_keycode(int(code))
 KEYCODE_RC_NAMED = "rc_named"         # driver.execute_script("<vendor>: pressKey", {...})
 KEYCODE_CHORD = "chord"               # driver.execute_script("xa11y: chord", {"keys": "cmd+s"})
@@ -148,7 +139,6 @@ def require_app_at_start(caps: dict[str, Any]) -> None:
         )
 
 
-# --- the capability decorator -----------------------------------------------
 def supported_on(*platforms: str) -> Callable:
     """Guard: raises E0105 if called on an unsupported platform."""
     allowed = frozenset(normalize_platform(p) for p in platforms)
@@ -156,7 +146,7 @@ def supported_on(*platforms: str) -> Callable:
     def decorator(fn: Callable) -> Callable:
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
-            platform = self._active_platform()  # provided by the Appium driver
+            platform = self._active_platform()
             if platform and platform not in allowed:
                 label = PROFILES[platform].label if platform in PROFILES else platform
                 raise OpticsError(
@@ -172,7 +162,6 @@ def supported_on(*platforms: str) -> Callable:
     return decorator
 
 
-# --- the profiles ------------------------------------------------------------
 register_profile(PlatformProfile(
     name=ANDROID,
     label="Android",
