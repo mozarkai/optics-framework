@@ -86,6 +86,11 @@ SESSION_NOT_FOUND = "Session not found"
 MSG_ONLY_KEYWORD_MODE_SUPPORTED = "Only keyword mode with a keyword is supported"
 MSG_INVALID_KEYWORD_REQUEST = "Invalid mode, missing keyword, or invalid template image"
 MSG_KEYWORD_FAILED = "Keyword execution failed"
+_KEYWORD_RESPONSES: Dict[int | str, Dict[str, Any]] = {
+    400: {"description": MSG_INVALID_KEYWORD_REQUEST},
+    404: {"description": SESSION_NOT_FOUND},
+    500: {"description": MSG_KEYWORD_FAILED},
+}
 MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
@@ -1270,11 +1275,7 @@ async def _handle_execution_failure(
 
 @app.post(
     "/v1/sessions/{session_id}/action",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def execute_keyword(session_id: str, request: ExecuteRequest):
     """
@@ -1535,11 +1536,7 @@ async def run_keyword_endpoint(
 
 @app.get(
     "/v1/sessions/{session_id}/screenshot",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def capture_screenshot(session_id: str):
     """
@@ -1550,11 +1547,7 @@ async def capture_screenshot(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/driver-id",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def get_driver_session_id(session_id: str):
     """
@@ -1577,11 +1570,7 @@ async def get_session_variables(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/elements",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def get_elements(
     session_id: str,
@@ -1616,11 +1605,7 @@ async def get_elements(
 
 @app.get(
     "/v1/sessions/{session_id}/source",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def get_pagesource(session_id: str):
     """
@@ -1631,11 +1616,7 @@ async def get_pagesource(session_id: str):
 
 @app.get(
     "/v1/sessions/{session_id}/screen_elements",
-    responses={
-        400: {"description": MSG_INVALID_KEYWORD_REQUEST},
-        404: {"description": SESSION_NOT_FOUND},
-        500: {"description": MSG_KEYWORD_FAILED},
-    },
+    responses=_KEYWORD_RESPONSES,
 )
 async def screen_elements(session_id: str):
     """
