@@ -11,10 +11,7 @@ from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
 from optics_framework.common.xpath_index import XPathIndex
-## Removed import of get_appium_driver (no longer needed)
 
-
-# XPath attribute sets for get_xpath (mobile-centric with web-friendly aliases)
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
 XPATH_UNIQUE_ATTRIBUTES = [
     "resource-id", "accessibility-id", "name", "id", "content-desc",
@@ -424,9 +421,7 @@ def _element_xpath(element) -> str:
 
 class UIHelper:
     def __init__(self, appium_driver):
-        """
-        Initialize UIHelper with Appium object (not just WebDriver).
-        """
+        """Initialize with the Optics ``Appium`` wrapper (not a raw WebDriver)."""
         self.driver = appium_driver
         self.tree = None
         self.root = None
@@ -435,11 +430,9 @@ class UIHelper:
 
     @contextmanager
     def one_read(self):
-        """Every ``get_page_source`` inside the block, on this thread, returns the block's first read.
+        """Cache the first ``get_page_source`` read on this thread for the duration of the outermost block.
 
-        A text lookup resolves the name, its view XPath and that XPath's match, each of which used to fetch the
-        page source again; one read keeps them on the same screen and saves the driver round trips. Blocks nest;
-        the read is dropped when the outermost one ends, so a poll that enters the block again reads afresh.
+        Keeps multi-step text/XPath lookups on one snapshot and avoids repeated driver round trips.
         """
         depth = getattr(self._held, "depth", 0)
         self._held.depth = depth + 1
@@ -451,9 +444,6 @@ class UIHelper:
                 self._held.read = None
 
     def get_page_source(self):
-        """
-        Fetch the current UI tree (page source) from the Appium driver.
-        """
         page_source, time_stamp, _ = self.read()
         return page_source, time_stamp
 
@@ -478,10 +468,7 @@ class UIHelper:
             raise OpticsError(Code.E0403, message="The page source is empty.")
         return tree, page_source
 
-    # fetching page source and handling UI tree
-
     def find_xpath_from_text(self, text):
-        """Find the XPath of an element based on the text content."""
         locators = self.get_locator_and_strategy(text)
         if locators:
             strategy = locators["strategy"]
@@ -511,13 +498,10 @@ class UIHelper:
         return None
 
     def find_xpath(self, xpath, strict: bool = False):
-        """
-        Process the given XPath and return the exact path from the UI tree after applying various matching strategies.
-        """
         internal_logger.debug(f"Finding Xpath {xpath}...")
         _, time_stamp = (
             self.get_page_source()
-        )  # Fetch UI tree when processing the XPath
+        )
         try:
             for name, matcher in self._xpath_match_steps(xpath, strict):
                 found_xpath = self._try_xpath_match(name, matcher, xpath)
@@ -534,7 +518,6 @@ class UIHelper:
             return None, None
 
     def find_exact(self, xpath):
-        """Attempts an exact match for the given XPath."""
         try:
             elements = self.root.xpath(xpath)
             if elements:
@@ -545,7 +528,6 @@ class UIHelper:
         return None
 
     def find_relative(self, xpath):
-        """Attempts to match a simplified, relative XPath."""
         relative_xpath = self.make_relative(xpath)
         internal_logger.debug(f"Relative XPath: {relative_xpath}")
         try:
@@ -554,26 +536,20 @@ class UIHelper:
                 internal_logger.debug(
                     f"Relative match found, element type: {type(elements[0])}"
                 )
-                # Use ElementTree.getpath()
                 return self.simplify_xpath(elements[0])
         except Exception as e:
             internal_logger.debug(f"Relative match error: {e}")
         return None
 
     def make_relative(self, xpath):
-        """
-        Simplifies the XPath by removing intermediate elements,
-        supports both Android and iOS, and avoids redundant `//`.
-        """
+        """Collapse intermediate elements into a relative Android/iOS XPath without redundant ``//``."""
         parts = xpath.split("/")
         simplified = []
 
         for part in parts:
-            # Skip empty parts (caused by leading or redundant slashes)
             if not part:
                 continue
 
-            # Add `//` only if the part starts with specific prefixes and doesn't already have `//`
             if part.startswith(("android.widget", "XCUIElementType")):
                 if simplified and simplified[-1].startswith("//"):
                     simplified.append(part)
@@ -582,49 +558,36 @@ class UIHelper:
             else:
                 simplified.append(part)
 
-        # Join the parts back into a single simplified XPath
         return "/".join(simplified)
 
     def make_partial_match(self, xpath):
-        """
-        Converts the XPath for partial matching using `contains()` for specified attributes,
-        while ignoring common stop words.
-        """
-        # List of attributes to support for partial matching
+        """Rewrite exact attribute predicates into ``contains()`` terms, dropping stop words."""
         attributes = ["content-desc", "resource-id", "name", "value", "label", "text"]
 
-        # List of common stop words to ignore
         stop_words = {"a", "an", "the", "for", "in", "on", "with", "of", "and", "or"}
 
-        # Loop through each supported attribute and process it
         for attribute in attributes:
             attr_placeholder = f"@{attribute}="
             if attr_placeholder in xpath:
-                # Extract the attribute value
                 attr_value = self.extract_attribute(xpath, attribute)
                 if attr_value:
-                    # Split the attribute value into terms
                     terms = attr_value.split()
-                    # Filter out stop words
                     filtered_terms = [
                         term for term in terms if term.lower() not in stop_words
                     ]
                     if filtered_terms:
-                        # Construct conditions using `contains()` for each filtered term
                         conditions = " or ".join(
                             [
                                 f"contains(@{attribute}, {utils.xpath_literal(term)})"
                                 for term in filtered_terms
                             ]
                         )
-                        # Replace the exact match in the XPath with the partial match conditions
                         for quote in "\"'":
                             xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
 
         return xpath
 
     def find_partial(self, xpath):
-        """Attempts partial matching using `contains()` in XPath."""
         partial_xpath = self.make_partial_match(xpath)
         internal_logger.debug(f"Partial XPath: {partial_xpath}")
         try:
@@ -633,14 +596,12 @@ class UIHelper:
                 internal_logger.debug(
                     f"Partial match found, element type: {type(elements[0])}"
                 )
-                # Use ElementTree.getpath()
                 return self.simplify_xpath(elements[0])
         except Exception as e:
             internal_logger.debug(f"Partial match error: {e}")
         return None
 
     def fuzzy_match_prefix(self, prefix1, prefix2):
-        """Performs a fuzzy comparison of two prefixes."""
         return fuzz.ratio(prefix1, prefix2) >= 80
 
     def find_attribute_match(self, xpath):
@@ -708,11 +669,9 @@ class UIHelper:
         return fuzz.ratio(input_suffix or "", elem_suffix or "")
 
     def split_element(self, element):
-        """Splits an element into prefix and suffix."""
         return element.rsplit(":", 1) if ":" in element else (element, "")
 
     def extract_attribute(self, xpath, attribute):
-        """Extracts the value of a given attribute from the XPath."""
         marker = f"@{attribute}="
         try:
             start = xpath.index(marker) + len(marker)
@@ -736,38 +695,22 @@ class UIHelper:
         return simplified_xpath
 
     def extract_key_attributes(self, element):
-        """Extracts the key attributes from an element for both Android and iOS.
-
-        Android attributes:
-            - resource-id
-            - content-desc
-            - text
-            - class (widget class)
-
-        iOS attributes:
-            - name
-            - value
-            - label
-            - class (XCUIElementType)
-        """
         attributes = {
-            "resource-id": element.attrib.get("resource-id", ""),  # Android
-            "content-desc": element.attrib.get("content-desc", ""),  # Android
-            "text": element.attrib.get("text", ""),  # Android
-            "name": element.attrib.get("name", ""),  # iOS
-            "value": element.attrib.get("value", ""),  # iOS
-            "label": element.attrib.get("label", ""),  # iOS
-            "class": element.tag,  # Widget class (e.g., android.widget.Button or XCUIElementTypeButton)
+            "resource-id": element.attrib.get("resource-id", ""),
+            "content-desc": element.attrib.get("content-desc", ""),
+            "text": element.attrib.get("text", ""),
+            "name": element.attrib.get("name", ""),
+            "value": element.attrib.get("value", ""),
+            "label": element.attrib.get("label", ""),
+            "class": element.tag,
         }
 
-        # Remove empty attributes for cleaner output
         attributes = {k: v for k, v in attributes.items() if v}
         return attributes
 
     def _find_exact_or_suffix_match(
         self, element: str, strategies: List[str], time_stamp: str
     ) -> Optional[Dict]:
-        """First pass: return match dict for exact or suffix match, or None."""
         for strategy_name in strategies:
             for elem, value in strategy_values(self.tree, strategy_name):
                 if not value:
@@ -793,11 +736,7 @@ class UIHelper:
         return None
 
     def get_locator_and_strategy(self, element, strict: bool = False):
-        """
-        Determines the best strategy and locator for the given element identifier.
-
-        strict=True stops after exact/suffix matching -- no fuzzy fallback.
-        """
+        """Find best strategy and locator; ``strict=True`` disables fuzzy fallback."""
         _, time_stamp = self.get_page_source()
 
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
@@ -820,7 +759,6 @@ class UIHelper:
             return 0
 
     def _find_best_fuzzy_candidate(self, element, strategies, time_stamp):
-        """Second pass: collect fuzzy candidates and return the best-scoring one, if any."""
         best_candidate = None
         best_score = 0
         for strategy_name in strategies:
@@ -873,13 +811,10 @@ class UIHelper:
     def get_locator_and_strategy_using_index(
         self, element, index, strategy=None, strict: bool = False
     ) -> dict:
-        """Perform a linear search across all strategies (resource-id, text, content-desc, etc.) in the UI tree,
-        match against the input, and index the found matches.
-        """
+        """Search all (or one) strategies in positional order and return the match at ``index``."""
         self.get_page_source()
         tree = self.tree
 
-        # Collect all elements in positional order
         all_strategies = [
             "resource-id",
             "text",
@@ -889,12 +824,11 @@ class UIHelper:
             "label",
             "hint",
             *dom_strategies(self.root),
-        ]  # Supported attributes
+        ]
         all_elements = []
 
         strategies = [strategy] if strategy else all_strategies
 
-        # If a specific strategy is provided, ensure it's valid
         if strategy and strategy not in strategies:
             raise ValueError(
                 f"Invalid strategy '{strategy}'. Supported strategies: {strategies}"
@@ -902,7 +836,7 @@ class UIHelper:
 
         for strategy in strategies:
             for elem, attr_value in strategy_values(tree, strategy):
-                bounds = elem.attrib.get("bounds", "")  # Parse bounds if available
+                bounds = elem.attrib.get("bounds", "")
                 position = self.parse_bounds(bounds)
                 all_elements.append(
                     {"strategy": strategy, "value": attr_value, "position": position, "node": elem}
@@ -910,7 +844,6 @@ class UIHelper:
 
         matches = self._index_matches(tree, all_elements, element, strict)
 
-        # Log matches
         internal_logger.debug(
             f"Found {len(matches)} matches for '{element}': {matches}"
         )
@@ -959,7 +892,6 @@ class UIHelper:
         return list(unique.values())
 
     def parse_bounds(self, bounds):
-        """Parse the 'bounds' attribute to extract position information."""
         try:
             numbers = re.findall(r"-?\d+", bounds)  # A TV node partly off screen has a negative edge
             if len(numbers) == 4:
@@ -972,21 +904,17 @@ class UIHelper:
             return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
 
     def get_bounding_box_for_xpath(self, xpath):
-        # refresh page source tree and root
         self.get_page_source()
         if not xpath:
             internal_logger.debug("Invalid Xpath, bounding box cannot be fetched.")
             return None
 
-        # Get the element attributes based on the xpath
         attributes = self.get_element_attributes_by_xpath(xpath)
         internal_logger.debug(attributes)
 
         try:
             if attributes:
-                # Check if bounds key exists
                 if "bounds" in attributes:
-                    # Parse the bounds attribute to get coordinates
                     bounds = attributes["bounds"]
                     bounds = bounds.strip("[]").split("][")
                     top_left = tuple(map(int, bounds[0].split(",")))
@@ -997,7 +925,6 @@ class UIHelper:
                     )
                     return (top_left, bottom_right)
 
-                # If bounds key is not available, calculate using x, y, width, and height
                 elif all(k in attributes for k in ["x", "y", "width", "height"]):
                     x = int(attributes["x"])
                     y = int(attributes["y"])
@@ -1016,29 +943,25 @@ class UIHelper:
                     internal_logger.debug(
                         f"Required attributes (x, y, width, height) not found in element attributes: {attributes}"
                     )
-                    return None  # Graceful exit if required keys are missing
+                    return None
             else:
                 internal_logger.debug(
                     f"Element with xpath '{xpath}' not found or attributes unavailable."
                 )
-                return None  # Graceful exit if attributes are missing
+                return None
 
         except Exception as e:
             internal_logger.debug(
                 f"Error calculating bounding box for xpath '{xpath}': {str(e)}"
             )
-            return None  # Graceful exit on unexpected errors
+            return None
 
     def get_element_attributes_by_xpath(self, xpath):
-        """Find an element by its XPath in the Appium UI tree and retrieve its attributes."""
-
         tree = self.tree
 
-        # Find the element using the provided XPath
         try:
             elements = tree.xpath(xpath)
             if elements:
-                # If an element is found, return its attributes as a dictionary
                 return dict(elements[0].attrib)
             else:
                 internal_logger.debug(f"No element found with XPath: {xpath}")
@@ -1046,7 +969,6 @@ class UIHelper:
         except etree.XPathSyntaxError as e:
             internal_logger.debug(f"Invalid XPath syntax: {xpath} - Error: {str(e)}")
 
-    # Compact interactive-element extraction (get_interactive_elements(compact=True)).
     @staticmethod
     def _class_of(node: etree.Element) -> str:
         # A TV node's class attribute is CSS, not a widget class.
@@ -1201,7 +1123,6 @@ class UIHelper:
         return any("Switch" in self._class_of(parent) and self._is_actionable(parent) for parent in node.iterancestors())
 
     def _compact_entry_for(self, node: etree.Element) -> Optional[Dict]:
-        # One compact entry for a node, or None to drop it.
         bounds = self._extract_bounds(node)
         if not bounds or node.attrib.get("visible") == "false" or self._inside_switch(node):
             return None
@@ -1238,7 +1159,6 @@ class UIHelper:
     def get_interactive_elements(
         self, filter_config: Optional[List[str]] = None, compact: bool = False
     ) -> List[Dict]:
-        """Cross-platform element extraction supporting both Android and iOS."""
         page_source, _ = self.get_page_source()
         root = self._parsed(page_source)[0].getroot()
         if compact:
@@ -1254,7 +1174,6 @@ class UIHelper:
             if not bounds:
                 continue
 
-            # Check if element should be included based on filter_config
             if not self._should_include_element(node, filter_config):
                 continue
 
@@ -1287,15 +1206,9 @@ class UIHelper:
         return "", None
 
     def _extract_bounds(self, node: etree.Element) -> Optional[Dict[str, int]]:
-        """
-        Supports:
-        - Android: bounds="[x1,y1][x2,y2]"
-        - iOS (XCUI): x=".." y=".." width=".." height=".."
-        Returns dict with x1,y1,x2,y2 or None if cannot parse.
-        """
+        """Parse Android ``bounds`` or iOS ``x/y/width/height`` into ``{x1, y1, x2, y2}``, or ``None``."""
         attrs = node.attrib or {}
 
-        # Android style
         bounds_str = attrs.get("bounds", "")
         if bounds_str:
             match = _SIGNED_BOUNDS_RE.findall(bounds_str)
@@ -1303,8 +1216,6 @@ class UIHelper:
                 x1, y1, x2, y2 = map(int, match[0])
                 return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
-        # iOS style (XCUIElementType*)
-        # Attributes are strings; make sure they are digits/valid ints.
         x = attrs.get("x")
         y = attrs.get("y")
         w = attrs.get("width")
@@ -1321,21 +1232,13 @@ class UIHelper:
 
         xi, yi, wi, hi = map(_to_int, (x, y, w, h))
         if None not in (xi, yi, wi, hi):
-            # Guard against zero/negative sizes
             if wi > 0 and hi > 0:
                 return {"x1": xi, "y1": yi, "x2": xi + wi, "y2": yi + hi}
 
         return None
 
     def _extract_display_text(self, attrs: dict) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Cross-platform text picking order:
-          - Android: text, content-desc, resource-id tail
-          - iOS: name, label, value
-          - an editable desktop field: value first, as it holds what was typed
-        We'll unify and return the first non-empty.
-        """
-        # Normalize occasional empty strings like "" or " "
+        """Pick first non-empty display text (editable desktop value first, then text/content-desc/name/label/value/resource-id)."""
         def norm(v: Optional[str]) -> Optional[str]:
             if v is None:
                 return None
@@ -1343,15 +1246,15 @@ class UIHelper:
             return s if s else None
 
         text_candidates = [
-            ("text", norm(attrs.get("text"))),                 # Android
-            ("content-desc", norm(attrs.get("content-desc"))), # Android
-            ("name", norm(attrs.get("name"))),                 # iOS
-            ("label", norm(attrs.get("label"))),               # iOS
-            ("value", norm(attrs.get("value"))),               # iOS
+            ("text", norm(attrs.get("text"))),
+            ("content-desc", norm(attrs.get("content-desc"))),
+            ("name", norm(attrs.get("name"))),
+            ("label", norm(attrs.get("label"))),
+            ("value", norm(attrs.get("value"))),
             (
                 "resource-id",
                 norm(attrs.get("resource-id", "").split("/")[-1])
-                if attrs.get("resource-id") and not _obfuscated_id(attrs["resource-id"]) else None,  # Android
+                if attrs.get("resource-id") and not _obfuscated_id(attrs["resource-id"]) else None,
             ),
         ]
         if attrs.get("editable") == "true":
@@ -1369,12 +1272,11 @@ class UIHelper:
             for k, v in attrs.items()
             if k != used_key and v and (isinstance(v, str) and v.lower() != "false" or not isinstance(v, str))
         }
-        # Keep a few common fields explicitly
-        extra["class"] = attrs.get("class")  # Android
-        extra["resource-id"] = attrs.get("resource-id")  # Android
-        extra["visible"] = attrs.get("visible")  # iOS
-        extra["enabled"] = attrs.get("enabled")  # both
-        extra["tag"] = tag  # e.g., XCUIElementTypeButton or android.widget.Button
+        extra["class"] = attrs.get("class")
+        extra["resource-id"] = attrs.get("resource-id")
+        extra["visible"] = attrs.get("visible")
+        extra["enabled"] = attrs.get("enabled")
+        extra["tag"] = tag
         return extra
 
     def _xpath_from_single_attr(
@@ -1554,16 +1456,9 @@ class UIHelper:
     def get_xpath(
         self, node: etree.Element, index: Optional[XPathUniquenessIndex] = None
     ) -> str:
-        """
-        Generate an optimal XPath for a given node using attribute-based
-        uniqueness checks and semi-unique indexing, falling back to a
-        hierarchical path when required. Mirrors the behavior of the
-        provided getOptimalXPath logic.
+        """Return an optimal XPath for ``node`` (unique attribute, indexed attribute, or hierarchical fallback).
 
-        ``index`` lets a caller labelling many nodes of one tree share a single
-        uniqueness index; it is built for this document when omitted. Results are
-        memoised on the index because the hierarchical fallback re-derives every
-        ancestor's XPath on the way up.
+        Pass a shared ``index`` across a tree so uniqueness probes and ancestor paths are memoised.
         """
         if node is None or not hasattr(node, "tag"):
             return ""
@@ -1597,18 +1492,11 @@ class UIHelper:
         return self.root is not None and self.root.tag == DOM_ROOT
 
     def _build_structural_xpath(self, node: etree.Element) -> str:
-        """
-        Fallback method to build full XPath based on element structure.
-        Works for both Android and iOS trees.
-        - Android: stops at hierarchy root
-        - iOS: walks to XCUIElementTypeApplication root
-        """
         path = []
         cur = node
         while cur is not None:
             parent = cur.getparent()
             if parent is None:
-                # reached document root
                 path.append(cur.tag)
                 break
             siblings = [sib for sib in parent if sib.tag == cur.tag]
@@ -1618,16 +1506,12 @@ class UIHelper:
         return "/" + "/".join(reversed(path))
 
     def _should_include_element(self, node: etree.Element, filter_config: Optional[List[str]]) -> bool:
-        """Determine if an element should be included based on filter_config."""
-        # Default behavior: show all elements when filter_config is None or empty
         if not filter_config or len(filter_config) == 0:
             return True
 
-        # If "all" is in filter_config, show all elements
         if "all" in filter_config:
             return True
 
-        # Check each filter type - return early if any match
         if "interactive" in filter_config and self._is_probably_interactive(node):
             return True
 
@@ -1669,11 +1553,7 @@ class UIHelper:
         return self._has_tag(node, "Image", "image")
 
     def _is_text(self, node: etree.Element) -> bool:
-        """Check if element is a text element (non-input)."""
         tag = node.tag or ""
-        # Android: TextView (non-editable)
-        # iOS: XCUIElementTypeStaticText
-        # Exclude inputs
         if self._is_input(node):
             return False
         if _is_dom_node(node):
@@ -1681,21 +1561,17 @@ class UIHelper:
         return "StaticText" in tag or tag == "static_text" or ("TextView" in tag and "EditText" not in tag)
 
     def _is_probably_interactive(self, node: etree.Element) -> bool:
-        """
-        Check if element is probably interactive (clickable, enabled, etc.).
-        """
         if _is_dom_node(node):
             return bool(self._dom_actions(node))
         attrs = node.attrib or {}
         tag = node.tag or ""
 
-        # Quick heuristics
         if attrs.get("clickable") == "true":
             return True
         if attrs.get("enabled") == "true" and attrs.get("visible", "true") != "false":
             if tag.startswith(("XCUIElementTypeButton", "android.widget.Button")):
                 return True
             if "ImageView" in tag or "XCUIElementTypeImage" in tag:
-                # Often icon buttons; your call whether to include
+                # Often icon buttons
                 return True
         return False

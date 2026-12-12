@@ -251,12 +251,10 @@ _JSON_WIRE_UNKNOWN_ERROR = 13
 
 
 class _HttpStatusErrorHandler(MobileErrorHandler):
-    """Raises for every failed HTTP reply, as Selenium's Java client does, not only for one with a W3C ``error``.
+    """Raise on every failed HTTP reply (not only W3C ``error`` payloads), matching Selenium Java.
 
-    ``MobileErrorHandler`` returns a failed reply with no W3C ``error`` as the command's result, so a page source, a
-    screenshot or a found element would be the error body and a tap would pass. BrowserStack's hub answers each
-    command on a session it dropped that way: HTTP 404 and a JSON Wire body. Selenium's handler reads its JSON Wire
-    status; one that names no particular error and says the session is gone becomes ``InvalidSessionIdException``."""
+    ``MobileErrorHandler`` otherwise returns non-W3C 4xx bodies (like BrowserStack dropped-session 404s) as command results.
+    """
 
     def check_response(self, response: dict[str, Any]) -> None:
         super().check_response(response)
@@ -303,10 +301,7 @@ def _command_executor_and_config(
     remote: bool = False,
     addresses: tuple[str, ...] = (),
 ) -> tuple[str | AppiumConnection, AppiumClientConfig | None]:
-    """The ``command_executor`` and ``client_config`` to hand ``webdriver.Remote``.
-
-    A connection built here holds its own client config, so none is returned with it.
-    """
+    """Return ``(command_executor, client_config)``; ``client_config`` is ``None`` when the executor owns it."""
     if "?" not in server_url and "#" not in server_url:
         cfg = AppiumClientConfig(remote_server_addr=server_url, timeout=timeout)
         if remote:
@@ -397,14 +392,11 @@ class Appium(DriverInterface):
     CAP_APPIUM_UDID = "appium:udid"
     CAP_SESSION_DEVICE_UDID = "deviceUDID"
     KEYCODE_MAP = {
-        # Basic keys
         SpecialKey.ENTER: 66,
         SpecialKey.TAB: 61,
         SpecialKey.BACKSPACE: 67,
         SpecialKey.SPACE: 62,
         SpecialKey.ESCAPE: 111,
-
-        # Mobile/System specific keys
         SpecialKey.BACK: 4,
         SpecialKey.HOME: 3,
         SpecialKey.MENU: 82,
@@ -414,7 +406,6 @@ class Appium(DriverInterface):
         SpecialKey.CAMERA: 27,
         SpecialKey.SEARCH: 84,
     }
-
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None) -> None:
         self.driver: Optional[WebDriver] = None
@@ -435,7 +426,6 @@ class Appium(DriverInterface):
             internal_logger.debug("No capabilities found in config")
             raise OpticsError(Code.E0104, message="Appium capabilities not found in config")
 
-        # UI Tree handling
         self.ui_helper: Optional[UIHelper] = None
         self.initialized: bool = True
         self._known_web_contexts: dict[tuple[str, str], tuple[str, int]] = {}
@@ -450,7 +440,6 @@ class Appium(DriverInterface):
         self._app_logcat: dict[str, AppLogcat] = {}
 
     def _require_driver(self) -> WebDriver:
-        """Helper to ensure self.driver is initialized, else raise error."""
         if self.driver is None:
             internal_logger.debug(self.NOT_INITIALIZED)
             raise OpticsError(Code.E0101, message=self.NOT_INITIALIZED)
@@ -526,7 +515,6 @@ class Appium(DriverInterface):
         return profile
 
     def _cleanup_existing_driver(self) -> None:
-        """Quit and clear current driver if present."""
         if self.driver is None:
             return
         old_session_id = self.driver.session_id
@@ -545,7 +533,6 @@ class Appium(DriverInterface):
         app_package: Optional[str],
         app_activity: Optional[str],
     ) -> None:
-        """Update caps with app_package/app_activity; mutate caps in place."""
         if app_package:
             platform = caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)
             profile = get_profile(platform) if platform else None
@@ -563,7 +550,6 @@ class Appium(DriverInterface):
     def _try_attach_or_clear_session_caps(
         self, all_caps: Dict[str, Any], event_name: Optional[str]
     ) -> Optional[str]:
-        """If capabilities contain an existing session id, try to attach; return session_id or None."""
         existing_sid = session_to_attach(all_caps)
         if not existing_sid:
             return None
@@ -589,7 +575,6 @@ class Appium(DriverInterface):
         return getattr(self._session_config(), "remote_caller", False) is True
 
     def _create_new_driver_session(self, options: Any, event_name: Optional[str]) -> str:
-        """Create Remote driver, set self.driver and ui_helper; return session_id. Raises on failure."""
         addresses = refuse_private_driver_url(self._session_config(), self.NAME, self.appium_server_url)
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -652,9 +637,6 @@ class Appium(DriverInterface):
         app_activity: Optional[str] = None,
         event_name: Optional[str] = None,
     ) -> str:
-        """Start the Appium session if not already started, incorporating custom capabilities.
-        Optionally override appPackage and appActivity capabilities for Android.
-        """
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
@@ -690,9 +672,7 @@ class Appium(DriverInterface):
         return normalize_platform(caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
-        """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
-        first. Returns the package and activity to start afterwards, or None when nothing is held: a caller that
-        turned ``autoLaunch`` off launches the app itself, and ``autoWebview`` needs the app open as the session starts."""
+        """On Android, hold app launch until permissions are applied; returns ``None`` if ``autoLaunch`` is off or ``autoWebview`` is on."""
         package = caps.get(self.CAP_APP_PACKAGE_LEGACY) or caps.get(self.CAP_APP_PACKAGE)
         auto_launch = caps.get("autoLaunch", caps.get("appium:autoLaunch", True))
         if not self._configured_permissions() or not self._is_android(caps) or not package or not auto_launch or _starts_in_web(caps):
@@ -761,14 +741,12 @@ class Appium(DriverInterface):
         self._require_driver().execute_script("mobile: alert", {"action": "accept", "buttonLabel": button})
 
     def get_session_id(self) -> Optional[str]:
-        """Return the current Appium session id, if a session is active."""
         try:
             return self.driver.session_id if self.driver else None
         except Exception:
             return None
 
     def get_driver_session_id(self) -> Optional[str]:
-        """DriverInterface-compliant getter for Appium session id."""
         return self.get_session_id()
 
     def update_appium_settings(self, settings: Dict[str, Any]) -> None:
@@ -826,7 +804,6 @@ class Appium(DriverInterface):
         return normalized_args
 
     def _execute_script_with_args(self, driver: WebDriver, script: str, normalized_args: list) -> Any:
-        """Execute script with normalized arguments."""
         if len(normalized_args) == 0:
             return driver.execute_script(script)
         if len(normalized_args) == 1:
@@ -834,7 +811,6 @@ class Appium(DriverInterface):
         return driver.execute_script(script, list(normalized_args))
 
     def _handle_script_execution_error(self, script: str, e: Exception) -> None:
-        """Handle script execution errors with helpful messages."""
         error_msg = str(e)
         is_not_implemented = "Method is not implemented" in error_msg or "NotImplementedError" in error_msg
 
@@ -853,11 +829,6 @@ class Appium(DriverInterface):
             ) from e
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """Execute JavaScript/script in the current Appium context.
-
-        For mobile commands (starting with "mobile:"), uses execute_script() with dict parameters.
-        For JavaScript code, uses execute_script() with the provided arguments.
-        """
         driver = self._require_driver()
 
         if event_name:
@@ -867,7 +838,7 @@ class Appium(DriverInterface):
 
         try:
             result = self._execute_script_with_args(driver, script, normalized_args)
-            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"Executed script: {script[:100]}...")
             internal_logger.debug(f"Script execution result: {result}")
             return result
         except Exception as e:
@@ -883,7 +854,6 @@ class Appium(DriverInterface):
             return UiAutomator2Options()
 
     def _populate_attached_driver_capabilities(self, driver: WebDriver) -> None:
-        """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
             value = resp.get(self.RESPONSE_VALUE, {}) if isinstance(resp, dict) else {}
@@ -901,11 +871,6 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
     def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
-        """Attach this driver instance to an existing Appium session.
-
-        This allows connecting Optics to an already running Appium session so that
-        keywords can be executed without creating a new session.
-        """
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
 
@@ -977,11 +942,9 @@ class Appium(DriverInterface):
             ) from e
 
     def _get_platform_and_options(self, all_caps: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
-        """Helper to determine platform, create options, and set defaults."""
         platform = all_caps.get(self.CAP_PLATFORM_NAME) or all_caps.get(self.CAP_APPIUM_PLATFORM_NAME)
 
         if not platform:
-            # Fallback for case-insensitivity, though keys are usually case-sensitive
             for key in all_caps:
                 if key.lower() == self.KEY_PLATFORMNAME:
                     platform = all_caps[key]
@@ -1004,7 +967,6 @@ class Appium(DriverInterface):
         return options, {**profile.default_options, **profile.native_session_options}
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """Forcefully terminates the specified application."""
         if not self.driver:
             internal_logger.debug(self.NOT_INITIALIZED)
             return
@@ -1023,7 +985,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Failed to force terminate app '{app_name}': {plain(e)}", cause=e) from e
 
     def terminate(self, event_name: Optional[str] = None) -> None:
-        """End the Appium session if active."""
         if self.driver:
 
             current_session_id = self.driver.session_id
@@ -1041,7 +1002,6 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
-        """Get the version of the currently configured application."""
         platform = (
             self.capabilities.get(self.CAP_PLATFORM_NAME)
             or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
@@ -1056,12 +1016,10 @@ class Appium(DriverInterface):
         return str(self.capabilities.get("appVersion", "unknown"))
 
     def _get_android_device_serial(self) -> Optional[str]:
-        # Prefer the serial set by UiAutomator2 in session capabilities after connection
         if self.driver is not None:
             session_serial = self.driver.capabilities.get(self.CAP_SESSION_DEVICE_UDID)
             if session_serial:
                 return str(session_serial)
-        # Fall back to user-configured capability values
         return (
             self.capabilities.get(self.CAP_APPIUM_UDID)
             or self.capabilities.get(self.CAP_UDID)
@@ -1069,7 +1027,6 @@ class Appium(DriverInterface):
         )
 
     def _get_ios_device_udid(self) -> Optional[str]:
-        # XCUITest exposes the connected device UDID in session capabilities
         if self.driver is not None:
             session_udid = self.driver.capabilities.get(self.CAP_UDID)
             if session_udid:
@@ -1201,7 +1158,6 @@ class Appium(DriverInterface):
         )
 
     def initialise_setup(self) -> None:
-        """Initialize the Appium setup by starting the session."""
         self.start_session()
         internal_logger.debug("Appium setup initialized.")
 
@@ -1241,8 +1197,7 @@ class Appium(DriverInterface):
         return None if self.is_web_ui() else session_app(self._session_capabilities())
 
     def _is_first_launch_after_connect(self, alive: bool, event_name: Optional[str]) -> bool:
-        """True once, on the session that ``connect`` started: this launch does what the start of a session does for
-        its app, so it also captures the event that the start of a session captures."""
+        """True once on the session ``connect`` started, so this launch owns session-start event capture."""
         first = alive and self._launch_starts_app
         self._launch_starts_app = False
         if first and event_name:
@@ -1309,8 +1264,6 @@ class Appium(DriverInterface):
             app_name: str,
             event_name: Optional[str] = None,
     ) -> None:
-        """Launch application or deep link."""
-
         # This step is the one that starts a session in a project that does not connect first.
         self._launch_starts_app = False
         # If no driver, start session but avoid double-counting the event
@@ -1322,7 +1275,6 @@ class Appium(DriverInterface):
 
         driver = self._require_driver()
 
-        # Only capture event here if session was already active
         if event_name and capture_event_here:
             self.event_sdk.capture_event(event_name)
 
@@ -1335,22 +1287,15 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Activated app: {app_name}")
 
         except OpticsError:
-            # Preserve original OpticsError without wrapping
             raise
         except Exception as exc:
             raise OpticsError(Code.E0401, message=f"Could not open {app_name}", cause=exc, hint=_APP_HINT) from exc
 
-
     def get_driver(self) -> Optional[WebDriver]:
-        """Return the Appium driver instance."""
         return self.driver
 
-    # APPIUM api wrappers
     @supported_on(*POINTER)
     def click_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        """
-        Click on the specified element using Appium's click method.
-        """
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
             element.click()
@@ -1362,9 +1307,6 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def tap_at_coordinates(self, x: int, y: int, event_name: Optional[str] = None) -> None:
-        """
-        Simulates a tap gesture at the specified screen coordinates using Appium's `tap` method.
-        """
         driver = self._require_driver()
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
@@ -1518,10 +1460,8 @@ class Appium(DriverInterface):
                 f"Swiping (W3C Action) from ({start_x}, {start_y}) to ({end_x}, {end_y})"
             )
             try:
-                # Use ActionChains + ActionBuilder with a touch pointer for W3C actions
                 actions = ActionChains(driver)
                 actions.w3c_actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"))
-                # Move to start location, press, move to end location, then release
                 actions.w3c_actions.pointer_action.move_to_location(int(start_x), int(start_y))
                 actions.w3c_actions.pointer_action.pointer_down()
                 actions.w3c_actions.pointer_action.pause(0.2)
@@ -1775,11 +1715,7 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def _enter_text_ios(self, driver: WebDriver, text: str | SpecialKey) -> None:
-        """XCUITest has no 'mobile: type' or keycodes; type into the element that has keyboard focus.
-
-        With nothing focused this raises: 'mobile: keys' answers 200 there but types nothing, which
-        would let the keyword pass without entering any text.
-        """
+        """Type into the focused element on iOS; raises if nothing is focused because ``mobile: keys`` otherwise silently returns 200."""
         if isinstance(text, SpecialKey):
             keys = self.IOS_SPECIAL_KEYS.get(text)
             if keys is None:
@@ -1901,14 +1837,12 @@ class Appium(DriverInterface):
         self._flush_keyboard_buffer(driver, buffer)
 
     def _flush_keyboard_buffer(self, driver: WebDriver, buffer: List[str]) -> None:
-        """Send buffered chars via mobile:type and clear the buffer."""
         if not buffer:
             return
         driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": "".join(buffer)})
         buffer.clear()
 
     def _press_keycode_or_type_char(self, driver: WebDriver, ch: str, keycode: int) -> None:
-        """Press keycode for char, or fall back to mobile:type on failure."""
         metastate = 1 if ch.isupper() else None
         try:
             if metastate is not None:
@@ -1944,7 +1878,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Error during text input: {plain(e)}", cause=e) from e
 
     def get_char_as_keycode(self, char: str) -> Optional[int]:
-        # Basic lowercase mapping; extend as needed
         mapping = {
             "a": 29,
             "b": 30,
@@ -1983,17 +1916,14 @@ class Appium(DriverInterface):
             "8": 15,
             "9": 16,
             " ": 62,
-            "\n": 66,  # Enter key
+            "\n": 66,
         }
 
-        # Handle lowercase input so uppercase letters map to correct keycodes
         return mapping.get(char.lower())
 
     @supported_on(*MOBILE)
     def go_back(self, event_name: Optional[str] = None) -> None:
-        """iOS has no system back: XCUITest taps a navigation bar button, and when the screen has
-        none it only logs, which would let the keyword pass without going back.
-        """
+        """Navigate back; on iOS verifies a nav-bar button exists because XCUITest silently logs when none does."""
         driver = self._require_driver()
         if self._is_ios() and not driver.find_elements(
             AppiumBy.IOS_CLASS_CHAIN, "**/XCUIElementTypeNavigationBar/XCUIElementTypeButton"
@@ -2021,7 +1951,6 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
-        """Read plaintext from the Android or iOS clipboard (emulator, simulator or device)."""
         driver = self._require_driver()
         try:
             text = driver.get_clipboard_text()
@@ -2034,7 +1963,6 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
-        """Write plaintext to the Android or iOS clipboard (emulator, simulator or device)."""
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -2069,10 +1997,6 @@ class Appium(DriverInterface):
             return str(element.get_attribute("value")).lower() in ("1", "true")
         return str(element.get_attribute("checked")).lower() == "true"
 
-    # helper functions
-
-    # action keywords
-
     @_on_tv
     @supported_on(*POINTER)
     def press_element(self, element: Any, repeat: int, event_name: Optional[str] = None) -> None:
@@ -2090,7 +2014,6 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
-        """Press an element by absolute coordinates."""
         coor_x, coor_y = int(coor_x), int(coor_y)
         internal_logger.debug(f"Pressing at coordinates: ({coor_x}, {coor_y})")
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
@@ -2115,14 +2038,10 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def press_xpath_using_coordinates(self, xpath: str, event_name: Optional[str] = None) -> None:
-        """Press an element by its XPath using the bounding box coordinates.
-        Can be used as a fallback method when interacting with element is not possible.
-        """
         if self.ui_helper is None:
             raise OpticsError(Code.E0101, message="UIHelper is not initialized.")
         bbox = self.ui_helper.get_bounding_box_for_xpath(xpath)
         if bbox:
-            # Unpack bbox as ((x1, y1), (x2, y2))
             (x1, y1), (x2, y2) = bbox
             x_centre = (x1 + x2) // 2
             y_centre = (y1 + y2) // 2
@@ -2464,7 +2383,6 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
         platform = (
                 self.capabilities.get(self.CAP_PLATFORM_NAME)
                 or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
@@ -2496,7 +2414,6 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
         args = {"url": deeplink}
         # A browser session opens web links in its own browser, not the device default.
         browser = self.ANDROID_BROWSER_PACKAGES.get(str(self._session_capabilities().get("browserName", "")).lower())
@@ -2513,7 +2430,6 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
         driver.execute_script(
             "mobile: launchApp",
             {"bundleId": "com.apple.mobilesafari"},
@@ -2532,8 +2448,7 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        """logcat on Android, Android TV included, and the system and crash logs on iOS, as the Appium server captured
-        them; each read hands out only the lines that came after the last one, so they are kept here."""
+        """Read Android logcat or iOS syslog/crashlog, buffering lines here because Appium returns only new lines per read."""
         driver = self._require_driver()
         platform = self._active_platform()
         if platform not in LOG_TYPES:
