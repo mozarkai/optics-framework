@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Frames</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    button { display: block; font-size: 20px; margin: 16px 0; padding: 12px; width: 100%; }
+    iframe { border: 2px solid; display: block; width: 100%; }
+  </style>
+</head>
+<body>
+  <h1>Order summary</h1>
+  <button id="top-pay" onclick="document.getElementById('status').textContent = 'Top pay pressed'">Pay now</button>
+  <p id="status"></p>
+  <!-- Below the fold, so acting inside it scrolls the page and the frame. -->
+  <div style="height: 1400px"></div>
+  <iframe id="checkout" title="Checkout" src="frame_checkout.html" height="520"></iframe>
+  <iframe id="hidden-frame" title="Hidden" src="frame_terms.html" height="120" style="visibility: hidden"></iframe>
+</body>
+</html>

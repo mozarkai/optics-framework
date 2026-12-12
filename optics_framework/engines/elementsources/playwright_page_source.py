@@ -12,6 +12,7 @@ from optics_framework.common.error import ElementNotFound, OpticsError, Code
 from optics_framework.common import utils
 from optics_framework.common.page_masking import mask_passwords, masked_page
 from optics_framework.common.xpath_index import XPathIndex
+from optics_framework.common.web_frames import FRAME_PREFIX, FRAME_SEPARATOR
 
 
 PLAYWRIGHT_NOT_INITIALISED_MSG = (
@@ -386,14 +387,6 @@ def read_frames(driver: Any, page: Any) -> List[Tuple[Any, Any]]:
         if tree is not None:
             read.append((shown, tree))
     return read
-
-
-def _on_page(view: Any, rect: Dict[str, Any]) -> Dict[str, Any]:
-    """A ``BOUNDS_JS`` rect from a frame moved onto the page, off screen unless its shown part meets where the frame
-    shows. Placed before ``_rect_to_bounds`` rounds it, so a scaled frame's bounds stay within a pixel."""
-    left, top, right, bottom = view.on_page(rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
-    placed = {"x": left, "y": top, "width": right - left, "height": bottom - top}
-    return rect | placed | {"offscreen": not view.shows(rect.get("part"))}
 
 
 # HTML parsers read an iframe's content as text, so a frame's document goes in this element right after its iframe.
@@ -1353,7 +1346,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         locator = self.driver.run(playwright_locator.on_iframe(shown.frame, _IFRAME_LOCATOR_JS))
         if locator is None:
             return None
-        return f"{prefixes[shown.parent]}{playwright_locator.FRAME_PREFIX}{locator}{playwright_locator.FRAME_SEPARATOR}"
+        return f"{prefixes[shown.parent]}{FRAME_PREFIX}{locator}{FRAME_SEPARATOR}"
 
     # ---------------------------------------------------------
     # Browser side of the shared web inspector
@@ -1365,7 +1358,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         document = self._shown.frame if self._shown else self._require_page()
         rects = self._resolve_bounds_batch(document, xpaths)
         if rects is not None and self._shown is not None:
-            rects = [_on_page(self._shown.view, rect) if rect else rect for rect in rects]
+            rects = [self._shown.view.place(rect) if rect else rect for rect in rects]
         if rects is None or not any(locate):
             return rects, [None] * len(xpaths)
         return rects, self._suggest_locators(document, locate)

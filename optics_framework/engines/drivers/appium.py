@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from typing import Any, Dict, List, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
@@ -130,6 +130,7 @@ _PAGE_SHOWN_JS = "return document.visibilityState === 'visible' && innerWidth > 
 _KEYBOARD_TIMEOUT_S = 2.0
 _POLL_S = 0.1
 _PROBE_TIMEOUT_S = 2.0
+_PROBE_SHAPE_PX = 3  # rounding of a box a few thousand pixels long
 _WEB_VIEW_CLASS = {"android": "android.webkit.WebView", "ios": "XCUIElementTypeWebView"}
 
 
@@ -170,11 +171,13 @@ def _starts_in_web(caps: dict[str, Any]) -> bool:
     return bool(caps.get("browserName") or caps.get("autoWebview") or caps.get("appium:autoWebview"))
 
 
-def _page_holds(driver: WebDriver, queries: Sequence[tuple[str, str]]) -> bool:
+def _page_holds(driver: WebDriver, holds: Callable[[WebDriver], bool] | None) -> bool:
     try:
-        return not queries or any(driver.find_elements(*query) for query in queries)
+        return holds is None or holds(driver)
     except InvalidSelectorException:
         return True  # the lookup that follows reports the bad selector
+    finally:
+        driver.switch_to.default_content()  # ``holds`` may have entered a frame
 
 
 def _ios_page(context: dict[str, Any]) -> tuple[str, str, str]:
@@ -2273,12 +2276,13 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     @contextmanager
-    def web_context(self, queries: Sequence[tuple[str, str]] = ()) -> Iterator[WebDriver]:
-        """Run the body in the foreground app's front web page, on iOS the first holding a ``queries`` match; then go native."""
+    def web_context(self, holds: Callable[[WebDriver], bool] | None = None) -> Iterator[WebDriver]:
+        """Run the body in the foreground app's front web page, on iOS the first for which ``holds`` is true; then go
+        native."""
         driver = self._require_driver()
         try:
             if self._is_ios():
-                self._enter_ios_web_context(driver, queries)
+                self._enter_ios_web_context(driver, holds)
             else:
                 self._enter_android_web_context(driver)
             yield driver
@@ -2319,7 +2323,7 @@ class Appium(DriverInterface):
             self._focus_window(driver, page_url)
             self._known_web_contexts[(driver.session_id, package)] = (context, app_webviews)
 
-    def _enter_ios_web_context(self, driver: WebDriver, queries: Sequence[tuple[str, str]] = ()) -> None:
+    def _enter_ios_web_context(self, driver: WebDriver, holds: Callable[[WebDriver], bool] | None = None) -> None:
         """Enter the visible page of the app in front: its WKWebView, a Safari sheet (SafariViewService) or Safari."""
         pid = driver.execute_script("mobile: activeAppInfo").get("pid")
         listed = [
@@ -2341,7 +2345,7 @@ class Appium(DriverInterface):
                 driver.switch_to.context(context["id"])
                 if not self._attached_tab_visible(driver):
                     continue
-                if context.get("bundleId") in _ONE_PAGE_ON_SCREEN or _page_holds(driver, queries):
+                if context.get("bundleId") in _ONE_PAGE_ON_SCREEN or _page_holds(driver, holds):
                     self._ios_web_context = context["id"]
                     return
                 fallback = fallback or context["id"]
@@ -2442,10 +2446,13 @@ class Appium(DriverInterface):
 
     def web_element_screen_rect(self, element: Any) -> dict[str, int]:
         """Device-screen rectangle of an element found inside :meth:`web_context`."""
-        driver = self._require_driver()
-        left, top, width, height = driver.execute_script(_WEB_RECT_JS, element)
-        transform = self._web_transform(driver)
-        rect = transform.to_screen({"x": left, "y": top, "width": width, "height": height})
+        left, top, width, height = self._require_driver().execute_script(_WEB_RECT_JS, element)
+        return self.web_page_rect_to_screen({"x": left, "y": top, "width": width, "height": height})
+
+    def web_page_rect_to_screen(self, page_rect: dict[str, float]) -> dict[str, int]:
+        """Device-screen rectangle of a box in the top document's CSS pixels; the web context must be on that document."""
+        transform = self._web_transform(self._require_driver())
+        rect = transform.to_screen(page_rect)
         # The page reports its own geometry, so it must not move a tap onto native controls.
         if not _holds(transform.web_view, rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2):
             raise OpticsError(
@@ -2472,7 +2479,7 @@ class Appium(DriverInterface):
         try:
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
-                rects, web_views = self._native_probe(driver, query, platform)
+                rects, web_views = self._native_probe(driver, query, platform, box)
                 if self._page_unlisted:
                     # A modal with a transform moves the probe inside it, so take the viewport's own box.
                     box = viewport[:4]
@@ -2495,21 +2502,24 @@ class Appium(DriverInterface):
         )
 
     def _native_probe(
-        self, driver: WebDriver, query: tuple[str, str], platform: str,
+        self, driver: WebDriver, query: tuple[str, str], platform: str, box: list[float],
     ) -> tuple[list[dict[str, int]], list[dict[str, int]]]:
         """The probe's native rects and the web views on the screen."""
         # Showing the browser again did not list this page, so no probe is there to wait for.
         if self._page_unlisted and self._in_browser(driver, platform) and not self._web_views(driver, platform):
             return [], []
-        rects = self._probe_rects(driver, query)
+        # Chrome on Android can place the page at the offset it had before a scroll; only the shape tells.
+        shape = box if platform == "android" else None
+        rects = self._probe_rects(driver, query, shape)
         shown_again = not rects and self._in_browser(driver, platform)
         if shown_again:
             # Chrome drops the page from the accessibility tree when a tab is activated just after the
             # one in front closed, until the browser is shown again.
             driver.execute_script("mobile: backgroundApp", {"seconds": 0})
-            rects = self._probe_rects(driver, query)
+            rects = self._probe_rects(driver, query, shape)
         web_views = self._web_views(driver, platform)
-        self._page_unlisted = shown_again and not web_views
+        # After focus has been in an iframe, Chrome can list the page's web view but not what is in it.
+        self._page_unlisted = shown_again and not rects
         return rects, web_views
 
     def _in_browser(self, driver: WebDriver, platform: str) -> bool:
@@ -2529,14 +2539,24 @@ class Appium(DriverInterface):
         return [viewport] if viewport else []
 
     @staticmethod
-    def _probe_rects(driver: WebDriver, query: tuple[str, str]) -> list[dict[str, int]]:
+    def _probe_rects(driver: WebDriver, query: tuple[str, str], shape: list[float] | None) -> list[dict[str, int]]:
+        """The probe's native rects; with ``shape``, its CSS box, none until the tree gives it that shape."""
         deadline = time.monotonic() + _PROBE_TIMEOUT_S
         # Android lists a new node in its accessibility tree a moment after the page adds it.
-        while not (rects := [element.rect for element in driver.find_elements(*query)]):
+        while not (rects := [rect for element in driver.find_elements(*query) if Appium._fits(rect := element.rect, shape)]):
             if time.monotonic() >= deadline:
                 break
             time.sleep(_POLL_S)
         return rects
+
+    @staticmethod
+    def _fits(rect: dict[str, int], shape: list[float] | None) -> bool:
+        """Whether a native rect has the shape of the probe's CSS box: CSS pixels are square, so a probe that the
+        accessibility tree clips at a stale scroll offset is shorter than the box it shows."""
+        if shape is None:
+            return True
+        _, _, width, height = shape
+        return bool(width and height) and abs(rect["height"] - rect["width"] * height / width) <= _PROBE_SHAPE_PX
 
     def _open_deeplink(
             self,

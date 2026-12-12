@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout</title>
+  <style>
+    body { font-family: sans-serif; margin: 12px; }
+    input, button { box-sizing: border-box; display: block; font-size: 20px; margin: 12px 0; padding: 12px; width: 100%; }
+    iframe { border: 2px solid; width: 100%; }
+  </style>
+</head>
+<body>
+  <input id="card" aria-label="Gift message">
+  <button id="pay" onclick="pay()">Pay now</button>
+  <p id="status"></p>
+  <iframe title="Terms &gt;&gt; conditions" src="frame_terms.html" height="160"></iframe>
+  <script>
+    function pay() {
+      document.getElementById('status').textContent = 'Paid with ' + document.getElementById('card').value;
+    }
+  </script>
+</body>
+</html>

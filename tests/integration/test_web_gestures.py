@@ -162,12 +162,19 @@ class ChromeOnAPhone:
         return "android"
 
     @contextmanager
-    def web_context(self, queries=()):
+    def web_context(self, holds=None):
         yield self.driver
 
     def web_element_screen_rect(self, element):
         rect = self.driver.execute_script("return arguments[0].getBoundingClientRect().toJSON();", element)
+        return self.web_page_rect_to_screen(rect)
+
+    @staticmethod
+    def web_page_rect_to_screen(rect):
         return {key: round(rect[key]) for key in ("x", "y", "width", "height")}
+
+    def web_rects_to_screen(self, rects):
+        return [rect and rect | self.web_page_rect_to_screen(rect) for rect in rects]
 
 
 def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(server_url):
@@ -200,5 +207,100 @@ def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(serve
                 with pytest.raises(ElementNotFound):
                     web.locate("css=#row-1")
             assert (row_21[1] - row_20[1], scrolled(), read_again(frames)) == (60, top, False)
+    finally:
+        browser.quit()
+
+
+@pytest.mark.parametrize("layout", ["", "?scale", "?below"])
+def test_a_phone_page_lists_and_taps_elements_inside_its_iframes(server_url, layout):
+    """``AppiumWeb`` lists, finds and taps elements inside nested iframes, wherever and however large they show."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+    from selenium.webdriver.common.actions.action_builder import ActionBuilder
+
+    from optics_framework.common.error import OpticsError
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    terms = 'frame=#checkout >> frame=css=iframe[title="Terms >> conditions"]'
+    accepted = f"{terms} >> xpath=//p[normalize-space()='Terms accepted']"
+
+    def tap(x, y):
+        actions = ActionBuilder(browser)
+        actions.pointer_action.move_to_location(x, y).click()
+        actions.perform()
+
+    try:
+        browser.get((FIXTURE / "frames.html").as_uri() + layout)
+        web = AppiumWeb(ChromeOnAPhone(browser))
+        assert web.check_elements([f"{terms} >> css=button"], visible=False) == [True]
+
+        rows = {row["loc"]: row for row in web.get_interactive_elements() if row.get("loc", "").startswith("frame=")}
+        # Every listed loc finds its element again through its frame steps; the quoted " >> " stays in its step.
+        assert web.check_elements(list(rows), visible=False) == [True] * len(rows)
+        accept = rows["frame=css=#checkout >> frame=css=iframe[title=\"Terms >> conditions\"] >> "
+                      "xpath=//button[normalize-space()='Accept terms']"]
+        assert {row.get("offscreen", False) for row in rows.values()} == {layout == "?below"}
+        if layout != "?below":
+            bounds = accept["bounds"]
+            tap((bounds["x1"] + bounds["x2"]) / 2, (bounds["y1"] + bounds["y2"]) / 2)
+            assert web.check_elements([accepted], visible=True) == [True]
+
+        # Without frame= a lookup goes through the top document, then each frame, and index counts on through them.
+        top_pressed = "xpath=//p[normalize-space()='Top pay pressed']"
+        tap(*web.locate("xpath=//button[normalize-space()='Pay now']", index=1))
+        tap(*web.locate("xpath=//button[normalize-space()='Accept terms']"))
+        assert web.check_elements([
+            top_pressed, "frame=#checkout >> xpath=//p[normalize-space()='Paid with']", accepted,
+        ], visible=True) == [False, True, True]
+        tap(*web.locate("xpath=//button[normalize-space()='Pay now']", index=0))
+        assert web.check_elements([top_pressed], visible=True) == [True]
+
+        browser.get((FIXTURE / "frames.html").as_uri() + "?hidden")
+        assert [web.check_elements([f"{terms} >> css=button"], visible=visible) for visible in (False, True)] == [
+            [True], [False]]
+        with pytest.raises(OpticsError):
+            web.locate("frame=#checkout >> css=button")
+    finally:
+        browser.quit()
+
+
+def test_a_phone_page_refuses_framed_points_it_cannot_show_or_reach(server_url):
+    """A framed element is covered under an overlay of the page around its iframe, and not displayed once its iframe's
+    container clips its centre, even while part of it still shows."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.common.error import ElementNotFound, OpticsError
+    from optics_framework.common.strategies import holding_view
+    from optics_framework.engines.elementsources.appium_web import AppiumWeb
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    pay = "frame=#checkout >> css=button"
+    try:
+        browser.get((FIXTURE / "frames.html").as_uri() + "?overlay")
+        web = AppiumWeb(ChromeOnAPhone(browser))
+        assert web.locate(pay).covered is True
+
+        browser.get((FIXTURE / "frames.html").as_uri() + "?clipped")
+        checkout = browser.find_element("css selector", "#checkout")
+        browser.switch_to.frame(checkout)
+        centre = browser.execute_script(
+            "const r = document.querySelector('button').getBoundingClientRect(); return r.top + r.height / 2;")
+        browser.switch_to.default_content()
+        # The container now ends a few pixels above the button's centre, and clips without scrolling.
+        browser.execute_script(
+            "const box = arguments[0].parentElement; box.style.overflow = 'clip';"
+            " box.style.height = (arguments[0].clientTop + arguments[1] - 3) + 'px';",
+            checkout, centre)
+        assert web.check_elements([pay], visible=True) == [True]
+        with pytest.raises(OpticsError, match="not displayed"):
+            web.locate(pay)
+        with holding_view(), pytest.raises(ElementNotFound):
+            web.locate(pay)
     finally:
         browser.quit()
