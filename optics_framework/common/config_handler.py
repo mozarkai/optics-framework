@@ -14,7 +14,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address, walk_project
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -769,3 +769,43 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+PROJECT_CONFIG_NAMES = ("config.yaml", "config.yml")
+
+
+def is_config_mapping(data: Any) -> bool:
+    """True for loaded YAML that a run reads as the project config.
+
+    One source of truth for the shape every entry point recognises: a
+    ``devices`` block, or ``driver_sources`` together with ``element_sources``
+    (or its ``elements_sources`` alias)."""
+    if not isinstance(data, dict):
+        return False
+    if is_devices_block(data.get("devices")):
+        return True
+    return "driver_sources" in data and ("element_sources" in data or "elements_sources" in data)
+
+
+def find_project_config(folder: str) -> Optional[str]:
+    """The path of the config a run reads for ``folder``, or ``None``.
+
+    Finds it by content, as ``optics execute`` does, so the file need not be
+    named ``config.yaml``: every YAML under ``folder`` that
+    :func:`is_config_mapping` accepts is a candidate, and the last one in walk
+    order wins. The traversal is ``walk_project`` in its own order, as
+    ``_find_files_with_config_path`` walks it, so this answers with the file a
+    run would read rather than with one of its own choosing."""
+    found: Optional[str] = None
+    for root, _dirs, files in walk_project(folder):
+        for name in files:
+            if not name.lower().endswith((".yml", ".yaml")):
+                continue
+            path = os.path.join(root, name)
+            try:
+                data = load_project_yaml(path)
+            except (OSError, yaml.YAMLError, OpticsError):
+                continue
+            if is_config_mapping(data):
+                found = path
+    return found

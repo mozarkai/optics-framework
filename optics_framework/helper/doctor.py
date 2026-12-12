@@ -33,8 +33,10 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    PROJECT_CONFIG_NAMES,
     config_from,
     expand_env,
+    find_project_config,
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
@@ -418,26 +420,47 @@ def _selenium_row() -> Check:
 # Project checks                                                               #
 # --------------------------------------------------------------------------- #
 
-def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
-    """Read ``<folder>/config.yaml`` with load_project_yaml and resolve its
-    environment references and relative paths. Returns
-    ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
-    whose constructor would create execution_output/ as a side effect."""
-    path = os.path.join(folder, "config.yaml")
+def _resolve_config_path(folder: str) -> str | None:
+    """The config file doctor reports on, or None when the project holds none.
+
+    The file a run would read comes first, so doctor reports on the config that
+    ``optics execute`` resolves even when a project holds more than one. When no
+    file reads as a config, a conventional ``config.yaml``/``config.yml`` beside
+    the project is still named, so one that is malformed or incomplete is
+    reported as the parse or shape error it is rather than as a missing file."""
+    found = find_project_config(folder)
+    if found is not None:
+        return found
+    return next((path for name in PROJECT_CONFIG_NAMES
+                 if os.path.isfile(path := os.path.join(folder, name))), None)
+
+
+def _load_project_yaml(folder: str) -> tuple[dict | None, str | None, Check | None]:
+    """Read the project's config with load_project_yaml and resolve its
+    environment references and relative paths. The file is found the way a run
+    finds it, so a project whose config is ``config.yml``, or carries a name of
+    its own, is read here too. Returns ``(data, path, None)`` or
+    ``(None, path, failing row)`` — never constructs ConfigHandler, whose
+    constructor would create execution_output/ as a side effect."""
+    path = _resolve_config_path(folder)
     recreate = "Re-create the project with `optics quickstart`."
-    if not os.path.isfile(path):
-        return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
+    if path is None:
+        return None, None, Check(
+            _CONFIG_FILE, "fail",
+            f"no {' or '.join(PROJECT_CONFIG_NAMES)} in {folder}, and no file there holds a config",
+            recreate)
+    shown = os.path.relpath(path, folder)
     try:
         data = load_project_yaml(path) or {}
     except (yaml.YAMLError, OSError) as exc:
-        return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
+        return None, path, Check(_CONFIG_FILE, "fail", f"could not parse {shown}: {exc}", recreate)
     if not isinstance(data, dict):
-        return None, Check(_CONFIG_FILE, "fail", "config.yaml is not a mapping", recreate)
+        return None, path, Check(_CONFIG_FILE, "fail", f"{shown} is not a mapping", recreate)
     try:
-        return resolve_config_file(data, folder), None
+        return resolve_config_file(data, folder), path, None
     except OpticsError as exc:
-        return None, Check("config: references", "fail", exc.message,
-                           "Set the variable or add the file, then re-run.")
+        return None, path, Check("config: references", "fail", exc.message,
+                                 "Set the variable or add the file, then re-run.")
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
@@ -466,7 +489,7 @@ def _is_enabled(value: object) -> bool:
 
 def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     """The stack of each device by its identifier (one unnamed stack with no devices block), and the rows about no single device."""
-    data, problem = _load_project_yaml(folder)
+    data, path, problem = _load_project_yaml(folder)
     if problem:
         return {}, [problem]
     if not is_devices_block(data.get("devices")):
@@ -476,7 +499,8 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message,
+                          f"Correct this value in {os.path.relpath(path, folder) if path else 'the config'}.")]
     return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
 
 
@@ -1001,9 +1025,9 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
     if folder:
         sections.append(("Project", validate_project(folder)))
-    elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
+    elif not any(os.path.isfile(os.path.join(os.getcwd(), name)) for name in PROJECT_CONFIG_NAMES):
         sections.append(("Project", [Check("project", "warn",
-                                           "No config.yaml found here",
+                                           f"No {' or '.join(PROJECT_CONFIG_NAMES)} found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
     required = {name for identifier, stack in stacks.items()
