@@ -6,7 +6,7 @@ import itertools
 import operator
 import os
 import re
-from urllib.parse import urlparse, parse_qsl, unquote_plus, urljoin
+from urllib.parse import urlparse, parse_qsl, quote_plus, unquote_plus, urljoin
 import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -47,6 +47,24 @@ _SENSITIVE_API_HEADERS = frozenset({
     "x-auth-token",
     "x-zosmf-csrf-header",
 })
+
+
+def _mask_har_url(url: str, secrets: set[str]) -> str:
+    address, fragment_separator, fragment = url.partition("#")
+    path, query_separator, query = address.partition("?")
+    fields = []
+    for field in query.split("&"):
+        name, equals, value = field.partition("=")
+        decoded_name = unquote_plus(name)
+        decoded_value = unquote_plus(value)
+        safe_name = mask_secrets(decoded_name, extra=secrets)
+        safe_value = "****" if value and is_secret_name(decoded_name) else mask_secrets(decoded_value, extra=secrets)
+        fields.append(
+            (quote_plus(safe_name, safe="*") if safe_name != decoded_name else name)
+            + equals
+            + (quote_plus(safe_value, safe="*") if safe_value != decoded_value else value)
+        )
+    return mask_secrets(path, extra=secrets) + query_separator + "&".join(fields) + fragment_separator + mask_secrets(fragment, extra=secrets)
 
 
 def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -1351,8 +1369,13 @@ class FlowControl:
                 self._write_api_log(
                     api_log_file_path, method, url, headers, body, response, time_taken
                 )
-                for exchange in (*response.history, response):
-                    self._write_api_har(api_har_file_path, start_time, headers, exchange)
+                exchanges = (*response.history, response)
+                response_secrets = {
+                    secret for exchange in exchanges for secret in self._received_secrets(exchange)
+                    if len(secret) >= self.LEARNED_SECRET_MIN_LENGTH
+                }
+                for exchange in exchanges:
+                    self._write_api_har(api_har_file_path, start_time, headers, exchange, response_secrets)
                     start_time += exchange.elapsed
 
             return response, time_taken
@@ -1472,13 +1495,19 @@ class FlowControl:
         start_time: datetime,
         configured_headers: dict[str, str],
         response: requests.Response,
+        response_secrets: set[str],
     ) -> None:
         """Write one HAR entry for the request that produced this response."""
         request = response.request
-        parsed_url = urlparse(request.url)
+        safe_url = _mask_har_url(request.url, response_secrets)
+        parsed_url = urlparse(safe_url)
+        safe_location = _mask_har_url(response.headers.get("Location", ""), response_secrets)
         query_string = [{"name": key, "value": value} for key, value in parse_qsl(parsed_url.query, keep_blank_values=True)]
         safe_req_headers = _redact_headers({name: request.headers[name] for name in configured_headers if name in request.headers})
-        safe_resp_headers = _redact_headers(response.headers)
+        safe_resp_headers = {
+            name: safe_location if name.lower() == "location" else value
+            for name, value in _redact_headers(response.headers).items()
+        }
         time_taken = response.elapsed.total_seconds() * 1000
 
         post_data = None
@@ -1490,16 +1519,12 @@ class FlowControl:
                 "text": request.body.decode("utf-8"),
             }
 
-        response_secrets = {
-            secret for secret in self._received_secrets(response)
-            if len(secret) >= self.LEARNED_SECRET_MIN_LENGTH
-        }
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
                 "method": request.method,
-                "url": request.url,
+                "url": safe_url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
@@ -1521,7 +1546,7 @@ class FlowControl:
                     "mimeType": response.headers.get("Content-Type", ""),
                     "text": mask_secrets(response.text, extra=response_secrets),
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": safe_location,
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+import io
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+import requests
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.flow_control import FlowControl
@@ -226,14 +228,15 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
         captured["method"] = method
         captured["url"] = url
         captured["kwargs"] = kwargs
-        resp = MagicMock()
+        resp = requests.Response()
         resp.status_code = 202
         resp.reason = "Accepted"
-        resp.headers = {"Content-Type": "text/plain"}
-        resp.content = b"JOB00123 SUBMITTED"
-        resp.text = "JOB00123 SUBMITTED"
-        resp.elapsed.total_seconds.return_value = 0.01
-        resp.json.side_effect = ValueError("not JSON")
+        resp.headers["Content-Type"] = "text/plain"
+        resp.raw = io.BytesIO(b"JOB00123 SUBMITTED")
+        resp.elapsed = timedelta(milliseconds=10)
+        resp.request = requests.Request(
+            method, url, headers=kwargs["headers"], data=kwargs.get("data"), json=kwargs.get("json"),
+        ).prepare()
         return resp
 
     monkeypatch.setattr("requests.Session.request", _fake_request)
