@@ -124,6 +124,23 @@ def _project(tmp_path, steps, config=CONFIG, launch_url=STORE_URL):
     return str(tmp_path)
 
 
+def test_real_browser_run_loop_and_condition(tmp_path):
+    project = _project(tmp_path, [
+        "Run Loop,Fill Email,${email},rider@example.com|driver@example.com",
+        "Evaluate,${count},1 + 2",
+        "Condition,${count} == 3,Sign In,Sign Out",
+        'Assert Presence,"Welcome, driver@example.com",3',
+    ])
+    modules = pathlib.Path(project) / "modules" / "modules.csv"
+    with modules.open("a", encoding="utf-8") as stream:
+        stream.write("Fill Email,Enter Text,${email_field},${email}\n")
+        stream.write("Sign In,Enter Text,${password_field},secret\n")
+        stream.write("Sign In,Press Element,${sign_in}\n")
+        stream.write("Sign Out,Assert Presence,Wrong password,0\n")
+
+    assert run_project(project, use_printer=False) is True
+
+
 TEST_CASES = """\
 test_case,test_step
 Suite Setup,Open Store
