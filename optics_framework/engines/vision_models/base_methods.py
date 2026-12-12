@@ -10,7 +10,6 @@ from optics_framework.common.models import TemplateData
 from optics_framework.common.text_match import find_text
 
 def load_template(element: str, template_data: Optional[TemplateData] = None) -> np.ndarray:
-    """Load a template image using dynamic template mapping."""
     if template_data is None:
         raise ValueError("Template data is required. Pass it from the session.templates.")
 
@@ -33,10 +32,7 @@ def _as_frame(image: np.ndarray | str | bytes) -> np.ndarray:
 def save_match_annotation(
     image: np.ndarray | str | bytes, matches, name: str, output_dir: Optional[str]
 ) -> None:
-    """Save ``image`` (array, base64 or encoded bytes) with each ``(center, (top_left, bottom_right))`` drawn.
-
-    Does nothing, not even decode, without ``output_dir``; a failure is logged, never raised.
-    """
+    """Save ``image`` with matches drawn when ``output_dir`` is set; logs and never raises."""
     if not output_dir:
         return
     try:

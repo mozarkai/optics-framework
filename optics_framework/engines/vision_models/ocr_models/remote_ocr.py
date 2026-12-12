@@ -12,35 +12,27 @@ from optics_framework.common.logging_config import internal_logger
 
 
 class RemoteOCR(TextInterface):
-    runs_locally = False  # each read is a call to a remote service
+    runs_locally = False
 
     DEPENDENCY_TYPE = "text_detection"
     NAME = "remote_ocr"
 
     def __init__(self, config: Config | Dict[str, Any]):
-        """Initialize the Remote OCR client with configuration.
-
-        Accept either a `Config` Pydantic object or a plain dict-like config for
-        convenience in tests and REPL usage.
-        """
         if not config:
             internal_logger.error(
                 f"No configuration found for {self.DEPENDENCY_TYPE}: {self.NAME}")
             raise ValueError("Remote OCR is not enabled in config")
         internal_logger.debug(f"Using configuration for {self.DEPENDENCY_TYPE}: {self.NAME}")
         internal_logger.debug(f"Remote OCR config: {config}")
-        # Provide a unified getter for both dicts and Config objects
         self.ocr_url = config.get("url", None)
         self._remote_caller: bool = bool(config.get("remote_caller", False))
         caps = config.get("capabilities", {}) or {}
-        # ensure capabilities is a plain dict
         self.capabilities: Dict[str, Any] = dict(caps)
         self.timeout: int = int(self.capabilities.get("timeout", 30))
         self.method: str = str(self.capabilities.get("method", "easyocr"))
         self.language: str = str(self.capabilities.get("language", "en"))
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
-        """Detect text in an image via REST API and return text with bounding boxes."""
         try:
             image_b64 = self._encode_image(input_data)
             payload = {
@@ -75,7 +67,6 @@ class RemoteOCR(TextInterface):
                 "Unexpected error occurred during text detection") from e
 
     def _encode_image(self, input_data: str | np.ndarray) -> str:
-        """Helper to encode image input to base64 string."""
         if np is not None and isinstance(input_data, np.ndarray):
             success, enc = cv2.imencode('.png', input_data)
             if not success:
@@ -89,7 +80,6 @@ class RemoteOCR(TextInterface):
             raise TypeError("Unsupported input_data type for detect_text")
 
     def _parse_ocr_results(self, result: Dict[str, Any]) -> Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]:
-        """Helper to parse OCR API results into expected format."""
         formatted_results: List[Tuple[List[Tuple[int, int]], str, float]] = []
         texts: List[str] = []
         for item in result.get("results", []):
@@ -97,7 +87,6 @@ class RemoteOCR(TextInterface):
             bbox = item.get("bbox", [])
             confidence = float(item.get("confidence", 0.0))
 
-            # Normalize bbox coords to a list of (int, int) tuples
             if isinstance(bbox, list) and len(bbox) >= 4:
                 clean_bbox: List[Tuple[int, int]] = []
                 for pt in bbox:
@@ -107,7 +96,6 @@ class RemoteOCR(TextInterface):
                         clean_bbox.append((x, y))
                     except (TypeError, ValueError, IndexError) as ex:
                         internal_logger.debug("Skipping malformed bbox point %r: %s", pt, ex)
-                        # skip this point and continue parsing remaining points
                         continue
 
                 if len(clean_bbox) >= 4:
