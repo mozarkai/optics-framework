@@ -349,6 +349,63 @@ def test_browser_traces_are_retained_only_on_opted_in_failure(tmp_path, enabled,
         assert not traces
 
 
+@pytest.mark.parametrize(("previous_path", "commit", "change_history"), [
+    ("/store", False, False),
+    ("/store-old", False, False),
+    ("/previous", False, True),
+    ("/store", True, False),
+])
+def test_navigation_timeout_requires_main_frame_navigation(previous_path, commit, change_history):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {
+        "headless": True, "navigation_timeout_ms": 3000, "navigation_wait_until": "load",
+    }})
+    origin = "http://navigation.test"
+    target = origin + "/store"
+    stalled = origin + "/image.png" if commit else target
+    requested = []
+    release = asyncio.Event()
+
+    async def serve_initial_page(route):
+        script = """<script>addEventListener('beforeunload', () => history.replaceState(null, '', '/store'))</script>"""
+        await route.fulfill(content_type="text/html", body="<title>Previous document</title>" + (script if change_history else ""))
+
+    async def hold_next_page(route):
+        requested.append(route.request.url)
+        await release.wait()
+        await route.abort()
+
+    async def serve_next_page(route):
+        await route.fulfill(content_type="text/html", body='<title>New document</title><img src="/image.png">')
+
+    async def release_request():
+        release.set()
+        await driver.page.unroute_all(behavior="wait")
+
+    try:
+        driver.launch_app()
+        driver.run(driver.page.route("**/*", serve_initial_page))
+        driver.launch_app(origin + previous_path)
+        if commit:
+            driver.run(driver.page.route(target, serve_next_page))
+        driver.run(driver.page.route(stalled, hold_next_page))
+
+        if commit:
+            assert driver.launch_app(target) == "PLAYWRIGHT_SESSION"
+            assert driver.run(driver.page.title()) == "New document"
+        else:
+            with pytest.raises(OpticsError) as error:
+                driver.launch_app(target)
+            assert error.value.code == Code.E0102
+            assert driver.page.url == (target if change_history else origin + previous_path)
+        assert requested == [stalled]
+    finally:
+        if driver.page is not None:
+            driver.run(release_request())
+        driver.terminate()
+
+
 def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     from optics_framework.engines.drivers.playwright import Playwright
 

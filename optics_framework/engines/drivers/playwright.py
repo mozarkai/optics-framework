@@ -870,9 +870,10 @@ class Playwright(DriverInterface):
     async def _navigate_to(self, url: str):
         """
         Navigate to a URL with configurable timeout and wait condition.
-        If navigation times out but the URL is reached, continue with a warning.
+        If the main frame has navigated to the URL but loading times out, continue with a warning.
         """
-        if not self.page:
+        page = self.page
+        if not page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
 
         timeout_ms = self._navigation_timeout_ms()
@@ -881,13 +882,18 @@ class Playwright(DriverInterface):
         if self._network_guard is not None:
             self._network_guard.last_blocked = None
 
+        started = time.monotonic()
+        response = None
         try:
-            await self.page.goto(url, timeout=timeout_ms, wait_until=wait_until)
+            # A same-document history update emits framenavigated but does not return a navigation response.
+            response = await page.goto(url, timeout=timeout_ms, wait_until="commit")
+            if wait_until != "commit":
+                remaining_ms = max(1, timeout_ms - (time.monotonic() - started) * 1000) if timeout_ms else 0
+                await page.wait_for_load_state(wait_until, timeout=remaining_ms)
         except PlaywrightTimeoutError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
-            current_url = self.page.url or ""
-            if current_url and url in current_url:
+            if response is not None and url in page.url:
                 internal_logger.warning(
                     "[Playwright] Navigation timed out (wait_until=%s, timeout_ms=%s) "
                     "but page URL is already set. Continuing.",
