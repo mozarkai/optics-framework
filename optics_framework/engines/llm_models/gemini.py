@@ -5,9 +5,6 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.google_credentials import service_account_credentials
 
-# The google-genai SDK is an optional extra (``optics-framework[gemini]``). Import is guarded
-# so merely importing this module never fails when the extra is absent; the actionable error
-# is raised on instantiation, i.e. only when a 'gemini' engine is actually enabled in config.
 try:
     from google import genai
     from google.genai import types as genai_types
@@ -37,14 +34,7 @@ def _vertex_kwargs(caps: dict[str, Any]) -> dict[str, Any]:
 
 
 class GeminiLLM(LLMInterface):
-    """
-    Google Gemini engine (``google-genai`` SDK), supporting both the Gemini Developer API
-    and Vertex AI. With no explicit ``capabilities`` the SDK auto-selects the backend and
-    credentials from the environment (``GOOGLE_GENAI_USE_VERTEXAI``,
-    ``GOOGLE_API_KEY`` / ``GEMINI_API_KEY``, ``GOOGLE_CLOUD_PROJECT``,
-    ``GOOGLE_CLOUD_LOCATION``, ``GOOGLE_APPLICATION_CREDENTIALS``). Capabilities override env
-    when present.
-    """
+    """Google Gemini engine (``google-genai`` SDK) for Developer API and Vertex AI; capabilities override env."""
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         if genai is None:
@@ -56,7 +46,6 @@ class GeminiLLM(LLMInterface):
         # output below 1.0, so pinning 0.0 is an explicit capabilities opt-in.
         self.temperature: Optional[float] = caps.get("temperature")
 
-        # Explicit overrides win over env vars; absent kwargs fall back to SDK env auto-config.
         client_kwargs: Dict[str, Any] = {
             "http_options": genai_types.HttpOptions(timeout=int(request_timeout_s(caps) * 1000)),
             **_vertex_kwargs(caps),
