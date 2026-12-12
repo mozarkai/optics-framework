@@ -10,20 +10,7 @@ from optics_framework.common.models import TemplateData
 from optics_framework.common.text_match import find_text
 
 def load_template(element: str, template_data: Optional[TemplateData] = None) -> np.ndarray:
-    """
-    Load a template image using dynamic template mapping.
-
-    :param element: The name of the template image file.
-    :type element: str
-    :param template_data: TemplateData containing image mappings. Must be provided.
-    :type template_data: Optional[TemplateData]
-
-    :return: The template image as a NumPy array.
-    :rtype: np.ndarray
-
-    :raises ValueError: If the template is not found or cannot be read.
-    :raises OpticsError: E0304 when the template is too large or not a valid image.
-    """
+    """Load a template image using dynamic template mapping."""
     if template_data is None:
         raise ValueError("Template data is required. Pass it from the session.templates.")
 

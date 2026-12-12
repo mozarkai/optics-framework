@@ -153,16 +153,8 @@ def _deserialize_single_param(param_value: Any, param_type: Any) -> Any:
 
 
 def _deserialize_params(method: Callable[..., Any], params: List[Any]) -> List[Any]:
-    """
-    Deserialize parameters based on method signature.
+    """Deserialize parameters based on method signature.
     JSON-encoded lists are deserialized back to Python lists.
-
-    Args:
-        method: The keyword method
-        params: The keyword's params, in order
-
-    Returns:
-        List of deserialized parameters
     """
     sig = inspect.signature(method)
     param_types = [p.annotation for p in sig.parameters.values() if p.name != "self"]

@@ -998,18 +998,11 @@ class Playwright(DriverInterface):
 
 
     def _normalize_locator(self, element):
-        """
-        Normalize a selector string for Playwright locator.
+        """Normalize a selector string for Playwright locator.
 
         If element is already a Playwright locator object, return it as-is.
         If element is a string and is an XPath, prefix it with 'xpath='.
         Otherwise, return the string as-is.
-
-        Args:
-            element: String selector or Playwright locator object
-
-        Returns:
-            String selector (with xpath= prefix if needed) or locator object
         """
         # If it's already a locator object, return as-is
         if not isinstance(element, str):
@@ -1929,17 +1922,7 @@ class Playwright(DriverInterface):
 
     @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript in the current browser context.
-
-        :param script: The JavaScript code to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        """
+        """Execute JavaScript in the current browser context."""
         return self.run(self._execute_script_async(script, *args, event_name=event_name))
 
     async def _execute_script_async(self, script: str, *args, event_name: Optional[str] = None) -> Any:

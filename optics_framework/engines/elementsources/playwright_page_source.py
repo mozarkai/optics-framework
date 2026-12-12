@@ -593,12 +593,7 @@ class WebDomInspector:
         return self._build_hierarchical_xpath(node)
 
     def _try_text_content(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from node text content or tail.
-
-        :param node: Element node
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Try to extract text from node text content or tail."""
         text_content = node.text
         if text_content and text_content.strip():
             return text_content.strip(), "text"
@@ -609,26 +604,14 @@ class WebDomInspector:
         return None, None
 
     def _try_attribute_text(self, attrs: dict, attr_name: str, key: str) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from a specific attribute.
-
-        :param attrs: Element attributes
-        :param attr_name: Attribute name to check
-        :param key: Key name to return
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Try to extract text from a specific attribute."""
         value = attrs.get(attr_name, "").strip()
         if value:
             return value, key
         return None, None
 
     def _try_class_text(self, attrs: dict) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to extract text from class attribute (last resort).
-
-        :param attrs: Element attributes
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Try to extract text from class attribute (last resort)."""
         class_name = attrs.get("class", "").strip()
         if class_name:
             first_class = class_name.split()[0]
@@ -637,8 +620,7 @@ class WebDomInspector:
         return None, None
 
     def _extract_display_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Extract display text from a web element.
+        """Extract display text from a web element.
 
         Priority order:
         1. Text content from lxml element (fastest)
@@ -649,9 +631,6 @@ class WebDomInspector:
         6. innerText (see :meth:`_try_inner_text`)
         7. id
         8. class (last resort)
-
-        Returns:
-            Tuple of (text_value, attribute_used)
         """
         attrs = node.attrib or {}
 
@@ -945,13 +924,7 @@ class WebDomInspector:
         return entries
 
     def _check_filter_type(self, node: etree.Element, filter_type: str) -> bool:
-        """
-        Check if element matches a specific filter type.
-
-        :param node: Element node
-        :param filter_type: Filter type to check
-        :return: True if element matches filter type
-        """
+        """Check if element matches a specific filter type."""
         filter_checks = {
             "interactive": self._is_probably_interactive,
             "buttons": self._is_button,
@@ -963,16 +936,7 @@ class WebDomInspector:
         return check_func(node) if check_func else False
 
     def _should_include_element(self, node: etree.Element, filter_config: Optional[List[str]]) -> bool:
-        """
-        Determine if an element should be included based on filter_config.
-
-        Args:
-            node: The XML element node
-            filter_config: Optional list of filter types
-
-        Returns:
-            True if element should be included, False otherwise
-        """
+        """Determine if an element should be included based on filter_config."""
         # Default behavior: show all elements when filter_config is None or empty
         if not filter_config or len(filter_config) == 0:
             return True
@@ -1157,17 +1121,7 @@ class WebDomInspector:
             yield self._attribute_xpath(node, attr)
 
     def _build_extra_metadata(self, attrs: dict, used_key: Optional[str], tag: str) -> dict:
-        """
-        Build metadata dictionary with element attributes.
-
-        Args:
-            attrs: Element attributes dictionary
-            used_key: The attribute key used for text extraction (to exclude from extra)
-            tag: Element tag name
-
-        Returns:
-            Dictionary with metadata
-        """
+        """Build metadata dictionary with element attributes."""
         extra = {
             k: v
             for k, v in attrs.items()
@@ -1258,11 +1212,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         )
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Returns full DOM HTML and timestamp.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Returns full DOM HTML and timestamp."""
         page = self._require_page()
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
@@ -1282,27 +1232,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return html, str(timestamp)
 
     def get_interactive_elements(self, filter_config: Optional[List[str]] = None, compact: bool = False) -> List[Dict]:
-        """
-        Cross-platform element extraction for web pages.
-
-        Args:
-            filter_config: Optional list of filter types. Valid values:
-                - "all": Show all elements (default when None or empty)
-                - "interactive": Only interactive elements
-                - "buttons": Only button elements
-                - "inputs": Only input/text field elements
-                - "images": Only image elements
-                - "text": Only text elements
-                Can be combined: ["buttons", "inputs"]
-            compact: When True, ignore filter_config and return only actionable
-                elements (labels folded in from descendants, with an ``act`` list)
-                plus standalone visible text (``act: []``), shaped for the Verifier's
-                compact projection.
-
-        Returns:
-            List of dictionaries with keys: text, bounds, xpath, extra. In compact
-            mode each dict carries ``act`` instead of ``xpath``.
-        """
+        """Cross-platform element extraction for web pages."""
         # Ensure page source is fetched and parsed
         self.get_page_source()  # Returns (html, timestamp); updates self.tree
 
@@ -1399,12 +1329,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return rects
 
     def _try_inner_text(self, node: etree.Element) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Try to get innerText via Playwright (slower, but more accurate).
-
-        :param node: Element node
-        :return: Tuple of (text_value, attribute_used) or (None, None)
-        """
+        """Try to get innerText via Playwright (slower, but more accurate)."""
         if _tree_of(node) is not None:
             return super()._try_inner_text(node)  # Playwright's xpath cannot enter a shadow root
         document = self._shown.frame if self._shown else self._require_page()
@@ -1436,12 +1361,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
     # ---------------------------------------------------------
 
     def _resolve_optics_element(self, element: str) -> tuple[str, str]:
-        """
-        Resolve Optics element name to selector.
-
-        :param element: Original element string
-        :return: Tuple of (original_element, resolved_element)
-        """
+        """Resolve Optics element name to selector."""
         original_element = element
 
         if hasattr(self.driver, "optics") and self.driver.optics:
@@ -1507,13 +1427,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return [self._check_single_element_presence(element) for element in elements]
 
     def _check_elements_batch(self, elements: List[str], rule: str) -> Tuple[bool, List[bool]]:
-        """
-        Check a batch of elements and return results.
-
-        :param elements: List of element selectors
-        :param rule: Assertion rule ("any" or "all")
-        :return: Tuple of (should_return_early, results_list)
-        """
+        """Check a batch of elements and return results."""
         results = []
         for element in elements:
             found = self._check_single_element_presence(element)
@@ -1528,17 +1442,7 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return False, results
 
     def assert_elements(self, elements, timeout=30, rule="any"):
-        """
-        Assert the presence of elements on the current page (Playwright).
-
-        Args:
-            elements (list | str): List of selectors or single selector
-            timeout (int): Max wait time in seconds
-            rule (str): "any" or "all"
-
-        Returns:
-            (bool, str): (status, timestamp)
-        """
+        """Assert the presence of elements on the current page (Playwright)."""
         if rule not in ("any", "all"):
             raise OpticsError(Code.E0403, message="Invalid rule. Use 'any' or 'all'.")
 

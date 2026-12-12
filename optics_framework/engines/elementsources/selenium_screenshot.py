@@ -10,11 +10,7 @@ class SeleniumScreenshot(EncodedScreenshotSource):
     driver: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Selenium Screenshot Class.
-        Args:
-            driver: The Selenium driver instance (should be passed explicitly).
-        """
+        """Initialize the Selenium Screenshot Class."""
         self.driver = driver
 
     def _require_driver(self):

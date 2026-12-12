@@ -210,12 +210,7 @@ class ElementData(BaseModel):
             written.add(name)
 
     def add_element(self, name: str, value: str):
-        """Append a value for an element key.
-
-        Args:
-            name: element key/name
-            value: locator or representation string (xpath, image path, text, etc.)
-        """
+        """Append a value for an element key."""
         register_marked_secret(value)
         self.elements[name] = [*self.elements.get(name, ()), value]
         written = test_context.step_stores.get()
@@ -257,20 +252,7 @@ class ElementData(BaseModel):
         on_error: Optional[Callable[[Exception, str], None]] = None,
         max_attempts: Optional[int] = None,
     ) -> Any:
-        """Try resolving each stored value for `name` using `resolver` until one succeeds.
-
-        Args:
-            name: element key
-            resolver: function that takes a single value string and returns a result or raises on failure
-            on_error: optional callback called as on_error(exception, tried_value) for each failure
-            max_attempts: optional cap on attempts (overrides len(values))
-
-        Returns:
-            The first successful result returned by resolver.
-
-        Raises:
-            OpticsError(Code.X0201) if no values succeed or OpticsError(Code.E0201) if key missing.
-        """
+        """Try resolving each stored value for `name` using `resolver` until one succeeds."""
         values = self.get_element(name)
         if not values:
             raise undefined_element(name)

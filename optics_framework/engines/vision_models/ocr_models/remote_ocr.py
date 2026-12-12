@@ -40,15 +40,7 @@ class RemoteOCR(TextInterface):
         self.language: str = str(self.capabilities.get("language", "en"))
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
-        """
-        Detect text in an image via REST API and return text with bounding boxes.
-
-        Args:
-            input_data (str | np.ndarray): Base64 encoded image string or an image as a numpy array.
-
-        Returns:
-            Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]: Detected text and bounding boxes.
-        """
+        """Detect text in an image via REST API and return text with bounding boxes."""
         try:
             image_b64 = self._encode_image(input_data)
             payload = {

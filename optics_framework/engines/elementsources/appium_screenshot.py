@@ -15,11 +15,7 @@ class AppiumScreenshot(EncodedScreenshotSource):
     driver: Optional[Any]  # Can be Appium WebDriver or Appium wrapper
 
     def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Appium Screenshot Class.
-        Args:
-            driver: The Appium driver instance (should be passed explicitly).
-        """
+        """Initialize the Appium Screenshot Class."""
         self.driver = driver
 
     def _require_driver(self) -> WebDriver:

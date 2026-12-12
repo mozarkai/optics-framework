@@ -176,11 +176,7 @@ class CameraScreenshot(ElementSourceInterface):
     ACCEPTS_ANY_DRIVER = True
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, driver: Optional[Any] = None) -> None:
-        """
-        Initialize the camera capture with either webcam or TCP connection.
-        Args:
-            config: Optional config dictionary for extensibility.
-        """
+        """Initialize the camera capture with either webcam or TCP connection."""
         if not config:
             internal_logger.error(
                 f"No configuration provided for {self.DEPENDENCY_TYPE}: {self.NAME}"
@@ -628,15 +624,7 @@ class CameraScreenshot(ElementSourceInterface):
         return bytes(body[:limit])
 
     def take_http_screenshot(self) -> np.ndarray:
-        """
-        Fetch an image from the HTTP screenshot endpoint and decode it.
-
-        Raises:
-            CameraScreenshotHttpError: the server answered with a non-200 status.
-            RuntimeError: the request failed.
-            TimeoutError: the transfer outlasted the capture deadline.
-            OpticsError: E0304, the body is too large or not a decodable image.
-        """
+        """Fetch an image from the HTTP screenshot endpoint and decode it."""
         headers = {}
         if self._http_token:
             headers["Authorization"] = f"Bearer {self._http_token}"

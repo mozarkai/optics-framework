@@ -17,11 +17,7 @@ class SeleniumFindElement(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "selenium"
 
     def __init__(self, driver: Any = None):
-        """
-        Initialize the Selenium Find Element Class.
-        Args:
-            driver: The Selenium driver instance (should be passed explicitly).
-        """
+        """Initialize the Selenium Find Element Class."""
         self.driver = driver
         self.tree = None
         self.root = None
@@ -35,11 +31,7 @@ class SeleniumFindElement(ElementSourceInterface):
         raise NotImplementedError(msg)
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-        Returns:
-            Tuple[str, str]: (page_source, timestamp)
-        """
+        """Get the page source of the current page."""
         if self.driver is None:
             internal_logger.error(NOT_INITIALISED_MSG)
             raise RuntimeError(NOT_INITIALISED_MSG)

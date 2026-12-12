@@ -364,14 +364,7 @@ class OpticsError(Exception):
         return f"{self.code}: {self.summary}"
 
     def log(self, logger=None, level=None, extra=None, use_rich: bool | None = None):
-        """
-        Print the error as a rich panel, or log it when ``logger``, ``level`` or ``extra`` is given.
-        Args:
-            logger: logging.Logger instance or compatible. Defaults to internal_logger from logging_config.
-            level: log level (default: ERROR for E/X, WARNING for W).
-            extra: dict of extra metadata for structured logging.
-            use_rich: force the rich panel (True) or the logger (False).
-        """
+        """Print the error as a rich panel, or log it when ``logger``, ``level`` or ``extra`` is given."""
         if use_rich is None:
             use_rich = logger is None and level is None and extra is None
         code_prefix = str(self.code)[0] if self.code else "E"

@@ -135,13 +135,7 @@ class LocatorStrategy(ABC):
     def locate(
         self, element: str, index: int = 0
     ) -> Optional[object | Tuple[int, int] | LocateValueWithFrame]:
-        """Locates an element and returns either an element object or coordinates (x, y).
-
-        :param element: The element identifier (e.g., XPath, text, image path).
-        :param index: The index of the element if multiple matches are found.
-        :return: Either an element object, a tuple of (x, y) coordinates,
-            a LocateValueWithFrame (vision strategies), or None if not found.
-        """
+        """Locates an element and returns either an element object or coordinates (x, y)."""
         pass
 
     @abstractmethod
@@ -157,22 +151,12 @@ class LocatorStrategy(ABC):
     @staticmethod
     @abstractmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        """Determines if this strategy supports the given element type and source.
-
-        :param element_type: The type of element (e.g., 'XPath', 'Text', 'Image').
-        :param element_source: The source to check compatibility with.
-        :return: True if supported, False otherwise.
-        """
+        """Determines if this strategy supports the given element type and source."""
         pass
 
     @staticmethod
     def _is_method_implemented(element_source: ElementSourceInterface, method_name: str) -> bool:
-        """Checks if the method is implemented and not a stub.
-
-        :param element_source: The source to inspect.
-        :param method_name: The name of the method to check.
-        :return: True if implemented, False if abstract or a stub.
-        """
+        """Checks if the method is implemented and not a stub."""
         if not hasattr(element_source, method_name):
             # The method is not implemented at all
             return False
@@ -320,16 +304,7 @@ class TextDetectionStrategy(LocatorStrategy):
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, hit.frame, hit.point), annotated_frame)
 
     def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: float = 0) -> Optional[LocateValueWithFrame]:
-        """
-        Locate text element within a specified Area of Interest (AOI).
-
-        :param element: The text element to locate
-        :param aoi_x: X percentage of AOI top-left corner (0-100)
-        :param aoi_y: Y percentage of AOI top-left corner (0-100)
-        :param aoi_width: Width percentage of AOI (0-100)
-        :param aoi_height: Height percentage of AOI (0-100)
-        :return: Coordinates in the driver's window space
-        """
+        """Locate text element within a specified Area of Interest (AOI)."""
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         # Capture full screenshot
@@ -540,17 +515,7 @@ class ImageDetectionStrategy(LocatorStrategy):
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, screenshot, centre), annotated_frame)
 
     def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0) -> Optional[LocateValueWithFrame]:
-        """
-        Locate image element within a specified Area of Interest (AOI).
-
-        :param element: The image element to locate
-        :param aoi_x: X percentage of AOI top-left corner (0-100)
-        :param aoi_y: Y percentage of AOI top-left corner (0-100)
-        :param aoi_width: Width percentage of AOI (0-100)
-        :param aoi_height: Height percentage of AOI (0-100)
-        :param index: Zero-based index when multiple matches exist (default 0)
-        :return: Coordinates in the driver's window space, or (coords, annotated_frame)
-        """
+        """Locate image element within a specified Area of Interest (AOI)."""
         self._require_engine()
         # Capture full screenshot
         full_screenshot = screen_of(self.element_source)
@@ -729,11 +694,7 @@ class PagesourceStrategy:
         self.element_source: ElementSourceInterface = element_source
 
     def capture_pagesource(self) -> Optional[Tuple[str, str]]:
-        """
-        Capture pagesource and timestamp from the element source.
-        Returns:
-            Optional[Tuple[str, str]]: (page_source, timestamp) or None
-        """
+        """Capture pagesource and timestamp from the element source."""
         try:
             result = self.element_source.get_page_source()
             if result is None:

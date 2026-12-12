@@ -58,14 +58,7 @@ def _apply_optics_logging_to_uvicorn() -> None:
 
 
 def run_uvicorn_server(host: str = "127.0.0.1", port: int = 8000, workers: int = 1):
-    """
-    Run the Optics Framework API server using uvicorn.
-
-    Args:
-        host (str, optional): Host address. Defaults to "127.0.0.1".
-        port (int, optional): Port number. Defaults to 8000.
-        workers (int, optional): Number of worker processes. Defaults to 1.
-    """
+    """Run the Optics Framework API server using uvicorn."""
     # Apply Optics logging handlers to uvicorn so access/error logs match
     _apply_optics_logging_to_uvicorn()
     warn_if_exposed("optics serve", host)

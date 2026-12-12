@@ -24,11 +24,7 @@ class AppiumPageSource(ElementSourceInterface):
     root: Optional[Any]
 
     def __init__(self, driver: Optional[Any] = None):
-        """
-        Initialize the Appium Page Source Class.
-        Args:
-            driver: The Appium driver instance (should be passed explicitly).
-        """
+        """Initialize the Appium Page Source Class."""
         self.driver = driver
         self.tree = None
         self.root = None
@@ -57,12 +53,7 @@ class AppiumPageSource(ElementSourceInterface):
             'Appium Page Source does not support capturing the screen state.')
 
     def get_page_source(self) -> Tuple[str, str]:
-        """
-        Get the page source of the current page.
-
-        Returns:
-            str: The page source.
-        """
+        """Get the page source of the current page."""
         ui_helper = self._ui_helper()
         if ui_helper is not None:
             page_source, time_stamp, self.tree = ui_helper.read()
@@ -136,19 +127,10 @@ class AppiumPageSource(ElementSourceInterface):
         return element_type in ("Text",)
 
     def locate(self, element: str, index: Optional[int] = None) -> Any:
-        """
-        Locate a UI element on the current page using Appium.
+        """Locate a UI element on the current page using Appium.
 
         This method determines the type of the element (text, XPath, or image) and attempts
         to locate it using the Appium driver. Image-based search is not supported.
-
-        Args:
-            element (str): The element identifier to locate. This can be text, an XPath, or an image path.
-            index (int, optional): If multiple elements match the given text, the index specifies
-                which one to retrieve. Used only when element type is text.
-
-        Returns:
-            The found WebElement object if found, None otherwise. For unsupported types (e.g., image), returns None.
         """
         driver = self._require_webdriver()
         element_type = utils.determine_element_type(element)
@@ -222,20 +204,7 @@ class AppiumPageSource(ElementSourceInterface):
 
 
     def assert_elements(self, elements, timeout=30, rule='any'):
-        """
-        Assert the presence of elements on the current page.
-
-        Args:
-            elements (list): List of elements to assert on the page.
-            timeout (int): Maximum time to wait for the elements to appear.
-            rule (str): Rule to apply ("any" or "all").
-
-        Returns:
-            None
-
-        Raises:
-            Exception: If elements are not found based on the rule within the timeout.
-        """
+        """Assert the presence of elements on the current page."""
         self._validate_rule(rule)
         start_time = time.time()
         while time.time() - start_time < timeout:
@@ -269,17 +238,7 @@ class AppiumPageSource(ElementSourceInterface):
             raise ValueError("Invalid rule. Use 'any' or 'all'.")
 
     def find_xpath_from_text(self, text, strict: bool = False):
-        """
-        Find the XPath of an element based on the text content.
-
-        Args:
-            text (str): The text content to search for in the UI tree.
-            strict (bool): if True, only exact/suffix matches are considered.
-
-        Returns:
-            str: The XPath of the element containing the
-            text content, or None if not found.
-        """
+        """Find the XPath of an element based on the text content."""
         if self.driver is not None and hasattr(self.driver, "ui_helper") and self.driver.ui_helper is not None:
             locators = self.driver.ui_helper.get_locator_and_strategy(text, strict=strict)
             if locators:
@@ -334,17 +293,7 @@ class AppiumPageSource(ElementSourceInterface):
         return False
 
     def ui_text_search(self, texts, rule='any', strict: bool = False):
-        """
-        Checks if any or all given texts exist in the UI tree.
-
-        Args:
-            texts (list): List of text strings to search for.
-            rule (str): Rule for matching ('any' or 'all').
-            strict (bool): if True, only exact matches are considered -- no partial/fuzzy fallback.
-
-        Returns:
-            bool: True if the condition is met, otherwise False.
-        """
+        """Checks if any or all given texts exist in the UI tree."""
         self._validate_tree()
         found_texts = set()
 
