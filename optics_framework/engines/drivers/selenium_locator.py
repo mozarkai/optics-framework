@@ -6,32 +6,32 @@ from typing import Any
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
+from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
-_ON_SCREEN_FLAGS = f"return ({utils.VISIBLE_FLAGS_JS})(arguments[0], true);"
+_ON_SCREEN_FLAGS = f"return ({VISIBLE_FLAGS_JS})(arguments[0], true);"
 _POLL_INTERVAL_S = 0.25
 
 
 def find(driver: Any, element: str, index: int = 0, *, visible: bool = False, timeout_s: float = 0.0) -> Any:
     """The ``index``-th match of ``element`` (on screen when ``visible``), or ``None`` after ``timeout_s``."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, _strict_element_match(driver))
-    deadline = time.monotonic() + timeout_s
+    queries = _queries(element, utils.strict_element_match(driver))
+    looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
         for query in queries:
             matches = _matches(webdriver, query, visible)
             if len(matches) > index:
                 return matches[index]
-        if time.monotonic() >= deadline:
+        if looks.over():
             return None
-        time.sleep(_POLL_INTERVAL_S)
 
 
 def count(driver: Any, element: str) -> int:
     """How many nodes the first query of ``element`` that matches anything finds."""
     webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, _strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
+    return next((len(m) for q in _queries(element, utils.strict_element_match(driver)) if (m := _matches(webdriver, q, False))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
@@ -60,13 +60,6 @@ def _matches(webdriver: Any, query: tuple[str, str], visible: bool) -> list[Any]
     except (InvalidSelectorException, StaleElementReferenceException):
         return []
     return matches
-
-
-def _strict_element_match(driver: Any) -> bool:
-    try:
-        return bool(driver.event_sdk.config_handler.config.strict_element_match)
-    except AttributeError:
-        return False
 
 
 def _queries(element: str, strict: bool) -> list[tuple[str, str]]:

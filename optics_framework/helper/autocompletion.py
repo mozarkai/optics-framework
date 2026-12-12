@@ -5,6 +5,7 @@ from typing import Optional
 
 from rich.prompt import Confirm
 
+from optics_framework.engines.drivers.chrome_bridge.browsers import BROWSER_KEYS
 from optics_framework.helper.initialize import available_templates
 
 # Raw string: the `\` line-continuations below must reach the generated script
@@ -23,6 +24,7 @@ local -a _optics_subcommands=(
   'execute: Execute tests'
   'live: Interactive session against a live target'
   'generate: Generate framework code'
+  'chrome: Set up and inspect the Optics Chrome Bridge'
   'setup: Install optional engine backends'
   'serve: Start the optics REST server'
   'mcp: Start the MCP server'
@@ -54,7 +56,8 @@ _optics_completions() {
       _describe 'command' _optics_subcommands
       ;;
     args)
-      case $words[2] in
+      # The *:: action shifts words so the subcommand is first.
+      case $words[1] in
         list|config|completion|quickstart)
           _arguments '--help[-h]'
           ;;
@@ -89,12 +92,14 @@ _optics_completions() {
 
         dry_run|dry-run|execute)
           _arguments \
+            '1:project_folder:_files -/' \
             '--runner=[Runner]:runner:(${runners[@]})' \
             '--output=[Progress output]:output:(auto tree plain jsonl none)' \
             '--use-printer[Same as --output tree]' \
             '--no-use-printer[Same as --output none]' \
             '*--include=[Run only these test cases]:test case:' \
             '*--exclude=[Skip these test cases]:test case:' \
+            '*--on=[Devices of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -111,9 +116,10 @@ _optics_completions() {
 
         generate)
           _arguments \
-            '*:project_path:_files' \
-            '*:output_file:_files' \
+            '1:project_folder:_files -/' \
+            '--output=[Output file name]::output_file:_files' \
             '--framework=[Framework]:framework:(${frameworks[@]})' \
+            '--on=[Device of the devices block]:device:' \
             '--help[-h]'
           ;;
 
@@ -121,6 +127,16 @@ _optics_completions() {
           _arguments \
             "--install=[Engines]:engines:(${engines[@]})" \
             '--list[List all engines]' \
+            '--help[-h]'
+          ;;
+
+        chrome)
+          _arguments \
+            '1:action:(setup status default where uninstall)' \
+            '--browser=[Browser to set up]:browser:(__OPTICS_CHROME_BROWSERS__)' \
+            '--no-wait[Print the steps and exit without waiting]' \
+            '--no-open[Do not open the browser]' \
+            '--json[Print status as JSON]' \
             '--help[-h]'
           ;;
 
@@ -160,11 +176,31 @@ _optics_paths() {
   mapfile -t COMPREPLY < <(compgen "$1" -- "$cur")
 }
 
+_optics_has_project() {
+  local i word selection=0 positional=0
+  for ((i=2; i<COMP_CWORD; i++)); do
+    word=${COMP_WORDS[i]}
+    [[ $positional == 1 ]] && return 0
+    case $word in
+      --) positional=1 ;;
+      --runner|--framework|--output)
+        ((i++))
+        [[ ${COMP_WORDS[i]} == = ]] && ((i++))
+        selection=0
+        ;;
+      --include|--exclude|--on|--include=*|--exclude=*|--on=*) selection=1 ;;
+      -*) selection=0 ;;
+      *) [[ $selection == 0 ]] && return 0 ;;
+    esac
+  done
+  return 1
+}
+
 _optics_completions() {
   local cur prev words cword
   _init_completion || return
 
-  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate setup serve mcp upgrade completion"
+  local subcommands="list configure config doctor quickstart dry_run dry-run init execute live generate chrome setup serve mcp upgrade completion"
 
   local template_options="__OPTICS_TEMPLATES_BASH__"
   local runner_options="test_runner pytest"
@@ -220,8 +256,10 @@ _optics_completions() {
         _optics_words "$runner_options"
       elif [[ $prev == "--output" ]]; then
         _optics_words "auto tree plain jsonl none"
-      else
-        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude -h --help"
+      elif [[ $cur == -* ]] || _optics_has_project; then
+        _optics_words "--runner --output --use-printer --no-use-printer --include --exclude --on -h --help"
+      elif [[ $prev != "--include" && $prev != "--exclude" && $prev != "--on" ]]; then
+        _optics_paths -d
       fi
       ;;
 
@@ -237,15 +275,14 @@ _optics_completions() {
       ;;
 
     generate)
-      _optics_words "-h --help"
       if [[ $prev == "--framework" ]]; then
         _optics_words "pytest robot"
       elif [[ $prev == "--output" ]]; then
         _optics_paths -f
-      elif [[ $prev == "--project_path" ]]; then
-        _optics_paths -d
+      elif [[ $cur == -* ]] || _optics_has_project; then
+        _optics_words "--framework --output --on -h --help"
       else
-        : # keep the default --help completion set above
+        _optics_paths -d
       fi
       ;;
 
@@ -258,6 +295,20 @@ _optics_completions() {
           _optics_words "--install --list -h --help"
           ;;
       esac
+      ;;
+
+    chrome)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        _optics_words "setup status default where uninstall -h --help"
+      elif [[ ${COMP_WORDS[2]} == "setup" && $prev == "--browser" ]]; then
+        _optics_words "__OPTICS_CHROME_BROWSERS__"
+      elif [[ ${COMP_WORDS[2]} == "setup" ]]; then
+        _optics_words "--browser --no-wait --no-open -h --help"
+      elif [[ ${COMP_WORDS[2]} == "status" ]]; then
+        _optics_words "--json -h --help"
+      else
+        _optics_words "-h --help"
+      fi
       ;;
 
     serve)
@@ -275,15 +326,15 @@ complete -F _optics_completions optics
 """
 
 def _render(content: str) -> str:
-    """Fill the sample-template placeholders from the single source of truth in
-    ``initialize.available_templates()`` so the completion candidates never drift
-    from the templates that actually ship."""
+    """Fill template and browser placeholders from their single sources of truth."""
     templates = available_templates()
     zsh_arr = " ".join(f'"{t}"' for t in templates)
     bash_list = " ".join(templates)
+    browser_list = " ".join(BROWSER_KEYS)
     return (content
             .replace("__OPTICS_TEMPLATES_ZSH__", zsh_arr)
-            .replace("__OPTICS_TEMPLATES_BASH__", bash_list))
+            .replace("__OPTICS_TEMPLATES_BASH__", bash_list)
+            .replace("__OPTICS_CHROME_BROWSERS__", browser_list))
 
 
 def write_completion_scripts():
@@ -291,8 +342,8 @@ def write_completion_scripts():
     optics_dir.mkdir(exist_ok=True)
     zsh_path = optics_dir / "optics_completion.zsh"
     bash_path = optics_dir / "optics_completion.sh"
-    zsh_path.write_text(_render(ZSH_COMPLETION_CONTENT))
-    bash_path.write_text(_render(BASH_COMPLETION_CONTENT))
+    zsh_path.write_text(_render(ZSH_COMPLETION_CONTENT), encoding="utf-8", newline="\n")
+    bash_path.write_text(_render(BASH_COMPLETION_CONTENT), encoding="utf-8", newline="\n")
     return zsh_path, bash_path
 
 def _manual_instruction(rc_file: Path, source_line: str) -> str:

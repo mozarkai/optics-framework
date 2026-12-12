@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shown Parts</title>
+<style>html { height: 100%; overflow-x: hidden } body { margin: 0 }</style></head>
+<body>
+<button id="top">Top</button>
+<div style="overflow:hidden;height:20px"><div style="height:60px"></div><button id="clipped">Clipped</button></div>
+<div style="overflow-x:clip;width:300px;height:10px"><button id="tall" style="margin-top:30px">Tall</button></div>
+<div style="display:contents;overflow:hidden"><button id="boxless">Boxless</button></div>
+<div style="opacity:0"><button id="faded">Faded</button></div>
+<label style="position:relative;display:inline-block"><input id="agree" type="checkbox" style="position:absolute;inset:0;margin:0;opacity:0"><span>Agree</span></label>
+<x-box style="display:block;overflow:hidden;height:10px"><div style="height:40px"></div><x-host id="host"></x-host></x-box>
+<iframe id="near" src="frame-inner.html" title="Near frame" style="display:block;width:400px;height:120px;border:0;margin-top:40px;transform:scale(0.5);transform-origin:0 0"></iframe>
+<div style="height:3000px"></div>
+<button id="below">Below</button>
+<iframe id="far" src="frame-inner.html" title="Far frame" style="display:block;width:400px;height:120px;border:0"></iframe>
+<script>
+window.frameClicks = [];
+window.agreed = [];
+document.getElementById("agree").addEventListener("change", (e) => window.agreed.push(e.target.checked));
+addEventListener("message", (e) => window.frameClicks.push(e.data));
+document.getElementById("host").attachShadow({mode: "open"}).innerHTML = "<button id='inside'>Inside</button>";
+</script>
+</body></html>

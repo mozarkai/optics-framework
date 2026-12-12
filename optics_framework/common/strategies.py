@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
-from optics_framework.common import utils
+from optics_framework.common import keyword_outcome, poll_wait, utils
+from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
@@ -24,6 +25,8 @@ OCR_TEXT_CLASS = "Text"
 SCREENSHOT_FAILED_MSG = "Could not take a screenshot"
 # Below this, OCR is guessing at an icon or a mark; such a guess is not listed as a screen row.
 OCR_ROW_MIN_CONFIDENCE = 0.2
+# A hit with no box from the engine is checked on a square this far around its point.
+_NO_BOX_HALF_PX = 20
 OCR_NOT_TRIED_MSG = "OCR is off, so text that shows only in images was not searched. Add a text_detection engine to config.yaml to search it."
 NO_SCREEN_MSG = (
     "No elements_sources entry is enabled, so Optics cannot see the screen. "
@@ -31,6 +34,9 @@ NO_SCREEN_MSG = (
 )
 
 _held_frames: ContextVar[dict[int, Any] | None] = ContextVar("held_frames", default=None)
+# Held under this key, never a source's id: a token each drop replaces, so ``read_again`` sees a move with no frame held.
+_MOVED = -1
+_view_held: ContextVar[bool] = ContextVar("view_held", default=False)
 
 
 @contextmanager
@@ -47,8 +53,36 @@ def one_capture_per_source() -> Iterator[None]:
 def drop_held_frames() -> None:
     """The screen has moved on: the next capture of each source is new."""
     held = _held_frames.get()
-    if held:
+    if held is not None:
         held.clear()
+        held[_MOVED] = object()
+
+
+@contextmanager
+def holding_view() -> Iterator[None]:
+    """Inside, a source that scrolls an element into view to find it leaves the screen where it is, and misses an
+    element outside it, so what it finds is on the screen together with what was found before."""
+    token = _view_held.set(True)
+    try:
+        yield
+    finally:
+        _view_held.reset(token)
+
+
+def view_held() -> bool:
+    """Whether a lookup must leave the screen where it is (``holding_view``)."""
+    return _view_held.get()
+
+
+def held_frames() -> dict[int, Any]:
+    """The frames held now, by source, to tell later with ``read_again`` whether a lookup took new ones."""
+    return dict(_held_frames.get() or {})
+
+
+def read_again(before: dict[int, Any]) -> bool:
+    """Whether a source's frame has been taken, replaced or dropped since ``before`` was held."""
+    now = _held_frames.get() or {}
+    return now.keys() != before.keys() or any(now[source] is not frame for source, frame in before.items())
 
 
 @contextmanager
@@ -251,11 +285,24 @@ class TextDetectionStrategy(LocatorStrategy):
     def element_source(self) -> ElementSourceInterface:
         return self._element_source
 
+    def _skip_terminal_ocr(self, element: str) -> bool:
+        return bool(
+            self.strategy_manager
+            and self.strategy_manager.has_terminal_source
+            and utils.is_terminal_locator(element)
+        )
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        screenshot = screen_of(self.element_source)
-        found = self.text_detection.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
+        hit = self.read(screen_of(self.element_source), element, index)
+        return self.located(hit) if hit is not None else None
+
+    def read(self, screenshot: Any, element: str, index: int = 0) -> ScreenHit | None:
+        """Where OCR finds ``element`` in ``screenshot``. Only the engine runs (on its own fallback copy), so a worker
+        thread may call it without changing the caller's ``current_instance``."""
+        engines = self.text_detection.model_copy() if isinstance(self.text_detection, InstanceFallback) else self.text_detection
+        found = engines.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
         if found is None:
             return None
         _, coor, bbox = found
@@ -263,10 +310,14 @@ class TextDetectionStrategy(LocatorStrategy):
             isinstance(coor, tuple) and len(coor) == 2 and coor[0] is None and coor[1] is None
         ):
             return None
-        annotated_frame = None
-        if bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None:
-            annotated_frame = utils.annotate(screenshot.copy(), [bbox])
-        return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, screenshot, coor), annotated_frame)
+        has_box = bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None
+        box = bbox if has_box else ((coor[0] - _NO_BOX_HALF_PX, coor[1] - _NO_BOX_HALF_PX), (coor[0] + _NO_BOX_HALF_PX, coor[1] + _NO_BOX_HALF_PX))
+        return ScreenHit(screenshot, coor, box, has_box)
+
+    def located(self, hit: ScreenHit) -> LocateValueWithFrame:
+        """``hit`` in the driver's window, with the frame annotated; may ask the driver, so the caller's thread runs it."""
+        annotated_frame = utils.annotate(hit.frame.copy(), [hit.box]) if hit.drawn else None
+        return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, hit.frame, hit.point), annotated_frame)
 
     def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: float = 0) -> Optional[LocateValueWithFrame]:
         """
@@ -324,10 +375,7 @@ class TextDetectionStrategy(LocatorStrategy):
         if self.text_detection is None:
             return []
         screenshot = screen_of(self.element_source)
-        try:
-            _, results = self.text_detection.detect_text(screenshot)
-        except ValueError:
-            return []
+        _, results = self.text_detection.detect_text(screenshot)
         results = results or []
         strict = self._strict()
         rows = []
@@ -348,25 +396,25 @@ class TextDetectionStrategy(LocatorStrategy):
         return rows
 
     def _strict(self) -> bool:
-        try:
-            return bool(self.element_source.driver.event_sdk.config_handler.config.strict_element_match)
-        except AttributeError:
-            return False
+        return utils.strict_element_match(self.element_source.driver)
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for a selector.
-        return utils.determine_element_type(element) != "CSS"
+        # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.
+        return utils.determine_element_type(element) != "CSS" and not self._skip_terminal_ocr(element)
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
         if self.text_detection is None:
             raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        texts = [_ocr_text(element) for element in elements]
-        found = dict.fromkeys(texts, False)
+        texts = [None if self._skip_terminal_ocr(el) else _ocr_text(el) for el in elements]
+        ocr_texts = [t for t in texts if t is not None]
+        if not ocr_texts:
+            return [False] * len(elements), None
+        found = dict.fromkeys(ocr_texts, False)
         _, ocr_results = self.text_detection.detect_text(frame.copy())
-        annotated_frame = match_and_annotate(ocr_results, texts, found, frame.copy(), self._strict())
-        return [found[text] for text in texts], annotated_frame
+        annotated_frame = match_and_annotate(ocr_results, ocr_texts, found, frame.copy(), self._strict())
+        return [found[t] if t is not None else False for t in texts], annotated_frame
 
     @staticmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
@@ -419,13 +467,22 @@ def _invalid_xpath(element: str, effective: str, text_only: bool) -> Optional[Op
     )
 
 
+def _refused_locator(error: Optional[Exception]) -> Optional[OpticsError]:
+    """A source's E0205: the locator itself is wrong, which "not on the screen" would hide."""
+    return error if isinstance(error, OpticsError) and error.code == Code.E0205 else None
+
+
 def _not_found(element: str, effective: str, text_only: bool, cause: Optional[Exception], hint: Optional[str]) -> OpticsError:
-    return ElementNotFound(element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint)
+    return _refused_locator(cause) or ElementNotFound(
+        element, cause=_invalid_xpath(element, effective, text_only) or cause, hint=hint
+    )
 
 
 def _assert_miss(
     elements: list, parsed: list, effective: list, state: "_AssertState", rule: str, ocr_skipped: bool
 ) -> OpticsError:
+    if refused := _refused_locator(state.last_exception):
+        return refused
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
@@ -439,6 +496,13 @@ def _assert_miss(
 
 def _is_unconfigured_ocr(strategy: LocatorStrategy) -> bool:
     return isinstance(strategy, TextDetectionStrategy) and strategy.text_detection is None
+
+
+def _timed(strategy: LocatorStrategy, started: float) -> None:
+    """Count the time ``strategy`` spent looking, unless it has no engine and so did not look at all."""
+    if _is_unconfigured_ocr(strategy) or (isinstance(strategy, ImageDetectionStrategy) and strategy.image_detection is None):
+        return
+    keyword_outcome.timed(strategy, time.monotonic() - started)
 
 
 class ImageDetectionStrategy(LocatorStrategy):
@@ -594,6 +658,10 @@ class _AssertState:
     frame: np.ndarray | None = None
     frame_ts: str | None = None
     checked_frame: np.ndarray | None = None
+
+    def failed(self, error: Exception) -> None:
+        """Record ``error`` as the miss to report, unless a source already refused the locator."""
+        self.last_exception = _refused_locator(self.last_exception) or error
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -810,6 +878,11 @@ class StrategyManager:
         self.screenshot_strategies = self._build_screenshot_strategies()
         self.pagesource_strategies = self._build_pagesource_strategies()
         self.screen_element_supplements = self._build_screen_element_supplements()
+        self.element_source.when_ended(self._release)
+
+    def _release(self) -> None:
+        self.locator_strategies, self.screen_element_supplements = [], []
+        self.screenshot_strategies, self.pagesource_strategies = set(), set()
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
@@ -910,6 +983,7 @@ class StrategyManager:
         """Run one strategy; return LocateResult on success, None on skip; raise on failure."""
         if not strategy.supports(element_type, strategy.element_source) or not strategy.can_assert(element):
             return None
+        started = time.monotonic()
         try:
             locate_with_aoi = getattr(strategy, "locate_with_aoi", None)
             aoi = (aoi_x, aoi_y, aoi_width, aoi_height) if use_aoi and locate_with_aoi is not None else None
@@ -931,12 +1005,16 @@ class StrategyManager:
             execution_tracer.log_attempt(strategy, element, "fail", error=str(e))
             internal_logger.debug(f"Strategy {strategy.__class__.__name__} failed: {e}")
             raise
+        finally:
+            _timed(strategy, started)
 
     @property
     def sees_screen(self) -> bool:
         return bool(self.element_source.instances)
 
     def require_screen(self) -> None:
+        if self.element_source.session_ended:
+            raise OpticsError(Code.E0106, message="The session that held the element sources has ended.")
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
@@ -952,35 +1030,65 @@ class StrategyManager:
         yielded = False
         last_error: Exception | None = None
         blind: Exception | None = None
-        for strategy in self._locate_strategies(text_only):
+        strategies = self._locate_strategies(text_only, effective_element)
+        reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
+        for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                locate_result = self._try_strategy_locate(
+                locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
                     strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
                 )
             except Exception as e:
                 raise_if_session_dead(e)
-                # A missing OCR engine explains nothing when a native lookup also ran.
-                if text_only or not _is_unconfigured_ocr(strategy):
-                    last_error = e
-                blind = e if _is_blind(e) else blind
+                last_error, blind = _missed(e, strategy, text_only, last_error, blind)
                 continue
             if locate_result:
                 yielded = True
                 yield locate_result
+                reading.hit = None  # the act on this result failed: a frame from before it must not be used after it
         if not yielded:
             hint = self._ocr_not_tried_hint(element_type, text_only)
             raise blind or _not_found(element, effective_element, text_only, last_error, hint)
 
+    def _poll_while_reading(
+        self, poller: "LocatorStrategy", ocr: "TextDetectionStrategy", element: str, element_type: str, index: int
+    ) -> tuple[LocateResult | None, ScreenHit | None]:
+        """The web lookup, with OCR reading the screen in its idle polls; a checked OCR hit ends the lookup early."""
+        probe = OcrProbe(ocr.element_source.capture, lambda frame: ocr.read(frame, element, index))
+        try:
+            with poll_wait.during(probe.wait):
+                found = self._try_strategy_locate(poller, element, element_type, False, None, None, None, None, index)
+        except BaseException:
+            probe.close()  # the step is failing or stopping: no wait for the read, no capture of a dead session
+            raise
+        if found:
+            probe.close()
+            return found, None
+        probe.finish()  # a read still running is waited for, so the ladder's OCR does not read beside it
+        return None, probe.hit
+
+    @property
+    def has_terminal_source(self) -> bool:
+        """True when this session includes a ``tn3270_screen`` element source."""
+        sources = getattr(self.element_source, "instances", None) or (self.element_source,)
+        return any(getattr(src, "NAME", None) == "tn3270_screen" for src in sources)
+
     def only_vision_finds(self, element: str) -> bool:
         """True when only a read of a screenshot (OCR or template matching) can find ``element``, so no lookup waits in the app."""
-        _, text_only = utils.parse_text_only_prefix(element)
+        effective, text_only = utils.parse_text_only_prefix(element)
         element_type = utils.determine_element_type(element)
-        able = [s for s in self._locate_strategies(text_only) if s.supports(element_type, s.element_source)]
+        checked = effective if text_only else element
+        able = [
+            s
+            for s in self._locate_strategies(text_only, effective)
+            if s.supports(element_type, s.element_source) and s.can_assert(checked)
+        ]
         return bool(able) and all(_is_vision(s) for s in able)
 
-    def _locate_strategies(self, text_only: bool) -> list:
+    def _locate_strategies(self, text_only: bool, effective_element: str = "") -> list:
         if not text_only:
+            if self.has_terminal_source and utils.is_terminal_locator(effective_element):
+                return [s for s in self.locator_strategies if type(s).__name__ != "TextDetectionStrategy"]
             return self.locator_strategies
         return [s for s in self.locator_strategies if type(s).__name__ != "TextElementStrategy"]
 
@@ -1038,7 +1146,8 @@ class StrategyManager:
             now = time.monotonic()
             if now >= state.deadline:
                 break
-            time.sleep(min(max(0.0, round_start + _ASSERT_POLL_INTERVAL_S - now), state.deadline - now))
+            poll_wait.round_missed()
+            time.sleep(max(0.0, min(round_start + _ASSERT_POLL_INTERVAL_S, state.deadline) - time.monotonic()))
 
         for strategy in state.strategies:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
@@ -1057,7 +1166,7 @@ class StrategyManager:
                 vision.setdefault(type(strategy), strategy)
         return [s for s in usable if not _is_vision(s)] + list(vision.values())
 
-    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None] | None:
+    def _assert_round(self, state: _AssertState) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
         """Give each strategy one look at the elements still pending; the result once the rule is met."""
         state.frame = None
         state.vision_due = self._vision_due(state)
@@ -1102,7 +1211,8 @@ class StrategyManager:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
                 if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
                     raise
-                state.last_exception, frame = e, None
+                state.failed(e)
+                frame = None
             if frame is None or _same_screen(frame, state.checked_frame):
                 state.vision_due = False
                 if frame is not None:
@@ -1122,15 +1232,18 @@ class StrategyManager:
 
     def _check_with(
         self, strategy: LocatorStrategy, pending: list[str], frame: np.ndarray | None, state: _AssertState
-    ) -> tuple[bool, str, np.ndarray | None] | None:
+    ) -> tuple[bool, str, np.ndarray | None, LocatorStrategy] | None:
+        started = time.monotonic()
         try:
             hits, annotated_frame = strategy.check_elements(pending, state.visible, frame)
         except Exception as e:
             raise_if_session_dead(e)
             execution_tracer.log_attempt(strategy, str(state.elements), "fail", error=str(e))
-            state.last_exception = e
+            state.failed(e)
             state.strategies.remove(strategy)
             return None
+        finally:
+            _timed(strategy, started)
         timestamp = state.frame_ts if frame is not None else utils.get_timestamp()
         hit_elements = [element for element, hit in zip(pending, hits) if hit]
         for element in hit_elements:
@@ -1140,7 +1253,7 @@ class StrategyManager:
         execution_tracer.log_attempt(strategy, str(state.elements), "success")
         if annotated_frame is None:
             annotated_frame = strategy._annotated_screen(hit_elements)
-        return True, timestamp, annotated_frame
+        return True, timestamp, annotated_frame, strategy
 
     def _can_strategy_assert_elements(self, strategy, element_type: str, method_name: str = "assert_elements") -> bool:
         """Check if strategy can assert elements for the given element type."""
@@ -1326,3 +1439,83 @@ def boxed_frame(
 def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     """The error to report when no source reads: a blind camera's, else the latest."""
     return kept if kept is not None and _is_blind(kept) else new
+
+
+def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tuple[Any, Any]:
+    """The web lookup that polls for a Text element and the OCR strategy after it that may read during its polls,
+    or (None, None). Other lookups answer at once, so there is no wait to spend."""
+    if element_type != "Text":
+        return None, None
+    for place, strategy in enumerate(strategies):
+        if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) is True \
+                and _ocr_while_waiting(strategy.element_source) and strategy.supports(element_type, strategy.element_source):
+            ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and _reads_locally(s)
+                        and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
+            return (strategy, ocr) if ocr is not None else (None, None)
+    return None, None
+
+
+def _from_screen_hit(ocr: "TextDetectionStrategy", element: str, hit: ScreenHit) -> LocateResult:
+    """The OCR strategy's result from the hit it read during the web lookup's polls, without reading again."""
+    value, annotated_frame = _value_and_frame(ocr.located(hit))
+    execution_tracer.log_attempt(ocr, element, "success")
+    return LocateResult(value, ocr, annotated_frame=annotated_frame)
+
+
+def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
+    """A configured OCR whose engines all run on this machine: a cloud engine bills (and uploads) every read, so it
+    is never read speculatively."""
+    engines = getattr(strategy.text_detection, "instances", None) or [strategy.text_detection]
+    return strategy.text_detection is not None and not _is_unconfigured_ocr(strategy) \
+        and all(getattr(engine, "runs_locally", True) is True for engine in engines)
+
+
+def _ocr_while_waiting(source: Any) -> bool:
+    """Whether the session of ``source`` asked for OCR during web lookups (Config.ocr_while_waiting)."""
+    try:
+        return source.driver.event_sdk.config_handler.config.ocr_while_waiting is True
+    except AttributeError:
+        return False
+
+
+def _missed(error: Exception, strategy: Any, text_only: bool, last: Exception | None, blind: Exception | None
+            ) -> tuple[Exception | None, Exception | None]:
+    """The miss to report and the blind-camera error to raise, after ``strategy`` failed with ``error``."""
+    # A missing OCR engine explains nothing when a native lookup also ran.
+    if (text_only or not _is_unconfigured_ocr(strategy)) and not _refused_locator(last):
+        last = error
+    return last, (error if _is_blind(error) else blind)
+
+
+class _ReadDuringPolls:
+    """The web lookup that OCR reads beside (see ``_ocr_during_polls``) and the hit that read left for the OCR rung."""
+
+    def __init__(self, manager: "StrategyManager", strategies: list, element: str, element_type: str, index: int, use_aoi: bool):
+        self._manager, self._element, self._element_type, self._index = manager, element, element_type, index
+        self.poller, self.ocr = (None, None) if use_aoi else _ocr_during_polls(strategies, element_type, element)
+        self.hit: ScreenHit | None = None
+
+    def handles(self, strategy: Any) -> bool:
+        return strategy is self.poller or (strategy is self.ocr and self.hit is not None)
+
+    def look(self, strategy: Any) -> LocateResult | None:
+        if strategy is self.poller:
+            found, self.hit = self._manager._poll_while_reading(self.poller, self.ocr, self._element, self._element_type, self._index)
+            return found
+        hit, self.hit = self.hit, None
+        if _still_shown(self.ocr, hit):
+            return _from_screen_hit(self.ocr, self._element, hit)
+        # A lookup between the poll and here moved the screen (a scroll): read it again, as the ladder always did.
+        return self._manager._try_strategy_locate(
+            self.ocr, self._element, self._element_type, False, None, None, None, None, self._index
+        )
+
+
+def _still_shown(ocr: "TextDetectionStrategy", hit: ScreenHit) -> bool:
+    """Whether a new capture still shows ``hit``'s box as it was read."""
+    try:
+        frame = ocr.element_source.capture()
+    # A failed capture is no verdict on the session: the ladder's own read that follows gives that.
+    except Exception:  # noqa: BLE001
+        return False
+    return region_unchanged(hit.frame, frame, hit.box)
