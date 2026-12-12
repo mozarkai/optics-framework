@@ -1511,9 +1511,9 @@ class ActionKeyword:
 
         try:
             self._popup_step("drag_element", element, attempt)
-        except Exception:
-            if self._capture_policy == "on_failure":
-                self._save_screenshot_if_available(self._capture_screenshot_safe(), "drag_element_failure")
+        except Exception as error:
+            if not (fallback.more_to_try() and fallback.advances(error)):
+                self._capture_keyword_failure("drag_element")
             raise
 
     # Text input actions

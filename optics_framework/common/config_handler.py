@@ -31,6 +31,7 @@ _PHYSICAL_THING = {
     "ble": ("serial", "port"),
     "usb_screenshot": ("serial",),
     "camera_screenshot": ("camera_index", "url"),
+    "chrome": ("profile",),
 }
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
@@ -395,13 +396,17 @@ def _phone_platform(caps: Dict[str, Any]) -> bool:
 
 
 def _server_of(kind: str, details: DependencyConfig) -> Optional[str]:
-    """Only a phone is at its server's url; a camera or a dongle is on this machine."""
-    return server_address(details.url or DEFAULT_APPIUM_URL) if kind == "appium" else None
+    """A phone is at its server's url and a browser profile in its browser; None is this machine, or any browser."""
+    if kind == "appium":
+        return server_address(details.url or DEFAULT_APPIUM_URL)
+    if kind == "chrome":
+        return str(details.capabilities.get("browser") or "").strip().casefold() or None
+    return None
 
 
 def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, List[DependencyConfig]]) -> None:
     """Refuse a device that does not name its own ``kind``, and one that names the ``kind`` of another device."""
-    taken: Dict[tuple, str] = {}
+    taken: Dict[tuple[str, str], List[tuple[Optional[str], str]]] = {}
     for identifier, details in ((identifier, details) for identifier, found in users.items() for details in found):
         caps = promote_appium_options(details.capabilities)
         key = next((key for key in keys if caps.get(key) is not None), None)
@@ -415,11 +420,14 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, L
                 f" set {keys[0]} in the own entry of each device")
         name = key.removeprefix("appium:")
         # 0 and "0" are one camera.
-        thing = (_server_of(kind, details), name, str(caps[key]))
-        if taken.setdefault(thing, identifier) != identifier:
+        where, value = _server_of(kind, details), str(caps[key])
+        holders = taken.setdefault((name, value), [])
+        other = next((who for place, who in holders if who != identifier and (place == where or None in (place, where))), None)
+        if other is not None:
             raise ValueError(
-                f"devices: {taken[thing]} and {identifier} both name {name} {thing[2]} for {kind};"
+                f"devices: {other} and {identifier} both name {name} {value} for {kind};"
                 f" set a different {name} in the own entry of each device")
+        holders.append((where, identifier))
 
 
 class Config(BaseModel):

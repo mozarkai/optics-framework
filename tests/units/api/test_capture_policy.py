@@ -159,3 +159,12 @@ def test_successful_false_probe_does_not_save_failure(tmp_path, fake_time, keywo
     assert getattr(verifier, keyword)("android.widget.Button", "0", **options) is False
     assert phone.captures == 0
     assert not list(tmp_path.glob("*.jpg"))
+
+def test_drag_fallback_does_not_save_intermediate_miss(tmp_path, fake_time):
+    phone = Phone([Node("Source", (20, 20)), Node("Target", (80, 80))])
+    action = phone_keywords(phone, tmp_path, capture_policy="on_failure", save_captures=True).action_keyword
+
+    fallback.run([["Missing", "Source"]], lambda combo: action.drag_element(combo[0], "Target"), "drag")
+
+    assert phone.drags == [((20, 20), (80, 80))]
+    assert not list(tmp_path.glob("*drag_element_failure.jpg"))
