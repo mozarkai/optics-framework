@@ -240,3 +240,41 @@ def test_one_phone_hears_what_the_suite_says_to_the_other(monkeypatch, tmp_path,
         callee.unplug()
 
     assert (passed, failed_steps(tmp_path)) == (True, {})
+
+
+@pytest.mark.parametrize(("platform", "extra_caps", "app", "expected_speech"), [
+    ("ios", "launch: [assistant]", "Settings", "open settings"),
+    ("android", 'launch: [assistant], assistant_phrase: "Launch {app}", assistant_names: {GPay: "Google Pay"}', "GPay", "launch google pay"),
+], ids=["iOS default phrase", "Android custom phrase and spoken name"])
+def test_a_suite_launches_an_app_with_the_voice_assistant(monkeypatch, tmp_path, engines, platform, extra_caps, app, expected_speech):
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    monkeypatch.setattr("optics_framework.engines.drivers.ble.APP_OPEN_S", 0.05)
+    recogniser, _ = engines
+    fake = FakeDongle(hfp_state="audio")
+    folder = tmp_path
+    (folder / "test_cases").mkdir()
+    (folder / "modules").mkdir()
+    (folder / "config.yaml").write_text(
+        "driver_sources:\n"
+        "  - ble:\n"
+        "      enabled: true\n"
+        f"      capabilities: {{port: '{fake.port}', platform: {platform}, brightness: null, frame: {{width: 1080, height: 2400}}, {extra_caps}}}\n"
+        "elements_sources: []\n"
+        "audio_sources:\n"
+        "  - airhand: {enabled: true}\n"
+        "speech_to_text:\n"
+        "  - faster_whisper: {enabled: true, capabilities: {language: en}}\n"
+        "text_to_speech:\n"
+        f"  - {VOICE}: {{enabled: true}}\n"
+        "json_log: false\n"
+    )
+    (folder / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nOpen with assistant,Launch\n")
+    (folder / "modules" / "modules.csv").write_text(f"module_name,module_step,param_1\nLaunch,Launch App,{app}\n")
+    try:
+        passed = run_project(str(folder), use_printer=False)
+        said = recogniser.transcribe(np.frombuffer(bytes(fake.tx_audio), dtype="<i2") / 32768, fake.hfp_rate)
+        calls = [command for command in fake.commands if command[0] == "call"]
+    finally:
+        fake.unplug()
+
+    assert (passed, failed_steps(folder), calls, holds(said, expected_speech)) == (True, {}, [("call", "assistant", "on")], True)
