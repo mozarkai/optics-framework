@@ -23,8 +23,11 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    PROJECT_CONFIG_NAMES,
+    ProjectConfigRefused,
     config_from,
     expand_env,
+    find_project_config,
     is_devices_block,
     load_project_yaml,
     resolve_config_file,
@@ -412,29 +415,67 @@ def _selenium_row() -> Check:
                  "Install a browser with a matching driver (e.g. chromedriver).")
 
 
-def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
-    """Read and resolve ``<folder>/config.yaml`` without constructing ``ConfigHandler`` (avoids creating ``execution_output/``)."""
-    path = os.path.join(folder, "config.yaml")
+class _ConfigFile(NamedTuple):
+    """The config file doctor reports on, and whether a run reads it as the project config."""
+    path: str | None
+    is_the_config: bool
+
+
+def _resolve_config_path(folder: str) -> _ConfigFile:
+    """The config a run reads for ``folder``, else a conventional ``config.yaml``/``config.yml`` to report a parse or shape error on (``is_the_config`` False, because a run ignores it)."""
+    found = find_project_config(folder)
+    if found is not None:
+        return _ConfigFile(found, True)
+    fallback = next((path for name in PROJECT_CONFIG_NAMES
+                     if os.path.isfile(path := os.path.join(folder, name))), None)
+    return _ConfigFile(fallback, False)
+
+
+def _refusal_row(exc: ProjectConfigRefused, folder: str) -> Check:
+    """The row for a config file a run refuses, under the name the step that refused it reports."""
+    shown = os.path.relpath(exc.path, folder)
+    if exc.stage == "file":
+        return Check(_CONFIG_FILE, "fail", f"could not parse {shown}: {exc.message}",
+                     "Re-create the project with `optics quickstart`.")
+    if exc.stage == "references":
+        return Check("config: references", "fail", exc.message,
+                     f"Set the variable or add the file for {shown}, then re-run.")
+    return Check(_CONFIG_FILE, "fail", exc.message, f"Correct this value in {shown}.")
+
+
+def _load_project_yaml(folder: str) -> tuple[dict | None, _ConfigFile, Check | None]:
+    """Read and resolve the config a run reads for ``folder`` without constructing ``ConfigHandler`` (avoids creating ``execution_output/``)."""
     recreate = "Re-create the project with `optics quickstart`."
-    if not os.path.isfile(path):
-        return None, Check(_CONFIG_FILE, "fail", f"no config.yaml in {folder}", recreate)
+    try:
+        found = _resolve_config_path(folder)
+    except ProjectConfigRefused as exc:
+        return None, _ConfigFile(exc.path, True), _refusal_row(exc, folder)
+    path = found.path
+    if path is None:
+        return None, found, Check(
+            _CONFIG_FILE, "fail",
+            f"no {' or '.join(PROJECT_CONFIG_NAMES)} in {folder}, and no file there holds a config",
+            recreate)
+    shown = os.path.relpath(path, folder)
     try:
         data = load_project_yaml(path) or {}
-    except (yaml.YAMLError, OSError) as exc:
-        return None, Check(_CONFIG_FILE, "fail", f"could not parse config.yaml: {exc}", recreate)
+    except (yaml.YAMLError, OSError, UnicodeError) as exc:
+        return None, found, Check(_CONFIG_FILE, "fail", f"could not parse {shown}: {exc}", recreate)
     if not isinstance(data, dict):
-        return None, Check(_CONFIG_FILE, "fail", "config.yaml is not a mapping", recreate)
+        return None, found, Check(_CONFIG_FILE, "fail", f"{shown} is not a mapping", recreate)
     try:
-        return resolve_config_file(data, folder), None
+        return resolve_config_file(data, folder), found, None
     except OpticsError as exc:
-        return None, Check("config: references", "fail", exc.message,
-                           "Set the variable or add the file, then re-run.")
+        return None, found, Check("config: references", "fail", exc.message,
+                                  "Set the variable or add the file, then re-run.")
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
-    """Map name to entry for each ``enabled: true`` item in a dependency section."""
+    """Map name to entry for each ``enabled: true`` item in a dependency section; empty when a malformed config leaves the section something other than a list."""
     enabled: dict[str, dict] = {}
-    for entry in section or []:
+    if not isinstance(section, (list, tuple)):
+        return enabled
+    for entry in section:
         if isinstance(entry, dict):
             for name, cfg in entry.items():
                 if isinstance(cfg, dict) and _is_enabled(cfg.get("enabled")):
@@ -454,30 +495,43 @@ def _is_enabled(value: object) -> bool:
         return False
 
 
-def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
-    """The stack of each device by its identifier (one unnamed stack with no devices block), and the rows about no single device."""
-    data, problem = _load_project_yaml(folder)
+def _project(folder: str) -> tuple[dict[str, dict], list[Check], _ConfigFile]:
+    """The stack of each device by its identifier (one unnamed stack with no devices block), the rows about no single device, and the config file the rows are about."""
+    data, found, problem = _load_project_yaml(folder)
     if problem:
-        return {}, [problem]
+        return {}, [problem], _ConfigFile(None, False)
     if not is_devices_block(data.get("devices")):
         ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
                          "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
-        return {"": data}, ignored if "devices" in data else []
+        return {"": data}, ignored if "devices" in data else [], found
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
-    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message,
+                          f"Correct this value in {os.path.relpath(found.path, folder) if found.path else 'the config'}.")], _ConfigFile(None, False)
+    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, [], found
 
 
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
-    stacks, shared = _project(folder)
-    rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
+    """Lint the config a run reads for ``folder`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
+    stacks, shared, found = _project(folder)
+    shown = os.path.relpath(found.path, folder) if found.path else "the config"
+    rows = [_named(identifier, row)
+            for identifier, stack in stacks.items() for row in _stack_rows(stack, folder, shown)]
     if stacks and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    return _read_row(found, shown) + rows + shared
+
+
+def _read_row(found: _ConfigFile, shown: str) -> list[Check]:
+    """The row naming the config the rest of the section is about, when there is a file to name."""
+    if found.path is None:
+        return []
+    if found.is_the_config:
+        return [Check(_CONFIG_FILE, "ok", f"{shown} is the file a run reads")]
+    return [Check(_CONFIG_FILE, "info", f"{shown} does not hold a config, so a run uses the default settings",
+                  "Add driver_sources and element_sources to it, or run `optics quickstart`.")]
 
 
 def _named(identifier: str, row: Check) -> Check:
@@ -485,7 +539,7 @@ def _named(identifier: str, row: Check) -> Check:
     return row._replace(name=f"{identifier}: {row.name.removeprefix('config: ')}") if identifier else row
 
 
-def _stack_rows(stack: dict, folder: str) -> list[Check]:
+def _stack_rows(stack: dict, folder: str, shown: str) -> list[Check]:
     rows: list[Check] = []
     drivers = _drivers(stack)
     sources = set(_enabled_entries(stack.get("elements_sources")))
@@ -504,7 +558,7 @@ def _stack_rows(stack: dict, folder: str) -> list[Check]:
 
     for driver, cfg in sorted(drivers.items()):
         rows.append(_source_row(driver, sources))
-        rows.append(_settings_row(driver, cfg, folder))
+        rows.append(_settings_row(driver, cfg, folder, shown))
     return rows
 
 
@@ -582,16 +636,20 @@ def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -
     return problems, bool(problems)
 
 
-def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
+def _settings_row(driver: str, cfg: dict, folder: str, shown: str) -> Check:
     name = f"config: {driver} settings"
-    caps = cfg.get("capabilities") or {}
+    caps = cfg.get("capabilities")
+    if caps is not None and not isinstance(caps, dict):
+        return Check(name, "fail", "capabilities must be a mapping",
+                     f"Correct capabilities for {driver} in {shown}.")
+    caps = caps or {}
     if driver == "playwright" and caps.get("profile"):
         return Check(name, "fail", PROFILE_MOVED, PROFILE_MIGRATION_HINT)
     problems, fatal = _driver_settings_problems(driver, cfg, caps, folder)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
-                 "Edit config.yaml in this project folder.")
+                 f"Edit {shown} in this project folder.")
 
 
 def _chrome_problems(caps: Any) -> list[str]:
@@ -975,15 +1033,13 @@ class Diagnosis(NamedTuple):
 
 
 def diagnose(folder: str | None = None) -> Diagnosis:
-    """Run all checks without printing; with ``folder`` validates its config and probes its Appium URLs, otherwise warns if cwd has no config.yaml."""
+    """Run all checks without printing; with ``folder`` validates its config and probes its Appium URLs, otherwise warns if the current folder holds no config."""
     stacks = _project(folder)[0] if folder else {}
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
     if folder:
         sections.append(("Project", validate_project(folder)))
-    elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
-        sections.append(("Project", [Check("project", "warn",
-                                           "No config.yaml found here",
-                                           _NO_CONFIG_HINT)]))
+    else:
+        sections.extend(_here_section())
     rows = [row for _, section_rows in sections for row in section_rows]
     required = {name for identifier, stack in stacks.items()
                 for row in _required_rows(stack) for name in (row, f"{identifier}: {row}")}
@@ -991,6 +1047,23 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     blocking = [_literal(hint) for hint in _mandatory_hints(rows, required)]
     sections = [(title, [_literal_check(row) for row in section_rows]) for title, section_rows in sections]
     return Diagnosis(sections, blocking, any(row.status == "fail" for row in rows))
+
+
+def _here_section() -> list[tuple[str, list[Check]]]:
+    """The Project section for the current folder, which is a warning only when it holds no config at all.
+
+    Finds the config as a run finds it, so a folder whose config carries a name
+    of its own is not reported as having none; a file a run refuses is a file,
+    so it is not reported as missing either."""
+    try:
+        here = _resolve_config_path(os.getcwd()).path
+    except ProjectConfigRefused as exc:
+        here = exc.path
+    if here is not None:
+        return []
+    return [("Project", [Check("project", "warn",
+                               f"No {' or '.join(PROJECT_CONFIG_NAMES)} found here, and no file here holds a config",
+                               _NO_CONFIG_HINT)])]
 
 
 def _machine_sections(stacks: dict[str, dict]) -> list[tuple[str, list[Check]]]:

@@ -18,7 +18,7 @@ from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, config_from, is_config_mapping, is_devices_block, load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -212,7 +212,7 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
     try:
         yaml_data = load_project_yaml(file_path) or {}
 
-        if _is_config_file(yaml_data):
+        if is_config_mapping(yaml_data):
             yaml_data = resolve_config_file(yaml_data, folder_path)
             return config_from(yaml_data)
 
@@ -225,14 +225,6 @@ def _try_load_config_from_yaml(file_path: str, current_config: Config | None, fo
     except Exception as e:
         internal_logger.error(f"Failed to load config from {file_path}: {e}")
         return current_config
-
-
-def _is_config_file(yaml_data: dict) -> bool:
-    if not isinstance(yaml_data, dict):
-        return False
-    if is_devices_block(yaml_data.get("devices")):
-        return True
-    return "driver_sources" in yaml_data and ("element_sources" in yaml_data or "elements_sources" in yaml_data)
 
 
 def _malformed_devices_in(path: str) -> str | None:

@@ -14,7 +14,7 @@ from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.logging_config import initialize_handlers, is_secret_entry, register_config_secret
 from optics_framework.common.models import PopupRule, invalid_fields, require_unique_names
 from optics_framework.common.permissions import Permissions
-from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address
+from optics_framework.common.utils import DEFAULT_APPIUM_URL, promote_appium_options, server_address, walk_project
 
 _ENV_REFERENCE = re.compile(r"\$(?:\$|\{([A-Za-z_]\w*)(?::-([^}]*))?\}|([A-Za-z_]\w*))")
 _RELATIVE_PREFIXES = ("./", "../")
@@ -718,3 +718,83 @@ def mask_env_defaults(value: str, mask: str = "****") -> str:
     if pos < len(rest):
         parts.append(mask)
     return prefix + "".join(parts)
+
+
+PROJECT_CONFIG_NAMES = ("config.yaml", "config.yml")
+
+
+def is_config_mapping(data: Any) -> bool:
+    """True for loaded YAML that a run reads as the project config.
+
+    One source of truth for the shape every entry point recognises: a
+    ``devices`` block, or ``driver_sources`` together with ``element_sources``
+    (or its ``elements_sources`` alias)."""
+    if not isinstance(data, dict):
+        return False
+    if is_devices_block(data.get("devices")):
+        return True
+    return "driver_sources" in data and ("element_sources" in data or "elements_sources" in data)
+
+
+class ProjectConfigRefused(OpticsError):
+    """A config file under a project that a run refuses, named by ``path``.
+
+    ``find_project_config`` raises it wherever ``_try_load_config_from_yaml``
+    aborts the run, so a reader that scans for the config stops on the file a
+    run stops on instead of passing the project to a later candidate.
+    ``stage`` says which step refused it: ``"file"`` for the loader,
+    ``"references"`` for :func:`resolve_config_file`, ``"settings"`` for
+    :func:`config_from`."""
+
+    show_cause = False
+
+    def __init__(self, path: str, cause: OpticsError, stage: str):
+        super().__init__(cause.code, cause.message, hint=cause.own_hint, cause=cause)
+        self.path = path
+        self.stage = stage
+
+
+def _is_runnable_config(path: str, folder: str) -> bool:
+    """True when a run reads ``path`` as the project config of ``folder``.
+
+    Applies the two answers ``_try_load_config_from_yaml`` gives a candidate,
+    at every step it takes: a refusal that stops the run is raised as
+    :class:`ProjectConfigRefused`, and any other failure is False, because a
+    run logs that one and walks on. ``stage`` names the step that refused the
+    file, so a reader can report it under the name that step already uses."""
+    stage = "file"
+    try:
+        data = load_project_yaml(path)
+        if not is_config_mapping(data):
+            return False
+        stage = "references"
+        resolved = resolve_config_file(data, folder)
+        stage = "settings"
+        config_from(resolved)
+    except OpticsError as exc:
+        raise ProjectConfigRefused(path, exc, stage) from exc
+    except Exception:  # noqa: BLE001 - a run logs and skips every other reason
+        return False
+    return True
+
+
+def find_project_config(folder: str) -> Optional[str]:
+    """The path of the config a run reads for ``folder``, or ``None``.
+
+    Finds it by content, as ``optics execute`` does, so the file need not be
+    named ``config.yaml``: every YAML under ``folder`` that
+    :func:`_is_runnable_config` accepts is a candidate, and the last one in
+    walk order wins. The traversal is ``walk_project`` in its own order, as
+    ``_find_files_with_config_path`` walks it, so this answers with the file a
+    run would read rather than with one of its own choosing, and it raises
+    :class:`ProjectConfigRefused` for the first file a run refuses, so no
+    later candidate can hide one."""
+    found: Optional[str] = None
+    for root, _dirs, files in walk_project(folder):
+        for name in files:
+            if not name.lower().endswith((".yml", ".yaml")):
+                continue
+            path = os.path.join(root, name)
+            if _is_runnable_config(path, folder):
+                found = path
+    return found
