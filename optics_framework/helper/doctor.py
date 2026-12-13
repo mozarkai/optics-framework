@@ -37,7 +37,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
-from optics_framework.common.utils import promote_appium_options, session_to_attach
+from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
@@ -735,17 +735,17 @@ def check_ble(caps: Any, sound: bool = False) -> list[Check]:
             return rows + [Check(_BLE_DEVICE, "warn", str(exc), _REPLUG), *unchecked]
         if sound:
             rows.append(_board_sound_row(airhand, dongle, hosts))
-    if hosts:
-        rows.append(Check(_BLE_HOSTS, "ok", ", ".join(_host_label(h) for h in hosts)))
     host_row = _host_row(caps.get("host"), hosts)
     if host_row:
         rows.append(host_row)
+    elif hosts:
+        rows.append(Check(_BLE_HOSTS, "ok", ", ".join(_host_label(h) for h in hosts)))
     return rows + [_link_row(status, hosts)]
 
 
 def _link_row(status: dict[str, str], hosts: "list[airhand.Host]") -> Check:
     if status.get("conn") != "yes":
-        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand HID in the device's Bluetooth settings.")
+        return Check(_BLE_DEVICE, "warn", "no device connected", "Select airhand HID in the device's Bluetooth settings. If it does not connect, forget the airhand rows there and run: airhand pair")
     if int(status.get("sec", "0")) < 2:
         return Check(_BLE_DEVICE, "warn", "connected, but the link is not encrypted",
                      "Forget airhand HID in the device's Bluetooth settings and pair again.")
@@ -819,22 +819,61 @@ def _level(samples: np.ndarray, quiet: str) -> str:
     return f"peak {20 * np.log10(peak):.0f} dBFS in {_LEVEL_S:g} s" if peak > 0 else quiet
 
 
-def _audio_config_rows(stack: dict) -> list[Check]:
-    """Problems in the audio part of config.yaml that stop the session or the audio step."""
-    sources = _enabled_entries(stack.get("audio_sources"))
-    if not sources:
+def _ble_uses_assistant(stack: dict) -> bool:
+    caps = _enabled_caps(stack, "driver_sources", "ble")
+    launch = caps.get("launch") if isinstance(caps, dict) else None
+    return isinstance(launch, list) and "assistant" in launch and caps.get("platform") in ("android", "ios")
+
+
+def _ble_assistant_row(stack: dict, sources: dict[str, dict]) -> list[Check]:
+    if not (_ble_uses_assistant(stack) and "airhand" not in sources):
         return []
-    rows = [_unknown_engine_row("audiosources", "audio_sources", name) for name in sources]
-    rows += [_unknown_engine_row(kind, kind, name) for kind in _SPEECH_KINDS for name in _enabled_entries(stack.get(kind))]
+    return [Check(_CONFIG_AUDIO, "fail", "ble capabilities.launch uses assistant, which speaks through the airhand audio source, and airhand is not enabled",
+                  "Enable airhand under audio_sources, or remove assistant from capabilities.launch.")]
+
+
+def _caps(cfg: dict | None) -> dict:
+    """The capabilities of an entry; a value that is not a mapping counts as none, and ``_bad_caps`` reports it."""
+    caps = (cfg or {}).get("capabilities")
+    return caps if isinstance(caps, dict) else {}
+
+
+def _bad_caps(section: str, entries: dict[str, dict]) -> list[Check]:
+    return [
+        Check(_CONFIG_AUDIO, "fail", f"{name} capabilities must be a mapping, not {raw!r}",
+              f"Set capabilities under {section} to a mapping, or remove it.")
+        for name, cfg in entries.items()
+        if (raw := (cfg or {}).get("capabilities")) is not None and not isinstance(raw, dict)
+    ]
+
+
+def _audio_source_rows(stack: dict, sources: dict[str, dict]) -> list[Check]:
+    rows: list[Check] = []
     if "airhand" in sources and "ble" not in _drivers(stack):
         rows.append(Check(_CONFIG_AUDIO, "fail", "the airhand audio source records through the board of the ble driver, and no ble driver is enabled",
                           "Enable ble under driver_sources, or use host_sound."))
-    caps = (sources.get("host_sound") or {}).get("capabilities") or {}
-    if "host_sound" in sources and not (caps.get("input") or caps.get("output")):
+    caps = (sources.get("host_sound") or {}).get("capabilities")
+    caps = {} if caps is None else caps
+    # _bad_caps reports capabilities that are not a mapping.
+    if "host_sound" in sources and isinstance(caps, dict) and not (caps.get("input") or caps.get("output")):
         rows.append(Check(_CONFIG_AUDIO, "fail", "host_sound has no capabilities.input and no capabilities.output",
                           "Set capabilities.input to hear the device and capabilities.output to speak to it."))
-    rows = [row for row in rows if row is not None]
-    return rows or [Check(_CONFIG_AUDIO, "ok", ", ".join(sources))]
+    return rows
+
+
+def _audio_config_rows(stack: dict) -> list[Check]:
+    """Problems in the audio part of config.yaml that stop the session or the audio step."""
+    sources = _enabled_entries(stack.get("audio_sources"))
+    assistant_row = _ble_assistant_row(stack, sources)
+    if not sources and not assistant_row:
+        return []
+    rows = [_unknown_engine_row("audiosources", "audio_sources", name) for name in sources] + _bad_caps("audio_sources", sources)
+    for kind in _SPEECH_KINDS:
+        speech = _enabled_entries(stack.get(kind))
+        rows += [_unknown_engine_row(kind, kind, name) for name in speech] + _bad_caps(kind, speech)
+    rows += assistant_row + _audio_source_rows(stack, sources)
+    kept = [row for row in rows if row is not None]
+    return kept or [Check(_CONFIG_AUDIO, "ok", ", ".join(sources))]
 
 
 def _unknown_engine_row(package: str, section: str, name: str) -> Check | None:
@@ -855,7 +894,7 @@ def check_audio(stack: dict) -> list[Check]:
     sources = _enabled_entries(stack.get("audio_sources"))
     if not sources:
         return []
-    caps = (sources.get("host_sound") or {}).get("capabilities") or {}
+    caps = _caps(sources.get("host_sound"))
     rows = [_host_sound_row(caps)] if caps.get("input") or caps.get("output") else []
     return rows + _speech_rows(stack)
 
@@ -894,10 +933,12 @@ def _host_sound_row(caps: dict) -> Check:
 
 def _record_input(name: str) -> np.ndarray | Exception:
     import sounddevice
+    from optics_framework.engines.audiosources.host_sound import device_id
 
     try:
-        rate = int(sounddevice.query_devices(name, "input")["default_samplerate"])
-        return sounddevice.rec(int(_LEVEL_S * rate), samplerate=rate, channels=1, dtype="float32", device=name, blocking=True)[:, 0]
+        index = device_id(name, "input")
+        rate = int(sounddevice.query_devices(index)["default_samplerate"])
+        return sounddevice.rec(int(_LEVEL_S * rate), samplerate=rate, channels=1, dtype="float32", device=index, blocking=True)[:, 0]
     except sounddevice.PortAudioError as exc:
         return exc
 
@@ -921,8 +962,8 @@ def _first_engine(stack: dict, kind: str) -> tuple[str, dict | None]:
 def _engine_row(kind: str, name: str, cfg: dict | None, run: Any) -> tuple[Check | None, Any]:
     """A row for one speech engine: installed, its model present, and the result of ``run`` on the engine where that is cheap.
 
-    None for a name that no engine has, which the config rows report."""
-    if name not in _engine_names(kind):
+    None for a name that no engine has, or for capabilities that are not a mapping; the config rows report both."""
+    if name not in _engine_names(kind) or _bad_caps(kind, {name: cfg or {}}):
         return None, None
     row = f"audio: {kind.replace('_', ' ')}"
     label = name if cfg is not None else f"{name} (the default)"
@@ -931,7 +972,7 @@ def _engine_row(kind: str, name: str, cfg: dict | None, run: Any) -> tuple[Check
         return Check(row, "warn", f"{label}: {backend.packages[0]} is not installed", f"optics setup --install {name}"), None
     if name not in _TRIED_ENGINES:
         return Check(row, "info", f"{label}: doctor does not try it"), None
-    caps = (cfg or {}).get("capabilities") or {}
+    caps = _caps(cfg)
     missing = _missing_model(name, caps)
     if missing:
         return Check(row, "info", f"{label}: {missing}"), None
@@ -961,7 +1002,7 @@ def _missing_model(name: str, caps: dict) -> str:
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     model = caps.get("model", "base")
-    if model not in _WHISPER_MB:
+    if not isinstance(model, str) or model not in _WHISPER_MB:
         return ""
     try:
         download_model(model, local_files_only=True)
@@ -1075,7 +1116,40 @@ def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
     return hints
 
 
-def _required_rows(stack: dict) -> set[str]:
+def _is_module_file(path: str) -> bool:
+    from optics_framework.helper.execute import identify_file_content
+
+    if not path.lower().endswith((".csv", ".yml", ".yaml")):
+        return False
+    try:
+        return "modules" in identify_file_content(path)
+    except (OSError, OpticsError, yaml.YAMLError):
+        return False
+
+
+def _speaks_step(step: str, params: list[str]) -> bool:
+    name = "".join(step.lower().split()).replace("_", "")
+    return name == "speak" and not (params and params[0].strip().lower().endswith(".wav"))
+
+
+def _project_speaks(folder: str | None) -> bool:
+    """True when a module in ``folder`` calls Speak with text rather than a WAV file."""
+    if not folder or not os.path.isdir(folder):
+        return False
+    from optics_framework.helper.execute import load_modules
+
+    files = [os.path.join(root, name) for root, _, names in walk_project(folder) for name in names
+             if _is_module_file(os.path.join(root, name))]
+    if not files:
+        return False
+    try:
+        modules = load_modules(files).modules
+    except (OSError, OpticsError, ValueError, yaml.YAMLError):
+        return False
+    return any(_speaks_step(step, params) for steps in modules.values() for step, params in steps)
+
+
+def _required_rows(stack: dict, speaks: bool = False) -> set[str]:
     """Return report row names a stack cannot run without (client, server, and target-specific tools)."""
     drivers = set(_drivers(stack))
     engine_rows = _engine_row_names_by_driver()
@@ -1087,6 +1161,8 @@ def _required_rows(stack: dict) -> set[str]:
     required.update(f"audio: {name}" for name in sources)
     if sources:
         required.update(f"audio: {kind.replace('_', ' ')}" for kind in _SPEECH_KINDS if _enabled_entries(stack.get(kind)))
+        if speaks or _ble_uses_assistant(stack):
+            required.add("audio: text to speech")
     return required
 
 
@@ -1224,8 +1300,9 @@ def diagnose(folder: str | None = None) -> Diagnosis:
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
+    speaks = _project_speaks(folder)
     required = {name for identifier, stack in stacks.items()
-                for row in _required_rows(stack) for name in (row, f"{identifier}: {row}")}
+                for row in _required_rows(stack, speaks=speaks) for name in (row, f"{identifier}: {row}")}
     # Hints read the raw row names, so a secret that matches a name cannot hide a blocking warning.
     blocking = [_literal(hint) for hint in _mandatory_hints(rows, required)]
     sections = [(title, [_literal_check(row) for row in section_rows]) for title, section_rows in sections]

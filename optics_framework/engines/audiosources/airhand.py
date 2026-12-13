@@ -46,6 +46,7 @@ class Airhand(AudioSourceInterface):
         self._thread: Optional[threading.Thread] = None
 
     def listen(self, sink: AudioSink) -> None:
+        self.driver.await_sound_links("hfp", "a2dp")
         self.driver.full_media_volume()
         self._thread = threading.Thread(target=self._record, args=(sink,), name="airhand-audio", daemon=True)
         self._thread.start()
@@ -54,6 +55,7 @@ class Airhand(AudioSourceInterface):
 
     def play(self, samples: np.ndarray, rate: int) -> None:
         pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        self.driver.await_sound_links("hfp")
         try:
             # The phone opens the voice channel, for a call or its assistant; speech into a channel that the board opened goes to no one.
             lost = self.driver.sound_board().play(pcm, sample_rate=rate, open_sco=False, wait_s=VOICE_CHANNEL_WAIT_S)
@@ -106,7 +108,8 @@ class Airhand(AudioSourceInterface):
 
     def _pass_on(self, item: Any, sink: AudioSink) -> None:
         if isinstance(item, airhand.LinkEvent):
-            sink.link(item.link, item.state != "idle", item.at)
+            # The hands-free link carries sound only while its voice channel is open.
+            sink.link(item.link, item.state == "audio" if item.link == "call" else item.state != "idle", item.at)
             self._known.set()
             return
         samples = np.frombuffer(item.pcm, dtype="<i2").reshape(-1, item.channels).mean(axis=1) / 32768
