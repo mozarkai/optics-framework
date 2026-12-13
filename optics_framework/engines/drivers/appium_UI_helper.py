@@ -117,6 +117,7 @@ TEXT_ATTRIBUTES = ("text", "name", "label", "value", "content-desc")
 _QUOTED_LITERAL_RE = re.compile(r'"[^"]*"|\'[^\']*\'')
 _SIBLING_PLACE_RE = re.compile(r"\[\s*\d+\s*\]")
 _MATCH_PLACE_RE = re.compile(r"\(//(?P<step>[^/()]+)\)\[\d+\]")
+_NUMBER_RE = re.compile(r"\d+(?:[.,:]\d+)*")
 _EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:\[[^\[\]]*\])*/")
 
 
@@ -160,6 +161,12 @@ def _unplaced_step(xpath: str, by_place: bool, shape: str) -> str | None:
     if by_place and not shape and (unplaced := _MATCH_PLACE_RE.fullmatch(xpath)):
         return unplaced["step"]
     return None
+
+
+def _repeats_shown(value: str, shown: set[str]) -> bool:
+    """True when ``value`` holds a text of ``shown`` or one of its numbers, however the rest is worded."""
+    numbers = {number for text in shown for number in _NUMBER_RE.findall(text)}
+    return any(text in value for text in shown) or not numbers.isdisjoint(_NUMBER_RE.findall(value))
 
 
 def _owns(node, own: str | None) -> list[str]:
@@ -1372,7 +1379,7 @@ class UIHelper:
                 continue
             xpath, conditions = probe
             (_, value), = conditions
-            if not any(text in value for text in shown) and len(index.matches(tag, conditions)) == 1:
+            if not _repeats_shown(value, shown) and len(index.matches(tag, conditions)) == 1:
                 return xpath
         if not allow_tag:
             return None
