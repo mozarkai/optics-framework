@@ -66,6 +66,12 @@ _KEY_ALIASES: dict[SpecialKey, str] = {
     **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
 }
 
+_KEY_SYNONYMS = {
+    "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
+    "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
+    "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
+}
+
 _MODIFIERS = {
     "ctrl": "Control",
     "control": "Control",
@@ -129,11 +135,23 @@ def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
     return vec[0] * pixels, vec[1] * pixels
 
 
+def _special_key(key: SpecialKey) -> str:
+    if key not in _KEY_ALIASES:
+        raise OpticsError(Code.E0105, f"'<{key.value}>' is not supported by the Chrome driver.")
+    return _KEY_ALIASES[key]
+
+
 def _key_name(raw: str) -> str:
-    try:
-        return _KEY_ALIASES.get(SpecialKey(raw.lower()), raw)
-    except ValueError:
+    """The key ``raw`` names: one character as it is, else a key name in any case, with or without ``<...>``, ``_``
+    or an Android ``KEYCODE_`` prefix. An unknown name is refused: the extension would send a key no page sees."""
+    if len(raw) == 1:
         return raw
+    folded = raw.strip().strip("<>").lower().removeprefix("keycode_").replace("_", "")
+    try:
+        return _special_key(SpecialKey(_KEY_SYNONYMS.get(folded, folded)))
+    except ValueError:
+        names = ", ".join(dict.fromkeys(_KEY_ALIASES.values()))
+        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {names}.") from None
 
 
 def _modifier(name: str, keycode: str) -> str:
@@ -146,10 +164,10 @@ def _modifier(name: str, keycode: str) -> str:
 def _key_press(keycode: str | SpecialKey) -> dict[str, Any]:
     """The ``cdp.key`` params of a key name, a ``SpecialKey`` or a chord such as ``ctrl+a``."""
     if isinstance(keycode, SpecialKey):
-        return {"key": _KEY_ALIASES.get(keycode, keycode.value)}
+        return {"key": _special_key(keycode)}
     raw = utils.strip_sensitive_prefix(str(keycode))
     raw = raw.strip() or raw[:1]
-    parts = raw.split("+")
+    parts = [part.strip() for part in raw.split("+")]
     if len(parts) < 2 or not all(parts):
         return {"key": _key_name(raw)}
     return {"key": _key_name(parts[-1]), "modifierKeys": [_modifier(name, raw) for name in parts[:-1]]}
