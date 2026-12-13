@@ -329,12 +329,13 @@ class QuickstartCommand(Command):
         parser = subparsers.add_parser(
             "quickstart", help="Guided walkthrough to create and configure a first project"
         )
+        _add_quickstart_arguments(parser)
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
-        from optics_framework.helper.quickstart import run_quickstart
+        from optics_framework.helper.quickstart import QuickstartOptions, run_quickstart
 
-        run_quickstart()
+        run_quickstart(QuickstartOptions.from_args(args))
 
 
 class InitArgs(BaseModel):
@@ -829,6 +830,38 @@ def _greet() -> None:
         mark_onboarded()
     else:
         print("Run `optics quickstart` to start a project, or `optics --help` for everything else.")
+
+
+_QUICKSTART_PLATFORMS = (
+    "mobile", "android", "ios",
+    "web", "web-playwright", "web-chrome", "web-selenium",
+    "desktop", "bluetooth", "mainframe",
+)
+
+
+def _add_quickstart_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register ``optics quickstart`` flags without importing runner/setup modules at startup."""
+    templates = ", ".join(["blank", *available_templates()])
+    parser.add_argument(
+        "-y", "--yes", action="store_true",
+        help="Accept defaults for every prompt and run without interactive input",
+    )
+    parser.add_argument(
+        "--platform", choices=_QUICKSTART_PLATFORMS, default=None,
+        help="Target domain or platform (skips the domain/platform prompt)",
+    )
+    parser.add_argument(
+        "--template", default=None,
+        help=f"Starting template, or 'blank' for an empty project. Available: {templates}",
+    )
+    parser.add_argument(
+        "--name", default=None,
+        help="Project folder name (default: my-optics-project)",
+    )
+    parser.add_argument(
+        "--path", default=None,
+        help="Directory where the project folder will be created (default: current directory)",
+    )
 
 
 if __name__ == "__main__":
