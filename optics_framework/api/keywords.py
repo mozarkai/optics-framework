@@ -52,7 +52,7 @@ class _Acting:
         if _in_step.get():
             return self._method(*args, **kwargs)
         if not fallback.retrying() and not test_context.popup_working.get():
-            self._session.group.timeline.acted(test_context.current_test_case.get())
+            self._session.group.timeline.acted()
         token = _in_step.set(True)
         try:
             return self._method(*args, **kwargs)
