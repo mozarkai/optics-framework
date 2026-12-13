@@ -12,17 +12,13 @@ class TextElementStrategy:
     """Named like the real strategy so keyword_outcome labels it ``Text``."""
 
 
-class _Engine:
-    def __init__(self, _session_manager):
-        pass
-
-    async def execute(self, params):
-        if params.keyword == "press_element":
-            await asyncio.to_thread(keyword_outcome.timed, TextElementStrategy(), 0.4123)
-        if params.keyword == "get_text":
-            internal_logger.error("logged, not raised")
-            keyword_outcome.acted(TextElementStrategy())
-        return "ok"
+async def _run_keyword_method(_session, keyword, _method, _params, _heals):
+    if keyword == "press_element":
+        await asyncio.to_thread(keyword_outcome.timed, TextElementStrategy(), 0.4123)
+    if keyword == "get_text":
+        internal_logger.error("logged, not raised")
+        keyword_outcome.acted(TextElementStrategy())
+    return "ok"
 
 
 @pytest.fixture
@@ -34,9 +30,9 @@ def serve(monkeypatch):
         keyword_map={"press_element": lambda element: None, "get_text": lambda: None},
         action_keyword=SimpleNamespace(_start_popup_run=lambda: None),
     )
-    monkeypatch.setattr(expose_api, "_caller_session", lambda sid: session)
-    monkeypatch.setattr(expose_api, "build_keywords", lambda _session: keywords)
-    monkeypatch.setattr(expose_api, "ExecutionEngine", _Engine)
+    monkeypatch.setattr(expose_api, "_require_session", lambda sid: session)
+    monkeypatch.setattr(expose_api, "build_keywords", lambda *_a, **_k: keywords)
+    monkeypatch.setattr(expose_api, "run_keyword_method", _run_keyword_method)
 
     def run(keyword, params):
         request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=keyword, params=params)
