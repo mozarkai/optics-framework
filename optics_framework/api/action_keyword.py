@@ -23,7 +23,7 @@ from optics_framework.common import fallback, keyword_outcome, poll_wait, test_c
 from optics_framework.common.caller_policy import refuse_host_clipboard, refuse_server_read
 from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, signature_line
 from optics_framework.common.ai_self_heal import (
-    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, KeywordExecResult,
+    VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
@@ -307,10 +307,11 @@ class ActionKeyword:
             self.element_source, self.text_detection, self.image_detection
         )
         session_config = builder.session_config
+        self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
-        self._own_popup_run = PopupRun()
+        self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
         self._popup_source_driver: Any = None
         self._popup = PopupGuard(lambda: session_config.popup_rules, self._popup_io(), self._popup_run)
@@ -332,7 +333,7 @@ class ActionKeyword:
         self._ai_healer: Optional[AISelfHealHandler] = None
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
-        self._last_heal_info: Optional[Dict[str, Any]] = None
+        self._heals = HealRecord()
         self._heal_popup_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
@@ -405,7 +406,7 @@ class ActionKeyword:
     def _log_heal_outcome(self, result: Any, func_name: str, element: Any, args: tuple, value: str | None) -> None:
         """Log the heal result and, on success, record it for reporting.
 
-        Exposes ``_last_heal_info`` with a human-readable ``summary`` and a structured
+        Puts a heal with a human-readable ``summary`` and a structured
         ``suggested_steps`` list that reporting layers (HTTP/MCP) can persist as
         replacement steps. ``suggested_steps`` is the clean replayable recovery, written as CSV steps.
         """
@@ -433,22 +434,17 @@ class ActionKeyword:
             )
         else:
             summary = f"AI self-heal recovered '{func_name}' (goal already satisfied)"
-        self._last_heal_info = {
+        self._heals.put({
             "summary": summary,
             "suggested_steps": [
                 {"keyword": name, "params": list(params)} for name, params in steps
             ],
-        }
+        })
 
     @staticmethod
     def _render_heal_step(keyword: str, params: List[str]) -> str:
         """Human-readable 'keyword param1 param2' line for the summary string."""
         return keyword if not params else f"{keyword} {' '.join(str(p) for p in params)}"
-
-    def _pop_last_heal_info(self) -> Optional[Dict[str, Any]]:
-        """Return and clear the heal info of the most recent call."""
-        info, self._last_heal_info = self._last_heal_info, None
-        return info
 
     # -- Self-heal keyword executor and catalog --------------------------------
 
@@ -746,11 +742,11 @@ class ActionKeyword:
         )
 
     def _start_popup_run(self) -> None:
-        """A served or live request is one run, so its popup limits and events start empty."""
-        self._own_popup_run = PopupRun()
+        """A live request is one run, so its popup limits and events start empty."""
+        self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
-        return test_context.popup_run.get() or self._own_popup_run
+        return self._popups
 
     def _popup_io(self) -> PopupIO:
         return PopupIO(
@@ -924,7 +920,7 @@ class ActionKeyword:
         def act(located: Any) -> None:
             self.driver.upload_files(located, files)
             if event_name:
-                self.session.event_sdk.capture_event(event_name)
+                self._event_sdk.capture_event(event_name)
 
         self._locate_and_act(element, "upload_file", act, (paths,), index=index)
 
@@ -1001,8 +997,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_percentage")
         self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
@@ -1015,8 +1010,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_coordinates")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
         self.driver.press_coordinates(x, y, event_name=event_name)
 
@@ -1151,7 +1145,7 @@ class ActionKeyword:
 
         self._scroll_dropdown_until_found(element, option, container, float(timeout), event_name=event_name)
 
-    def _find_option_element(self, option: str, timeout_str: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
+    def _find_option_element(self, option: str, timeout: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
         """
         helper for `select_dropdown_option()`
 
@@ -1159,7 +1153,7 @@ class ActionKeyword:
         """
         try:
             return self.verifier.assert_visibility(
-                option, timeout_str=timeout_str, rule="any"
+                option, timeout=timeout, rule="any"
             )
         except OpticsError as e:
             if e.code != Code.E0201:
@@ -1223,7 +1217,7 @@ class ActionKeyword:
             current_hash = self._safe_pagesource_hash()
             remaining = timeout - (time.time() - start_time)
             check_timeout = max(1, min(int(_DROPDOWN_OPTION_CHECK_TIMEOUT), int(remaining)))
-            if self._find_option_element(option, timeout_str=str(check_timeout)):
+            if self._find_option_element(option, timeout=str(check_timeout)):
                 self.press_element(option, event_name=event_name)
                 return
             if previous_hash is not None and current_hash == previous_hash:
@@ -1258,8 +1252,7 @@ class ActionKeyword:
         """
         direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe(x, y, direction, length, event_name=event_name)
 
@@ -1279,8 +1272,7 @@ class ActionKeyword:
         direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
 
@@ -1296,8 +1288,7 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_seekbar_to_right_android")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
         self.driver.swipe_element(element, 'right', 50, event_name=event_name)
 
@@ -1360,8 +1351,7 @@ class ActionKeyword:
         :param event_name: The event triggering the scroll.
         """
         direction = self._direction(direction)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "scroll")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "scroll")
         internal_logger.info(f"Scrolling {direction} with event {event_name}")
         self.driver.scroll(direction, 1000, event_name=event_name)
 
@@ -1386,7 +1376,7 @@ class ActionKeyword:
         deadline = time.monotonic() + int(timeout)
         while True:
             try:
-                if self.verifier.assert_presence(element, timeout_str=UNTIL_LOOK_S, rule="any"):
+                if self.verifier.assert_presence(element, timeout=UNTIL_LOOK_S, rule="any"):
                     return
             except OpticsError as e:
                 if e.code != Code.E0201 or isinstance(e, NoLocatorSource):
@@ -1794,13 +1784,8 @@ class ActionKeyword:
         :rtype: Any
         """
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "execute_script")
-
         script, args = self._parse_script_and_args(script_or_json)
-
         internal_logger.info(f'Executing script: {script[:100]}...')  # Log first 100 chars
-        if args:
-            result = self.driver.execute_script(script, *args, event_name=event_name)
-        else:
-            result = self.driver.execute_script(script, event_name=event_name)
+        result = self.driver.execute_script(script, *args, event_name=event_name)
         internal_logger.debug(f'Script execution result: {result}')
         return result

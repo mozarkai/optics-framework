@@ -185,7 +185,7 @@ def farm(chrome):
         profile = tempfile.mkdtemp(prefix="optics_farm_")
         process = subprocess.Popen(  # nosec B603
             [_chrome_binary(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
-             "--no-first-run", "--no-default-browser-check", "about:blank"],
+             "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = pathlib.Path(profile) / "DevToolsActivePort"
         deadline = time.monotonic() + 30

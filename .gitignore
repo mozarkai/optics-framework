@@ -186,6 +186,7 @@ cython_debug/
 !optics_framework/samples/metadata.json
 !tests/integration/electron_fixture/package.json
 !tests/integration/electron_fixture/package-lock.json
+!optics_framework/engines/drivers/chrome_extension/**/*.json
 
 # Runtime execution artifacts (never commit)
 execution_output/

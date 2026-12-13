@@ -8,6 +8,8 @@ from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.app_management import AppManagement
 from optics_framework.api.flow_control import FlowControl
 from optics_framework.api.verifier import Verifier
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.keyword_register import KeywordRegistry
 from optics_framework.common.session_manager import Session
 
@@ -34,8 +36,13 @@ class Keywords:
     verifier: Optional[Verifier] = None
 
 
-def build_keywords(session: Session, device: bool = True) -> Keywords:
-    """Register the API classes; without ``device`` only FlowControl. A popup rule's module runs through this FlowControl."""
+def build_keywords(
+    session: Session, device: bool = True, popups: Optional[PopupRun] = None, heals: Optional[HealRecord] = None,
+) -> Keywords:
+    """Register the API classes; without ``device`` only FlowControl. A popup rule's module runs through this FlowControl.
+
+    A runner passes its run's ``popups`` and ``heals`` records; without them the keywords keep their own.
+    """
     registry = KeywordRegistry()
     action_keyword = app_management = verifier = None
     if device:
@@ -43,6 +50,10 @@ def build_keywords(session: Session, device: bool = True) -> Keywords:
         app_management = session.optics.build(AppManagement)
         verifier = session.optics.build(Verifier)
         verifier._popup_step = action_keyword._assert_step
+        if popups is not None:
+            action_keyword._popups = popups
+        if heals is not None:
+            action_keyword._heals = heals
         for instance in (action_keyword, app_management, verifier):
             registry.register(instance)
     flow_control = FlowControl(

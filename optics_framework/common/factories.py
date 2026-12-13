@@ -79,8 +79,6 @@ class ElementSourceFactory(GenericFactory[ElementSourceInterface]):
     def _discard_sources(cls, built: list[tuple[str, ElementSourceInterface]]) -> None:
         """Release a batch its builder never received, preserving the error that stopped construction."""
         for name, source in reversed(built):
-            if cls._registry.instances.get(name) is source:
-                del cls._registry.instances[name]
             try:
                 close = getattr(source, "close", None)
                 if close is not None:

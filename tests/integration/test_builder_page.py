@@ -235,7 +235,7 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
     add_step(page, "enter_text", run=True, text=PASSWORD)
     pick(page, "Log in")
     add_step(page, "press_element", run=True)
-    add_step(page, "assert_presence", run=True, elements="${welcome}", timeout_str="10")
+    add_step(page, "assert_presence", run=True, elements="${welcome}", timeout="10")
     assert PASSWORD not in page.locator("#steps").inner_text()
 
     save(page, "Sign In", "Smoke")

@@ -478,9 +478,6 @@ class BLEDriver(DriverInterface):
         self._require("launch_other_app")
         self._open_app(app_name, event_name)
 
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
-
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         self._require("force_terminate_app")
         self._open_app(app_name, event_name)
@@ -499,24 +496,6 @@ class BLEDriver(DriverInterface):
         with _mapped():
             self._dongle.media("home")
         time.sleep(SWITCHER_OPEN_S)
-
-    def press_element(self, element: str, repeat: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("press_element")
-
-    def enter_text_element(self, element: str, text: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("enter_text_element")
-
-    def clear_text_element(self, element: str, event_name: Optional[str] = None) -> None:
-        self._unsupported("clear_text_element")
-
-    def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        self._unsupported("swipe_element")
-
-    def get_text_element(self, element: str) -> str:
-        self._unsupported("get_text_element")
-
-    def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        self._unsupported("execute_script")
 
     def _search(self) -> None:
         if self.platform.launcher:

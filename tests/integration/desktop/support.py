@@ -51,7 +51,7 @@ DESKTOPS = {
     "Mac": Desktop("Mac", "com.apple.TextEdit", "TextEdit", "//text_area", "com.apple.calculator", "Calculator",
                    '//button[@id="{}"]', {"clear": "AllClear", "7": "Seven", "8": "Eight", "5": "Five", "+": "Add",
                                           "=": "Equals"}, "cmd+a", "cmd+Up", "cmd+f"),
-    "Windows": Desktop("Windows", "notepad.exe", "notepad", "//web_area", "calc.exe", "win32calc",
+    "Windows": Desktop("Windows", "notepad.exe", "notepad", "//text_area", "calc.exe", "win32calc",
                        '//button[@id="{}"]', {"clear": "81", "7": "137", "8": "138", "5": "135", "+": "93", "=": "121"},
                        "ctrl+a", "ctrl+Home", "ctrl+f"),
 }

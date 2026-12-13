@@ -11,7 +11,6 @@ import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
-import csv
 import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
@@ -26,7 +25,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, resolve_scalar_param, runs_module, step_arguments, step_candidates,
+    bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
+    step_candidates,
 )
 import time
 
@@ -73,14 +73,19 @@ def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
 
 # A leading zero marks an id or a code ("007"), not a number.
 _NUMBER = re.compile(r"[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
+# How Evaluate stores a false result it does not store as a number.
+_FALSE_TEXTS = frozenset({"", "False", "None", "[]", "{}", "()"})
 
 
 def _as_number(text: str) -> int | float | None:
-    """A whole number stays an int: a float rounds one past 2**53."""
+    """A whole number stays an int: a float rounds one past 2**53. Past int()'s digit limit it stays text."""
     match = _NUMBER.fullmatch(text)
     if match is None:
         return None
-    return float(text) if match.group(2) or match.group(3) else int(text)
+    try:
+        return float(text) if match.group(2) or match.group(3) else int(text)
+    except ValueError:
+        return None
 
 
 def _names_in(source: str) -> set[str]:
@@ -103,7 +108,7 @@ def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[st
 
 
 class _Stored(str):
-    """A session value in a condition: text, which compares with a number, or with another value that reads as one, as the number it reads as."""
+    """A session value in a condition: text, which compares and computes with a number, or with another value that reads as one, as the number it reads as."""
 
     __hash__ = str.__hash__
     __eq__ = _by_number_with_numbers(operator.eq)
@@ -112,6 +117,16 @@ class _Stored(str):
     __le__ = _by_number_with_numbers(operator.le)
     __gt__ = _by_number_with_numbers(operator.gt)
     __ge__ = _by_number_with_numbers(operator.ge)
+
+    @property
+    def number(self) -> int | float | None:
+        """What the evaluator computes with when the other operand is a number too."""
+        return _as_number(self)
+
+    def __bool__(self) -> bool:
+        """False, None or an empty container, as Evaluate stores them, or a number that is zero, is false, as it is when the value is the whole condition."""
+        number = _as_number(self)
+        return str(self) not in _FALSE_TEXTS if number is None else bool(number)
 
 
 def reads_environment(file_path: Any) -> bool:
@@ -140,6 +155,14 @@ def substitutes_own_vars(func: Callable[..., Any]) -> Callable[..., Any]:
 
 def _variable_name(param: str) -> str:
     return utils.whole_var_name(param) or param.strip()
+
+
+def _unwrap_var_name(param: str, tag: str, label: str) -> str:
+    name = param.strip()
+    if name.startswith("${") and name.endswith("}"):
+        return name[2:-1].strip()
+    internal_logger.warning(f"[{tag}] Expected {label} in format '${{name}}', got '{param}'. Using as is.")
+    return name
 
 
 def _first_param_variable(params: list[str]) -> list[str]:
@@ -263,8 +286,6 @@ class FlowControl:
     def _get_validated_module_def(self, module_name: str) -> List[Tuple[str, List]]:
         """Validate session and modules, return the module definition or raise."""
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         if self.modules is None or not hasattr(self.modules, "modules") or module_name not in self.modules.modules:
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         module_def = self.modules.get_module_definition(module_name)
@@ -358,8 +379,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         if len(args) == 0:
             raise OpticsError(
                 Code.E0403,
@@ -408,8 +427,6 @@ class FlowControl:
         var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = self._get_or_create_session_elements()
 
         results = []
@@ -443,13 +460,7 @@ class FlowControl:
         for variable in variables:
             if not isinstance(variable, str) or not variable.strip():
                 raise OpticsError(Code.E0403, message=f"Invalid variable name: {variable}")
-            var_name = variable.strip()
-            if var_name.startswith("${") and var_name.endswith("}"):
-                var_name = var_name[2:-1].strip()
-            else:
-                internal_logger.warning(
-                    f"[RUN LOOP] Expected variable in format '${{name}}', got '{variable}'. Using as is."
-                )
+            var_name = _unwrap_var_name(variable, "RUN LOOP", "variable")
             if not var_name:
                 raise OpticsError(Code.E0403, message="Loop variable name must not be empty.")
             if var_name in var_names:
@@ -504,8 +515,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[CONDITION] Called with args={args}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         if not args:
             internal_logger.error("[CONDITION] No condition-target pairs provided.")
             raise OpticsError(Code.E0403, message="No condition-target pairs provided.")
@@ -518,15 +527,8 @@ class FlowControl:
         self, args: Tuple[str, ...]
     ) -> Tuple[List[Tuple[str, str]], Optional[str]]:
         """Splits args into condition-target pairs and an optional else target."""
-        pairs = []
-        else_target = None
-        if len(args) % 2 == 1:
-            for i in range(0, len(args) - 1, 2):
-                pairs.append((args[i], args[i + 1]))
-            else_target = args[-1]
-        else:
-            for i in range(0, len(args), 2):
-                pairs.append((args[i], args[i + 1]))
+        pairs = [(args[i], args[i + 1]) for i in range(0, len(args) - 1, 2)]
+        else_target = args[-1] if len(args) % 2 == 1 else None
         return pairs, else_target
 
     def _evaluate_conditions(
@@ -624,8 +626,6 @@ class FlowControl:
 
     def _resolve_condition(self, cond: str) -> tuple[str, dict[str, Any]]:
         """The condition with each ``${var}`` as a name, and those names' values, which compare with numbers as numbers."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0501, message=NO_SESSION_ELEMENT_PRESENT)
@@ -650,15 +650,16 @@ class FlowControl:
     @defines_variables(_first_param_variable)
     @substitutes_own_vars
     @raw_params(0)
+    @renamed_params(file_path="source")
     def read_data(
-        self, input_element: str, file_path: str | List[Any], query: str = ""
+        self, input_element: str, source: str | List[Any], query: str = ""
     ) -> List[Any]:
         """
         Reads tabular data from a CSV file, JSON file, environment variable, or a 2D list,
         applies optional filtering and column selection, and stores the result in the session's elements.
 
         :param input_element: Variable name where the result is stored (e.g. ``${data}``). Prefer ``${name}`` form.
-        :param file_path: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
+        :param source: Data source. One of: (1) path to a ``.csv`` or ``.json`` file; (2) string
             ``ENV:VAR_NAME`` to use an environment variable (value parsed as JSON, CSV, or plain string);
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
@@ -668,14 +669,12 @@ class FlowControl:
         :returns: The stored value as a list (or list of lists for multi-row results). Also writes into
             `session.elements` under the name derived from `input_element`.
         """
-        internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, file_path={file_path}, query={query}")
+        internal_logger.debug(f"[READ_DATA] Called with input_element={input_element}, source={source}, query={query}")
         self._ensure_session()
-        if self.session is None:
-            raise ValueError(NO_SESSION_PRESENT)
-        elem_name = self._extract_element_name(input_element)
+        elem_name = _unwrap_var_name(input_element, "READ DATA", "element")
         internal_logger.debug(f"[READ_DATA] Extracted element name: {elem_name}")
 
-        df, direct_env_value = self._load_data_frame(file_path, raw_env=query.strip().lower() == "raw")
+        df, direct_env_value = self._load_data_frame(source, raw_env=query.strip().lower() == "raw")
         if direct_env_value is not None:
             # Always store the value in session.elements, even if not in ${name} format
             runner_elements = getattr(self.session, "elements", None)
@@ -766,19 +765,6 @@ class FlowControl:
         # If no list found, convert dict to single-item list
         return [json_data]
 
-    def _try_csv_parsing(self, env_data):
-        """Attempts to parse environment data as CSV, falling back to direct value."""
-        internal_logger.debug("[READ_DATA] Failed to parse environment variable as JSON, trying CSV.")
-        try:
-            df = pd.read_csv(StringIO(env_data))
-            internal_logger.debug("[READ_DATA] Parsed environment variable as CSV.")
-            if df.empty:
-                return pd.DataFrame(), env_data
-            return df, None
-        except ValueError as e:
-            internal_logger.debug("[READ_DATA] Failed to parse environment variable as CSV, treating as direct value.")
-            raise OpticsError(Code.E0501, message=f"CSV parsing failed: {e}", cause=e)
-
     def _load_file_data(self, file_path):
         file_path = self._resolve_file_path(file_path)
         ext = self._get_file_extension(file_path)
@@ -818,14 +804,7 @@ class FlowControl:
         with open(file_path, 'r', encoding='utf-8') as f:
             json_data = json.load(f, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
-        if isinstance(json_data, dict):
-            for v in json_data.values():
-                if isinstance(v, list):
-                    json_data = v
-                    break
-            if isinstance(json_data, dict):
-                json_data = [json_data]
-        return pd.json_normalize(json_data)
+        return pd.json_normalize(self._normalize_json_data(json_data))
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
@@ -897,130 +876,19 @@ class FlowControl:
         return to_str(data)
 
     def _store_result(self, elem_name, data_str):
+        store_value = ",".join(data_str) if isinstance(data_str, list) else data_str
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
             register_secret(runner_elements.secrets, elem_name, store_value)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
             runner_elements.remove_element(elem_name)
             runner_elements.add_element(elem_name, store_value)
         else:
             internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
-            if isinstance(data_str, list):
-                store_value = ','.join(data_str)
-            else:
-                store_value = data_str
         return [store_value] if not isinstance(data_str, list) else data_str
 
-    def _load_data_with_query(self, file_path: str | List[Any], query: str) -> List[Any]:
-        # Load as 2D list
-        if isinstance(file_path, list):
-            data = file_path
-        else:
-            data = self._load_csv_as_list(file_path)
-        if not data or not isinstance(data, list) or not data[0]:
-            return []
-        headers = data[0]
-        rows = data[1:]
-        filters, select_cols = self._parse_query(query)
-        # Apply filters
-        filtered = []
-        for row in rows:
-            row_dict = {h: row[i] if i < len(row) else "" for i, h in enumerate(headers)}
-            if all(str(row_dict.get(k, "")) == v for k, v in filters.items()):
-                filtered.append(row_dict)
-        # If no filters, use all rows
-        if not filters:
-            filtered = [{h: row[i] if i < len(row) else "" for i, h in enumerate(headers)} for row in rows]
-        # Select columns
-        if select_cols:
-            result = [[row[c] for c in select_cols if c in row] for row in filtered]
-        else:
-            result = [list(row.values()) for row in filtered]
-        return result
-
-    def _parse_query(self, query: str) -> tuple[dict, list]:
-        filters = {}
-        select_cols = []
-        if not query:
-            return filters, select_cols
-        parts = [p.strip() for p in query.split(';') if p.strip()]
-        for part in parts:
-            if part.startswith('select='):
-                select_cols = [c.strip() for c in part[7:].split(',') if c.strip()]
-            elif '=' in part:
-                k, v = part.split('=', 1)
-                filters[k.strip()] = v.strip()
-        return filters, select_cols
-
-    def _load_csv_as_list(self, file_path: str) -> list:
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"File '{file_path}' not found.")
-        if os.path.splitext(file_path)[-1].lower() != ".csv":
-            raise ValueError("Unsupported file format. Use CSV or provide a list.")
-        with open(file_path, newline="") as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-        return data
-
-    def _extract_element_name(self, input_element: str) -> str:
-        """Extracts and cleans the element name from input."""
-        elem_name = input_element.strip()
-        if elem_name.startswith("${") and elem_name.endswith("}"):
-            return elem_name[2:-1].strip()
-        internal_logger.warning(
-            f"[READ DATA] Expected element in format '${{name}}', got '{input_element}'. Using as is."
-        )
-        return elem_name
-
-    def _load_data(
-        self, file_path: str | List[Any], query: str
-    ) -> List[Any]:
-        """Loads data from a list or CSV file. 'query' is a column name or index for CSV."""
-        if isinstance(file_path, list):
-            return file_path
-        return FlowControl._load_from_csv(file_path, query)
-
-
-    @staticmethod
-    def _load_from_csv(file_path: str, query: str) -> List[Any]:
-        """Loads and extracts data from a CSV file using a column name or index as query."""
-        if not os.path.exists(file_path):
-            raise OpticsError(Code.E0501, message=f"File '{file_path}' not found.")
-        if os.path.splitext(file_path)[-1].lower() != ".csv":
-            raise OpticsError(Code.E0501, message="Unsupported file format. Use CSV or provide a list.")
-
-        with open(file_path, newline="") as csvfile:
-            reader = csv.reader(csvfile)
-            data = list(reader)
-            if not data:
-                raise OpticsError(Code.E0501, message=f"CSV file '{file_path}' is empty.")
-            return FlowControl._extract_csv_data(data, query)
-
-    @staticmethod
-    def _extract_csv_data(data: List[List[str]], query: str) -> List[Any]:
-        """Extracts data from CSV based on query (column name or index as string)."""
-        headers = data[0]
-        rows = data[1:]
-        # Try to use as column name first
-        if query in headers:
-            col_idx = headers.index(query)
-            return [row[col_idx] for row in rows if len(row) > col_idx and row[col_idx]]
-        # Try to use as integer index
-        try:
-            idx = int(query)
-            if idx >= len(headers):
-                raise OpticsError(Code.E0403, message="Index out of range.")
-            return [row[idx] for row in rows if len(row) > idx and row[idx]]
-        except ValueError:
-            pass
-        raise OpticsError(Code.E0403, message=f"Query '{query}' must be a column name or integer index present in the CSV.")
-
     def _require_pool_meeting(self, keyword_name: str):
-        meet = test_context.devices_meeting.get()
+        meet = self.session.group.meeting if self.session is not None else None
         if meet is None and self.session is not None and len(self.session.group.devices) > 1:
             raise OpticsError(
                 Code.E0501,
@@ -1075,29 +943,15 @@ class FlowControl:
         :return: The evaluated result (also stored as a string in session.elements).
         """
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
-        var_name = self._extract_variable_name(param1)
+        var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         runner_elements = self._get_or_create_session_elements()
         result = self._compute_expression(param2)
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
 
-    def _extract_variable_name(self, param1: str) -> str:
-        """Extracts and cleans the variable name from param1."""
-        var_name = param1.strip()
-        if var_name.startswith("${") and var_name.endswith("}"):
-            return var_name[2:-1].strip()
-        internal_logger.warning(
-            f"[EVALUATE] Expected param1 in format '${{name}}', got '{param1}'. Using as is."
-        )
-        return var_name
-
     def _compute_expression(self, param2: str) -> Any:
         """Computes an expression by resolving variables and evaluating it."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
@@ -1112,8 +966,6 @@ class FlowControl:
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
@@ -1158,10 +1010,8 @@ class FlowControl:
             -> Stores "26 April" in session.elements["tomorrow"]
         """
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0501, message=NO_SESSION_PRESENT)
 
-        var_name = self._extract_variable_name(param1)
+        var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         input_date = param2.strip()
         expression = param3.strip()
         output_format = param4 or "%d %B"
@@ -1174,23 +1024,13 @@ class FlowControl:
 
         # Parse and apply expression
         expr = expression.lower()
-        if expr.startswith("+"):
+        if expr.startswith(("+", "-")):
             number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date += timedelta(days=number)
-            else:
+            days = int(number)
+            if not unit.startswith("day"):
                 raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-        elif expr.startswith("-"):
-            number, unit = expr[1:].split()
-            number = int(number)
-            if unit.startswith("day"):
-                base_date -= timedelta(days=number)
-            else:
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
-        elif expr in ("today", "now"):
-            pass  # No change
-        else:
+            base_date += timedelta(days=days if expr[0] == "+" else -days)
+        elif expr not in ("today", "now"):
             raise OpticsError(Code.E0403, message=f"Unsupported expression format: {expression}")
 
         # Format result
@@ -1224,8 +1064,6 @@ class FlowControl:
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
-        if self.session is None:
-            raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
         collection, api_def = self._api_named(api_identifier)
 
         try:
@@ -1562,8 +1400,6 @@ class FlowControl:
                 message=f"API '{api_def.name}' answered in {elapsed_ms} ms, over its max_ms of {max_ms} ms.",
             )
 
-        if self.session is None:
-            raise ValueError(NO_SESSION_PRESENT)
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
