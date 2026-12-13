@@ -9,7 +9,7 @@ from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.engines.vision_models.ocr_models import installed_local_engines
 from optics_framework.helper import (doctor, execute, initialize, onboarding,
                                      project_config)
-from optics_framework.helper.setup import install_extras, resolve_engines
+from optics_framework.helper.setup import AUDIO_ENGINES, install_extras, resolve_engines
 
 _console = Console()
 
@@ -183,6 +183,25 @@ def _hears(config_path: str) -> bool:
     return "audio_sources" in (load_project_yaml(config_path) or {})
 
 
+def _config_audio_extras(config_path: str) -> list[str]:
+    """Audio setup extras required by a kept sample config.yaml."""
+    data = load_project_yaml(config_path) or {}
+    sources = doctor._enabled_entries(data.get("audio_sources"))
+    host_caps = doctor._caps(sources.get("host_sound"))
+    engines = [name for name in sources if name == "host_sound"]
+    for way, section, default in (("input", "speech_to_text", "faster_whisper"), ("output", "text_to_speech", project_config._voice())):
+        if "airhand" in sources or host_caps.get(way):
+            engines += list(doctor._enabled_entries(data.get(section))) or [default]
+    known = {engine.extra for engine in AUDIO_ENGINES.engines.values()}
+    return list(dict.fromkeys(name for name in engines if name in known))
+
+
+def _offer_missing_audio(extras: list[str]) -> None:
+    missing = [req.engine.extra for req in resolve_engines(extras)[0] if not req.engine.installed()]
+    if missing:
+        _offer_engine_install(*missing)
+
+
 def _build_config(project_path: str, template: str | None, domain: str, platform: str) -> None:
     """Run config Q&A constrained to ``domain``, confirming before overwriting a template's working ``config.yaml``."""
     config_path = os.path.join(project_path, "config.yaml")
@@ -196,6 +215,7 @@ def _build_config(project_path: str, template: str | None, domain: str, platform
             f"'{template}' ships its own working config.yaml. Overwrite it "
             "with your own answers?", default=domain not in ("web", "mainframe") and not _hears(config_path))):
             _console.print(f"Keeping the template's config at {config_path}.")
+            _offer_missing_audio(_config_audio_extras(config_path))
             return
     answers = project_config.prompt_project_config(domain=domain, platform=platform)
     text = project_config.render_project_config(answers)
@@ -203,6 +223,4 @@ def _build_config(project_path: str, template: str | None, domain: str, platform
     _console.print(f"Wrote [bold]{written}[/bold]")
     if answers.get("ocr") and answers["ocr_engine"] not in installed_local_engines():
         _offer_engine_install(answers["ocr_engine"])
-    missing = [req.engine.extra for req in resolve_engines(project_config.audio_extras(answers))[0] if not req.engine.installed()]
-    if missing:
-        _offer_engine_install(*missing)
+    _offer_missing_audio(project_config.audio_extras(answers))
