@@ -18,19 +18,20 @@ caio = ">=0.9.0,<0.10.0"
 
 [[package]]
 name = "airhand"
-version = "0.2.1"
+version = "0.2.5"
 description = "Drive any phone or device from Python over Bluetooth HID + audio (A2DP/HFP) via an ESP32."
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
 markers = "extra == \"ble\" or extra == \"all\""
 files = [
-    {file = "airhand-0.2.1-py3-none-any.whl", hash = "sha256:babf46b5fed248cdbcaa3464245e9bdfe1eb48e399fef9ce3c5f322436454e80"},
-    {file = "airhand-0.2.1.tar.gz", hash = "sha256:6e0c0601d5e78c799ca0f0d47b89939a63e6e62eaf9b494534010db5b2f2793a"},
+    {file = "airhand-0.2.5-py3-none-any.whl", hash = "sha256:ed5dd6e10d1200e2fff4fd257057775ea82284ade9183bcf3bd96c43b9ce55bf"},
+    {file = "airhand-0.2.5.tar.gz", hash = "sha256:9805b14fd2d3e8e137fa29ae9126a2d3cdb36a361d31b4edd0f2b90ec9f831d6"},
 ]
 
 [package.dependencies]
 esptool = ">=5.0"
+numpy = ">=1.26"
 pyserial = ">=3.5"
 
 [[package]]
@@ -6978,4 +6979,4 @@ web = ["playwright", "selenium", "websockets"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "6a1ce6c69fec56fc5131de976a0eb60225a44f4ae83a372d79c711d9ca85fb9b"
+content-hash = "06b2c4398872bc116f1f51e9fe23535f6b782c633ca5b262f0ff4dab63338930"
