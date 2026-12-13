@@ -1615,9 +1615,13 @@ class PytestRunner(Runner):
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
         conftest_path = f"{temp_dir}/conftest.py"
+        pytest_ini = f"{temp_dir}/pytest.ini"
         extra = {"test_cases": ", ".join(test_cases)}
 
         internal_logger.debug(f"Generating test file: {test_file_path}", extra=extra)
+
+        with open(pytest_ini, "w", encoding="utf-8") as f:
+            f.write("[pytest]\n")
 
         with open(conftest_path, "w") as f:
             f.write("""
@@ -1650,6 +1654,7 @@ def runner():
             result = pytest.main(
                 [
                     temp_dir,
+                    "-c", pytest_ini,
                     f"--confcutdir={temp_dir}",
                     "-q",
                     "--capture=sys",
