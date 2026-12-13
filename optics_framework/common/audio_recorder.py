@@ -69,6 +69,15 @@ class Clip:
     def end(self) -> float:
         return self.start + len(self.samples) / self.rate
 
+    @property
+    def unheard_s(self) -> float:
+        return sum(end - begin for begin, end in self.gaps)
+
+    def deaf(self, margin: float = 0.0) -> bool:
+        """True when gaps cover almost the whole clip, so no sound link was up while it ran."""
+        window = self.end - self.start
+        return bool(self.gaps) and self.unheard_s >= max(window * 0.9, window - margin)
+
     def wav(self) -> bytes:
         out = io.BytesIO()
         with wave.open(out, "wb") as file:
@@ -80,10 +89,12 @@ class Clip:
 
 
 class Recorder:
-    """Keeps the last ``buffer_s`` seconds that its source sent. It is the source's ``AudioSink``."""
+    """Keeps the last ``buffer_s`` seconds that a step can judge of what its source sent. It is the source's ``AudioSink``."""
 
     def __init__(self, buffer_s: float = 120, clock: Callable[[], float] = time.monotonic) -> None:
         self.buffer_s = buffer_s
+        # A step judges the sound up to LAG_S ago, and reads the clock before it asks for the clip.
+        self._kept_s = buffer_s + 2 * LAG_S
         self.clock = clock
         self._lock = threading.Lock()
         self._segments: deque[_Segment] = deque()
@@ -111,7 +122,7 @@ class Recorder:
                 self._gaps.append((lost_from, begin))
             self._lost = lost
             self._last_sound = at
-            if self.in_room:
+            if self.in_room and np.any(samples):
                 level = float(sound_match.levels_dbfs(samples, rate, seconds)[0])
                 floor = level if self._floor is None else min(self._floor + FLOOR_RISE_DB_S * seconds, level)
                 self._floor = min(FLOOR_MAX_DBFS, max(FLOOR_MIN_DBFS, floor))
@@ -121,7 +132,7 @@ class Recorder:
                 last = _Segment(max(begin, last.end if last else begin), rate, channel)
                 self._segments.append(last)
             last.add(np.asarray(samples, dtype=np.float32))
-            self._forget(at - self.buffer_s)
+            self._forget(at - self._kept_s)
 
     def link(self, channel: str, up: bool, at: float) -> None:
         with self._lock:
@@ -151,7 +162,7 @@ class Recorder:
     def clip(self, start: float, end: float, rate: int | None = None) -> Clip:
         """The sound from ``start`` to ``end`` as one clip at ``rate`` (the rate of the newest sound when not given)."""
         with self._lock:
-            oldest = max(self.started, self.clock() - self.buffer_s)
+            oldest = max(self.started, self.clock() - self._kept_s)
             cut = start < oldest
             start = max(start, oldest)
             parts = [(s.start, s.rate, list(s.blocks)) for s in self._segments if s.end > start and s.start < end and s.blocks]
@@ -204,22 +215,21 @@ class Timeline:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
-        self._acted: tuple[str | None, float] | None = None
-        self._spoke: tuple[str | None, object, float] | None = None
+        self._acted: float | None = None
+        self._spoke: tuple[object, float] | None = None
 
-    def acted(self, test_case: str | None) -> None:
-        self._acted = (test_case, self.clock())
+    def acted(self) -> None:
+        self._acted = self.clock()
 
-    def spoke(self, test_case: str | None, device: object) -> None:
+    def spoke(self, device: object) -> None:
         """The run's speech to ``device`` ends now, so the reply of that device starts here."""
-        self._spoke = (test_case, device, self.clock())
+        self._spoke = (device, self.clock())
 
-    def since(self, test_case: str | None, device: object = None) -> float | None:
-        """Where the sound to judge starts: the end of the speech to ``device`` when that was the last action, else the start of the last acting step of ``test_case``; None when it has none yet."""
-        acted = self._acted[1] if self._acted and self._acted[0] == test_case else None
-        if self._spoke and self._spoke[:2] == (test_case, device) and (acted is None or acted <= self._spoke[2]):
-            return self._spoke[2]
-        return acted
+    def since(self, device: object = None) -> float | None:
+        """Where the sound to judge starts: the end of the speech to ``device`` when that was the last action, else the start of the last acting step; None when the run has none yet."""
+        if self._spoke and self._spoke[0] == device and (self._acted is None or self._acted <= self._spoke[1]):
+            return self._spoke[1]
+        return self._acted
 
 
 class SessionAudio:
@@ -238,16 +248,20 @@ class SessionAudio:
         with self._starting:
             if self._started or self._closed:
                 return
-            self._started = True
             for source in self.sources:
                 self.recorder.in_room = source.HEARS_ITSELF
                 try:
                     source.listen(self.recorder)
                 except NotImplementedError:
                     continue
+                except BaseException:
+                    self.recorder.in_room = False
+                    raise
                 self.recording = source
+                self._started = True
                 return
             self.recorder.in_room = False
+            self._started = True
 
     def play(self, samples: np.ndarray, rate: int, source: str = "") -> str:
         """Play into the device through the first source that can (only ``source`` when it is given), and return its name."""

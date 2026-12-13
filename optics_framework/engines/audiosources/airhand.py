@@ -39,14 +39,14 @@ class Airhand(AudioSourceInterface):
                 message=f"The airhand audio source needs airhand 0.2.2 or later, and this is {version("airhand")}",
                 hint="Upgrade the airhand package, then run: airhand setup",
             )
-        self._driver = driver
+        self.driver = driver
         self._stop = threading.Event()
         self._known = threading.Event()
         self._items: Any = None
         self._thread: Optional[threading.Thread] = None
 
     def listen(self, sink: AudioSink) -> None:
-        self._driver.full_media_volume()
+        self.driver.full_media_volume()
         self._thread = threading.Thread(target=self._record, args=(sink,), name="airhand-audio", daemon=True)
         self._thread.start()
         # A step that listens at once must not take the time before the first link state for a lost link.
@@ -56,7 +56,7 @@ class Airhand(AudioSourceInterface):
         pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
         try:
             # The phone opens the voice channel, for a call or its assistant; speech into a channel that the board opened goes to no one.
-            lost = self._driver.sound_board().play(pcm, sample_rate=rate, open_sco=False, wait_s=VOICE_CHANNEL_WAIT_S)
+            lost = self.driver.sound_board().play(pcm, sample_rate=rate, open_sco=False, wait_s=VOICE_CHANNEL_WAIT_S)
         except airhand.HostUnavailable as error:
             if error.reason == "no voice channel":
                 raise CannotPlay(str(error)) from error
@@ -76,16 +76,22 @@ class Airhand(AudioSourceInterface):
         if self._thread is not None:
             self._thread.join(timeout=RETRY_S)
 
+    def _stream(self, board: Any, sink: AudioSink) -> None:
+        with board.stream_audio(events=True) as items:
+            self._items = items
+            # A close that came before the stream opened did not see it.
+            if self._stop.is_set():
+                return
+            for item in items:
+                if self._stop.is_set():
+                    break
+                self._pass_on(item, sink)
+
     def _record(self, sink: AudioSink) -> None:
-        board = self._driver.sound_board()
+        board = self.driver.sound_board()
         while not self._stop.is_set():
             try:
-                with board.stream_audio(events=True) as items:
-                    self._items = items
-                    for item in items:
-                        if self._stop.is_set():
-                            break
-                        self._pass_on(item, sink)
+                self._stream(board, sink)
             except airhand.WrongFirmware as error:
                 internal_logger.warning("The airhand audio source stopped: %s", error)
                 return

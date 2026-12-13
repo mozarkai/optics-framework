@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES
-from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, test_context, utils
+from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
@@ -1040,10 +1040,10 @@ def _heard(session: Session | None) -> list[str]:
     if session is None or session.audio is None or session.audio.recording is None:
         return []
     recorder = session.audio.recorder
-    start = session.group.timeline.since(test_context.current_test_case.get(), session)
+    start = session.group.timeline.since(session)
     clip = recorder.clip(recorder.started if start is None else start, recorder.clock() - LAG_S)
     loud = int((sound_match.levels_dbfs(clip.samples, clip.rate) > clip.quiet_dbfs).sum()) * sound_match.LEVEL_BLOCK_S
-    deaf = sum(end - begin for begin, end in clip.gaps)
+    deaf = clip.unheard_s
     parts = [f"{loud:.1f} s of sound, and get_speech gives the words in it"] if loud else []
     if deaf >= LAG_S:
         parts.append(f"no sound link for {deaf:.1f} s, so nothing is known of that time")
@@ -1493,7 +1493,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         speech_to_text: Annotated[list[str | dict[str, dict[str, Any]]], Field(description=(
             'Omit for faster_whisper. Another language: {"faster_whisper": {"capabilities": {"language": "hi"}}}.'
         ))] = [],  # noqa: B006
-        text_to_speech: Annotated[list[str | dict[str, dict[str, Any]]], Field(description="Omit for system_voice.")] = [],  # noqa: B006
+        text_to_speech: Annotated[list[str | dict[str, dict[str, Any]]], Field(description="Omit for the default (system_voice on macOS, kokoro elsewhere).")] = [],  # noqa: B006
         devices: Annotated[dict[str, dict[str, Any]], Field(description=(
             'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
             "elements_sources, audio_sources, speech_to_text, text_to_speech, adds to capabilities, and gives values: {name: text} it reads as ${name}."

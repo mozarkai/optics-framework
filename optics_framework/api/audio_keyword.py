@@ -2,9 +2,9 @@
 import math
 import os
 import sys
-import time
 import wave
 from datetime import datetime
+from functools import partial
 from collections.abc import Callable
 from typing import Optional
 
@@ -26,6 +26,9 @@ PAUSE_S = 0.8
 REPLY_END_S = 1.5
 # No step listens for longer than this, so a value that is not a time ("inf") cannot hold a session.
 LONGEST_S = 3600.0
+# A remote caller's text and synthesized speech: more would hold the server and the device for minutes.
+REMOTE_SPEECH_CHARS = 2000
+REMOTE_SPEECH_S = 60.0
 WAV_RATES = (4000, 192000)
 MEANS_SCHEMA = {
     "type": "object",
@@ -56,6 +59,12 @@ def _number(value: str | float, name: str, least: float = 0.0, most: float = LON
     return number
 
 
+def _span(clip: Clip) -> str:
+    """How long the clip is, and how much of that time no sound link carried."""
+    lost = clip.unheard_s
+    return f"{clip.end - clip.start:.1f} s" + (f", {lost:.1f} s of them with no sound link" if lost >= POLL_S else "")
+
+
 def _read_wav(path: str) -> tuple[np.ndarray, int]:
     try:
         with wave.open(path, "rb") as file:
@@ -82,6 +91,49 @@ class AudioKeyword:
         self._builder = builder
         if self._audio is not None:
             self._audio.start()
+        self._attach_voices()
+
+    def _attach_voices(self) -> None:
+        if self.driver is None:
+            return
+        sources = self._audio.sources if self._audio is not None else ()
+        for driver in getattr(self.driver, "instances", (self.driver,)):
+            has_board = any(source.NAME == "airhand" and getattr(source, "driver", None) is driver for source in sources)
+            driver.attach_voice(partial(self._prepare_speech, source="airhand") if has_board else None)
+
+    def _synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        if self.session.cancel_event.is_set():
+            raise OpticsError(Code.E0706, message="The session was stopped before speech was made")
+        if self.session.config.remote_caller and len(text) > REMOTE_SPEECH_CHARS:
+            raise OpticsError(Code.E0403, message=f"Speech takes at most {REMOTE_SPEECH_CHARS} characters, and this text has {len(text)}")
+        if self._to_speech is None:
+            self._to_speech = TextToSpeechFactory.get_driver(self._engine_config("text_to_speech")).instances[0]
+        samples, rate = self._to_speech.synthesize(text)
+        seconds = len(samples) / rate
+        if self.session.config.remote_caller and seconds > REMOTE_SPEECH_S:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Synthesized speech is at most {REMOTE_SPEECH_S:g} s long, and this text made {seconds:.1f} s",
+            )
+        return samples, rate
+
+    def _say(self, samples: np.ndarray, rate: int, source: str = "") -> None:
+        if self.session.cancel_event.is_set():
+            raise OpticsError(Code.E0706, message="The session was stopped before the speech played")
+        if self._audio is None:
+            raise OpticsError(Code.E0501, message="This device has no audio source; add one to audio_sources in config.yaml")
+        played = self._audio.play(samples, rate, source)
+        self.session.group.timeline.spoke(self.session)
+        execution_logger.info(f"Said {len(samples) / rate:.1f} s of speech to the device through {played}")
+
+    def _prepare_speech(self, text: str, source: str = "") -> Callable[[], None]:
+        samples, rate = self._synthesize(text)
+        return partial(self._say, samples, rate, source)
+
+    def _pause(self) -> None:
+        """Wait for the next look at the sound; a session that was stopped ends the step here."""
+        if self.session.cancel_event.wait(POLL_S):
+            raise OpticsError(Code.E0706, message="The session was stopped while the step listened")
 
     def _engine_config(self, kind: str) -> list[dict]:
         enabled = [{name: details.model_dump()} for entry in getattr(self.session.config, kind) for name, details in entry.items() if details.enabled]
@@ -114,9 +166,12 @@ class AudioKeyword:
                     Code.E0403,
                     message=f"last={seconds:g} is more than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps",
                 )
-            return recorder.clock() - seconds
-        acted = self.session.group.timeline.since(test_context.current_test_case.get(), self.session)
-        return acted if acted is not None else recorder.started
+            start = recorder.clock() - seconds
+        else:
+            acted = self.session.group.timeline.since(self.session)
+            start = recorder.started if acted is None else acted
+        entered = test_context.case_started.get()
+        return start if entered is None else max(start, entered)
 
     def _sound_file(self, sound: str) -> tuple[np.ndarray, int]:
         path = self.session._template_resolver.get_template_path(sound)
@@ -161,14 +216,14 @@ class AudioKeyword:
         Passes when the known sound is in what the device played since the last action.
 
         :param sound: A WAV file of the project, from 0.2 to 30 seconds: a chime, a ringtone, a jingle.
-        :param threshold: The lowest score, from 0 to 1, that counts as the same sound.
+        :param threshold: The lowest score, from 0.01 to 1, that counts as the same sound.
         :param timeout: The seconds to go on listening.
         :param last: Listen to the last N seconds, not from the last action.
         :param source: The audio source to use, when the device has several.
         :return: The score of the match.
         """
         audio = self._recording(source)
-        need, wait = _number(threshold, "threshold", most=1.0), _number(timeout, "timeout")
+        need, wait = _number(threshold, "threshold", 0.01, 1.0), _number(timeout, "timeout")
         reference, rate = self._reference(sound)
         start = self._window_start(audio, last)
         recorder = audio.recorder
@@ -184,13 +239,13 @@ class AudioKeyword:
                 return round(score, 2)
             if recorder.clock() >= deadline:
                 break
-            time.sleep(POLL_S)
+            self._pause()
         self._save(clip, "assert_sound")
-        if clip.gaps and sum(end - begin for begin, end in clip.gaps) >= clip.end - clip.start - POLL_S:
+        if clip.deaf(POLL_S):
             raise OpticsError(Code.E0109, message=f"'{sound}' cannot be judged: no sound link was up while the step listened")
         raise OpticsError(
             Code.E0207,
-            message=f"'{sound}' was not heard in {clip.end - clip.start:.1f} s of sound: the best score is {best:.2f}, and it needs {need:g}",
+            message=f"'{sound}' was not heard in {_span(clip)}: the best score is {best:.2f}, and it needs {need:g}",
         )
 
     def assert_silence(self, duration: str = "2", timeout: str = "15", source: str = "") -> None:
@@ -224,7 +279,7 @@ class AudioKeyword:
                 return
             if now >= start + wait + LAG_S:
                 break
-            time.sleep(POLL_S)
+            self._pause()
         self._save(clip, "assert_silence")
         raise OpticsError(
             Code.E0207,
@@ -247,12 +302,9 @@ class AudioKeyword:
             if not len(samples):
                 raise OpticsError(Code.E0403, message=f"'{speech.strip()}' holds no sound to play")
         else:
-            if self._to_speech is None:
-                self._to_speech = TextToSpeechFactory.get_driver(self._engine_config("text_to_speech")).instances[0]
-            samples, rate = self._to_speech.synthesize(speech)
-        played = self._audio.play(samples, rate, source)
-        self.session.group.timeline.spoke(test_context.current_test_case.get(), self.session)
-        execution_logger.info(f"Said {len(samples) / rate:.1f} s of speech to the device through {played}")
+            samples, rate = self._synthesize(speech)
+            execution_logger.info(f"The test says: {speech.strip()}")
+        self._say(samples, rate, source)
 
     def _hear(self, audio: SessionAudio, start: float, wait: float, quiet_s: float, enough: Callable[[str], bool], keyword: str) -> tuple[str, Clip]:
         """What the device says from ``start``: read at each pause of ``quiet_s`` until ``enough``, and once more when the wait ends."""
@@ -276,11 +328,11 @@ class AudioKeyword:
                     break
             if last_look:
                 break
-            time.sleep(POLL_S)
+            self._pause()
         self._save(clip, keyword)
         if clip.cut:
             execution_logger.warning(f"The step listened for longer than the {recorder.buffer_s:g} seconds that audio_buffer_s keeps, so it judged only the last of the sound")
-        if not heard and clip.gaps and sum(end - begin for begin, end in clip.gaps) >= clip.end - clip.start - POLL_S:
+        if not heard and clip.deaf(POLL_S):
             raise OpticsError(Code.E0109, message="Speech cannot be judged: no sound link was up while the step listened")
         return heard, clip
 
@@ -310,7 +362,7 @@ class AudioKeyword:
         if not missing(heard):
             execution_logger.info(f"The device said: {heard}")
             return heard
-        said = f"the device said: {heard}" if heard else f"the device said nothing in {clip.end - clip.start:.1f} s"
+        said = f"the device said: {heard}" if heard else f"the device said nothing in {_span(clip)}"
         raise OpticsError(Code.E0207, message=f"Did not hear {', '.join(repr(phrase) for phrase in missing(heard))}; {said}")
 
     def assert_speech_means(self, statement: str, timeout: str = "30", last: str = "", source: str = "") -> None:
@@ -332,7 +384,7 @@ class AudioKeyword:
         judge = next((engine for engine in llm.instances if listens and engine.HEARS), llm.instances[0])
         heard, clip = self._hear(audio, self._window_start(audio, last), _number(timeout, "timeout"), REPLY_END_S, bool, "assert_speech_means")
         if not heard:
-            raise OpticsError(Code.E0207, message=f"The device said nothing in {clip.end - clip.start:.1f} s")
+            raise OpticsError(Code.E0207, message=f"The device said nothing in {_span(clip)}")
         hears = judge.HEARS and listens
         given = "The audio of the reply is attached." if hears else "You have no audio, only the transcript; a statement about the voice or a sound is 'cannot_judge'."
         prompt = f"Statement: {statement}\n\nTranscript of what the device said:\n<transcript>\n{heard}\n</transcript>\n\n{given}"
@@ -361,7 +413,7 @@ class AudioKeyword:
         audio = self._recording(source)
         heard, clip = self._hear(audio, self._window_start(audio, last), _number(timeout, "timeout"), REPLY_END_S, bool, "get_speech")
         if not heard:
-            raise OpticsError(Code.E0207, message=f"The device said nothing in {clip.end - clip.start:.1f} s")
+            raise OpticsError(Code.E0207, message=f"The device said nothing in {_span(clip)}")
         execution_logger.info(f"The device said: {heard}")
         return heard
 

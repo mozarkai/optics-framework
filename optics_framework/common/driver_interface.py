@@ -296,6 +296,9 @@ class DriverInterface(ABC):
     def attach_screen(self, read: Optional[Callable[[], list[dict]]]) -> None:
         """Hands the driver a reader of the session's screen rows, or None when nothing reads the screen."""
 
+    def attach_voice(self, speak: Optional[Callable[[str], Callable[[], None]]]) -> None:
+        """Hands the driver a voice that prepares spoken words and returns what plays them into the device, or None."""
+
     def apply_brightness(self) -> None:
         """Sets the screen to the brightness the driver is configured for, raising only when the session is lost; a driver without one leaves it as it is."""
 
