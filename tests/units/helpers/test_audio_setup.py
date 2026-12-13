@@ -95,3 +95,20 @@ def test_configure_writes_the_audio_that_the_user_picks(tmp_path, typed, answer,
     assert {key: [next(iter(entry)) for entry in written[key]] for key in sections if key in written} == sections
     assert set(written) & {"audio_sources", "speech_to_text", "text_to_speech"} == set(sections)
     assert [row.status for row in doctor.validate_project(str(tmp_path)) if row.name == "config: audio"] == (["ok"] if sections else [])
+
+
+@pytest.mark.parametrize(("config", "row_name", "status"), [
+    ("driver_sources:\n  - ble: {enabled: true, capabilities: {platform: android, frame: {width: 1080, height: 2400}, launch: [assistant]}}\nelements_sources: []\n",
+     "config: audio", "fail"),
+    ("driver_sources:\n  - ble: {enabled: true, capabilities: {platform: ios, frame: {width: 1080, height: 2400}, launch: [assistant]}}\nelements_sources: []\naudio_sources:\n  - host_sound: {enabled: true, capabilities: {output: Desk}}\n",
+     "config: audio", "fail"),
+    ("driver_sources:\n  - ble: {enabled: true, capabilities: {platform: macos, frame: {width: 1080, height: 2400}, launch: [assistant]}}\nelements_sources: []\naudio_sources:\n  - airhand: {enabled: true}\n",
+     "config: ble settings", "fail"),
+    ("driver_sources:\n  - ble: {enabled: true, capabilities: {platform: ios, frame: {width: 1080, height: 2400}, assistant_phrase: Open}}\nelements_sources: []\n",
+     "config: ble settings", "fail"),
+    ("driver_sources:\n  - ble: {enabled: true, capabilities: {platform: android, frame: {width: 1080, height: 2400}, launch: [assistant]}}\nelements_sources: []\naudio_sources:\n  - airhand: {enabled: true}\n",
+     "config: audio", "ok"),
+], ids=["assistant without audio_sources", "assistant with host_sound only", "assistant on desktop", "phrase without placeholder", "assistant with airhand"])
+def test_doctor_checks_ble_assistant_launch_config(tmp_path, config, row_name, status):
+    rows = [row for row in doctor.validate_project(_project(tmp_path, config)) if row.name == row_name]
+    assert [row.status for row in rows] == [status]
