@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import idna
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from optics_framework.common.error import Code, OpticsError
@@ -59,11 +60,21 @@ def _port_suffix(parts: Any, scheme: str) -> str | None:
     return f":{port}" if port is not None and port != _DEFAULT_PORTS[scheme] else ""
 
 
+def _ascii_host(host: str) -> str:
+    """``host`` as a browser writes it in an origin: an internationalized name in punycode (UTS #46, as in URLs)."""
+    if host.isascii():
+        return host
+    try:
+        return idna.encode(host, uts46=True, transitional=False).decode("ascii")
+    except idna.IDNAError:
+        return host
+
+
 def origin_of(url: str) -> str | None:
     """Normalized ``scheme://host[:port]`` origin for an ``http`` or ``https`` URL, else ``None``."""
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()
-    host = (parts.hostname or "").lower()
+    host = _ascii_host((parts.hostname or "").lower())
     if scheme not in _DEFAULT_PORTS or not host:
         return None
     suffix = _port_suffix(parts, scheme)
