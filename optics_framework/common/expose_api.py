@@ -1246,6 +1246,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
             _reject_server_env_read(keyword_slug, params)
             if isinstance(params, dict):
                 _refuse_unknown_named_params(request.keyword, method, params)
+            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)

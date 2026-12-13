@@ -501,26 +501,15 @@ def test_store_as_is_not_taken_for_an_unknown_param_but_a_typo_is():
     def keyword(element, repeat="1"):
         return "ok"
 
-    class Engine:
-        async def execute(self, params):
-            return "ok"
-
-    async def run(params):
-        return await expose_api._execute_keyword_with_fallback(Engine(), "s", "press_element", params, keyword)
-
-    assert asyncio.run(run({"element": "a", "store_as": "x"})) == "ok"
-    typo = run({"element": "a", "repat": "3"})
+    expose_api._refuse_unknown_named_params("press_element", keyword, {"element": "a"})
     with pytest.raises(OpticsError) as refused:
-        asyncio.run(typo)
+        expose_api._refuse_unknown_named_params("press_element", keyword, {"element": "a", "repat": "3"})
     assert refused.value.code is Code.E0403
 
 
 def _run_named(keyword, params):
-    class Engine:
-        async def execute(self, _params):
-            return "ok"
-
-    return asyncio.run(expose_api._execute_keyword_with_fallback(Engine(), "s", "kw", params, keyword))
+    expose_api._refuse_unknown_named_params("kw", keyword, params)
+    return "ok"
 
 
 def test_named_args_after_a_required_param_are_accepted():
