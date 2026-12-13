@@ -149,6 +149,20 @@ def test_disallowed_origin_refused_before_launch(broker):
     assert host.received == []
 
 
+@pytest.mark.parametrize("allowed", ["https://bücher.example", "https://xn--bcher-kva.example"], ids=["allowed as written", "allowed in punycode"])
+@pytest.mark.parametrize("url", ["https://bücher.example/shelf", "https://xn--bcher-kva.example/shelf"], ids=["url as written", "url in punycode"])
+def test_an_internationalized_origin_is_allowed_however_it_is_spelled(broker, allowed, url):
+    def loading_tab(method: str, params: dict[str, Any]) -> Any:
+        return {"loaded": True} if method == "page.navigate" else tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=loading_tab) as host:
+        driver = Chrome({"capabilities": {**ATTACH, "allowed_origins": [allowed]}})
+        driver.launch_app(url)
+        driver.terminate()
+    told = {tuple(m["params"]["allowedOrigins"]) for m in host.received if "allowedOrigins" in m["params"]}
+    assert told == {("https://xn--bcher-kva.example",)}, "the extension compares against the browser's punycode origin"
+
+
 def test_auto_launch_opens_the_profile_with_the_extension(broker, fake_chrome, launches):
     seed_profiles(fake_chrome, {"Default": ("Personal", "", None), "Profile 1": ("Work", "", EXTENSION_ENTRY)})
     driver = Chrome({"capabilities": {"connect_timeout_ms": 1000, "auto_setup": False}})
