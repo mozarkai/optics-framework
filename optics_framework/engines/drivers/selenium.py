@@ -364,8 +364,6 @@ class SeleniumDriver(DriverInterface):
     def terminate(self, event_name: str | None = None) -> None:
         if self.driver is not None:
             try:
-                # Capture stops before quit() closes the BiDi connection that its body reads use.
-                self._network_source.detach()
                 self._quit_session()
                 internal_logger.debug("Selenium session ended")
                 if event_name:
@@ -375,16 +373,18 @@ class SeleniumDriver(DriverInterface):
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
-                self._network_source.detach()
                 self._clear_session_handles()
 
     def _quit_session(self) -> None:
+        # Capture stops before quit() closes the BiDi connection that its body reads use.
+        self._network_source.detach()
         self._restore_network(self.driver)
         if not self._clear_clipboard():
             internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
         self.driver.quit()
 
     def _clear_session_handles(self) -> None:
+        self._network_source.detach()
         self.driver = None
         self._clipboard_origins.clear()
         self._clipboard_used = False
