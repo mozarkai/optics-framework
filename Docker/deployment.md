@@ -43,6 +43,8 @@ To share the server, set `OPTICS_API_TOKEN` (for example `-e OPTICS_API_TOKEN=$(
 
 #### Probes, session limit, drain and metrics
 
+These come in the releases after 1.11.7. The `app` and `mcp` images install the release their Dockerfiles pin, 1.11.7 today, so they have none of them until the pin moves; `dev` and `mcp-dev` build this checkout's wheel and have them all.
+
 - `/livez` answers `200` while the process serves: a liveness probe.
 - `/readyz` answers `200` (`{"status": "ready"}`) while the server takes new sessions, and `503` (`full` or `draining`) when it holds `OPTICS_MAX_SESSIONS` sessions or is shutting down: a readiness probe, so a load balancer sends new sessions elsewhere. The compose healthchecks of `dev` and `mcp-dev`, which install this repository's wheel, call it, so a full or draining server shows as `unhealthy`. `app` and `mcp` install the release their Dockerfiles pin, which has no `/readyz` yet, so they keep `/health` and a port check until the pin includes it. An orchestrator that replaces unhealthy containers, such as Docker Swarm, should check `/livez` instead.
 - `OPTICS_MAX_SESSIONS` is how many sessions one process holds at once; `0`, the default, is no limit. With `UVICORN_WORKERS` above 1 it applies to each worker.
