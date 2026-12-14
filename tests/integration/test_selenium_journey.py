@@ -260,6 +260,7 @@ def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_the
         "Tall under a sideways clip": True,
         "Inside a boxless parent": True,
         "Faded banner": False,
+        "Faded button": False,
     }
     optics = Optics()
     optics.setup(config={

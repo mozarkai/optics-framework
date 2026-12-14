@@ -129,7 +129,8 @@ BOUNDS_JS = r"""
             if (!rect || rect.width <= 0 || rect.height <= 0) return null;
             const style = window.getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none') return null;
-            const part = shownPart(el, rect, style.position);
+            // A transparent element shows nothing, as in the visibility rule; it stays listed, off-screen.
+            const part = style.opacity === '0' ? null : shownPart(el, rect, style.position);
             return {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                 offscreen: !part,
