@@ -129,3 +129,67 @@ def test_mixed_final_screens_attribute_the_error_to_the_camera_device(tmp_path, 
     )
     assert (requests["/screen.jpg"], requests["/read/detect-text"]) == (1, 1)
     assert [path.name.split("-")[-1] for path in output.glob("*-end_of_run_*.jpg")] == ["end_of_run_Camera.jpg"]
+
+
+def test_sdk_capture_and_detect_reads_camera_only_screen(chromium, screen_server):
+    from optics_framework.optics import Optics
+
+    origin, requests = screen_server
+    optics = Optics(_camera(origin, "/screen.jpg", "/read"))
+    try:
+        optics.launch_app(f"{origin}/")
+        optics.add_error_definitions({"ERR_SESSION": {"match_string": "Session expired", "description": "Sign in again", "severity": "critical"}})
+        errors = optics.capture_and_detect()
+    finally:
+        optics.quit()
+
+    assert [err["error_code"] for err in errors] == ["ERR_SESSION"]
+    assert (requests["/screen.jpg"], requests["/read/detect-text"]) == (1, 1)
+
+
+def test_pool_incomplete_ocr_check_fails_without_marking_device_lost(tmp_path, cli, chromium, screen_server):
+    origin, _ = screen_server
+    (tmp_path / "modules.csv").write_text(
+        f"module_name,module_step,param_1\nOpen,Launch App,{origin}/\nClose,Close And Terminate App,\n", encoding="utf-8",
+    )
+    config = {"halt_duration": 0, "devices": {"Camera": _camera(origin, "/screen.jpg", "/failed")}}
+    (tmp_path / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCheckout,Open\nSuite Teardown,Close\n", encoding="utf-8")
+    (tmp_path / "error_definitions.csv").write_text(RULES, encoding="utf-8")
+
+    result = cli("execute", str(tmp_path), "--on", "Camera", "--output", "plain")
+    output = tmp_path / "execution_output"
+    report = ElementTree.parse(output / "junit_output.xml")
+    html = (output / "report.html").read_text(encoding="utf-8")
+
+    assert result.returncode == 1, result.stdout
+    assert [(row.get("name"), row.get("status")) for row in report.iter("testcase")] == [
+        ("Checkout", "PASS"), ("Suite Teardown", "PASS"), ("on-screen-error-check-incomplete", "ERROR"),
+    ]
+    [error] = report.findall(".//error")
+    assert error.get("code") == "X0401"
+    assert '"on-screen-error-check-incomplete on Camera" on Camera' not in result.stdout
+    assert "lost:" not in result.stdout
+    assert "lost:" not in html
+
+
+def test_save_screenshot_oserror_does_not_abort_final_screen_ocr(tmp_path, chromium, screen_server, monkeypatch):
+    from optics_framework.common import utils
+    from optics_framework.helper.execute import run_project
+
+    origin, requests = screen_server
+    (tmp_path / "modules.csv").write_text(f"module_name,module_step,param_1\nOpen,Launch App,{origin}/\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(json.dumps({"halt_duration": 0, **_camera(origin, "/screen.jpg", "/read")}), encoding="utf-8")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCheckout,Open\n", encoding="utf-8")
+    (tmp_path / "error_definitions.csv").write_text(RULES, encoding="utf-8")
+
+    def fail_save(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(utils, "save_screenshot", fail_save)
+
+    assert run_project(str(tmp_path), use_printer=False) is False
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    diagnostics = [(row.tag, row.get("code")) for row in report.findall(".//testcase/*") if row.tag in ("error", "failure")]
+    assert diagnostics == [("failure", "ERR_SESSION")]
+    assert (requests["/screen.jpg"], requests["/read/detect-text"]) == (1, 1)

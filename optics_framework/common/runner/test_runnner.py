@@ -64,8 +64,8 @@ from optics_framework.common.Junit_eventhandler import get_junit_handler_registr
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
+    ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE,
     describe_detected_error,
-    extract_visible_text,
     detect_errors_in_text,
 )
 
@@ -795,33 +795,59 @@ class TestRunner(Runner):
         output_dir = self.session.config.capture_dir
         name = "_".join(filter(None, ("end_of_run", identifier)))
         time_stamp = utils.capture_time_stamp()
-        page_source, timestamp = self._save_final_page_source(identifier, strategy, name, time_stamp)
-        has_page = bool(page_source and page_source.strip())
-        use_ocr = strategy.screenshot_strategies and (strategy.has_ocr or not strategy.pagesource_strategies)
-        if check and not has_page and use_ocr:
-            frame = strategy.capture_screenshot()
-            if frame is None:
-                raise OpticsError(Code.E0303, message="Could not capture the final screenshot")
+        if not check:
             if output_dir is not None:
-                utils.save_screenshot(frame, name, output_dir, time_stamp)
-            return strategy.read_screenshot_text(frame), time_stamp
-        if output_dir is not None:
-            self._save_screenshot(strategy, name, output_dir, time_stamp)
-        return extract_visible_text(page_source) if check and page_source else "", timestamp
+                self._save_end_of_run_captures(identifier, strategy, name, output_dir, time_stamp)
+            return "", None
+        saved_frame = False
 
-    def _save_final_page_source(
-        self, identifier: str | None, strategy: StrategyManager, name: str, time_stamp: str,
-    ) -> tuple[str | None, str | None]:
+        def save_frame(frame: Any) -> None:
+            nonlocal saved_frame
+            saved_frame = True
+            self._save_frame(frame, name, output_dir, time_stamp)
+
+        screen = strategy.read_screen_text(on_frame=save_frame if output_dir is not None else None)
+        if output_dir is not None:
+            self._save_read_artifacts(identifier, strategy, screen, saved_frame, name, output_dir, time_stamp)
+        return screen.text, screen.timestamp or time_stamp
+
+    def _save_read_artifacts(
+        self, identifier: str | None, strategy: StrategyManager, screen: Any,
+        saved_frame: bool, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if screen.page_source:
+            self._write_page_source(identifier, screen.page_source, screen.timestamp or time_stamp, name, output_dir, time_stamp)
+        if not saved_frame and strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _save_frame(frame: Any, name: str, output_dir: str | None, time_stamp: str) -> None:
+        if output_dir is None:
+            return
+        try:
+            utils.save_screenshot(frame, name, output_dir, time_stamp)
+        except OSError as e:
+            internal_logger.warning("Screenshot '%s' not saved: %s", name, e)
+
+    def _save_end_of_run_captures(
+        self, identifier: str | None, strategy: StrategyManager, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
         if not strategy.pagesource_strategies:
-            return None, None
+            return
         try:
             page_source, timestamp = strategy.capture_pagesource()
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
-            return None, None
-        output_dir = self.session.config.capture_dir
-        if output_dir is None or not page_source:
-            return page_source, timestamp
+            return
+        if page_source:
+            self._write_page_source(identifier, page_source, timestamp, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _write_page_source(
+        identifier: str | None, page_source: str, timestamp: str, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
         try:
             if identifier is not None:
                 # One log of unnamed entries cannot say which device showed a page.
@@ -832,10 +858,13 @@ class TestRunner(Runner):
                 internal_logger.debug("End-of-run page source saved.")
         except OSError as e:
             internal_logger.warning("End-of-run page source not saved: %s", e)
-        return page_source, timestamp
 
     async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:
-        name = "on-screen-error-check-incomplete" + (f" on {identifier}" if identifier else "")
+        name = (
+            f"{ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE} on {identifier}"
+            if identifier and len(self._devices) > 1
+            else ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE
+        )
         result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
         self.result_printer.test_state[name] = result
         self.result_printer.print_tree_log(result)
