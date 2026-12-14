@@ -206,6 +206,12 @@ def _new_folder() -> Iterator[str]:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def worker_exited(folder: str, pid: int) -> None:
-    """Stop counting the sessions of a worker that has exited; its requests and keywords still count."""
-    mark_process_dead(pid, folder)
+def worker_exited(folder: str, pid: int) -> bool:
+    """Stop counting the sessions of a worker that has exited; its requests and keywords still count.
+
+    False while Windows keeps one of its files, which another worker's scrape has open: call it again later."""
+    try:
+        mark_process_dead(pid, folder)
+    except PermissionError:
+        return False
+    return True
