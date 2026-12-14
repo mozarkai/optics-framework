@@ -134,7 +134,7 @@ docker build -f Docker/mcp/prod/Dockerfile -t optics-mcp-prod .
 docker run -d -p 127.0.0.1:8090:8090 -e OPTICS_ALLOWED_HOSTS=localhost --name optics-mcp-prod optics-mcp-prod
 ```
 
-The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. Each session belongs to the MCP connection that started it, whatever its token; `OPTICS_MAX_SESSIONS_PER_CALLER` limits the REST API only. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
+The server has the same guards as the REST API (`OPTICS_API_TOKEN` or `OPTICS_API_TOKENS`, `OPTICS_CORS_ORIGINS`, `OPTICS_ALLOWED_HOSTS`). Once a token is set, every request needs `Authorization: Bearer <token>`, which an MCP client sends from the `headers` of its server entry. With `OPTICS_API_TOKENS`, a session belongs to the caller whose token started it, on any connection, and `OPTICS_MAX_SESSIONS_PER_CALLER` limits how many sessions each caller runs at once, as on `optics serve`. With one shared token or none, each session belongs to the MCP connection that started it, and the limit counts every session of the server. The server speaks plain HTTP, so the token travels in clear text: beyond one machine, reach it over TLS (a reverse proxy) or an encrypted tunnel.
 
 #### Vision Backend Selection
 Same as the REST API images: use `--build-arg VISION_BACKEND=...` (`easyocr`, `google-vision`, or `pytesseract`).

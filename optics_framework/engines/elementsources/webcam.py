@@ -20,6 +20,7 @@ import numpy as np
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.processes import pid_alive
 
 LARGEST_SIZE = 10000
 COMMON_SIZES = ((3840, 2160), (2560, 1440), (1920, 1080), (1280, 720))
@@ -287,16 +288,6 @@ def _receive(sock: socket.socket, size: int) -> bytes:
     return bytes(data)
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _answered(index: int, width: int | None, height: int | None) -> Webcam | str:
     """The open webcam, or why not, once the person has answered the macOS prompt that opening it raises."""
     deadline = time.monotonic() + ANSWER_SECONDS
@@ -325,14 +316,14 @@ def _serve(webcam: Webcam, owner: int) -> None:
     server.listen(1)
     os.rename(SOCKET_NAME + ".tmp", SOCKET_NAME)
     server.settimeout(1.0)
-    while _alive(owner):
+    while pid_alive(owner):
         try:
             client, _ = server.accept()
         except TimeoutError:
             continue
         with client:
             client.settimeout(1.0)
-            while _alive(owner):
+            while pid_alive(owner):
                 try:
                     request = client.recv(1)
                 except TimeoutError:

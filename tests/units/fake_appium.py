@@ -164,6 +164,9 @@ class AppiumServer:
             def tap(self, positions, duration=None):
                 server.received("tap", positions)
 
+            def get_log(self, log_type):
+                return self.execute("getLog", {"type": log_type})["value"]
+
             def get_clipboard_text(self):
                 return server.received("get_clipboard_text")
 

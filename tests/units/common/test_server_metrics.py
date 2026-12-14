@@ -26,6 +26,7 @@ def _sample(text: str, name: str, **labels: str) -> float:
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"current_package": "com.example.app"},
                                                                  page=PAGE).remote)
     # one portal for every request, so a session's event queue stays on the loop it was made on

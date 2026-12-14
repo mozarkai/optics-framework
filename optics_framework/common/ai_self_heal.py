@@ -135,6 +135,20 @@ class HealResult:
     suggested_steps: List[Tuple[str, List[str]]] = field(default_factory=list)
 
 
+class HealRecord:
+    """The last heal of a keyword call, kept until whoever runs the keywords reads it."""
+
+    def __init__(self) -> None:
+        self._last: Optional[Dict[str, Any]] = None
+
+    def put(self, heal: Optional[Dict[str, Any]]) -> None:
+        self._last = heal
+
+    def pop(self) -> Optional[Dict[str, Any]]:
+        heal, self._last = self._last, None
+        return heal
+
+
 @dataclass
 class _DispatchOutcome:
     """Outcome of dispatching one keyword during a heal.

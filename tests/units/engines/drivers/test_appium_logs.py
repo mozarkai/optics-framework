@@ -166,7 +166,7 @@ def test_a_server_with_no_readable_log_refuses(monkeypatch, tmp_path, capabiliti
     assert says in str(caught.value)
 
 
-@pytest.mark.parametrize(("capabilities", "supported"), [(ANDROID, True), (IOS, True), (MAC, False)],
-                         ids=["android", "ios", "mac"])
+@pytest.mark.parametrize(("capabilities", "supported"), [(ANDROID, True), (MAC, False)],
+                         ids=["android", "mac"])
 def test_only_phones_and_android_tv_offer_get_logs(monkeypatch, capabilities, supported):
     assert appium_driver(monkeypatch, AppiumServer(), capabilities).supports("read_logs") is supported

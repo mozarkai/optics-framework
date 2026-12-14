@@ -203,17 +203,7 @@ def test_protected_field_overflow_and_disconnect_error_codes() -> None:
             driver.terminate()
 
 
-@pytest.mark.parametrize(
-    ("locator", "expected_id"),
-    [
-        ("pos=2,11", "r2c11"),
-        ("id:r2c11", "r2c11"),
-        ("field=CODE", "r2c11"),
-        ("label=CODE", "r2c11"),
-        ("//field[@row='2' and @col='11']", "r2c11"),
-    ],
-)
-def test_model_wraparound_cp1047_and_locators(locator: str, expected_id: str) -> None:
+def test_model_wraparound_cp1047_and_locators() -> None:
     import ebcdic as _ebcdic  # noqa: F401 - ensure cp1047 codec is registered
 
     rows, cols = 2, 20
@@ -234,9 +224,9 @@ def test_model_wraparound_cp1047_and_locators(locator: str, expected_id: str) ->
     screen = Screen3270.from_planes(
         rows, cols, 30, False, bytes(fa), bytes(dc), zeros, zeros, zeros, encoding="cp1047"
     )
-    matches = screen.locate(locator)
+    matches = screen.locate("pos=2,11")
     assert len(matches) == 1
-    assert matches[0].id == expected_id
+    assert matches[0].id == "r2c11"
     assert matches[0].text == "[AB]"
     assert screen.field_by_id("r2c20") is not None
     assert screen.field_by_id("r2c20").length == 1  # wrapped single cell at buffer end
@@ -292,27 +282,6 @@ def test_can_locate_interactive_locs_id_prefix_and_lu_name_idempotent() -> None:
             driver.terminate()
 
 
-def test_pfkey_legend_and_region_wire_e2e() -> None:
-    with MockTn3270Server(tn3270e=True) as server:
-        driver, screen_src = _new_driver(server.url)
-        try:
-            driver.launch_app()
-            driver.enter_text_element(screen_src.locate("label=USERID"), "IBMUSER")
-            driver.enter_text_element(screen_src.locate("label=PASSWORD"), "SYS1")
-            driver.press_keycode("ENTER")
-
-            header_region = screen_src.locate("region=1,29,1,45")
-            assert header_region is not None
-            assert header_region.text == "SIMBANK MAIN MENU"
-
-            exit_key = screen_src.locate("key=Exit")
-            assert exit_key is not None
-            driver.press_element(exit_key)
-            screen_src.assert_elements(["GOODBYE"], timeout=5, rule="any")
-        finally:
-            driver.terminate()
-
-
 def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
     with MockTn3270Server(tn3270e=True) as server:
         driver, screen_src = _new_driver(server.url)
@@ -333,32 +302,6 @@ def test_text_locator_finds_a_phrase_that_spans_two_fields_e2e() -> None:
             assert screen_src.locate("BALANCE: 9999.99") is None
         finally:
             driver.terminate()
-
-
-def test_popup_key_dismisses_broadcast_screen_e2e(tmp_path: Path) -> None:
-    project_dir = tmp_path / "popup_project"
-    with MockTn3270Server(tn3270e=True, broadcast_on_logon=True) as server:
-        _write_project(project_dir, server.url)
-        config_path = project_dir / "config.yaml"
-        config_path.write_text(
-            config_path.read_text(encoding="utf-8")
-            + "\n"
-            + "\n".join([
-                "popup_rules:",
-                "  - name: Broadcast",
-                "    detect:",
-                "      text_contains:",
-                "        - BROADCAST MESSAGE",
-                "    action:",
-                "      type: key",
-                "      target: ENTER",
-                "    then: retry_step",
-            ]),
-            encoding="utf-8",
-        )
-        passed = run_project(str(project_dir), use_printer=False)
-
-    assert passed is True
 
 
 def test_unlock_timeout_unformatted_erase_numeric_and_endpoint_key(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from optics_framework.common import utils
+from optics_framework.common.audio_recorder import SessionAudio
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.utils import substitute_vars, var_refs, whole_var_name
 from optics_framework.common.error import ERROR_REGISTRY, Code, ElementNotFound, OpticsError, is_element_not_found
@@ -22,7 +23,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     register_config_secret,
 )
-from optics_framework.common.runner.step_params import split_params_by_signature
+from optics_framework.common.runner.step_params import new_names, public_params, split_params_by_signature
 from optics_framework.common.screen_snapshot import (
     REDACTED,
     REF_RE,
@@ -68,6 +69,12 @@ VALUE_PARAMS = {
     **TYPED_VALUE_PARAMS,
     "assert_text": "expected",
     "set_clipboard_text": "text",
+    "speak": "speech",
+    "send_tones": "digits",
+    "dial": "number",
+    "assert_sound": "sound",
+    "assert_speech": "phrases",
+    "assert_speech_means": "statement",
 }
 _FOCUSING = frozenset({"press_element", "clear_element_text", "select_dropdown_option", *TYPED_VALUE_PARAMS})
 HIDDEN_PARAMS = ("event_name", "fail", "aoi_x", "aoi_y", "aoi_width", "aoi_height")
@@ -86,16 +93,20 @@ ADVICE = {
     "unknown_session": "Start a session.",
     "session_required": "Pass session_id with one of them.",
     "loop": "Call observe, then try a different target or approach.",
+    "not_heard": "Listen longer with a larger timeout, or read what the device said with get_speech.",
+    "no_sound": "Nothing was heard, so this is not silence. Make sure the device keeps its sound link, then try again.",
     "other": "Read the error, then try a different action.",
 }
 _CODE_KINDS = {
     "X0201": "not_found", "E0105": "unsupported", "E0101": "session_lost", "E0103": "session_lost",
     "E0106": "session_lost", "E0402": "invalid_params", "E0403": "invalid_params", "E0205": "invalid_params",
     "E0901": "invalid_params", "E0401": "silent_failure", "E0405": "silent_failure",
+    "E0207": "not_heard", "E0109": "no_sound",
 }
 _FATAL_KINDS = frozenset({"session_lost", "unknown_session"})
 _READ_ONLY_PREFIXES = ("get_", "assert_", "validate_")
-_UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep"})
+# Their effect is not on the screen, so an unchanged screen is no sign that they ran in vain.
+_UNGUARDED_KEYWORDS = frozenset({"press_keycode", "sleep", "speak", "send_tones", "dial", "answer_call", "end_call", "start_assistant"})
 _TAPPABLE = frozenset({"tap", "long", "toggle", "input"})
 ELEMENT_SLOTS = ("element", "elements")
 # Keywords that act on a second element; elsewhere a param of that name is no element (Run Loop's target is a module).
@@ -295,11 +306,12 @@ def _stable(last: Snapshot, snap: Snapshot | None, digest: str) -> bool:
     return snap is not None and bool(snap.all_rows) and last.digest != digest and snap.digest == last.digest
 
 
-def keyword_catalog(keywords: Keywords, coordinates: bool = False) -> dict[str, Callable[..., Any]]:
-    """The keywords an agent may call: API keywords that are not hidden or deprecated; coordinate ones on request."""
+def keyword_catalog(keywords: Keywords, coordinates: bool = False, sounds: bool = False) -> dict[str, Callable[..., Any]]:
+    """The keywords an agent may call: API keywords that are not hidden or deprecated; coordinate and sound ones on request."""
+    classes = (*KEYWORD_CLASSES, "AudioKeyword") if sounds else KEYWORD_CLASSES
     return {
         name: fn for name, fn in keywords.items()
-        if fn.__qualname__.partition(".")[0] in KEYWORD_CLASSES and name not in HIDDEN_KEYWORDS
+        if fn.__qualname__.partition(".")[0] in classes and name not in HIDDEN_KEYWORDS
         and ".. deprecated::" not in (fn.__doc__ or "") and (coordinates or name not in COORDINATE_KEYWORDS)
     }
 
@@ -318,9 +330,16 @@ def runs_on(fn: Callable[..., Any], supports: Callable[[str], bool]) -> bool:
     return not names or any(supports(name) for name in names)
 
 
+def has_sound_for(fn: Callable[..., Any], audio: SessionAudio | None) -> bool:
+    """Whether a sound keyword can run with a session's audio: Speak needs a source, a keyword that listens a source that records."""
+    if fn.__qualname__.partition(".")[0] != "AudioKeyword" or _driver_methods(fn):
+        return True
+    return audio is not None and (audio.recording is not None or not is_read_only(fn.__name__))
+
+
 def keyword_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-    return [p for p in inspect.signature(fn).parameters.values() if p.name != "self" and p.kind not in variadic]
+    return [p for p in public_params(fn) if p.name != "self" and p.kind not in variadic]
 
 
 def visible_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
@@ -362,10 +381,18 @@ def _renamed(params: Mapping[str, Any], free: Sequence[inspect.Parameter]) -> Ma
     return {needed[0] if key == unknown[0] else key: value for key, value in params.items()}
 
 
+def _new_names(fn: Callable[..., Any], params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` under the keyword's current names; a param given by both names is a ValueError, as any bad param."""
+    try:
+        return new_names(fn, dict(params))
+    except OpticsError as exc:
+        raise ValueError(exc.message) from exc
+
+
 def _given_by_name(
     fn: Callable[..., Any], params: Mapping[str, Any], free: list[inspect.Parameter],
 ) -> dict[str, Value]:
-    params = _renamed(params, free)
+    params = _renamed(_new_names(fn, params), free)
     unknown = next((key for key in params if key not in {p.name for p in free}), None)
     if unknown is not None:
         raise ValueError(f'{fn.__name__} has no param "{unknown}"')
@@ -377,7 +404,7 @@ def _given_by_position(fn: Callable[..., Any], tokens: list[str], free: list[ins
     if len(positional) > len(free):
         raise ValueError(f"Too many params for {fn.__name__}")
     try:
-        return dict(inspect.Signature(free).bind_partial(*positional, **keywords).arguments)
+        return dict(inspect.Signature(free).bind_partial(*positional, **_new_names(fn, keywords)).arguments)
     except TypeError as exc:
         raise ValueError(f"{fn.__name__}: {exc}") from exc
 
@@ -520,7 +547,7 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
             if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
-                    "use one only in a locator or a typed/clipboard/assert value"
+                    "use one only in a locator, or in a value to type, speak, dial, copy or assert"
                 )
 
 
@@ -1053,7 +1080,7 @@ class AgentSession:
 
         A whole ``${name}`` that already names an element keeps that reference in the
         recording. Its resolved payload is still masked in logs when secret.
-        Clipboard writes are secret only when marked ``@:`` or already registered.
+        A value that goes into no field (the clipboard, Speak, tones) is secret only when marked ``@:`` or already registered.
         Typed text and assert_text still use the focused/target field for secrecy.
         """
         typed = _value(p.calls, TYPED_VALUE_PARAMS)
@@ -1061,16 +1088,16 @@ class AgentSession:
         if not written:
             return False
         known = self._known_element_names()
-        clipboard = bool(_value(p.calls, {"set_clipboard_text": "text"})) and not typed
+        fieldless = not typed and not p.tried
         name = whole_var_name(written)
         if name and name in known:
             payload = (self._element_values(name) or [written])[0]
             if name in self.recorder.secrets or is_secret_value(payload) or (
-                not clipboard and typed_secret(into, payload, known)
+                not fieldless and typed_secret(into, payload, known)
             ):
                 mask_typed_secret(utils.strip_sensitive_prefix(payload))
             return False
-        if clipboard:
+        if fieldless:
             secret = is_secret_value(written)
         else:
             secret = typed_secret(into, written, known) or is_secret_value(written)
@@ -1083,7 +1110,7 @@ class AgentSession:
         checks = []
         for item in locators:
             remaining = str(max(1, math.ceil(deadline - time.monotonic())))
-            look = {"elements": item, "timeout_str": remaining, "rule": "any", "fail": "False"}
+            look = {"elements": item, "timeout": remaining, "rule": "any", "fail": "False"}
             found, _, _ = await self._run("assert_presence", look, (item,))
             checks.append(Check(item, "present", bool(found)))
         return checks

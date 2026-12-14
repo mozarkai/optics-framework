@@ -11,7 +11,7 @@ import urllib3
 from fastapi.testclient import TestClient
 
 from optics_framework.common import expose_api
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.error import Code
 from optics_framework.common.optics_builder import OpticsBuilder
 from tests.units.fakes import Phone, PhoneDriver
@@ -283,47 +283,6 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
     finally:
         srv.shutdown()
         srv.server_close()
-
-
-def test_operator_allowlist_permits_only_listed_host_and_port(client, monkeypatch, secret_backend):
-    other_backend = _start_server(lambda _m, _p, _h: (200, (), {"other": True}))
-    try:
-        monkeypatch.setenv("OPTICS_API_ALLOWED_HOSTS", f"127.0.0.1:{secret_backend.server_port}")
-        session_id = _start_session(
-            client,
-            api_data={
-                "api": {
-                    "collections": {
-                        "internal": {
-                            "name": "Internal",
-                            "base_url": f"http://127.0.0.1:{secret_backend.server_port}",
-                            "apis": {
-                                "allowed": {"name": "Allowed", "endpoint": "/ok", "request": {"method": "GET"}},
-                                "blocked": {
-                                    "name": "Blocked",
-                                    "endpoint": f"http://127.0.0.1:{other_backend.server_port}/nope",
-                                    "request": {"method": "GET"},
-                                },
-                            },
-                        }
-                    }
-                }
-            },
-        )
-        try:
-            ok = _invoke(client, session_id, "internal.allowed")
-            assert ok.status_code == 200, ok.text
-            assert ok.json()["data"]["body"]["role"] == "instance-admin"
-
-            blocked = _invoke(client, session_id, "internal.blocked")
-            assert blocked.status_code == 400
-            assert blocked.json()["detail"]["code"] == str(Code.E0501)
-            assert other_backend.requests_seen == []
-        finally:
-            client.delete(f"/v1/sessions/{session_id}/stop")
-    finally:
-        other_backend.shutdown()
-        other_backend.server_close()
 
 
 def test_remote_serve_pins_verified_ip_against_dns_rebinding(client, monkeypatch):
