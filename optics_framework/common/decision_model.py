@@ -7,6 +7,7 @@ an identical situation, refuses a reply that names an option it did not offer, a
 """
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import threading
 import time
@@ -138,7 +139,8 @@ class Decider:
         return (shown, tuple(Option(option.id, mask_secrets(option.text)) for option in options)), cut
 
     def _ask(self, model: DecisionModel, situation: Situation, options: tuple[Option, ...]) -> Any:
-        """``model``'s reply, from a worker thread; a reply later than ``timeout_s`` is dropped."""
+        """``model``'s reply, from a worker thread in the caller's context, so what it logs is masked with the
+        session's secrets; a reply later than ``timeout_s`` is dropped."""
         outcome: list[Any] = []
         answered = threading.Event()
 
@@ -150,7 +152,8 @@ class Decider:
             finally:
                 answered.set()
 
-        threading.Thread(target=ask, name=f"decision-{situation.feature}", daemon=True).start()
+        context = contextvars.copy_context()
+        threading.Thread(target=context.run, args=(ask,), name=f"decision-{situation.feature}", daemon=True).start()
         if not answered.wait(self.timeout_s):
             raise _NoDecision(f"no reply within {self.timeout_s:g} s")
         if not outcome:

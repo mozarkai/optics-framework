@@ -19,7 +19,7 @@ from optics_framework.common.decision_model import (
 )
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.llm_interface import LLMInterface
-from optics_framework.common.logging_config import use_secrets
+from optics_framework.common.logging_config import internal_logger, use_secrets
 from optics_framework.common.optics_builder import session_decider
 from tests.units.fakes import Node, Phone, ScriptedDecisionModel, ScriptedModel, phone_keywords
 
@@ -135,6 +135,15 @@ class TestDecider:
         [line] = logged(decision_log)
         assert password not in line
         assert masked in line
+
+    def test_what_a_model_logs_while_it_decides_is_masked_with_the_sessions_secrets(self, password, decision_log):
+        def logs_its_reply(situation, options):
+            internal_logger.info("provider replied: the field holds %s", password)
+            return chose("1")
+
+        Decider({CLEANUP: RulesDecisionModel(logs_its_reply)}).decide(situation(), STEPS)
+
+        assert "provider replied: the field holds ****" in [text for _, text in decision_log]
 
     def test_a_secret_past_the_cut_never_reaches_the_model(self, password):
         model = ScriptedDecisionModel(chose("1"))
