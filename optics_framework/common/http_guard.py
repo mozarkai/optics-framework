@@ -2,9 +2,10 @@
 import hmac
 import ipaddress
 import os
+from contextlib import contextmanager
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
@@ -13,6 +14,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.rate_limit import AuthThrottle, RateLimit, validate as validate_rate_limits
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
@@ -132,6 +134,16 @@ def api_callers() -> dict[str, str]:
 def current_caller() -> Optional[str]:
     """The caller that ``OPTICS_API_TOKENS`` names for the request being served; None without named callers."""
     return _CALLER.get()
+
+
+@contextmanager
+def acting_as(caller: Optional[str]) -> Iterator[None]:
+    """Run in process work for ``caller``, as when a server ends a session that another caller's request found idle."""
+    reset = _CALLER.set(caller)
+    try:
+        yield
+    finally:
+        _CALLER.reset(reset)
 
 
 class TokenGuard:
@@ -272,18 +284,27 @@ class BodySizeGuard:
 
 
 def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist, the bearer token and the request body size limit, outermost first."""
+    """The Host check, the CORS allowlist, the bearer token, the rate limits and the body size limit, outermost first."""
     # A bad value stops the server at startup, not at its first request.
     allowed_hosts()
     api_callers()
     max_request_body_bytes()
+    validate_rate_limits()
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
         expose_headers=expose_headers,
     )] if origins else []
-    # The token and body limit run inside CORS so preflight stays open and 401/413 keep CORS headers.
-    return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths), Middleware(BodySizeGuard)]
+    # The guards run inside CORS so preflight stays open and 401/413/429 keep CORS headers. The sign-in throttle reads
+    # the token guard's 401 from outside it; the request limit runs inside it, where the caller is named.
+    return [
+        Middleware(HostGuard),
+        *cors,
+        Middleware(AuthThrottle, open_paths=open_paths),
+        Middleware(TokenGuard, open_paths=open_paths),
+        Middleware(RateLimit, caller=current_caller, open_paths=open_paths),
+        Middleware(BodySizeGuard),
+    ]
 
 
 def add_http_guards(app: Any) -> None:

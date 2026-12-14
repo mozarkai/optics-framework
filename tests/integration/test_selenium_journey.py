@@ -15,7 +15,7 @@ pytestmark = pytest.mark.black_box
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()
 # A renderer that hangs on a local fixture page fails any journey in 30 s, not chromedriver's default 300 s.
-CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}, "timeouts": {"pageLoad": 30000}}
+CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new", "--use-mock-keychain"]}, "timeouts": {"pageLoad": 30000}}
 
 CONFIG = """\
 driver_sources:
@@ -25,7 +25,7 @@ driver_sources:
       capabilities:
         browserName: chrome
         goog:chromeOptions:
-          args: ["--headless=new"]
+          args: ["--headless=new", "--use-mock-keychain"]
         timeouts:
           pageLoad: 30000
 elements_sources:
@@ -80,6 +80,52 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Visibility,Your orders",
         "Go Back",
         "Assert Presence,Optics Store",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret", "Press Element,${sign_in}", "Assert Presence,Welcome",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\npassword_field,css=#password,\nsign_in,css=#stale-sign-in-id,Sign in\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start.
+    assert float(press.get("elapsed")) < 5.0
+
+
+def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, server_url):
+    # A cover takes the first click on #submit, so the ladder tries again with whole waits and presses it once the
+    # cover is gone.
+    page = tmp_path / "covered.html"
+    page.write_text(
+        "<button id='submit' onclick=\"document.body.append('Paid')\">Submit</button>"
+        "<div id='cover' style='position:fixed;inset:0'></div>"
+        "<script>setTimeout(() => document.getElementById('cover').remove(), 3000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{page.as_uri()}", "Press Element,${submit}", "Assert Presence,Paid",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\nsubmit,css=#gone,css=#submit\n", encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",
+        "Assert Presence,items in cart,2",
+        "Press Element,Save draft",
+        "Assert Presence,hit draft",
     ])
     assert run_project(project, use_printer=False) is True
 
@@ -183,6 +229,46 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, s
         "Press Element,Paste",
         "Assert Presence,Pasted",
         "Assert Text,css=#code,WELCOME2026,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
+
+
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_away(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{fixture_site}/network_state.html",
+        "Press Element,Open in a new tab",
+        "Set Network,offline",
+        "Assert Text,css=#state,You're offline",
+        "Switch Window,Order in a second tab",
+        "Assert Text,css=#state,You're offline",
+        "Set Network,online",
+        "Assert Text,css=#state,Online",
+        "Switch Window,Order",
+        "Assert Text,css=#state,Online",
+        "Press Element,Sync order",
+        "Assert Text,css=#result,Sync 1: synced",
     ])
 
     assert run_project(project, use_printer=False) is True

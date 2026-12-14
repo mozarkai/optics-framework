@@ -74,3 +74,20 @@ def test_real_engines_find_multi_word_text_and_reject_partial_words(name, monkey
         assert ocr.find_element(frame, text, strict=True) is None, text
     strategy = TextDetectionStrategy(element_source=_strict_source(), text_detection=ocr, strategy_manager=None)
     assert strategy.check_elements(["Sign in to your account", "Pay"], True, frame)[0] == [True, False]
+
+
+def test_google_vision_raises_on_image_level_error():
+    vision = pytest.importorskip("google.cloud.vision")
+    from optics_framework.engines.vision_models.ocr_models.googlevision import GoogleVisionHelper
+
+    responses = [
+        vision.AnnotateImageResponse(error={"code": 3, "message": "Bad image data"}),
+        vision.AnnotateImageResponse(),
+    ]
+    helper = GoogleVisionHelper()
+    helper._client = SimpleNamespace(text_detection=lambda **_kwargs: responses.pop(0))
+    frame = np.full((16, 16, 3), 255, dtype=np.uint8)
+
+    with pytest.raises(RuntimeError, match="Bad image data"):
+        helper.detect_text(frame)
+    assert helper.detect_text(frame) == (None, [])

@@ -1,10 +1,4 @@
-"""``optics execute --on``: one suite on several devices of the devices block at once, each device in a process of its own.
-
-Each device runs the project as a devices run of that device alone (``pool_worker``), so its stack, its values, its
-captures and its own report are those of any devices run. The pool reads every device's events, shows them, and writes
-one report with a test suite for each device. With ``split`` the devices share the test cases instead of each running
-them all: a device takes the next one when it is free, longest first by the times of the last report.
-"""
+"""``optics execute --on``: run a suite across pooled devices in separate processes with shared reporting."""
 import asyncio
 import multiprocessing
 import signal
@@ -22,6 +16,7 @@ from typing import Optional
 from xml.etree import ElementTree  # nosec B405 - reads only the report this command wrote
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error_detection import is_incomplete_error_check_case
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
 from optics_framework.common.logging_config import console_logs_to_stderr
@@ -38,8 +33,6 @@ from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
 
 _ENDED = (EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR)
-# The device, not the app: its session could not start (a device that died between test cases), or it ended.
-_DEVICE_GONE = (Code.E0102.value, Code.E0106.value)
 _WRAPPED = (CaseKind.SETUP.value, CaseKind.TEARDOWN.value)
 _MEETING_KEYWORDS = frozenset({"wait_for_devices", "check_across_devices"})
 _STOP_CHECK_S = 0.5
@@ -88,6 +81,9 @@ class _Project(BaseRunner):
             selected = select_devices(list(self.config.devices), self.on)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+        if self.config.case_isolation and any(self.config.devices[name].lease for name in selected):
+            abort_with_panel(["case_isolation requires sessions it owns; select devices without a lease."],
+                             Code.E0501.value)
         # An entry that leases several devices is that many devices of the pool, each named after it.
         self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
         self.devices = list(self.entries)
@@ -234,8 +230,7 @@ class _Pool:
             self._release()
 
     def _start_due(self) -> None:
-        """Start each device whose provider has a device for it now; start none once the run stops, or, when the
-        devices split the suite, once every test case has a device."""
+        """Start ready leased devices unless stopping or, in split mode, no queued cases remain."""
         if self.stopping or (self.split and not self.queue and not self._busy()):
             self._cancel_waiting()
             return
@@ -335,8 +330,8 @@ class _Pool:
         if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
             extra["moved_from"] = self.moved[event.name][0]
         event = event.model_copy(update={"extra": extra})
-        # The runner gives a test case ERROR only when the driver's session is gone, whatever code the driver raised.
-        gone = event.status is EventStatus.ERROR or (event.status is EventStatus.FAIL and event.code in _DEVICE_GONE)
+        # The runner gives a test case ERROR for a dead session, or for an incomplete final screen check.
+        gone = _is_device_lost(event)
         if event.entity_type == EntityType.TEST_CASE and event.status in (EventStatus.FAIL, EventStatus.ERROR):
             device.failed_code = event.code or ""
         if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
@@ -370,11 +365,10 @@ class _Pool:
         return {name for name, device in here.items() if case not in device.finished} | self.broker.waiting_names()
 
     def _release(self) -> None:
-        """Let a meeting go once every device that will come is there: all at once, each with every value.
+        """Release a meeting once every participating device has arrived, sharing all values.
 
-        A device comes when it still has the meeting's test case to run, or, when the devices split the suite, when it
-        holds that test case now; a device that ended the test case without coming is not waited for. With a split
-        suite, a meeting in a suite setup or teardown waits for no other device: an idle one runs neither."""
+        Split-mode suite setup/teardown meetings skip idle devices; devices that already finished the case are excluded.
+        """
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
         blocked = not self.split and self.broker.blocked()
         ready = [
@@ -391,10 +385,7 @@ class _Pool:
                 _tell(here[name].meeting, (arrived[name][0], None if aborted else values))
 
     def _hand_out(self) -> None:
-        """Answer the devices that wait for a test case, in the order they asked.
-
-        When they split the suite and the queue is empty, a device waits while another still runs a case: a device
-        lost on it hands it back. In a repeat, a device that is ahead on every queued case waits for the others."""
+        """Assign queued cases to waiting devices in FIFO order, holding idle split workers for retries and keeping repeats aligned."""
         still: deque[_Device] = deque()
         while self.waiting:
             device = self.waiting.popleft()
@@ -570,6 +561,11 @@ class _Pool:
         return ", ".join(self.results.get(case, {})) or "no device"
 
 
+def _is_device_lost(event: Event) -> bool:
+    """True when the runner errs a test case, as it does for a session that ended, and not for its final screen check."""
+    return event.status is EventStatus.ERROR and not is_incomplete_error_check_case(event.name)
+
+
 def _tell(link: Connection, message: tuple) -> None:
     """Answer a device; one whose process has just ended is left to the end of its pipe, which the loop reads next."""
     with suppress(OSError):
@@ -646,10 +642,7 @@ def run_pool(
     *,
     repeat: int = 1,
 ) -> bool:
-    """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
-
-    With ``split`` the devices share the test cases. Each device's own run is in ``execution_output/<device>/``, and
-    ``execution_output/junit_output.xml`` holds one test suite for each device."""
+    """Run the project on selected devices in parallel (splitting cases if ``split``); returns True when nothing failed."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
         repeat=repeat,

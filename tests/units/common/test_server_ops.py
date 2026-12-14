@@ -5,7 +5,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from optics_framework.common import expose_api
+from optics_framework.common import session_owners
 from optics_framework.common.server_ops import (
     ENV_DRAIN_TIMEOUT_S,
     ENV_MAX_SESSIONS,
@@ -109,7 +109,7 @@ def test_sigterm_handler_does_not_read_sessions_or_log_until_the_event_loop_tick
 
 
 def test_a_failed_lifespan_startup_exits_nonzero(monkeypatch):
-    monkeypatch.setenv(expose_api.ENV_MAX_SESSIONS, "bad")
+    monkeypatch.setenv(session_owners.ENV_MAX_SESSIONS, "bad")
     with pytest.raises(SystemExit) as err:
         serve._serve_one_process({"host": "127.0.0.1", "port": 0, "log_level": "error", "access_log": False})
     assert err.value.code == 3

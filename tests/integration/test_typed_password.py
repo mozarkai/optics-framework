@@ -12,7 +12,7 @@ pytestmark = pytest.mark.black_box
 
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 CHROME = {"headless": True}
-SELENIUM_CHROME = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
+SELENIUM_CHROME = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new", "--use-mock-keychain"]}}
 
 
 @pytest.fixture(scope="module")

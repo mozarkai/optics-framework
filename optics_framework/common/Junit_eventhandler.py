@@ -7,16 +7,18 @@ from pathlib import Path
 from typing import Callable, List, Dict, NamedTuple, Optional
 import time
 from datetime import datetime
-import logging
 import threading
 from optics_framework.common.logging_config import (
     internal_logger, execution_logger, mask_secrets, mask_secret_values, on_shutdown,
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
-from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
+from optics_framework.common.error_detection import (
+    ON_SCREEN_ERROR_CASE,
+    describe_detected_error,
+    is_incomplete_error_check_case,
+)
 from optics_framework.common.models import CaseKind, TestCaseNode
-
 
 
 class JUnitHandlerRegistry:
@@ -111,26 +113,6 @@ def cleanup_junit(session_id: str) -> None:
 def get_junit_handler_registry() -> JUnitHandlerRegistry:
     """Get the global JUnitHandlerRegistry instance."""
     return _junit_handler_registry
-
-# Legacy support - will be deprecated
-junit_handler = None
-
-class LogCaptureBuffer(logging.Handler):
-    """
-    Custom log handler to capture logs emitted during keyword execution.
-    """
-    def __init__(self):
-        super().__init__()
-        self.records = []
-
-    def emit(self, record):
-        self.records.append(record)
-
-    def clear(self):
-        self.records.clear()
-
-    def get_records(self):
-        return self.records
 
 
 _MASKED_EVENT_FIELDS = ("message", "args", "logs")
@@ -227,10 +209,8 @@ class JUnitEventHandler(EventSubscriber):
         self.session_suites: Dict[str, ET.Element] = {}
         self.testcase_cases: Dict[str, ET.Element] = {}
         self.start_times: Dict[str, float] = {}
-        self.module_names: Dict[str, str] = {}
         self.module_elements: Dict[str, ET.Element] = {}
         self.active_keyword_elements: Dict[str, ET.Element] = {}  # Per keyword_id for update during execution
-        self.keyword_log_buffers: Dict[str, LogCaptureBuffer] = {}
         self.json_events: List[Dict] = []
         self.run_plans: Dict[str, List[PlannedCase]] = {}
         self.started_names: Dict[str, set[str]] = {}
@@ -332,8 +312,6 @@ class JUnitEventHandler(EventSubscriber):
             # cleanup
             del self.testcase_cases[event.entity_id]
             del self.start_times[event.entity_id]
-            if event.entity_id in self.module_names:
-                del self.module_names[event.entity_id]
 
     def _handle_module_event(self, event: Event) -> None:
         testcase = self.testcase_cases.get(event.parent_id or "")
@@ -461,11 +439,13 @@ class JUnitEventHandler(EventSubscriber):
         self.flush()
 
     def _move_detection_last(self) -> None:
-        """Put the on-screen error test case after the test cases, which may still have been queued when it was added."""
+        """Put the on-screen error test cases after the test cases, which may still have been queued when they were added."""
         for suite in self.session_suites.values():
-            for testcase in suite.findall(f"testcase[@name='{ON_SCREEN_ERROR_CASE}']"):
-                suite.remove(testcase)
-                suite.append(testcase)
+            for testcase in list(suite.findall("testcase")):
+                name = testcase.get("name", "")
+                if name == ON_SCREEN_ERROR_CASE or is_incomplete_error_check_case(name):
+                    suite.remove(testcase)
+                    suite.append(testcase)
 
     def _mark_unfinished(self) -> None:
         for session_id, suite in self.session_suites.items():

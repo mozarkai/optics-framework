@@ -10,6 +10,11 @@
   <button data-testid="buy-btn" onclick="hit('testid')">Buy</button>
   <a href="/pricing" onclick="hit('href'); return false">See plans</a>
   <label>Email <input id="email" onfocus="hit('css')"></label>
+  <button onclick="hit('draft')">
+    <svg width="12" height="12" aria-hidden="true"></svg>
+    Save draft
+  </button>
+  <p>Total: <b>3</b> items in cart</p>
   <script>
     function hit(name) { document.getElementById('status').textContent = 'hit ' + name; }
   </script>

@@ -19,6 +19,14 @@ except ImportError:
 
 # The JUnit test case and run result that report the errors found on the final screen.
 ON_SCREEN_ERROR_CASE = "on-screen-error-detection"
+ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE = "on-screen-error-check-incomplete"
+
+
+def is_incomplete_error_check_case(name: str) -> bool:
+    """True for the synthetic test case emitted when a final-screen check could not finish."""
+    return name == ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE or name.startswith(
+        f"{ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE} "
+    )
 
 # Attributes in mobile XML (Appium/XCUITest) that carry user-visible text.
 # NOTE: kept platform-neutral on purpose — these names are common across

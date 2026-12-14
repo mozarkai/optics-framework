@@ -7,6 +7,7 @@ import os
 import cv2
 import json
 import base64
+import threading
 import time
 import types
 import numpy as np
@@ -20,7 +21,6 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
-from skimage.metrics import structural_similarity as ssim
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -34,42 +34,8 @@ ID_PREFIX = "id:"
 TERMINAL_LOCATOR_PREFIXES = ("field=", "label=", "pos=", "region=", "value=", "key=")
 # A web field's innerText is empty; what it shows is its value.
 TEXT_OR_VALUE_JS = "el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) ? el.value : el.innerText"
-# Per element: rendered, not visibility:hidden and, when onScreen, neither transparent nor clipped by the viewport or an overflow ancestor.
-# Each is [left, top, right, bottom] of what shows (on screen, the part left after those clips), or null.
-VISIBLE_RECTS_JS = """
-(els, onScreen) => els.map((el) => {
-    const rect = el.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-    const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden') return null;
-    let [top, left, bottom, right] = [rect.top, rect.left, rect.bottom, rect.right];
-    if (!onScreen) return [left, top, right, bottom];
-    if (style.opacity === '0') return null;
-    // An absolute or fixed box escapes the overflow of every ancestor below the box it is positioned in.
-    const holds = (s, position) => (position === 'absolute' && s.position !== 'static')
-        || [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter]
-            .some((value) => value && value !== 'none')
-        || /layout|paint|strict|content/.test(s.contain) || s.contentVisibility === 'auto'
-        || /(?:^|[,\\s])(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain)(?:$|[,\\s])/.test(s.willChange);
-    let position = style.position;
-    for (let node = el.parentElement; node; node = node.parentElement) {
-        const nodeStyle = window.getComputedStyle(node);
-        if (nodeStyle.opacity === '0' || nodeStyle.contentVisibility === 'hidden') return null;
-        if ((position === 'absolute' || position === 'fixed') && !holds(nodeStyle, position)) continue;
-        position = nodeStyle.position;
-        if (nodeStyle.overflow === 'visible') continue;
-        const clip = node.getBoundingClientRect();
-        [top, left] = [Math.max(top, clip.top), Math.max(left, clip.left)];
-        [bottom, right] = [Math.min(bottom, clip.bottom), Math.min(right, clip.right)];
-    }
-    top = Math.max(top, 0);
-    left = Math.max(left, 0);
-    bottom = Math.min(bottom, window.innerHeight);
-    right = Math.min(right, window.innerWidth);
-    return bottom > top && right > left ? [left, top, right, bottom] : null;
-})
-"""
-VISIBLE_FLAGS_JS = f"(els, onScreen) => ({VISIBLE_RECTS_JS.strip()})(els, onScreen).map((part) => part !== null)"
+# The Chrome extension can load only files of its own folder, so the one rule for what a page shows is there.
+# Per element it gives [left, top, right, bottom] of what shows, or null; onScreen also clips to the viewport and to overflow ancestors.
 @dataclass(frozen=True)
 class VarRef:
     """One ``${name}`` in a text; ``escaped`` means it was written ``$${name}``, a literal."""
@@ -486,6 +452,10 @@ def xpath_problem(xpath: str) -> Optional[str]:
 
 def resolve_locator(element: str) -> str:
     """``element``, with an ``id:`` locator written as the XPath that finds that id on the web, Android, iOS and desktop."""
+    step = frame_step(element)
+    if step:
+        inner = resolve_locator(step[1])
+        return element if inner == step[1] else f"{FRAME_PREFIX}{step[0]} >> {inner}"
     stripped = element.strip()
     if not stripped.lower().startswith(ID_PREFIX):
         return element
@@ -546,13 +516,7 @@ def get_timestamp():
         return None
 
 def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
-    """
-    Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes.
-
-    :param image: The input image as a NumPy array (BGR format).
-    :return: PNG-encoded bytes.
-    :raises ValueError: If the image is not a valid, non-empty NumPy array.
-    """
+    """Encodes a NumPy image (OpenCV BGR format) to raw PNG bytes; raises ``ValueError`` if ``image`` is not a valid, non-empty array."""
     if image is None or not isinstance(image, np.ndarray):
         raise ValueError("Input image must be a valid NumPy array")
 
@@ -564,12 +528,7 @@ def encode_numpy_to_png_bytes(image: np.ndarray) -> bytes:
 
 
 def encode_numpy_to_base64(image: np.ndarray) -> str:
-    """
-    Encodes a NumPy image (OpenCV format) to a base64 string.
-
-    :param image: The input image as a NumPy array (BGR format).
-    :return: Base64 encoded string.
-    """
+    """Encodes a NumPy image (OpenCV BGR format) to a base64 string."""
     return base64.b64encode(encode_numpy_to_png_bytes(image)).decode('utf-8')
 
 
@@ -582,14 +541,10 @@ BASE64_SCREENSHOT_RETRY_BACKOFF_S = 0.5
 
 
 def capture_base64_screenshot_bytes(get_base64: Callable[[], str], backend_name: str) -> bytes:
-    """
-    Fetch a base64-encoded screenshot via ``get_base64`` and decode it to PNG bytes,
+    """Fetch a base64-encoded screenshot via ``get_base64`` and decode it to PNG bytes,
     retrying on transient driver/decode failures.
 
-    :param get_base64: Zero-arg callable returning the driver's base64 screenshot string
-        (e.g. ``driver.get_screenshot_as_base64``).
-    :param backend_name: Human-readable backend name for log/error messages (e.g. "Appium").
-    :raises RuntimeError: If every attempt fails.
+    ``backend_name`` is used in log and error messages; raises ``RuntimeError`` if every attempt fails.
     """
     import binascii
     from selenium.common.exceptions import WebDriverException  # local: optional runtime dep
@@ -612,18 +567,6 @@ def capture_base64_screenshot_bytes(get_base64: Callable[[], str], backend_name:
 def compute_hash(xml_string):
     """Computes the SHA-256 hash of the XML string."""
     return hashlib.sha256(xml_string.encode('utf-8')).hexdigest()
-
-def detect_change(frame1, frame2, threshold=0.95):
-    """
-    Returns True if the 2 frames have differences above threshold.
-    Can be used to detect screen transitions.
-    """
-    if frame1 is None or frame2 is None:
-        return True
-    gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
-    gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
-    score, _ = ssim(gray1, gray2, full=True)
-    return score < threshold
 
 def warn_if_ambiguous(element: str, count: int, index: int) -> None:
     if count > 1:
@@ -695,8 +638,20 @@ def compare_text(given_text, target_text, strict: bool = False):
     internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
     return False
 
+
+_stamp_lock = threading.Lock()
+_last_stamp: datetime = datetime.min
+
+
 def capture_time_stamp() -> str:
-    return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
+    """Local wall-clock time to the microsecond, or one microsecond past the last stamp if the clock has not passed it.
+
+    Compares the wall time the name shows, so names keep capture order across a coarse tick, a clock step back or a DST fall-back.
+    """
+    global _last_stamp
+    with _stamp_lock:
+        _last_stamp = max(datetime.now(), _last_stamp + timedelta(microseconds=1))
+        return _last_stamp.strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
 def capture_file_label(name: str) -> str:
@@ -723,15 +678,7 @@ def save_page_source_file(page_source: str, name: str, output_dir: str, time_sta
 
 
 def save_screenshot(img, name, output_dir, time_stamp=None) -> Optional[str]:
-    """
-    Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written.
-
-    Args:
-        img: The image to save
-        name: Name for the screenshot file
-        output_dir: Directory where to save the screenshot (required)
-        time_stamp: Optional timestamp, will be generated if not provided
-    """
+    """Save the screenshot with a timestamp and keyword in the filename, and return its path; None when nothing was written."""
     if img is None:
         internal_logger.debug("Image is empty. Cannot save screenshot.")
         raise ValueError("Image is empty. Cannot save screenshot.")
@@ -798,14 +745,6 @@ def is_black_screen(image):
     black_threshold = 1
     return average_colour < black_threshold
 
-def annotate_element(frame, centre_coor, bbox):
-    # Annotation: Draw the bounding box around the text
-    cv2.rectangle(frame, bbox[0], bbox[1], (0, 255, 0), 2)
-
-    # Draw a small circle at the center of the bounding box (optional)
-    cv2.circle(frame, centre_coor, 5, (0, 0, 255), -1)
-    return frame
-
 # Genuine interactivity signals. NOTE: "enabled" is deliberately excluded —
 # virtually every Android node carries enabled="true" (including pure layout
 # wrappers), so treating it as "interesting" would defeat condensation. It
@@ -817,7 +756,6 @@ _PS_SHOWN_FLAGS = ("clickable", "scrollable", "long-clickable", "checked", "sele
 # Text-bearing attribute names across platforms (Android, iOS, web).
 _TEXT_ATTRS = ("text", "content-desc", "name", "label", "value", "title", "alt")
 _ID_ATTRS = ("resource-id", "id", "accessibility-id")
-_BOUNDS_ATTRS = ("bounds",)  # Android-style "[x1,y1][x2,y2]"
 _RECT_ATTRS = ("x", "y", "width", "height")  # iOS-style separate attributes
 
 
@@ -941,14 +879,7 @@ def strip_page_source(page_source: str, max_chars: int = 12000) -> str:
 
 
 def save_page_source(tree, time_stamp, output_dir):
-    """
-    Save page source to XML log file.
-
-    Args:
-        tree: The page source tree/content
-        time_stamp: Timestamp for the entry
-        output_dir: Directory where to save the page source (required)
-    """
+    """Save page source to XML log file."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -981,14 +912,7 @@ def save_page_source(tree, time_stamp, output_dir):
 
 
 def save_page_source_html(html: str, time_stamp, output_dir):
-    """
-    Save HTML page source to log file.
-
-    Args:
-        html: The HTML content to save
-        time_stamp: Timestamp for the entry
-        output_dir: Directory where to save the HTML (required)
-    """
+    """Save HTML page source to log file."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -1017,14 +941,66 @@ def without_prefix(element: str, prefix: str) -> str:
     return element[len(prefix):] if element.lower().startswith(prefix.lower()) else element
 
 
-def save_interactable_elements(elements, output_dir):
-    """
-    Save interactable elements to JSON file, with the session's secrets masked as in every other artefact.
+def strip_prefix(element: str, prefix: str) -> str | None:
+    """``element`` less a leading ``prefix`` matched in any letter case, or ``None`` when it does not start with it."""
+    return element[len(prefix):] if element[: len(prefix)].lower() == prefix.lower() else None
 
-    Args:
-        elements: The elements data to save
-        output_dir: Directory where to save the elements (required)
+
+def unquote(value: str) -> str | None:
+    """The text inside ``"..."``, which asks for an exact match, or ``None`` when ``value`` is not quoted."""
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else None
+
+
+# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
+FRAME_PREFIX = "frame="
+FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
+
+
+def frame_step(element: str) -> tuple[str, str] | None:
+    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
+
+    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
+    escapes only inside quotes.
     """
+    rest = strip_prefix(element, FRAME_PREFIX)
+    quote, escaped = None, False
+    for i, ch in enumerate(rest or ""):
+        if escaped:
+            escaped = False
+        elif quote:
+            escaped = ch == "\\"
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif rest.startswith(">>", i):
+            return _frame_and_inner(element, rest[:i].strip(), rest[i + 2:].strip())
+    return None
+
+
+def _frame_and_inner(element: str, frame: str, inner: str) -> tuple[str, str]:
+    if not frame or not inner:
+        raise OpticsError(Code.E0205, message=f"'{element}' leaves out the iframe or the element; write it as frame=<iframe> >> <element>.")
+    # Playwright reads "//" as XPath but not "(//iframe)[1]" or "/html/...".
+    return ("xpath=" + frame if frame.startswith(("/", "(")) else frame), inner
+
+
+def require_driver(driver: Any, source: str) -> Any:
+    """``driver``, or E0101 when the element ``source`` was built without one."""
+    if driver is None:
+        raise OpticsError(Code.E0101, message=f"{source} has no driver; enable the driver it reads in config.yaml.")
+    return driver
+
+
+def strict_element_match(driver: Any) -> bool:
+    """Whether the project of ``driver``'s session asks for exact-only matching (Config.strict_element_match)."""
+    try:
+        return bool(driver.event_sdk.config_handler.config.strict_element_match)
+    except AttributeError:
+        return False
+
+
+def save_interactable_elements(elements, output_dir):
+    """Save interactable elements to JSON file, with the session's secrets masked as in every other artefact."""
     if output_dir is None:
         internal_logger.info(OUTPUT_PATH_NOT_SET_MSG)
         return
@@ -1052,12 +1028,7 @@ def load_config(default_config: dict) -> dict:
         return default_config
 
 def parse_special_key(text: str) -> Optional[SpecialKey]:
-    """
-    Check if the input text represents a single special key in <key> format.
-
-    :param text: Input text to check
-    :return: SpecialKey instance if text is a single special key, None otherwise
-    """
+    """Check if the input text represents a single special key in <key> format."""
     if isinstance(text, str) and "<" in text and ">" in text:
         # Check if the entire text is just a single special key
         text = text.strip()
@@ -1072,16 +1043,11 @@ def parse_special_key(text: str) -> Optional[SpecialKey]:
 
 
 def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Calculate pixel bounds for Area of Interest (AOI) from percentage coordinates.
+    """Calculate pixel bounds ``(x1, y1, x2, y2)`` for Area of Interest (AOI) from percentage coordinates.
 
-    :param screenshot_shape: Shape of the screenshot (height, width, channels)
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Tuple of (x1, y1, x2, y2) pixel coordinates
-    :raises ValueError: If AOI parameters are invalid or exceed bounds
+    ``screenshot_shape`` is ``(height, width, ...)``; ``aoi_x``/``aoi_y`` (top-left corner) and
+    ``aoi_width``/``aoi_height`` are percentages in 0-100. Raises ``ValueError`` if AOI
+    parameters are invalid or exceed bounds.
     """
     if not all(isinstance(param, (int, float)) for param in [aoi_x, aoi_y, aoi_width, aoi_height]):
         raise ValueError("All AOI parameters must be numeric")
@@ -1116,16 +1082,11 @@ def calculate_aoi_bounds(screenshot_shape, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Crop screenshot to the specified Area of Interest (AOI).
+    """Crop a NumPy screenshot to the specified Area of Interest (AOI).
 
-    :param screenshot: NumPy array of the screenshot
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Tuple of (cropped_screenshot, (x1, y1, x2, y2)) where bounds are pixel coordinates
-    :raises ValueError: If screenshot is invalid or AOI parameters are invalid
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
+    Returns ``(cropped_screenshot, (x1, y1, x2, y2))`` with pixel bounds; raises ``ValueError``
+    if the screenshot or AOI parameters are invalid.
     """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         raise ValueError("Screenshot must be a valid NumPy array")
@@ -1145,13 +1106,10 @@ def crop_screenshot_to_aoi(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
-    """
-    Adjust coordinates found in cropped AOI back to full screenshot coordinates.
+    """Adjust ``(x, y)`` coordinates found in a cropped AOI back to full screenshot ``(x, y)`` coordinates.
 
-    :param coordinates: Coordinates found in the cropped region (x, y) tuple
-    :param aoi_bounds: AOI pixel bounds (x1, y1, x2, y2) returned from crop_screenshot_to_aoi
-    :return: Adjusted coordinates (x, y) relative to full screenshot
-    :raises ValueError: If coordinates or bounds are invalid
+    ``aoi_bounds`` is the ``(x1, y1, x2, y2)`` pixel tuple from ``crop_screenshot_to_aoi``.
+    Raises ``ValueError`` if ``coordinates`` or ``aoi_bounds`` are invalid.
     """
     if coordinates is None or not isinstance(coordinates, (tuple, list)) or len(coordinates) != 2:
         raise ValueError("Coordinates must be a tuple or list of (x, y)")
@@ -1173,15 +1131,9 @@ def adjust_coordinates_for_aoi(coordinates, aoi_bounds):
 
 
 def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
-    """
-    Annotate screenshot with AOI region rectangle for visual debugging.
+    """Annotate a NumPy screenshot with an AOI region rectangle for visual debugging.
 
-    :param screenshot: NumPy array of the screenshot
-    :param aoi_x: X percentage of AOI top-left corner (0-100)
-    :param aoi_y: Y percentage of AOI top-left corner (0-100)
-    :param aoi_width: Width percentage of AOI (0-100)
-    :param aoi_height: Height percentage of AOI (0-100)
-    :return: Annotated screenshot
+    ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100.
     """
     if screenshot is None or not isinstance(screenshot, np.ndarray):
         return screenshot
@@ -1220,15 +1172,7 @@ def annotate_aoi_region(screenshot, aoi_x, aoi_y, aoi_width, aoi_height):
 
 
 def _is_list_type(param_type: Any) -> bool:
-    """
-    Check if a parameter type annotation indicates it's a list type.
-
-    Args:
-        param_type: The type annotation from inspect.Parameter
-
-    Returns:
-        bool: True if the type is a list type (List[str], Optional[List[str]], etc.)
-    """
+    """Check if a parameter type annotation indicates a list type (including ``Optional[List[...]]`` and union wrappers)."""
     def _is_list_like(t: Any) -> bool:
         origin = get_origin(t)
         return origin is list or (hasattr(t, '__origin__') and t.__origin__ is list)
@@ -1250,13 +1194,9 @@ def _is_list_type(param_type: Any) -> bool:
 
 
 def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """
-    Parse bounding box from Appium element get_attribute results.
+    """Parse bounding box from Appium element get_attribute results, returning ``((x1, y1), (x2, y2))`` or ``None`` if unavailable.
     Android: get_attribute("bounds") returns "[x1,y1][x2,y2]".
     iOS (XCUITest): get_attribute("rect") returns a dict or JSON string with x, y, width, height.
-
-    :param element: WebElement-like object with get_attribute.
-    :return: ((x1,y1), (x2,y2)) or None if not available.
     """
     get_attr = getattr(element, "get_attribute", None)
     if get_attr is None:
@@ -1294,14 +1234,10 @@ def bbox_from_appium_attribute_fallback(element: Any) -> Optional[Tuple[Tuple[in
 
 
 def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """
-    Return bounding box for a single WebElement-like object with .rect or .location/.size.
+    """Return ``((x1, y1), (x2, y2))`` bounding box (or ``None`` if unavailable) for a single WebElement-like object with .rect or .location/.size.
 
     Works for both Android (UIAutomator2) and iOS (XCUITest); both expose W3C-compatible
     location, size, and rect on the WebElement. ``rect`` comes first because it is one request.
-
-    :param obj: WebElement-like object with .rect (Selenium 4/Appium), or .location and .size dicts.
-    :return: ((x1,y1), (x2,y2)) or None if not available.
     """
     if obj is None:
         return None
@@ -1330,8 +1266,7 @@ def bbox_from_webelement_like(obj: Any) -> Optional[Tuple[Tuple[int, int], Tuple
 
 
 def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
-    """
-    Best-effort fetch of the driver's reported window size from an element source.
+    """Best-effort fetch of the driver's reported window size ``(width, height)`` from an element source.
 
     The window size defines the coordinate space that element bounding boxes are
     expressed in. On some platforms this differs from the screenshot's resolution
@@ -1341,9 +1276,6 @@ def _window_size_from_source(element_source: Any) -> Optional[Tuple[int, int]]:
     does not expose ``get_window_size``, or the call fails, so callers can fall back
     to unscaled annotation rather than raising. The element source exposes its driver
     via ``.driver``, which may itself wrap the underlying WebDriver one level in.
-
-    :param element_source: An element source instance (may be any object).
-    :return: (width, height), or None if undeterminable.
     """
     try:
         driver = getattr(element_source, "driver", None)
@@ -1379,9 +1311,9 @@ def _pixel_scale_for_source(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> Optional[Tuple[float, float, float, float]]:
-    """
-    Compute the transform that maps the driver's window coordinate space onto the
-    screenshot's pixel space, or ``None`` when it should not be applied.
+    """Compute the ``(scale_x, scale_y, offset_x, offset_y)`` transform that maps the
+    driver's window coordinate space onto the screenshot's pixel space, or ``None`` when
+    it should not be applied. ``element_source`` may be an ``InstanceFallback`` wrapper.
 
     * Gated to **Appium** sources, including a camera source given an Appium driver
       (its deskewed frame stands in for the screenshot). Their page-source/WebElement coordinates and the
@@ -1404,11 +1336,6 @@ def _pixel_scale_for_source(
     * Best-effort and non-failing: returns ``None`` when no screenshot is available,
       the window size can't be determined, or its shape can't be read — callers then
       leave coordinates unscaled rather than raising.
-
-    :param element_source: Element source (possibly an ``InstanceFallback`` wrapper).
-    :param screenshot: The captured frame whose pixel space is the target.
-    :return: ``(scale_x, scale_y, offset_x, offset_y)``, or ``None`` when the transform
-        must not be applied.
     """
     if screenshot is None or not is_appium_source(element_source):
         return None
@@ -1463,9 +1390,8 @@ def scale_bboxes_for_screenshot(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """
-    Scale element bounding boxes into the screenshot's pixel space before
-    annotation, using the element source's driver window size.
+    """Scale ``((x1, y1), (x2, y2))`` element bounding boxes into the screenshot's pixel
+    space before annotation, using the element source's driver window size.
 
     Bounding boxes obtained from a driver's element handles are expressed in the
     driver's window coordinate space. When that space differs in resolution from
@@ -1480,11 +1406,6 @@ def scale_bboxes_for_screenshot(
     them as-is. The scale is computed once for the whole list. Do not use this for OCR /
     image-detection bboxes — those are already computed in the screenshot's pixel
     space and need no conversion.
-
-    :param bboxes: List of ((x1,y1),(x2,y2)) bboxes (or None entries) in window space.
-    :param element_source: The element source whose driver defines the window space.
-    :param screenshot: The captured frame the bboxes will be drawn onto.
-    :return: bboxes scaled to the screenshot's pixel space, or unchanged on any failure.
     """
     if not bboxes:
         return bboxes
@@ -1500,8 +1421,7 @@ def scale_interactive_element_bounds(
     element_source: Any,
     screenshot: Optional[np.ndarray],
 ) -> None:
-    """
-    Scale the ``bounds`` of interactive-element dicts from the driver's window
+    """Scale the ``bounds`` of interactive-element dicts from the driver's window
     coordinate space into the screenshot's pixel space, mutating ``elements`` in place.
 
     Interactive elements returned by ``get_interactive_elements`` carry ``bounds``
@@ -1513,14 +1433,11 @@ def scale_interactive_element_bounds(
     the screenshot's pixels, so API/workspace consumers need no scaling of their own.
 
     Shares ``_pixel_scale_for_source`` with ``scale_bboxes_for_screenshot`` — the same
-    Appium gate and window-size logic — so the two paths can never disagree. No-op on
+    Appium gate and window-size logic — so the two paths can never disagree (``element_source``
+    may be an ``InstanceFallback`` wrapper). No-op on
     Android (window == screenshot), on non-Appium sources, or when no screenshot /
     window size is available. (Dicts are mutable, so this mutates in place; the tuple
     variant returns a new list because its bboxes are immutable.)
-
-    :param elements: List of element dicts; each may carry a ``bounds`` dict. Modified in place.
-    :param element_source: Element source (possibly an ``InstanceFallback`` wrapper).
-    :param screenshot: The captured frame whose pixel space bounds are mapped into.
     """
     if not elements:
         return
@@ -1569,14 +1486,10 @@ def bboxes_from_webelements(
     locate_fn: Callable[[str], Any],
     elements: List[str],
 ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-    """
-    Return bounding boxes for each element using located objects' location and size.
+    """Return ``((x1, y1), (x2, y2))`` bounding boxes (or ``None`` if unavailable) for each element using located objects' ``rect`` or ``location``/``size``.
 
-    :param locate_fn: Callable that takes an element id and returns a WebElement-like
-        object with .location and .size dicts, or None. If it raises, that element
-        is treated as None and processing continues for the rest.
-    :param elements: List of element identifiers to locate.
-    :return: For each element, ((x1,y1), (x2,y2)) or None if not available.
+    ``locate_fn`` takes an element id and returns a WebElement-like object or ``None``; if it raises,
+    that element is treated as ``None`` and processing continues for the rest.
     """
     result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
     for element in elements:
