@@ -43,7 +43,7 @@ driver_sources:
 ### Selenium network responses
 
 Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For Response`
-in Chrome, Edge or Firefox. It is off by default, as on Appium, because capture reads
+in Chrome, Edge or Firefox; it needs selenium 4.50 or later. It is off by default, as on Appium, because capture reads
 responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
 server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
 

@@ -23,6 +23,12 @@ ORDERS = "http://shop.test/api/orders"
 CAPTURING = {"browserName": "chrome", "capture_responses": True}
 
 
+@pytest.fixture(autouse=True)
+def _capturing_selenium(monkeypatch):
+    """The fake session sends its events as dicts, so the installed Selenium's event classes play no part."""
+    monkeypatch.setattr(selenium, "__version__", "4.51.0")
+
+
 class _Network:
     """The BiDi network module of a session: its handlers, and the bodies the source read or let go."""
 
@@ -199,8 +205,8 @@ def test_header_names_are_lowercased_and_repeated_headers_joined():
     assert _headers(response) == {"content-type": "application/json", "vary": "Accept, Origin"}
 
 
-@pytest.mark.parametrize(("version", "supported"), [("4.43.0", False), ("4.44.0", True), ("4.51.0", True)])
-def test_bidi_network_needs_selenium_4_44(monkeypatch, version, supported):
+@pytest.mark.parametrize(("version", "supported"), [("4.49.0", False), ("4.50.0", True), ("4.51.0", True)])
+def test_bidi_network_needs_selenium_4_50(monkeypatch, version, supported):
     monkeypatch.setattr(selenium, "__version__", version)
     driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=MagicMock())
 
@@ -210,7 +216,7 @@ def test_bidi_network_needs_selenium_4_44(monkeypatch, version, supported):
 
 
 def test_an_older_selenium_raises_e0105_naming_the_version_it_needs(monkeypatch):
-    monkeypatch.setattr(selenium, "__version__", "4.43.0")
+    monkeypatch.setattr(selenium, "__version__", "4.49.0")
     source = BidiNetworkSource()
     source.attach(SimpleNamespace())
 
@@ -218,8 +224,8 @@ def test_an_older_selenium_raises_e0105_naming_the_version_it_needs(monkeypatch)
         source.wait("window", "/api/orders", None, None, 1)
 
     assert caught.value.code == Code.E0105
-    assert "selenium 4.44 or later" in str(caught.value)
-    assert "4.43.0 is installed" in str(caught.value)
+    assert "selenium 4.50 or later" in str(caught.value)
+    assert "4.49.0 is installed" in str(caught.value)
 
 
 def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
