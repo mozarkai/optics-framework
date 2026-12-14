@@ -278,3 +278,28 @@ def test_a_remote_caller_never_connects_to_a_private_bidi_url_its_server_hands_b
         driver.wait_for_response("/api/orders", None, None, 1)
     assert (connected, caught.value.code, driver.supports("wait_for_response")) == ([], Code.E0105, False)
     assert "169.254.169.254" in str(caught.value)
+
+
+def test_each_isolated_case_stops_the_capture_of_the_session_it_ends(monkeypatch):
+    """case_isolation quits the session before each test case; the capture of the old one must not outlive it."""
+    import threading
+
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+
+    def session():
+        return SimpleNamespace(
+            session_id="s1", current_window_handle="window", network=_Network(), browsing_context=_Contexts(),
+            capabilities={"browserName": "chrome", "webSocketUrl": "ws://127.0.0.1:9515/session/s1"},
+            execute_script=lambda script: time.time() * 1000, quit=lambda: None,
+        )
+
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: session())
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=EventSDK(ConfigHandler(Config())))
+    for _ in range(3):
+        driver.start_isolated_case()
+    capturing = [thread for thread in threading.enumerate() if thread.name == "optics-selenium-network"]
+    driver.terminate()
+
+    assert len(capturing) == 1
+    assert not any(thread.name == "optics-selenium-network" for thread in threading.enumerate())
