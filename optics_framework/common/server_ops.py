@@ -110,9 +110,10 @@ DRAINED_GRACE_S = 5.0
 class DrainingServer(uvicorn.Server):
     """A uvicorn server whose first SIGTERM drains: it keeps serving open sessions until they end or the timeout.
 
-    A second SIGTERM, Ctrl-C or the drain timeout stops at once: the requests still running are cancelled and the
-    sessions are ended as at any shutdown. A drain that ends with every session ended lets running requests finish
-    for up to ``DRAINED_GRACE_S``, since the event stream of an ended session ends by itself.
+    A second signal during a drain, or its timeout, stops at once and cancels the requests still running; a Ctrl-C
+    with no drain stops as plain uvicorn does. A drain that ends with every session ended lets running requests
+    finish for up to ``DRAINED_GRACE_S``, since the event stream of an ended session ends by itself. The sessions are
+    ended as at any shutdown.
     """
 
     def __init__(self, config: uvicorn.Config, state: ServerState, timeout_s: float) -> None:
