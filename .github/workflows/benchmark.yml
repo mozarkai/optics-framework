@@ -6,92 +6,105 @@ on:
   push:
     branches: [main]
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   speed-benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      POETRY_VIRTUALENVS_IN_PROJECT: "true"
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+    timeout-minutes: 20
 
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        id: python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.12"
 
-      - name: Cache virtualenv
-        id: venv-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .venv
-          key: bench-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}
-          restore-keys: |
-            bench-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-
-
-      - name: Install Poetry and dependencies
-        if: steps.venv-cache.outputs.cache-hit != 'true'
+      - name: Install dependencies
         env:
+          POETRY_VIRTUALENVS_IN_PROJECT: "true"
           POETRY_INSTALLER_ONLY_BINARY: ":all:"
         run: |
           pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
           poetry install --with test --no-interaction
 
-      - name: Run micro-benchmarks
+      - name: Run benchmark suite (main baseline)
+        if: github.event_name == 'push'
         run: |
           .venv/bin/pytest -c pytest.toml --no-cov -o addopts="" tests/benchmarks \
             --benchmark-only \
-            --benchmark-warmup=on \
-            --benchmark-json=pr-benchmark.json
+            --benchmark-json=base-benchmark.json
 
-      - name: Save baseline on main
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: pr-benchmark.json
-          key: optics-bench-main-${{ github.sha }}
-
-      - name: Restore baseline from main
-        if: github.event_name == 'pull_request'
-        id: restore-base
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Save main benchmark baseline
+        if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4.3.0
         with:
           path: base-benchmark.json
-          key: optics-bench-main-${{ github.event.pull_request.base.sha }}
+          key: optics-benchmark-main-${{ github.sha }}
+
+      - name: Run benchmark suite (PR)
+        if: github.event_name == 'pull_request'
+        run: |
+          .venv/bin/pytest -c pytest.toml --no-cov -o addopts="" tests/benchmarks \
+            --benchmark-only \
+            --benchmark-json=pr-benchmark.json
+
+      - name: Restore main benchmark baseline
+        if: github.event_name == 'pull_request'
+        id: restore-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4.3.0
+        with:
+          path: base-benchmark.json
+          key: optics-benchmark-main-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            optics-bench-main-
+            optics-benchmark-main-
 
-      - name: Compare latency and evaluate gate
-        if: github.event_name == 'pull_request' && steps.restore-base.outputs.cache-hit != ''
+      - name: Compare latency and enforce regression gate
+        if: github.event_name == 'pull_request' && hashFiles('base-benchmark.json') != ''
         id: gate
-        continue-on-error: true
         run: |
+          set +e
           .venv/bin/python scripts/benchmark_gate.py base-benchmark.json pr-benchmark.json bench-summary.md
+          rc=$?
+          set -e
+          cat bench-summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
 
-      - name: Publish PR latency summary
+      - name: Upload benchmark report artifact
         if: github.event_name == 'pull_request' && hashFiles('bench-summary.md') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-latency-report
+          path: bench-summary.md
+          if-no-files-found: ignore
+
+      - name: Publish PR latency summary comment
+        if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork && hashFiles('bench-summary.md') != ''
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          MARKER="<!-- optics-speed-benchmark -->"
+          MARKER="<!-- optics-benchmark-gate -->"
           BODY=$(printf "%s\n%s" "$MARKER" "$(cat bench-summary.md)")
-          COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+          EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
             --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1)
-          if [ -n "$COMMENT_ID" ]; then
-            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" -f body="$BODY"
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
           else
-            gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" -f body="$BODY"
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
           fi
 
-      - name: Enforce regression threshold
-        if: github.event_name == 'pull_request' && steps.gate.outcome == 'failure'
-        run: exit 1
+      - name: Fail job on benchmark regression
+        if: github.event_name == 'pull_request' && steps.gate.outputs.exit_code != '' && steps.gate.outputs.exit_code != '0'
+        run: exit "${{ steps.gate.outputs.exit_code }}"
