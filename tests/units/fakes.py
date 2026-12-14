@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from optics_framework.api.keywords import build_keywords
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface, ScreenPoint
@@ -36,21 +36,18 @@ class FakeSession:
         self.test_cases = build_linked_list(test_cases, self.modules)
         self.elements = elements if elements is not None else ElementData()
         self.apis = ApiData()
-        self.config = Config(save_captures=False, halt_duration=0)
+        self.config = Config(save_captures=False)
         self.driver = None
 
 
 class RecordingEvents:
-    """An event manager that keeps what is published and never sends a command."""
+    """An event manager that keeps what is published."""
 
     def __init__(self):
         self.events = []
 
     async def publish_event(self, event):
         self.events.append(event)
-
-    async def get_command(self):
-        return None
 
     def records(self):
         """Each event without its ids and times, which a test cannot know."""
@@ -404,7 +401,7 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
     )
 
 
-def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None):
+def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None, popups=None):
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
     config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
@@ -412,7 +409,7 @@ def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, i
     session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))
     optics.session = session
-    return build_keywords(session)
+    return build_keywords(session, popups=popups)
 
 
 def optics_over(**keyword_objects):

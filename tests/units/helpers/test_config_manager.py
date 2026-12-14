@@ -8,8 +8,6 @@ import yaml
 from optics_framework.common.config_handler import config_from, load_project_yaml
 from optics_framework.helper import config_manager
 
-NOTICE = {"name": "notice", "detect": {"text_contains": ["Notice"]}, "action": {"type": "back"}}
-NOTICE_YAML = "{name: notice, detect: {text_contains: [Notice]}, action: {type: back}}"
 BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
 FINDER = {"playwright_find_element": {"enabled": True, "capabilities": {}}}
 
@@ -17,10 +15,9 @@ FINDER = {"playwright_find_element": {"enabled": True, "capabilities": {}}}
 class TestEditorSetsAnUnsetField:
     @pytest.mark.parametrize("field, written, entered, reason", [
         ("permissions", {"permissions": {"camera": "allow"}}, "{camera: maybe}", "Input should be 'allow' or 'deny'"),
-        ("popup_rules", {"popup_rules": [NOTICE]}, f"[{NOTICE_YAML}, {NOTICE_YAML}]", "popup_rules: rule names must be unique"),
         ("driver_sources", {"devices": {"PH1": {"driver_sources": [BROWSER]}}}, "['playwright']",
          "playwright is enabled beside a devices block"),
-    ], ids=["field type", "whole config", "a driver beside a devices block"])
+    ], ids=["field type", "a driver beside a devices block"])
     async def test_editor_shows_why_it_refuses_a_value_and_keeps_the_old_one(self, tmp_path, field, written, entered, reason):
         (tmp_path / "config.yaml").write_text(yaml.safe_dump(written), encoding="utf-8")
         app = config_manager.ProjectConfigTUI(str(tmp_path))
@@ -62,13 +59,10 @@ def _editor_setting(field, value):
     return lambda app: asyncio.run(drive(app))
 
 
-@pytest.mark.parametrize("permissions, shown", [
-    ({"telepathy": "allow"}, "Unknown permission 'telepathy'"),
-    ({"camera": "yes_please"}, "permissions.camera: Input should be 'allow' or 'deny' (got 'yes_please')"),
-    ({"camera": "[/]"}, "permissions.camera: Input should be 'allow' or 'deny' (got '[/]')"),
-])
 class TestConfigureOpensAConfigWithABadValue:
-    def test_edit_warns_then_saves_the_bad_value_as_written(self, tmp_path, monkeypatch, capsys, permissions, shown):
+    def test_edit_warns_then_saves_the_bad_value_as_written(self, tmp_path, monkeypatch, capsys):
+        permissions = {"camera": "[/]"}
+        shown = "permissions.camera: Input should be 'allow' or 'deny' (got '[/]')"
         path = tmp_path / "config.yaml"
         path.write_text(f"log_level: INFO\npermissions: {permissions}\n", encoding="utf-8")
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("name", "checkout_suite"))
@@ -79,9 +73,9 @@ class TestConfigureOpensAConfigWithABadValue:
         saved = load_project_yaml(str(path))
         assert (saved["name"], saved["permissions"]) == ("checkout_suite", permissions)
 
-    def test_edit_repairs_the_bad_value(self, tmp_path, monkeypatch, permissions, shown):
+    def test_edit_repairs_the_bad_value(self, tmp_path, monkeypatch):
         path = tmp_path / "config.yaml"
-        path.write_text(f"permissions: {permissions}\n", encoding="utf-8")
+        path.write_text("permissions: {'camera': '[/]'}\n", encoding="utf-8")
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}

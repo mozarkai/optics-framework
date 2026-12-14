@@ -63,12 +63,6 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
 
-    def __init__(self, driver: Any = None):
-        self.driver = driver
-
-    def capture(self):
-        raise NotImplementedError("AppiumWeb does not capture screenshots.")
-
     def get_interactive_elements(self, filter_config: list[str] | None = None, compact: bool = False) -> list:
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
         if not self._reads_native_screen():
@@ -144,8 +138,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     @staticmethod
     def _uncover(driver: Any, target: Any) -> bool:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot;
-        whether it did."""
+        """Close the on-screen keyboard if it covers ``target`` at the end of the page; returns whether it did."""
         if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             return False
         driver.execute_script(_CLOSE_KEYBOARD_JS)

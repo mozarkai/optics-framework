@@ -1,20 +1,23 @@
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
 current_test_case: ContextVar[str] = ContextVar("current_test_case", default=None)
+# On the monotonic clock: a step that listens does not judge the sound of the test case before it.
+case_started: ContextVar[float | None] = ContextVar("case_started", default=None)
 element_names: ContextVar[dict[str, str]] = ContextVar("element_names")
 fallback_candidates: ContextVar[tuple[Sequence[Any], ...] | None] = ContextVar("fallback_candidates", default=None)
 fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_alternatives", default=None)
-# The runner's own record of the run's popups; without a runner (a library or live session) a keyword layer keeps its own.
-popup_run: ContextVar[Any] = ContextVar("popup_run", default=None)
 # Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
-# A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
-devices_meeting: ContextVar[Any] = ContextVar("devices_meeting", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
+# True while the popup guard runs a rule's module, whose steps are not steps of the test.
+popup_working: ContextVar[bool] = ContextVar("popup_working", default=False)
+case_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = ContextVar(
+    "case_start_guard", default=nullcontext,
+)
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
 
 
@@ -24,11 +27,10 @@ def observe_nested_step(module: str, index: int, keyword: str):
 
 
 @contextmanager
-def case_scope(test_case: str, popup: Any) -> Iterator[None]:
-    """Run one test case with its name and the runner's popup record bound, then restore what was bound before."""
-    case, record = current_test_case.set(test_case), popup_run.set(popup)
+def case_scope(test_case: str) -> Iterator[None]:
+    """Run one test case with its name bound, then restore what was bound before."""
+    case = current_test_case.set(test_case)
     try:
         yield
     finally:
-        popup_run.reset(record)
         current_test_case.reset(case)

@@ -177,12 +177,24 @@ Each run writes to `my_test_project/execution_output/`:
 
 `optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
 
+### Isolate independent cases
+
+Set `case_isolation: true` at the top level of `config.yaml` to start each test case in a fresh session. Test Setup, the case and Test Teardown share that session. Suite Setup and Suite Teardown each get their own. The default is `false`, because many suites share state between cases on purpose, for example a sign-in in Suite Setup.
+
+| Driver | Fresh session per case |
+| --- | --- |
+| `playwright` (launched locally, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
+| `selenium` (Chrome) | A new ChromeDriver session with a temporary profile. |
+
+Other drivers, persistent profiles, attached browsers, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
+
 ## One suite, many targets
 
 | Target | Driver |
 |---|---|
 | Android, iOS | `appium` with UiAutomator2 or XCUITest |
 | Web | `playwright` or `selenium` |
+| Your own signed-in Chrome, Brave or Edge | `chrome` with `chrome_screen`, after `optics chrome setup` |
 | Android TV, Samsung Tizen, LG webOS | `appium` |
 | macOS, Linux and Windows apps (Windows is experimental) | `appium` with appium-xa11y-driver |
 | Production devices that block debugging and screenshots | `ble`: a Bluetooth dongle taps and types, and `camera_screenshot` reads the screen |
@@ -314,7 +326,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 
 | Kind | Keywords |
 |---|---|
-| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Get Text · Sleep · Execute Script |
+| **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Set Network · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
 | **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |

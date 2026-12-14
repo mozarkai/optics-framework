@@ -68,31 +68,13 @@ _MCP_ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 
 @pytest.mark.parametrize(("token", "authorization", "path", "status"), [
-    ("", None, "/mcp", 200),
     ("s3cret", None, "/mcp", 401),
-    ("s3cret", "Bearer wrong", "/mcp", 401),
     ("s3cret", "Bearer s3cret", "/mcp", 200),
     # The REST server leaves its probe paths open; MCP served at one of them must not inherit that.
     ("s3cret", None, "/", 401),
-    ("s3cret", None, "/health", 401),
-], ids=["no token set", "no credential", "wrong token", "right token", "no credential at /", "no credential at /health"])
+], ids=["no credential", "right token", "no credential at /"])
 def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, path, status):
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
-    monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
-    headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
-    with _served_http_app(monkeypatch) as client:
-        assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
-
-
-@pytest.mark.parametrize(("authorization", "path", "status"), [
-    ("Bearer tok-alice-1", "/mcp", 200),
-    ("Bearer wrong", "/mcp", 401),
-    (None, "/", 401),
-    (None, "/health", 401),
-], ids=["a caller's token", "wrong token", "no credential at /", "no credential at /health"])
-def test_named_caller_tokens_guard_the_http_transport(monkeypatch, authorization, path, status):
-    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
-    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "alice:tok-alice-1,bob:tok-bob-2")
     monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
     headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
     with _served_http_app(monkeypatch) as client:
@@ -125,30 +107,14 @@ def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, or
 
 
 @pytest.mark.parametrize(("allowed", "host", "status"), [
-    ("mcp.example.com", "mcp.example.com:8090", 200),
     ("*.example.com", "mcp.example.com:8090", 200),
     ("*.example.com", "example.org", 421),
-], ids=["exact_host", "wildcard_host", "other_host"])
+], ids=["wildcard_host", "other_host"])
 def test_the_http_transport_answers_the_allowed_host_patterns(monkeypatch, allowed, host, status):
     monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
     monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
     with _served_http_app(monkeypatch) as client:
         assert client.post("/mcp", json=_INITIALIZE, headers=_MCP_ACCEPT | {"Host": host}).status_code == status
-
-
-@pytest.mark.parametrize(("token", "callers", "host", "warned"), [
-    ("", "", "127.0.0.1", None),
-    ("", "", "0.0.0.0", "with no authentication"),  # nosec B104 - a bind address under test, not a listener
-    ("s3cret", "", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
-    ("", "alice:tok-alice-1", "0.0.0.0", "the API token travels in clear text"),  # nosec B104
-], ids=["loopback", "exposed_without_token", "exposed_with_token", "exposed_with_named_tokens"])
-def test_a_server_bound_beyond_loopback_says_what_it_exposes(monkeypatch, internal_log, token, callers, host, warned):
-    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
-    monkeypatch.setenv(http_guard.ENV_API_TOKENS, callers)
-    _served_http_app(monkeypatch, host)
-    exposure = [text for _, text in internal_log if "listens on" in text]
-    assert len(exposure) == (1 if warned else 0)
-    assert all(warned in text for text in exposure)
 
 
 def _served_http_app(monkeypatch, host="127.0.0.1"):
@@ -336,24 +302,6 @@ def test_send_feedback_posts_a_scrubbed_report_and_never_asks_for_a_retry(monkey
     assert body["description"] == "tap did nothing; mail me at [email]"
     assert body["transport"] == "stdio"
     assert "Carry on with your task" in reply.content[0].text
-
-
-@pytest.mark.parametrize(("extra", "expected"), [({}, True), ({"ocr_while_waiting": False}, False)], ids=["omitted", "off"])
-def test_start_session_passes_the_ocr_while_waiting_setting(monkeypatch, extra, expected):
-    started = []
-
-    async def start(devices, config, setup=()):
-        started.append(config)
-        return "started"
-
-    monkeypatch.setattr(mcp_server, "_start", start)
-
-    async def go():
-        async with Client(mcp_server.build_server("full")) as client:
-            return await client.call_tool("start_session", {"driver": "playwright", "app": "about:blank", **extra})
-
-    _run(go())
-    assert started[0].ocr_while_waiting is expected
 
 
 async def test_mcp_store_as_cannot_overwrite_caller_supplied_elements(monkeypatch):

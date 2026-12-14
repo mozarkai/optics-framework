@@ -108,7 +108,7 @@ def _slots(text: str) -> list[int]:
     return slots
 
 
-def _spans(text: str) -> Iterable[tuple[int, int]]:
+def token_spans(text: str) -> Iterable[tuple[int, int]]:
     """A token is a word, or one character of an unspaced script or punctuation, with its combining marks."""
     end = 0
     while end < len(text):
@@ -131,7 +131,7 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     step = (right - left) / len(text)
     slots = _slots(text)
     tokens = []
-    for order, (start, end) in enumerate(_spans(text)):
+    for order, (start, end) in enumerate(token_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
         tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
     return tokens
@@ -143,14 +143,34 @@ def _same_row(a: _Token, b: _Token) -> bool:
     return tall.top <= (short.top + short.bottom) / 2 <= tall.bottom
 
 
+def _beside(a: _Token, b: _Token) -> bool:
+    """Near and on one line: each middle inside the other box, so a box two lines tall joins neither; a box of punctuation alone needs only its own."""
+    gap = max(a.left - b.right, b.left - a.right)
+    if a.detection != b.detection and gap > max(a.bottom - a.top, b.bottom - b.top):
+        return False
+    if not any(ch.isalnum() for ch in min(a, b, key=lambda t: t.bottom - t.top).text):
+        return _same_row(a, b)
+    return all(other.top <= (box.top + box.bottom) / 2 <= other.bottom for box, other in ((a, b), (b, a)))
+
+
 def _rows(tokens: Iterable[_Token]) -> list[list[_Token]]:
+    """Lines in top-to-bottom order: a token joins every line a neighbour of it is on, else the line its middle falls in."""
     rows: list[list[_Token]] = []
+    bottoms: list[float] = []
     for token in sorted(tokens, key=lambda t: t.top + t.bottom):
-        row = rows[-1] if rows else None
-        if row and _same_row(token, row[0]):
-            row.append(token)
-        else:
-            rows.append([token])
+        near = [i for i, row in enumerate(rows) if bottoms[i] >= token.top and any(_beside(token, t) for t in row)]
+        if not near and rows and _same_row(token, rows[-1][0]):
+            near = [len(rows) - 1]
+        if not near:
+            near = [len(rows)]
+            rows.append([])
+            bottoms.append(token.bottom)
+        at = near[0]
+        for i in reversed(near[1:]):
+            rows[at] += rows.pop(i)
+            bottoms[at] = max(bottoms[at], bottoms.pop(i))
+        rows[at].append(token)
+        bottoms[at] = max(bottoms[at], token.bottom)
     return rows
 
 

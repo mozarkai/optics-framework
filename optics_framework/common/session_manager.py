@@ -12,7 +12,8 @@ from typing import Any, Callable, Dict, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
-from optics_framework.common.factories import DeviceFactory
+from optics_framework.common.audio_recorder import Recorder, SessionAudio, Timeline
+from optics_framework.common.factories import AudioSourceFactory, DeviceFactory, SpeechToTextFactory, TextToSpeechFactory
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
@@ -21,14 +22,14 @@ from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
 
 
-def _check_driver_names(enabled_driver_configs: list[dict[str, Any]]) -> None:
-    """Confirm each enabled driver module exists without importing its optional client SDK (used by dry_run)."""
-    for item in enabled_driver_configs:
+def _check_module_names(enabled_configs: list[dict[str, Any]], package: str) -> None:
+    """Confirm each enabled engine module exists without importing its optional client SDK (used by dry_run)."""
+    for item in enabled_configs:
         for name in item:
-            if importlib.util.find_spec(f"{DeviceFactory.DEFAULT_PACKAGE}.{name}") is None:
+            if importlib.util.find_spec(f"{package}.{name}") is None:
                 raise OpticsError(
                     Code.E0601,
-                    message=f"Module '{name}' not found in package '{DeviceFactory.DEFAULT_PACKAGE}'.",
+                    message=f"Module '{name}' not found in package '{package}'.",
                 )
 
 
@@ -92,14 +93,22 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
     return device
 
 
-def _end(session: "Session") -> None:
-    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+def _terminate_drivers(session: "Session") -> None:
     # Every fallback driver, not just the first that answers: a later one may have a browser open.
     for driver in getattr(session.driver, "instances", [session.driver] if session.driver else []):
         try:
             driver.terminate()
         except Exception as e:
             internal_logger.warning("Failed to terminate driver %s: %s", driver, e)
+
+
+def _end(session: "Session") -> None:
+    """End what ``session`` drives and release what it holds; one part that fails does not keep the rest open."""
+    session.cancel_event.set()
+    # An audio source reads through its driver's link, so it stops before the driver closes that link.
+    if session.audio is not None:
+        session.audio.close()
+    _terminate_drivers(session)
     try:
         session.optics.close_element_sources()
     except Exception as e:
@@ -109,12 +118,16 @@ def _end(session: "Session") -> None:
     except Exception as e:
         internal_logger.warning("Failed to flush session events: %s", e)
     session.inline_templates.clear()
+    session.optics.drop_engines()
     _release(session.session_id, session._session_dir)
 
 
 def _end_group(group: "Session") -> None:
+    parts = [*group.devices.values(), group]
+    for part in parts:
+        part.cancel_event.set()
     group.idle.stop()
-    for part in [*group.devices.values(), group]:
+    for part in parts:
         _end(part)
 
 
@@ -182,12 +195,19 @@ class Session:
         self.session_id = session_id
         self.devices: Dict[str, "Session"] = {}
         self.group: "Session" = self
+        # A device of a pool run meets the others through this: (point, value, timeout_s) -> every device's value by its name.
+        self.meeting: Optional[Callable[[str, Optional[str], float], Dict[str, Optional[str]]]] = None
         self.device: Optional[str] = None
         self.idle = IdleDevices()
+        self.cancel_event = threading.Event()
+        self.audio: Optional[SessionAudio] = None
+        self.driver: Any = None
+        self.timeline = Timeline()
         self._session_dir: str = tempfile.mkdtemp(prefix="optics_session_")
         try:
             self._open(config, test_cases, modules, elements, apis, templates, error_definitions, open_devices, reports)
         except BaseException:
+            _terminate_drivers(self)
             _release(session_id, self._session_dir)
             raise
 
@@ -207,12 +227,37 @@ class Session:
                 with self.idle.busy(identifier):
                     thing = device.driver.connect() if device.driver else None
                 if thing is not None and got.setdefault(thing, identifier) != identifier:
-                    raise OpticsError(Code.E0501, message=(
-                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+                    raise OpticsError(Code.E0501, message=_shared_thing(thing[0], got[thing]))
             except Exception as error:
                 code = error.code if isinstance(error, OpticsError) else Code.E0102
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
+
+    def _case_driver(self) -> DriverInterface:
+        instances = self.driver.instances if self.driver else ()
+        if len(instances) != 1:
+            raise OpticsError(Code.E0501, "case_isolation requires exactly one driver per device.")
+        return instances[0]
+
+    def validate_case_isolation(self) -> None:
+        for part in self.devices.values() if self.devices else (self,):
+            try:
+                part._case_driver().validate_case_isolation()
+            except OpticsError as error:
+                prefix = f"Device {part.device}: " if part.device else ""
+                raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
+
+    def start_isolated_case(self, devices: set[str] | None) -> None:
+        parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
+        for part in parts:
+            try:
+                part.on_device(part._case_driver().start_isolated_case)
+            except Exception as error:
+                device = f" on device {part.device}" if part.device else ""
+                raise OpticsError(
+                    Code.E0102, f"Could not start a fresh session for the case{device}",
+                    cause=error, meta={"device": part.device} if part.device else None,
+                ) from error
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         output_dir = self.config.execution_output_path
@@ -283,8 +328,15 @@ class Session:
             _maybe_setup_junit(config, self.session_id, self.config.execution_output_path)
 
         if enabled_driver_configs and not open_devices:
-            _check_driver_names(enabled_driver_configs)
+            _check_module_names(enabled_driver_configs, DeviceFactory.DEFAULT_PACKAGE)
         self.driver = self.optics.get_driver() if enabled_driver_configs and open_devices else None
+        audio_configs = _get_enabled_config_list(self.config, "audio_sources")
+        if not open_devices:
+            for kind, factory in (("audio_sources", AudioSourceFactory), ("speech_to_text", SpeechToTextFactory), ("text_to_speech", TextToSpeechFactory)):
+                _check_module_names(_get_enabled_config_list(self.config, kind), factory.DEFAULT_PACKAGE)
+        if audio_configs and open_devices:
+            self.audio = SessionAudio(
+                AudioSourceFactory.get_sources(audio_configs, self.driver), Recorder(self.config.audio_buffer_s))
         self.event_queue = asyncio.Queue()
         self.keyword_lock = asyncio.Lock()
         self.request_lock = asyncio.Lock()
@@ -332,7 +384,8 @@ class SessionManager(SessionHandler):
         session_id = str(uuid.uuid4())
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
-        own_config = config.model_copy(update={"devices": {}}) if devices else config
+        # The session that holds a run's devices drives none itself, so it records none.
+        own_config = config.model_copy(update={"devices": {}, "audio_sources": []}) if devices else config
         session: Optional[Session] = None
         try:
             session = Session(session_id, own_config, test_cases, *shared)
@@ -402,3 +455,10 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+def _shared_thing(driver: str, other: str) -> str:
+    """Why a device that connected to what ``other`` already uses cannot start, and what to set."""
+    if driver == "chrome":
+        return f"it connected to the browser profile of {other}; set its own capabilities.profile in the entry of each device"
+    return f"the server gave it the phone of {other}; set the udid of its own phone in the entry of each device"
