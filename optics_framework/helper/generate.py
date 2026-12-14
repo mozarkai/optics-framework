@@ -790,6 +790,8 @@ class RobotGenerator(TestFrameworkGenerator):
                     # Robot also has a built-in Evaluate with a different signature.
                     name = "optics_framework.optics.Optics.Evaluate"
                 clean_params, store_as = split_store_as(params)
+                # The runner keeps nothing from a step that runs a module, so neither does the suite.
+                store_as = None if keyword in modules else store_as
                 args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
                 if store_as:
                     # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
