@@ -147,6 +147,17 @@ class DeviceValues(MutableMapping[str, List[str]]):
                 message=f"'{name}' is a value of device {self.held[name]}, so a step cannot store it.")
 
 
+class TableValues(list[str]):
+    """One text value for ordinary keywords, with its rows for Run Loop.
+
+    Keeping both on the same entry makes replacement and scope restoration atomic.
+    """
+
+    def __init__(self, text: str, rows: list[Any]) -> None:
+        super().__init__([text])
+        self.rows = rows
+
+
 class ElementData(BaseModel):
     """Structure for elements.
 
@@ -156,8 +167,13 @@ class ElementData(BaseModel):
     """
     elements: Dict[str, List[str]] = Field(default_factory=dict)
     secrets: set[str] = Field(default_factory=set, exclude=True)
-    def store(self, name: str, value: str) -> None:
-        self.elements[name] = [value]
+
+    def store(self, name: str, value: str, *, rows: list[Any] | None = None) -> None:
+        if rows is None:
+            self.elements[name] = [value]
+        else:
+            register_marked_secret(value)
+            self.elements[name] = TableValues(value, rows)
         written = test_context.step_stores.get()
         if written is not None:
             written.add(name)
