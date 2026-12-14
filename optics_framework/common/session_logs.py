@@ -4,7 +4,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
-from typing import Optional, TypedDict
+from typing import Optional, Protocol, TypedDict
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger, mask_log_secrets
@@ -15,6 +15,13 @@ class LogRecord(TypedDict):
     level: str
     source: str
     message: str
+
+
+class LogReader(Protocol):
+    """Side-channel log source attached to a driver that has no native log stream."""
+
+    def read(self, since_last_call: bool = False) -> list[LogRecord]: ...
+    def close(self) -> None: ...
 
 
 LEVELS = ("debug", "info", "warning", "error")
