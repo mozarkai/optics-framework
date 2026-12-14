@@ -1033,8 +1033,12 @@ class FlowControl:
                     hint="Use '+N days', '-N days', 'today' or 'now'.",
                 )
             unit = match.group(3)
-            if not unit.startswith("day"):
-                raise OpticsError(Code.E0403, message=f"Unsupported unit in expression: {unit}")
+            if unit not in ("day", "days"):
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Unsupported unit in expression: {unit}",
+                    hint="Use '+N days', '-N days', 'today' or 'now'.",
+                )
             try:
                 days = int(match.group(2))
                 base_date += timedelta(days=days if match.group(1) == "+" else -days)
