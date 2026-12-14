@@ -3,9 +3,11 @@ import io
 import json
 import logging
 import sys
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 import optics_framework.api.action_keyword as action_keyword_module
 import optics_framework.common.agent_core as agent_core_module
@@ -103,6 +105,7 @@ class _FakeResponse:
         self.text = text
         self.content = self.text.encode()
         self.history = []
+        self.request = requests.Request("GET", "http://dummy/foo").prepare()
 
     def json(self):
         if self._json_data is None:
@@ -111,7 +114,7 @@ class _FakeResponse:
 
     @property
     def elapsed(self):
-        return SimpleNamespace(total_seconds=lambda: 0.01)
+        return timedelta(milliseconds=10)
 
 
 @pytest.fixture
