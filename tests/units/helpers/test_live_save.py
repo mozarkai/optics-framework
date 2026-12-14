@@ -22,6 +22,8 @@ class _Controller(LiveController):
         self._stored_names = set()
         self._unsaved_stores = {}
         self.session = session
+        # The keywords these tests record, which take no params here.
+        self.keyword_map = {"launch_app": lambda: None, "scroll": lambda: None}
 
 
 @pytest.fixture

@@ -622,7 +622,7 @@ class LiveController:
         if result.status is ActionStatus.PASS:
             self._focus.moved(func_name, typing[1])
             self._keep_stores(result.stored)
-            self.recorded.append((func_name, self._recorded_params(method, func_name, params, typing, secret, store_as)))
+            self.recorded.append((func_name, self._typed_params(method, func_name, params, typing, secret, store_as)))
             self.saved = False
             result.recorded = True
         return result
@@ -796,10 +796,7 @@ class LiveController:
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
         """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
         value_param = _SECRET_PARAMS.get(func_name, "")
-        try:
-            bound = bind(method, params, hidden=True)
-        except ValueError:
-            return {}, None, None
+        bound = self._bound(method, params)
         element = str(bound.get("element", ""))
         var = utils.whole_var_name(element) or ""
         locators = (self.session.elements.get_element(var) if var and self.session.elements else None) or [element]
@@ -826,29 +823,44 @@ class LiveController:
         values = (utils.strip_sensitive_prefix(value) for value in self._session_elements().elements.get(name, ()))
         return [value for value in values if typed_secret(into, value)]
 
-    def _recorded_params(
+    @staticmethod
+    def _bound(method: Callable[..., Any], params: list[str]) -> dict[str, Value]:
+        """``params`` bound to ``method`` as the runner binds them, hidden params included; empty when they bind to no
+        name: a call with no params, or a *args keyword (Run Loop, Condition), whose extra values bind refuses."""
+        try:
+            return bind(method, params, hidden=True)
+        except ValueError:
+            return {}
+
+    def _typed_params(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
         store_as: str | None,
     ) -> list[str]:
-        """``params`` as /save writes them, with each secret moved to a secret element: a value typed into a secret
-        field or a secret prompt answer, and any other param that is a secret (``is_secret_value``: marked ``@:``, or
-        registered, as an API call's token is), except a locator. A whole ``${name}`` stays a reference, so a replay
-        reads the value then.
+        """``params`` with a raw value typed into a secret field moved to a secret element. Only the screen at the step
+        shows the field, so this rule runs as the step is recorded; every other secret is moved at /save."""
+        bound, _, into = typing
+        if not secret or into is None:
+            return params
+        typed = {TYPED_VALUE_PARAMS[func_name]: self._secret_reference(secret, secret_hint(into))}
+        stored = [f"{utils.STORE_AS}={store_as}"] if store_as else []
+        return [*runner_params(method, {**bound, **typed}), *stored]
+
+    def _secret_params(self, func_name: str, params: list[str]) -> list[str]:
+        """``params`` as /save writes them, with each param that is a secret (``is_secret_value``: marked ``@:``, or
+        registered, as an API call's token is) moved to a secret element, except a locator. A whole ``${name}`` stays a
+        reference, so a replay reads the value then.
 
         Invoke API also learns ordinary cookie values, and a locator that is one finds its element: moved, it would
         replay as ``<redacted>``."""
-        bound, _, into = typing
+        method = self.keyword_map[func_name]
+        call_params, store_as = split_store_as_params(params)
+        bound = self._bound(method, call_params)
         if not bound:
-            # Nothing bound: a call with no params, or a *args keyword (Run Loop, Condition), whose extra values bind
-            # refuses.
             return self._recorded_tokens(func_name, params)
-        moved: dict[str, str] = {}
-        for name, value in bound.items():
-            text = str(value)
-            if secret and name == _SECRET_PARAMS[func_name]:
-                moved[name] = self._secret_reference(secret, secret_hint(into) if into is not None else "")
-            elif name not in element_params(func_name) and is_secret_value(text):
-                moved[name] = self._secret_reference(text, "")
+        moved = {
+            name: self._secret_reference(str(value), "") for name, value in bound.items()
+            if name not in element_params(func_name) and is_secret_value(str(value))
+        }
         if not moved:
             return params
         stored = [f"{utils.STORE_AS}={store_as}"] if store_as else []
@@ -932,6 +944,7 @@ class LiveController:
             if conflicts:
                 raise SaveConflictError(conflicts)
 
+        self._redact_learned_secrets()
         step_count = len(self.recorded)
         self._append_module_csv(modules_path, mod)
         self._append_test_case_csv(test_cases_path, tc, mod)
@@ -959,6 +972,12 @@ class LiveController:
             appended_module=module_exists,
             appended_test_case=test_case_exists,
         )
+
+    def _redact_learned_secrets(self) -> None:
+        """Move each secret in the recorded steps' params to a secret element. Run at /save rather than per step, so a
+        value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
+        self._use_session_secrets()
+        self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:

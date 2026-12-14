@@ -110,8 +110,9 @@ def test_live_calls_a_project_api_and_keeps_its_extract(controller):
 
 
 def test_live_never_saves_a_token_an_api_call_returned(controller, server, tmp_path):
-    for command in (f"launch_app {server}/", "invoke_api shop.order", "enter_text css=#coupon ${access_token}",
-                    f"enter_text css=#coupon {ACCESS_TOKEN}", f"set_clipboard_text {ACCESS_TOKEN}",
+    # The token is copied before the API call that teaches it, so only /save can tell it is a secret.
+    for command in (f"launch_app {server}/", f"set_clipboard_text {ACCESS_TOKEN}", "invoke_api shop.order",
+                    "enter_text css=#coupon ${access_token}", f"enter_text css=#coupon {ACCESS_TOKEN}",
                     "enter_text css=#voucher @:791", "enter_text css=#pin 42",
                     f"run_loop Pause ${{code}} '1 | {ACCESS_TOKEN}' store_as=${{runs}}",
                     f"run_loop Pause store_as=${{first}} ${{code}} '[\"{ACCESS_TOKEN}\"]'",
