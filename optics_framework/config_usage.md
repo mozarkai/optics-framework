@@ -163,17 +163,22 @@ elements_sources:
 ```
 
 ### usb_screenshot
-- What it does: Reads the screen of a phone on USB, for a `ble` project that has no webcam. It only takes screenshots: taps still go through the dongle, and elements come from OCR and template matching.
+- What it does: Reads the screen of a phone on USB, for a `ble` (or any other) project that has no native driver screen source. It only takes screenshots: taps still go through the driver, and elements come from OCR and template matching.
 - Android: `adb exec-out screencap -p`, with USB debugging on. iOS: `xcrun devicectl device capture screenshot`, on a Mac with Xcode, the phone in Developer Mode and trusting the Mac.
-- `capabilities.serial`: the Android serial or iOS UDID; leave it out when one phone is attached.
-- `capabilities.platform`: `android` or `ios`; taken from the `ble` driver when left out.
+- `capabilities.serial`: the Android serial or iOS UDID; leave it out when one USB phone is attached.
+- `capabilities.platform`: `android` or `ios`; taken from the driver when left out.
+- `capabilities.log_package`: optional Android application ID (for example `com.example.checkout`) to restrict `Get Logs` to that app's exclusive Android UID.
+- **Android `Get Logs` over USB**: enabled automatically for local Android `usb_screenshot` sessions when the driver does not already provide its own logs. Without `log_package`, the first `Get Logs` call pins the attached USB ADB transport (`-t <transport_id>`) and reads the newest 2,000 binary `main` and `crash` records, then polls incrementally. With `log_package`, setup immediately verifies the pinned USB transport, current Android user, APK install, and exclusive UID, excludes pre-session records, and filters every binary Logcat record by kernel-recorded writer UID (covering restarts and secondary processes under that UID; shared UIDs, network/non-USB transports, and ambiguous devices are refused). Secrets are masked, device buffers stay intact, and each poll enforces an 8 MiB read cap plus 5-second host and device deadlines with a 1-second replay overlap. Camera-only BLE sessions (without `usb_screenshot`) still return `E0105`.
 - The `ble` `frame` must equal the screenshot size; `optics doctor` checks it.
-- A remote `optics serve` or HTTP MCP caller cannot use it.
-- Tips: a screen that blocks screenshots (Android `FLAG_SECURE`) comes back black and fails with `E0303`, so use a webcam for those apps. Some apps refuse to run while USB debugging is on. An iOS screenshot takes 1 to 2.5 s.
-```bash
+- A remote `optics serve` or HTTP MCP caller cannot use `usb_screenshot` or USB logs (`E0501`).
+- Tips: a screen that blocks screenshots (Android `FLAG_SECURE`) comes back black and fails with `E0303`, so use a webcam for those apps. Some apps refuse to run while USB debugging is on. An iOS screenshot takes 1 to 2.5 s. If multiple phones are paired or attached, set both `ble.capabilities.host` and `usb_screenshot.capabilities.serial` to confirm they name the same physical phone.
+```yaml
 elements_sources:
   - usb_screenshot:
       enabled: true
+      capabilities:
+        serial: "YOUR_ADB_SERIAL"       # optional when one USB phone is attached
+        log_package: com.example.app    # optional: strict exclusive-UID app scoping
 ```
 
 ### selenium_find_element
