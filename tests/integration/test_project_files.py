@@ -129,7 +129,6 @@ def test_test_cases_run_in_folder_and_file_name_order(project, dry_run):
     assert [case.get("name") for case in junit.iter("testcase")] == ["login", "signup", "cart", "checkout"]
 
 
-
 API_FILE = """api:
   collections:
     shop:

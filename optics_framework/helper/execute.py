@@ -50,7 +50,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
-from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, skip_scan_dir, walk_project
+from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -122,15 +122,11 @@ def load_elements(element_files: List[str]) -> ElementData:
 
 def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
-    project_dir = Path(project_path)
-
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
-
-    for image_file in project_dir.rglob('*'):
-        if image_file.is_file() and image_file.suffix.lower() in image_extensions and not any(
-            skip_scan_dir(part) for part in image_file.relative_to(project_dir).parts[:-1]
-        ):
-            template_data.add_template(image_file.name, str(image_file))
+    for root, _dirs, files in walk_project(project_path):
+        for name in files:
+            if Path(name).suffix.lower() in image_extensions:
+                template_data.add_template(name, os.path.join(root, name))
     return template_data
 
 
