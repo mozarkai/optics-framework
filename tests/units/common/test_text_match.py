@@ -25,6 +25,13 @@ def test_levels_follow_the_unicode_bidirectional_algorithm(text, expected):
     assert _levels(text) == expected
 
 
+@pytest.mark.parametrize(("openers", "closing_bracket_level"), [(63, 1), (64, 0)])
+def test_a_bracket_stack_overflow_leaves_no_pair_for_n0(openers, closing_bracket_level):
+    """Past 63 open brackets BD16 gives up on the line, so the pair it had already found stops reordering too."""
+    text = "a\u05d0(12)" + "(" * openers
+    assert _levels(text)[:6] == [0, 1, 1, 2, 2, closing_bracket_level]
+
+
 def detection(text, left, top, right, bottom):
     return [(left, top), (right, top), (right, bottom), (left, bottom)], text, 0.9
 

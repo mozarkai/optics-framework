@@ -183,14 +183,19 @@ def _rule_w7(kinds: list[str], side: str) -> None:
 
 
 def _bracket_pairs(text: str) -> list[tuple[int, int]]:
-    """The bracket pairs of rule BD16, in the order they open."""
+    """The bracket pairs of rule BD16, in the order they open.
+
+    An opener with no room left on the 63 element stack ends BD16 for the whole line and returns no
+    pairs at all, as BD16 asks. Keeping the pairs found before the overflow would let N0 still turn an
+    earlier pair, which is the one thing the rule gives up on a line it cannot read.
+    """
     stack: list[tuple[str, int]] = []
     pairs: list[tuple[int, int]] = []
     for i, char in enumerate(text):
         char = _CANONICAL_BRACKETS.get(char, char)
         if char in _OPEN_BRACKETS:
             if len(stack) == _MAX_BRACKET_PAIRS:
-                break
+                return []
             stack.append((_OPEN_BRACKETS[char], i))
         elif char in _CLOSE_BRACKETS:
             _close_bracket(stack, pairs, char, i)
