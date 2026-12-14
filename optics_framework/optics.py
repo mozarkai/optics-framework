@@ -1015,6 +1015,11 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
 
+    @keyword("Set Network")
+    @_forwards("action_keyword")
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the network (offline) or give it back (online)."""
+
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:
