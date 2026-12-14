@@ -724,8 +724,6 @@ class ActionKeyword:
             if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
             raise _not_located(element, locate_error)
-        if act_ran:
-            fallback.input_sent()
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
         return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
 
@@ -733,6 +731,8 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
+        if act_ran:
+            fallback.input_sent()
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
