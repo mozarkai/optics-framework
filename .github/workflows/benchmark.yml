@@ -1,0 +1,97 @@
+name: benchmark
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  speed-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POETRY_VIRTUALENVS_IN_PROJECT: "true"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        id: python
+        with:
+          python-version: "3.12"
+
+      - name: Cache virtualenv
+        id: venv-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .venv
+          key: bench-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}
+          restore-keys: |
+            bench-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-
+
+      - name: Install Poetry and dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        env:
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --no-interaction
+
+      - name: Run micro-benchmarks
+        run: |
+          .venv/bin/pytest -c pytest.toml --no-cov -o addopts="" tests/benchmarks \
+            --benchmark-only \
+            --benchmark-warmup=on \
+            --benchmark-json=pr-benchmark.json
+
+      - name: Save baseline on main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: pr-benchmark.json
+          key: optics-bench-main-${{ github.sha }}
+
+      - name: Restore baseline from main
+        if: github.event_name == 'pull_request'
+        id: restore-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: base-benchmark.json
+          key: optics-bench-main-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            optics-bench-main-
+
+      - name: Compare latency and evaluate gate
+        if: github.event_name == 'pull_request' && steps.restore-base.outputs.cache-hit != ''
+        id: gate
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/benchmark_gate.py base-benchmark.json pr-benchmark.json bench-summary.md
+
+      - name: Publish PR latency summary
+        if: github.event_name == 'pull_request' && hashFiles('bench-summary.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          MARKER="<!-- optics-speed-benchmark -->"
+          BODY=$(printf "%s\n%s" "$MARKER" "$(cat bench-summary.md)")
+          COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" -f body="$BODY"
+          else
+            gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" -f body="$BODY"
+          fi
+
+      - name: Enforce regression threshold
+        if: github.event_name == 'pull_request' && steps.gate.outcome == 'failure'
+        run: exit 1

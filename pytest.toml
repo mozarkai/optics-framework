@@ -1,6 +1,6 @@
 [pytest]
 minversion = "9.0.0"
-addopts = ["-ra", "-q", "--cov=optics_framework"]
+addopts = ["-ra", "-q", "--cov=optics_framework", "--ignore=tests/benchmarks"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [
