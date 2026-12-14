@@ -92,6 +92,17 @@ def _tokens(step: str) -> List[str]:
 def _keyword_slug(name: str) -> str:
     return "_".join(name.replace("_", " ").split()).lower()
 
+class _ModuleNameSet(set):
+    """Project module names with a precomputed normalized-name lookup."""
+
+    def __init__(self, names=()):
+        super().__init__(names)
+        self._slug_lookup = {}
+
+        for name in sorted(self, key=str):
+            name = str(name)
+            if "${" not in name:
+                self._slug_lookup.setdefault(_keyword_slug(name), name)
 
 # The SDK/Robot facade (optics.py) exposes two keyword names the runtime map does not:
 # an alias of press_element and the session teardown. They still belong in the catalogue,
@@ -153,13 +164,18 @@ def _keyword_names() -> frozenset:
 def _matched_module_name(step: str, module_names: Set[str]) -> Optional[str]:
     if step in module_names:
         return step
+
     step_slug = _keyword_slug(step)
+
+    if isinstance(module_names, _ModuleNameSet):
+        return module_names._slug_lookup.get(step_slug)
+
     for name in sorted(module_names, key=str):
         name = str(name)
         if "${" not in name and _keyword_slug(name) == step_slug:
             return name
-    return None
 
+    return None
 
 def _split_at_variable(step: str) -> Optional[Tuple[str, List[str]]]:
     """The legacy split, for a step the catalogue cannot claim: the keyword is everything
@@ -599,8 +615,13 @@ class YAMLDataReader(DataReader):
         entries = yaml_section(self.read_file(file_path), "modules")
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
-        known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
+        local_names = {str(name).strip() for name, _ in entries if str(name).strip()}
         modules = {}
+
+        if isinstance(module_names, _ModuleNameSet):
+            known_modules = module_names
+        else:
+            known_modules = set(module_names or ()) | local_names
         for name, written in entries:
             name = str(name).strip()
             where = f"{file_path}: module '{name}'"

@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import console_logs_to_stderr, inter
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
+    _ModuleNameSet,
     is_elements_header,
     merge_dicts,
     read_popup_rules,
@@ -85,6 +86,7 @@ def load_modules(module_files: List[str]) -> ModuleData:
     module_names: Set[str] = set()
     for file_path in module_files:
         module_names |= _read_module_names(_reader_for(file_path), file_path)
+    module_names = _ModuleNameSet(module_names)
     for file_path in module_files:
         reader = _reader_for(file_path)
         modules = (

@@ -1,15 +1,51 @@
 import pytest
 
 from optics_framework.common.runner.data_reader import (
+    _ModuleNameSet,
+    _matched_module_name,
     CSVDataReader,
     YAMLDataReader,
     parse_module_step,
 )
+from optics_framework.helper.execute import load_modules
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, Node, Phone, RecordingEvents, phone_keywords
+
+
+def test_module_name_index_preserves_exact_match_priority():
+    names = _ModuleNameSet({"SLEEP WELL", "Sleep Well"})
+    assert _matched_module_name("Sleep Well", names) == "Sleep Well"
+
+
+def test_module_name_index_preserves_sorted_collision_order():
+    names = _ModuleNameSet({"sleep_well", "Sleep Well"})
+    assert _matched_module_name("SLEEP WELL", names) == "Sleep Well"
+
+
+def test_module_name_index_excludes_variable_names_from_normalized_matches():
+    names = _ModuleNameSet({"${module} Name"})
+    assert _matched_module_name("${module}_Name", names) is None
+
+
+def test_load_modules_resolves_cross_file_module_references(tmp_path):
+    caller = _write(
+        tmp_path,
+        "a.yaml",
+        "Modules:\n  - Caller:\n      - Sleep Well\n",
+    )
+    defined = _write(
+        tmp_path,
+        "b.yaml",
+        "Modules:\n  - Sleep Well:\n      - Sleep 1\n",
+    )
+
+    modules = load_modules([caller, defined]).modules
+
+    assert modules["Caller"] == [("Sleep Well", [])]
+    assert modules["Sleep Well"] == [("Sleep", ["1"])]
 
 
 def _write(tmp_path, name, content):
@@ -80,3 +116,20 @@ class TestYAMLDataReader:
         names = self.reader.read_module_names(caller) | self.reader.read_module_names(defined)
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
+
+def test_load_modules_keeps_indexes_isolated_between_loads(tmp_path):
+    first = _write(
+        tmp_path,
+        "first.yaml",
+        "Modules:\n  - Sleep Well:\n      - Sleep 1\n",
+    )
+    second = _write(
+        tmp_path,
+        "second.yaml",
+        "Modules:\n  - Caller:\n      - Sleep Well\n",
+    )
+
+    load_modules([first])
+    modules = load_modules([second]).modules
+
+    assert modules["Caller"] == [("Sleep", ["Well"])]
