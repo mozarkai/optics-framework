@@ -1222,10 +1222,9 @@ class FlowControl:
             return
         self._max_ms_warned.add(identifier)
         source = "request.timeout" if api_def.request.timeout else "default request timeout"
-        execution_logger.warning(
-            "API '%s': expected_result.max_ms of %d ms is not below its %s of %d s,"
-            " so a response that stalls that long fails with E0401 before max_ms is checked.",
-            identifier, max_ms, source, timeout,
+        dry_run_warning(
+            f"API '{identifier}': expected_result.max_ms of {max_ms} ms is not below its {source} of {timeout} s,"
+            " so a response that stalls that long fails with E0401 before max_ms is checked."
         )
 
     @checked_in_dry_run("api_identifier", _api_extracts)
