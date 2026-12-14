@@ -187,6 +187,63 @@ class TestInvokeApi:
         assert "api_details.log" not in (explain(error.value).hint or "")
 
 
+def _api_answering(flow_control, monkeypatch, fake_response, status, expected_result):
+    """Register testcol.bar with the given expected_result, answering every request with ``status``."""
+    api_def = ApiDefinition(
+        name="bar",
+        endpoint="/foo",
+        request=RequestDefinition(method="GET"),
+        expected_result=expected_result,
+    )
+    flow_control.session.apis.collections["testcol"] = ApiCollection(
+        name="testcol", base_url="http://dummy", apis={"bar": api_def},
+    )
+    response = fake_response(json_data={"token": "abc"}, status_code=status)
+    monkeypatch.setattr("requests.Session.request", lambda *a, **kw: response)
+
+
+_NO_EXPECTATION = {
+    "absent": None,
+    "empty": ExpectedResultDefinition(),
+    "extract only": ExpectedResultDefinition(extract={"token": "$.token"}),
+}
+
+
+class TestInvokeApiStatusWithoutExpectation:
+    @pytest.mark.parametrize("status", [500, 502, 503, 599])
+    @pytest.mark.parametrize("shape", list(_NO_EXPECTATION))
+    def test_a_server_error_fails_when_no_status_is_expected(self, flow_control, monkeypatch, fake_response, status, shape):
+        _api_answering(flow_control, monkeypatch, fake_response, status, _NO_EXPECTATION[shape])
+
+        with pytest.raises(OpticsError) as error:
+            flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code.E0410
+        assert f"returned status {status}" in str(error.value)
+        assert f"expected_status: {status}" in str(error.value)
+        assert flow_control.session.elements.get_first("token") is None
+
+    @pytest.mark.parametrize("status", [200, 201, 204, 400, 401, 403, 404, 429])
+    @pytest.mark.parametrize("shape", ["absent", "empty"])
+    def test_other_statuses_still_pass_when_no_status_is_expected(self, flow_control, monkeypatch, fake_response, status, shape):
+        _api_answering(flow_control, monkeypatch, fake_response, status, _NO_EXPECTATION[shape])
+
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == status
+
+    def test_an_expected_server_error_passes(self, flow_control, monkeypatch, fake_response):
+        _api_answering(flow_control, monkeypatch, fake_response, 500, ExpectedResultDefinition(expected_status=500))
+
+        assert flow_control.invoke_api("testcol.bar")["status_code"] == 500
+
+    def test_a_server_error_against_another_expected_status_names_both(self, flow_control, monkeypatch, fake_response):
+        _api_answering(flow_control, monkeypatch, fake_response, 500, ExpectedResultDefinition(expected_status=200))
+
+        with pytest.raises(OpticsError, match="returned status 500, expected 200") as error:
+            flow_control.invoke_api("testcol.bar")
+
+        assert error.value.code == Code.E0410
+
+
 class TestExpressionCondition:
     def test_a_variable_inside_quotes_is_refused(self, flow_control):
         run = _module_runner({"modA": ["ran:modA"], "modElse": ["ran:modElse"]})
