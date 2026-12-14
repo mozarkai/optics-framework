@@ -152,16 +152,24 @@ class _Workers(Multiprocess):
         super().__init__(config, target, sockets)
         self._metrics_dir = metrics_dir
         self._pids: set[int] = set()
+        self._exited: set[int] = set()
         self._stop_with = signal.SIGTERM
+
+    def _worker_pids(self) -> set[int]:
+        return {process.pid for process in self.processes if process.pid is not None}
+
+    def init_processes(self) -> None:
+        super().init_processes()
+        self._pids = self._worker_pids()
 
     def keep_subprocess_alive(self) -> None:
         # uvicorn replaces a worker that died or hung; the sessions it last counted must not outlive it
+        before = self._pids | self._worker_pids()
         super().keep_subprocess_alive()
-        pids = {process.pid for process in self.processes if process.pid is not None}
+        self._pids = self._worker_pids()
         if self._metrics_dir is not None:
-            for pid in self._pids - pids:
-                server_metrics.worker_exited(self._metrics_dir, pid)
-        self._pids = pids
+            self._exited |= before - self._pids
+            self._exited = {pid for pid in self._exited if not server_metrics.worker_exited(self._metrics_dir, pid)}
 
     def handle_int(self) -> None:
         # uvicorn passes Ctrl-C on as a SIGTERM, which a worker takes as the start of a drain
