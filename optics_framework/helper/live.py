@@ -333,11 +333,6 @@ def _undefined_element(name: str) -> OpticsError:
     return OpticsError(Code.E0901, message=f"Named element '{name}' is not defined in this project's elements.")
 
 
-def _secret_token(token: str, loop_value: bool) -> bool:
-    """Whether ``token`` is a secret, or, as a Run Loop iterable, holds one among the values the loop reads from it."""
-    return any(is_secret_value(str(value)) for value in (token, *(loop_values(token) if loop_value else ())))
-
-
 class LiveController:
     """Long-lived session controller keeping driver(s) open across interactive keyword calls and recordings."""
 
@@ -417,6 +412,8 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
+        # Values secret only because a ${name} filled them into a secret field: /save keeps them as written in other steps.
+        self._filled_secrets: set[str] = set()
         # A value that store_as kept is read again in each run, so /save does not write it as an element.
         self._stored_names: set[str] = set()
         # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
@@ -759,15 +756,20 @@ class LiveController:
         return result.value, result.strategy
 
     def _typing_and_secret(self, method: Callable[..., Any], func_name: str, params: list[str]) -> tuple[Typing, str]:
-        """The step's typing, and the raw value it types into a secret field.
+        """The step's typing, and the raw value it types into a secret field or gives as a secret prompt answer.
 
         That value, and each value held by a ``${name}`` it fills into a secret field, is masked in every later log
-        line and everywhere in the trajectory; the step itself keeps the reference.
+        line and everywhere in the trajectory; the step itself keeps the reference. A value that only this fill makes
+        secret is noted, so /save leaves it as written in other steps (``_saved_as_secret``); a value typed as written
+        into a secret field later, here or in an agent run, is moved in every step.
         """
         typing = self._typing(method, func_name, params)
         secret = self._typed_secret(func_name, typing)
-        for value in filter(None, (secret, *self._referenced_secrets(func_name, typing))):
-            mask_typed_secret(utils.strip_sensitive_prefix(value))
+        referenced = self._referenced_secrets(func_name, typing)
+        self._filled_secrets.update(value for value in referenced if not is_secret_value(value))
+        self._filled_secrets.discard(utils.strip_sensitive_prefix(secret))
+        for value in filter(None, (utils.strip_sensitive_prefix(secret), *referenced)):
+            mask_typed_secret(value)
             self.trace.typed_secrets.add(value)
         return typing, secret
 
@@ -846,9 +848,8 @@ class LiveController:
         return [*runner_params(method, {**bound, **typed}), *stored]
 
     def _secret_params(self, func_name: str, params: list[str]) -> list[str]:
-        """``params`` as /save writes them, with each param that is a secret (``is_secret_value``: marked ``@:``, or
-        registered, as an API call's token is) moved to a secret element, except a locator. A whole ``${name}`` stays a
-        reference, so a replay reads the value then.
+        """``params`` as /save writes them, with each param that is a secret (``_saved_as_secret``) moved to a secret
+        element, except a locator. A whole ``${name}`` stays a reference, so a replay reads the value then.
 
         Invoke API also learns ordinary cookie values, and a locator that is one finds its element: moved, it would
         replay as ``<redacted>``."""
@@ -859,7 +860,7 @@ class LiveController:
             return self._recorded_tokens(func_name, params)
         moved = {
             name: self._secret_reference(str(value), "") for name, value in bound.items()
-            if name not in element_params(func_name) and is_secret_value(str(value))
+            if name not in element_params(func_name) and self._saved_as_secret(str(value))
         }
         if not moved:
             return params
@@ -874,11 +875,27 @@ class LiveController:
         position = 0
         for token in params:
             if not utils.STORE_AS_PATTERN.match(token):
-                if _secret_token(token, loop and position >= 2 and position % 2 == 0):
+                if self._secret_token(token, loop and position >= 2 and position % 2 == 0):
                     token = self._secret_reference(token, "")
                 position += 1
             recorded.append(token)
         return recorded
+
+    def _secret_token(self, token: str, loop_value: bool) -> bool:
+        """Whether /save moves ``token`` (``_saved_as_secret``), or, as a Run Loop iterable, one of the values the loop
+        reads from it."""
+        values = (token, *(loop_values(token) if loop_value else ()))
+        return any(self._saved_as_secret(str(value)) for value in values)
+
+    def _saved_as_secret(self, text: str) -> bool:
+        """Whether ``text`` is a secret (``is_secret_value``: marked ``@:``, or registered, as an API call's token is)
+        that /save moves. A value that is one only because a ``${name}`` filled it into a secret field is the app's or
+        the project's text, which a step written elsewhere, such as an assertion of what the app shows, must replay as
+        written; the step that filled it keeps the reference. A whole ``${name}`` is never one, even when a step typed
+        it as written because the name was not yet defined."""
+        if utils.whole_var_name(text) or (text in self._filled_secrets and text not in self._session_elements().secrets):
+            return False
+        return is_secret_value(text)
 
     def _secret_reference(self, value: str, hint: str) -> str:
         """``${name}`` of the secret element that holds ``value``, written ``<redacted>`` by /save."""
@@ -1483,6 +1500,7 @@ class LiveController:
             self._agent_elements.add(new)
             if name in result.secrets:
                 self._secret_names.add(new)
+                self._filled_secrets.difference_update(values)
         # Curation can drop the step that stored a value and keep one that reads it: /save then writes that value as an element.
         self._keep_stores(self._run_stores, {
             utils.store_name(token.partition("=")[2]) for _keyword, tokens in steps for token in tokens
