@@ -21,13 +21,12 @@ class TextMatch(NamedTuple):
 
 
 class _Band(NamedTuple):
-    """Where a detection's text runs: its midline from ``(x0, y0)`` to ``(x1, y1)``, the text's height across it, and the box's
-    horizontal extent, ``left`` to ``right``, over which the tokens share out the text."""
+    """Where a detection's text runs: its midline from ``(x0, y0)`` to ``(x1, y1)``, and the box's horizontal extent,
+    ``left`` to ``right``, over which the tokens share out the text."""
     x0: float
     y0: float
     x1: float
     y1: float
-    height: float
     left: float
     right: float
 
@@ -41,9 +40,9 @@ class _Band(NamedTuple):
             return x
         return self.x0 + (x - self.left) / (self.right - self.left) * (self.x1 - self.x0)
 
-    def at(self, x: float) -> tuple[float, float]:
-        middle = self.y0 + (self.y1 - self.y0) * (x - self.x0) / (self.x1 - self.x0) if self.x1 > self.x0 else self.y0
-        return middle - self.height / 2, middle + self.height / 2
+    def at(self, x: float) -> float:
+        """The midline's y at ``x``."""
+        return self.y0 + (self.y1 - self.y0) * (x - self.x0) / (self.x1 - self.x0) if self.x1 > self.x0 else self.y0
 
 
 class _Token(NamedTuple):
@@ -151,7 +150,7 @@ def token_spans(text: str) -> Iterable[tuple[int, int]]:
 
 def _band(bbox: Sequence[Sequence[float]], left: float, top: float, right: float, bottom: float) -> _Band:
     """The text's band in a four-corner box, from the box's shape alone, so the order its corners come in does not matter."""
-    level = _Band(left, (top + bottom) / 2, right, (top + bottom) / 2, bottom - top, left, right)
+    level = _Band(left, (top + bottom) / 2, right, (top + bottom) / 2, left, right)
     if len(bbox) != 4:
         return level
     centre_x, centre_y = sum(p[0] for p in bbox) / 4, sum(p[1] for p in bbox) / 4
@@ -164,8 +163,7 @@ def _band(bbox: Sequence[Sequence[float]], left: float, top: float, right: float
     (left_x, left_y), (right_x, right_y) = sorted(middles[i] for i in ends)
     if right_x <= left_x:
         return level
-    height = sum(abs(edges[i][0][1] - edges[i][1][1]) for i in ends) / 2
-    return _Band(left_x, left_y, right_x, right_y, height, left, right)
+    return _Band(left_x, left_y, right_x, right_y, left, right)
 
 
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
@@ -332,8 +330,7 @@ def _tap(line: list[_Token]) -> tuple[float, float]:
     start, end, under = min(spans, key=lambda span: max(span[0] - x, x - span[1], 0))
     if not start <= x <= end:
         x = (start + end) / 2
-    top, bottom = under.band.at(x)
-    return x, (top + bottom) / 2
+    return x, under.band.at(x)
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
