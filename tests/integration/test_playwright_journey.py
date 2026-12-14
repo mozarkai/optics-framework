@@ -2503,19 +2503,24 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         sdk.quit()
 
 
+# What Assert Visibility shows on pinned.html; the element lists mark the rest off-screen, and popup rules miss it.
+PINNED_SHOWN = {
+    "Fixed banner": True,
+    "Escaped menu": True,
+    "Clipped menu": False,
+    "Clipped by transform": False,
+    "Clipped by content visibility": False,
+    "Clipped by will change contain": False,
+    "Tall under a sideways clip": True,
+    "Inside a boxless parent": True,
+    "Faded banner": False,
+    "Faded button": False,
+    "Popover over a transform": True,
+}
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-@pytest.mark.parametrize("label, shown", [
-    ("Fixed banner", True),
-    ("Escaped menu", True),
-    ("Clipped menu", False),
-    ("Clipped by transform", False),
-    ("Clipped by content visibility", False),
-    ("Clipped by will change contain", False),
-    ("Tall under a sideways clip", True),
-    ("Inside a boxless parent", True),
-    ("Faded banner", False),
-    ("Faded button", False),
-])
+@pytest.mark.parametrize("label, shown", PINNED_SHOWN.items())
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
     project = _project(tmp_path, [
         f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
@@ -2573,21 +2578,6 @@ def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
     assert {("warning", "cart is almost full"), ("error", "checkout failed")} <= {(r["level"], r["message"]) for r in by_action}
 
 
-# What Assert Visibility shows on pinned.html; the element lists mark the rest off-screen.
-PINNED_SHOWN = {
-    "Fixed banner": True,
-    "Escaped menu": True,
-    "Clipped menu": False,
-    "Clipped by transform": False,
-    "Clipped by content visibility": False,
-    "Clipped by will change contain": False,
-    "Tall under a sideways clip": True,
-    "Inside a boxless parent": True,
-    "Faded banner": False,
-    "Faded button": False,
-}
-
-
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_listed_elements_are_off_screen_only_where_an_ancestor_that_contains_them_clips(tmp_path, engine):
     sdk = Optics()
@@ -2614,3 +2604,14 @@ async def test_mcp_observe_marks_off_screen_only_what_an_ancestor_that_contains_
     lines = seen.content[0].text.splitlines()
     rows = {label: next(line for line in lines if f'"{label}"' in line) for label in PINNED_SHOWN}
     assert {label: "(off-screen)" not in row for label, row in rows.items()} == PINNED_SHOWN
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, popup_driver):
+    from optics_framework.common.models import PopupDetect
+
+    popup_driver.launch_app((FIXTURE / "pinned.html").as_uri())
+    screen = _read_popup_screen(popup_driver)
+    seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
+                    bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
+    assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}

@@ -92,14 +92,12 @@ BOUNDS_JS = r"""
     const view = vv
         ? [vv.offsetTop, vv.offsetLeft, vv.offsetTop + vv.height, vv.offsetLeft + vv.width]
         : [0, 0, window.innerHeight, window.innerWidth];
-    const root = document.documentElement;
-    const rootStyle = window.getComputedStyle(root);
-    const bodyScrollsViewport = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
+    const page = opticsPage();
     // [left, top, right, bottom] of the part that the boxes around it and the viewport leave, or null. The boxes and
     // the ancestors that hide it are those of the one visibility rule, which Assert Visibility clips by too.
     const shownPart = (el, rect, position) => {
         const box = [rect.top, rect.left, rect.bottom, rect.right];
-        const clipped = opticsClipByAncestors(el, position, box, root, bodyScrollsViewport);
+        const clipped = opticsClipByAncestors(el, position, box, page);
         if (!clipped) return null;
         let [top, left, bottom, right] = clipped;
         [top, left] = [Math.max(top, view[0]), Math.max(left, view[1])];
