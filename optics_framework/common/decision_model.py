@@ -341,19 +341,25 @@ EngineLLM = Callable[[str, str], LLMInterface]
 
 class _EngineModel(DecisionModel):
     """The LLMDecisionModel of a configured engine, built at its first decision, so an engine that cannot start
-    (its extra is missing) fails that feature's decisions and nothing else."""
+    (its extra is missing) fails that feature's decisions and nothing else.
+
+    A decision that times out leaves its thread building, so the next one waits for that build instead of starting
+    a second engine.
+    """
 
     def __init__(self, engine: str, model: str, build: EngineLLM) -> None:
         self.name = f"{engine}:{model}" if model else engine
         self._engine, self._model, self._build = engine, model, build
         self._built: LLMDecisionModel | None = None
+        self._building = threading.Lock()
 
     def decide(self, situation: Situation, options: Sequence[Option]) -> Decision:
-        if self._built is None:
-            llm = self._build(self._engine, self._model)
-            model = getattr(llm, "model_name", "") or self._model
-            self._built = LLMDecisionModel(llm, f"{self._engine}:{model}" if model else self._engine)
-            self.name = self._built.name
+        with self._building:
+            if self._built is None:
+                llm = self._build(self._engine, self._model)
+                model = getattr(llm, "model_name", "") or self._model
+                self._built = LLMDecisionModel(llm, f"{self._engine}:{model}" if model else self._engine)
+                self.name = self._built.name
         return self._built.decide(situation, options)
 
 
