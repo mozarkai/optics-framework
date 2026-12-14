@@ -223,3 +223,61 @@ def test_web_locators_act_on_a_chrome_page_android_does_not_list(tmp_path, emula
     # A Chrome that ignores the switch lists the page, and then the journey says nothing about this path.
     assert "compositor_view_holder" in screen
     assert "android.webkit.WebView" not in screen
+
+
+CHROME_SESSION = """\
+        browserName: Chrome
+"""
+
+
+def _frames_project(tmp_path, emulator, site, steps):
+    return _write(
+        tmp_path,
+        CONFIG.format(url=APPIUM_URL, udid=emulator, browser=CHROME_SESSION),
+        "test_case,test_step\nSuite Setup,Open Page\nFrames,Journey\n",
+        [
+            "module_name,module_step,param_1,param_2",
+            f"Open Page,Launch App,{site}/frames.html",
+            "Journey,Assert Presence,css=#top-pay,20",
+            *(f"Journey,{step}" for step in steps),
+        ],
+    )
+
+
+def test_web_locators_act_inside_nested_iframes(tmp_path, emulator, site, browser_session_flags):
+    terms = 'frame=#checkout >> frame=css=iframe[title=""Terms >> conditions""]'
+    project = _frames_project(tmp_path, emulator, site, [
+        # Without frame=, a lookup goes through the top document, then each frame; the checkout frame is below the fold.
+        "Enter Text,css=#card,4242",
+        "Press Element,css=#top-pay",
+        "Assert Presence,//p[@id='status' and normalize-space()='Top pay pressed'],10",
+        "Press Element,frame=#checkout >> css=#pay",
+        "Assert Presence,frame=#checkout >> //p[normalize-space()='Paid with 4242'],10",
+        # The nested frame's #accept, not the hidden frame's copy.
+        "Press Element,css=#accept",
+        f"Assert Presence,\"{terms} >> //p[normalize-space()='Terms accepted']\",10",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_hidden_iframe_holds_elements_but_shows_none(tmp_path, emulator, site, browser_session_flags):
+    present = _frames_project(tmp_path / "present", emulator, site, ["Assert Presence,frame=#hidden-frame >> css=#accept,5"])
+    visible = _frames_project(tmp_path / "visible", emulator, site, ["Assert Visibility,frame=#hidden-frame >> css=#accept,5"])
+    pressed = _frames_project(tmp_path / "pressed", emulator, site, ["Press Element,frame=#hidden-frame >> css=#accept"])
+
+    assert run_project(present, use_printer=False) is True
+    assert run_project(visible, use_printer=False) is False
+    assert run_project(pressed, use_printer=False) is False
+
+
+def test_screen_elements_list_framed_elements_with_their_frame_steps(tmp_path, emulator, site, browser_session_flags):
+    project = _frames_project(tmp_path, emulator, site, ["Get Interactive Elements,compact=true"])
+
+    assert run_project(project, use_printer=False) is True
+    elements = json.loads((tmp_path / "execution_output" / "interactable_elements.json").read_text(encoding="utf-8"))
+    by_loc = {element.get("loc"): element for element in elements}
+    assert by_loc["frame=css=#checkout >> css=#pay"]["offscreen"] is True
+    nested = [loc for loc in by_loc if loc and loc.endswith(" >> css=#accept")]
+    # The title holds " >> ", so the nested frame step keeps the quoted selector whole; the hidden frame is not listed.
+    assert nested == ['frame=css=#checkout >> frame=css=iframe[title="Terms >> conditions"] >> css=#accept']

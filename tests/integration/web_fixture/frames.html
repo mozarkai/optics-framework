@@ -14,6 +14,11 @@
     if (params.has('scale')) checkout.style.cssText += 'transform: scale(1.5); transform-origin: 0 0; border: 4px solid;';
     if (params.has('tall')) checkout.height = 2000;
     if (params.has('hidden')) checkout.style.visibility = 'hidden';
+    if (params.has('overlay')) {
+      const cover = document.createElement('div');
+      cover.style.cssText = 'position: fixed; inset: 0; background: rgb(0 0 0 / 0.3)';
+      document.body.append(cover);
+    }
     if (params.has('clipped')) {
       const box = document.createElement('div');
       box.style.cssText = 'height: 40px; overflow: hidden';
