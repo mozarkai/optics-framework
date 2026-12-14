@@ -80,6 +80,15 @@ class TestEvaluate:
         with pytest.raises(OpticsError):
             flow_control.evaluate("${result}", expr)
 
+    def test_unescapes_literal_var_ref(self, flow_control):
+        assert flow_control.evaluate("${e}", "'$${lit}'") == "${lit}"
+        assert flow_control.session.elements.get_first("e") == "${lit}"
+        flow_control.session.elements.add_element("lit", "VALUE")
+        assert flow_control.evaluate("${e}", "'$${lit}'") == "${lit}"
+        assert flow_control.session.elements.get_first("e") == "${lit}"
+        assert flow_control.evaluate("${e}", "'$${a\'b}'") == "${a'b}"
+        assert flow_control.session.elements.get_first("e") == "${a'b}"
+
 
 class TestReadData:
     def test_json_single_object(self, tmp_path, flow_control):
@@ -119,6 +128,58 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ('serial == "${target}";select=pkg', ["com.b"]),
+            ("serial == 'pre_${target}';select=pkg", ["com.pre"]),
+            ('serial == "pre_${target}";select=pkg', ["com.pre"]),
+            ("serial == '$${literal}';select=pkg", ["com.lit"]),
+            ('serial == "$${target}";select=pkg', ["com.esc_target"]),
+            ("serial == '${target}';select=${col}", ["com.b"]),
+            ('serial == "${quoted_val}";select=${col}', ["com.quote"]),
+            ("left == ${a'b} and right == '${target}';select=pkg", ["com.ab"]),
+            ('left == "$${a\'b}" and right == \'${target}\';select=pkg', ["com.esc_ab"]),
+            ("left == '$${a\'b}' and right == '${target}';select=pkg", ["com.esc_ab"]),
+            ("left == 'a\\\\' and right == '${target}';select=pkg", ["com.bs"]),
+            ("serial == 'a\\${n_val}';select=pkg", ["com.bs_n"]),
+            ("serial == 'a\\\\${n_val}';select=pkg", ["com.bs_n"]),
+            ("serial == 'a\\${sq_val}';select=pkg", ["com.bs_sq"]),
+            ("serial == 'a\\$${literal}';select=pkg", ["com.bs_lit"]),
+            ("`${serial_col}` == 'BBB';select=pkg", ["com.b"]),
+        ],
+    )
+    def test_query_variable_quoting_escaping_and_select(self, flow_control, query, expected):
+        data = [
+            ["serial", "left", "right", "pkg"],
+            ["BBB", "", "", "com.b"],
+            ["pre_BBB", "", "", "com.pre"],
+            ["${literal}", "", "", "com.lit"],
+            ["${target}", "", "", "com.esc_target"],
+            ['a"b', "", "", "com.quote"],
+            ["", "AAA", "BBB", "com.ab"],
+            ["", "${a'b}", "BBB", "com.esc_ab"],
+            ["", "a\\", "BBB", "com.bs"],
+            ["a\\n", "", "", "com.bs_n"],
+            ["a\\'", "", "", "com.bs_sq"],
+            ["a\\${literal}", "", "", "com.bs_lit"],
+        ]
+        flow_control.session.elements.add_element("target", "BBB")
+        flow_control.session.elements.add_element("col", "pkg")
+        flow_control.session.elements.add_element("serial_col", "serial")
+        flow_control.session.elements.add_element("quoted_val", 'a"b')
+        flow_control.session.elements.add_element("a'b", "AAA")
+        flow_control.session.elements.add_element("n_val", "n")
+        flow_control.session.elements.add_element("sq_val", "'")
+        assert flow_control.read_data("e", data, query) == expected
+
+    def test_query_variable_rejects_embedded_backtick_in_identifier(self, flow_control):
+        data = [["serial", "pkg"], ["BBB", "com.b"]]
+        flow_control.session.elements.add_element("bad_col", "serial` == 'BBB' or `pkg")
+        with pytest.raises(OpticsError) as err:
+            flow_control.read_data("e", data, "`${bad_col}` == 'BBB';select=pkg")
+        assert err.value.code == Code.E0403
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
