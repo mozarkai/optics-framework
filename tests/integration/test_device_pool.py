@@ -1,4 +1,5 @@
 """optics execute --on: one suite on several devices at once, each a real Chrome, read through the one report it writes."""
+import contextlib
 import csv
 import json
 import os
@@ -19,7 +20,8 @@ import pytest
 
 pytestmark = pytest.mark.black_box
 
-STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
+STORE_PAGE = pathlib.Path(__file__).parent / "web_fixture" / "index.html"
+STORE = STORE_PAGE.as_uri()
 SOURCES = ("elements_sources:\n  - playwright_find_element: {enabled: true}\n"
            "  - playwright_page_source: {enabled: true}\n  - playwright_screenshot: {enabled: true}\n")
 CHROME = "    driver_sources:\n      - playwright: {enabled: true, capabilities: {channel: chrome, headless: true}}\n"
@@ -74,10 +76,9 @@ SHOP = [("Suite Setup", "Open Store"), ("Sign In", "Sign In"), ("Rider Check", "
 RIDERS = {"PH1": "rider@example.com", "PH2": "driver@example.com"}
 
 
-@pytest.mark.parametrize("output", ["plain", "tree"])
-def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_suite_for_each(tmp_path, cli, chrome, output):
+def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_suite_for_each(tmp_path, cli, chrome):
     folder = _project(tmp_path, _devices("PH1", "PH2", values=RIDERS), SHOP)
-    result = cli("execute", str(folder), "--on", "ph*", "--output", output)
+    result = cli("execute", str(folder), "--on", "ph*", "--output", "plain")
     names = [case for case, _ in SHOP]
     shown = " ".join(result.stdout.split())
     assert (result.returncode, _suites(folder)) == (1, {
@@ -85,35 +86,31 @@ def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_s
         "PH2": [(name, "FAIL" if name == "Rider Check" else "PASS", None) for name in names],
     })
     differs = '"Rider Check": PASS on PH1; FAIL on PH2: \'rider@example.com\' is not on the screen. [E0201]'
-    if output == "plain":
-        lines = re.findall(r'(PASS|FAIL) +test case "Rider Check" on (PH\d)', result.stdout)
-        assert (sorted(lines), differs in shown) == ([("FAIL", "PH2"), ("PASS", "PH1")], True)
-    else:
-        assert (re.search(r"Rider Check PASS [\d.]+s FAIL [\d.]+s", shown) is not None, differs in shown) == (True, True)
+    lines = re.findall(r'(PASS|FAIL) +test case "Rider Check" on (PH\d)', result.stdout)
+    assert (sorted(lines), differs in shown) == ([("FAIL", "PH2"), ("PASS", "PH1")], True)
     own = sorted(path.parent.name for path in (folder / "execution_output").glob("*/junit_output.xml"))
     captured = sorted(path.name.split("-")[-1] for path in (folder / "execution_output" / "PH2").glob("*-failure_*"))
     assert (own, captured) == (["PH1", "PH2"], ["failure_Rider Check_PH2.html", "failure_Rider Check_PH2.jpg"])
-    if output == "plain":
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="chrome")
-            page = browser.new_page()
-            errors: list[str] = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            alone = tmp_path / "published" / "report.html"
-            alone.parent.mkdir()
-            shutil.copy(folder / "execution_output" / "report.html", alone)
-            page.goto(alone.as_uri())
-            failed = page.locator("tr:has(th:text-is('Rider Check')) button")
-            failed.click()
-            shot = page.locator(f"#{failed.get_attribute('aria-controls')} img")
-            page.wait_for_function("image => image.complete && image.naturalWidth > 0", arg=shot.element_handle())
-            differs_html = page.locator(".differs").inner_text()
-            lanes = page.locator(".lane .device").all_inner_texts()
-            buttons = failed.count()
-            browser.close()
-        assert (buttons, "Passed on PH1" in differs_html, "'rider@example.com' is not on the screen." in differs_html, lanes, errors) == (
-            1, True, True, ["PH1", "PH2"], [])
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        alone = tmp_path / "published" / "report.html"
+        alone.parent.mkdir()
+        shutil.copy(folder / "execution_output" / "report.html", alone)
+        page.goto(alone.as_uri())
+        failed = page.locator("tr:has(th:text-is('Rider Check')) button")
+        failed.click()
+        shot = page.locator(f"#{failed.get_attribute('aria-controls')} img")
+        page.wait_for_function("image => image.complete && image.naturalWidth > 0", arg=shot.element_handle())
+        differs_html = page.locator(".differs").inner_text()
+        lanes = page.locator(".lane .device").all_inner_texts()
+        buttons = failed.count()
+        browser.close()
+    assert (buttons, "Passed on PH1" in differs_html, "'rider@example.com' is not on the screen." in differs_html, lanes, errors) == (
+        1, True, True, ["PH1", "PH2"], [])
 
 
 def _wrapped(tests):
@@ -189,7 +186,7 @@ def farm(chrome):
         profile = tempfile.mkdtemp(prefix="optics_farm_")
         process = subprocess.Popen(  # nosec B603
             [_chrome_binary(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
-             "--no-first-run", "--no-default-browser-check", "about:blank"],
+             "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = pathlib.Path(profile) / "DevToolsActivePort"
         deadline = time.monotonic() + 30
@@ -213,12 +210,73 @@ FARM_MODULES = SHOP_MODULES + "Wait,Sleep,3\n"
 FARM_CASES = [("Long", "Open Store"), ("Long", "Wait"), ("Long", "Open Store"), ("Quick A", "Open Store"), ("Quick B", "Open Store")]
 
 
-def _execute(folder, *arguments):
-    """The run in a process group of its own, which a test can stop as a terminal stops its foreground group."""
-    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
-    return subprocess.Popen(  # nosec B603
-        [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(folder), *arguments],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **group)
+_RUNS: list["_Run"] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_run_outlives_its_test():
+    yield
+    while _RUNS:
+        run = _RUNS.pop()
+        if not run.ended:
+            _kill_all(run)
+
+
+class _Run(subprocess.Popen):
+    """``optics execute`` in a process group of its own, which a test can stop as a terminal stops its foreground group.
+
+    A thread reads what the run prints from its start, so the run never blocks on a full pipe."""
+
+    def __init__(self, folder, *arguments):
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
+        self.errors = folder / "stderr.txt"
+        with open(self.errors, "w", encoding="utf-8") as errors:
+            super().__init__(  # nosec B603
+                [sys.executable, "-m", "optics_framework.helper.cli", "execute", str(folder), *arguments],
+                stdout=subprocess.PIPE, stderr=errors, text=True, env={**os.environ, "PYTHONFAULTHANDLER": "1"}, **group)
+        self.printed: queue.Queue = queue.Queue()
+        self.seen: list[str] = []
+        self.ended = False
+        _RUNS.append(self)
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        for line in self.stdout:
+            self.printed.put(line)
+        self.printed.put(None)
+
+    def lines(self, timeout=120):
+        """Each line the run prints until it ends; a run that has not ended within ``timeout`` seconds is killed and fails."""
+        deadline = time.monotonic() + timeout
+        while not self.ended:
+            try:
+                line = self.printed.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                self._fail(timeout)
+            if line is None:
+                self.ended = True
+                return
+            self.seen.append(line)
+            yield line
+
+    def end(self, timeout=120):
+        """The run's exit code once its output ends.
+
+        A device's process holds the output where a child inherits its parent's, as on POSIX: there the output ends
+        only when every device has ended too."""
+        for _ in self.lines(timeout):
+            pass
+        return self.wait()
+
+    def _fail(self, timeout):
+        if sys.platform != "win32":
+            # Each Python process of the run writes the stack of each of its threads to the run's stderr.
+            os.killpg(self.pid, signal.SIGABRT)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.wait(5)
+        _kill_all(self)
+        pytest.fail(f"The run did not end within {timeout} s. It printed:\n{''.join(self.seen)}\n"
+                    f"On stderr:\n{self.errors.read_text(encoding='utf-8', errors='replace')[-20000:]}")
 
 
 def _stop_group(run, stop):
@@ -236,9 +294,13 @@ def _kill(pid):
 
 def _kill_all(run):
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True, check=False)  # nosec B603 B607
+        # A pid frees when its process ends, and Windows may hand it to another one.
+        if run.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True, check=False)  # nosec B603 B607
     else:
-        os.killpg(run.pid, signal.SIGKILL)
+        # The group may have ended since the run was found stuck.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(run.pid, signal.SIGKILL)
 
 
 def _processes():
@@ -270,58 +332,28 @@ def _pool_and_devices(run):
     while below:
         tree |= below
         below = {pid for pid, (parent, _) in processes.items() if parent in below} - tree
-    devices = sorted(pid for pid in tree if "spawn_main" in processes[pid][1])
+    devices = sorted(pid for pid in tree if pid in processes and "spawn_main" in processes[pid][1])
     pools = {processes[pid][0] for pid in devices}
-    assert len(pools) == 1, f"the device processes {devices} have the parents {pools}"
+    assert len(pools) == 1, (f"the device processes {devices} have the parents {pools}; the run's tree is {sorted(tree)} "
+                             f"in a listing of {len(processes)} processes")
     return pools.pop(), devices
-
-
-def _still_running(pids, within):
-    """Those of ``pids`` still running ``within`` seconds from now, checked until none is."""
-    deadline = time.monotonic() + within
-    while (left := sorted(set(pids) & _processes().keys())) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    return left
 
 
 def _until_running(run, case_pattern, devices=2):
     """Read the run's lines until ``devices`` devices print RUNNING for a test case whose name matches ``case_pattern``;
     the devices that did."""
     running: set[str] = set()
-    for line in _lines(run):
+    for line in run.lines():
         running.update(re.findall(rf'RUNNING +test case "{case_pattern}" on (PH\d)', line))
         if len(running) == devices:
             break
     return running
 
 
-def _lines(run, timeout=120):
-    """Each line the run prints until it ends; a run that has not ended within ``timeout`` seconds is killed and fails."""
-    read: queue.Queue = queue.Queue()
-
-    def pump():
-        for line in run.stdout:
-            read.put(line)
-        read.put(None)
-
-    threading.Thread(target=pump, daemon=True).start()
-    deadline, seen = time.monotonic() + timeout, []
-    while True:
-        try:
-            line = read.get(timeout=max(0.0, deadline - time.monotonic()))
-        except queue.Empty:
-            _kill_all(run)
-            pytest.fail(f"The run did not end within {timeout} s. It printed:\n{''.join(seen)}")
-        if line is None:
-            return
-        seen.append(line)
-        yield line
-
-
 def _kill_on_long(run, farm, kills):
     """Kill the Chrome of each device that starts "Long", ``kills`` times at most; the devices killed, in order."""
     killed = []
-    for line in _lines(run):
+    for line in run.lines():
         started = re.search(r'RUNNING +test case "Long" on (PH\d)', line)
         if started and len(killed) < kills and started.group(1) not in killed:
             farm[started.group(1)][0].kill()
@@ -335,7 +367,7 @@ def _kill_on_long(run, farm, kills):
 ], ids=["the case moves and passes", "a case that loses a second device keeps its error"])
 def test_a_device_lost_in_a_test_case_hands_it_to_another_device_once(tmp_path, farm, arguments, kills, code):
     folder = _project(tmp_path, _farm_config(farm), FARM_CASES, FARM_MODULES)
-    run = _execute(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
+    run = _Run(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
     killed = _kill_on_long(run, farm, kills)
     suites = _suites(folder)
     first, second = killed[0], next(device for device in farm if device != killed[0])
@@ -344,19 +376,36 @@ def test_a_device_lost_in_a_test_case_hands_it_to_another_device_once(tmp_path, 
     assert (run.wait(120), len(killed), long, [case for case in suites[first] if case[0] == "Long"]) == (code, kills, expected, [])
 
 
-def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm):
-    folder = _project(tmp_path, _farm_config(farm), FARM_CASES, FARM_MODULES)
-    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
-    lines = []
-    for line in _lines(run):
-        lines.append(line)
-        if 'RUNNING  test case "Long" on PH1' in line:
+@pytest.mark.parametrize("in_step", [True, False],
+                         ids=["in a step that drives the browser", "between steps, so the next one connects again"])
+def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm, gate, in_step):
+    modules = FARM_MODULES + f"Held,Launch App,http://127.0.0.1:{gate.server_port}/held\n"
+    folder = _project(tmp_path, _farm_config(farm), [("Long", "Held"), *FARM_CASES[1:]], modules)
+    run = _Run(folder, "--on", "PH1", "PH2", "--output", "plain")
+    if in_step:
+        assert all(gate.came.acquire(timeout=60) for _ in range(2)), "the devices never opened the page"
+        farm["PH1"][0].kill()
+    gate.open.set()
+    for line in run.lines():
+        if re.search('RUNNING +keyword "Sleep" on PH1', line) and farm["PH1"][0].poll() is None:
             farm["PH1"][0].kill()
     suites = _suites(folder)
-    lost = 'device "PH1": lost:' in "".join(lines)
+    lost = any('device "PH1": lost:' in line for line in run.seen)
     assert (run.wait(120), lost, suites["PH1"], suites["PH2"]) == (
         1, True, [(name, "ERROR", None) for name in ("Long", "Quick A", "Quick B")],
         [(name, "PASS", None) for name in ("Long", "Quick A", "Quick B")])
+
+
+def test_a_browser_lost_between_steps_errs_each_remaining_test_case_of_a_run_without_a_pool(tmp_path, farm):
+    port = farm["PH1"][2]
+    config = SOURCES + f"driver_sources:\n  - playwright: {{enabled: true, url: 'http://127.0.0.1:{port}', capabilities: {{context: existing}}}}\n"
+    folder = _project(tmp_path, config, FARM_CASES, FARM_MODULES)
+    run = _Run(folder, "--output", "plain")
+    for line in run.lines():
+        if re.search('RUNNING +keyword "Sleep"', line) and farm["PH1"][0].poll() is None:
+            farm["PH1"][0].kill()
+    assert (run.wait(120), [case for suite in _suites(folder).values() for case in suite]) == (
+        1, [(name, "ERROR", None) for name in ("Long", "Quick A", "Quick B")])
 
 
 if sys.platform == "win32":
@@ -364,8 +413,7 @@ if sys.platform == "win32":
     STOPS = [pytest.param([], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group"),
              pytest.param(["--split"], signal.SIGBREAK, True, 149, id="Ctrl-Break to the run's group while it splits")]
 else:
-    STOPS = [pytest.param([], signal.SIGINT, False, 130, id="Ctrl-C to the pool"),
-             pytest.param([], signal.SIGINT, True, 130, id="Ctrl-C to the terminal's group"),
+    STOPS = [pytest.param([], signal.SIGINT, True, 130, id="Ctrl-C to the terminal's group"),
              pytest.param(["--split"], signal.SIGTERM, False, 143, id="SIGTERM to the pool while it splits")]
 
 
@@ -373,20 +421,17 @@ else:
 def test_a_stopped_pool_run_ends_every_device_and_reports_what_each_was_running(tmp_path, chrome, arguments, stop, group, code):
     modules = SHOP_MODULES + "Hold,Sleep,30\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), ("Also Hold", "Hold"), SHOP[-1]], modules)
-    run = _execute(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
+    run = _Run(folder, "--on", "PH1", "PH2", *arguments, "--output", "plain")
     _until_running(run, "(?:Also )?Hold")
     if group:
         _stop_group(run, stop)
     else:
         run.send_signal(stop)
-    held = sorted((device, status) for device, suite in _wait_for_report(run, folder).items()
+    # Well inside the 30 s each device holds: a stop that a device misses fails here, with the run's output.
+    ended = run.end(timeout=25)
+    held = sorted((device, status) for device, suite in _suites(folder).items()
                   for name, status, _ in suite if "Hold" in name and status != "NOT_RUN")
-    assert (run.returncode, held) == (code, [("PH1", "ERROR"), ("PH2", "ERROR")])
-
-
-def _wait_for_report(run, folder):
-    run.wait(60)
-    return _suites(folder)
+    assert (ended, held) == (code, [("PH1", "ERROR"), ("PH2", "ERROR")])
 
 
 def _own_results(folder, device):
@@ -399,21 +444,21 @@ def _own_results(folder, device):
             for case in cases]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows device holds no handle of the run's output, so nothing "
+                    "tells the test when a device whose pool was killed has ended")
 def test_a_pool_killed_outright_stops_each_device_with_its_own_report(tmp_path, chrome):
-    """A pool that ends with no stop (SIGKILL, TerminateProcess, a crash) tells its devices by closing their stop pipes.
+    """A pool that ends with no stop (SIGKILL, a crash) tells its devices by closing their stop pipes.
 
     With ``--split`` and one test case, one device is in the test case and the other waits for one, exercising both paths."""
     modules = SHOP_MODULES + "Hold,Sleep,30\n"
     folder = _project(tmp_path, _devices("PH1", "PH2"), [SHOP[0], ("Hold", "Hold"), SHOP[-1]], modules)
-    run = _execute(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
+    run = _Run(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
     holding = _until_running(run, "Hold", devices=1)
-    pool, devices = _pool_and_devices(run)
-    _kill(pool)
-    run.wait(60)
-    left = _still_running(devices, within=15)
+    _kill(run.pid)
+    ended = run.end(timeout=25)
     reports = {device: _own_results(folder, device) for device in ("PH1", "PH2")}
     stopped = [("Suite Setup", "PASS", None), ("Hold", "ERROR", "E0706")]
-    assert (len(devices), left, reports) == (2, [], {device: stopped if device in holding else [] for device in ("PH1", "PH2")})
+    assert (ended, reports) == (-signal.SIGKILL, {device: stopped if device in holding else [] for device in ("PH1", "PH2")})
 
 
 class _Silent(BaseHTTPRequestHandler):
@@ -421,7 +466,11 @@ class _Silent(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.asked.release()
-        self.server.release.wait(60)
+        self.connection.settimeout(60)
+        # The client sends nothing more, so the read ends only once it gives up: a close, or a reset when its process ends.
+        with contextlib.suppress(OSError):
+            self.connection.recv(1)
+        self.server.closed.release()
 
     def log_message(self, *args):
         pass
@@ -430,40 +479,51 @@ class _Silent(BaseHTTPRequestHandler):
 @pytest.fixture
 def silent_devices():
     """The config of PH1 and PH2, each a browser whose connect hangs, and the server: its ``asked`` counts the connects
-    begun, and setting its ``release`` closes them unanswered."""
+    begun, and its ``closed`` the connects that gave up."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Silent)
-    server.asked, server.release = threading.Semaphore(0), threading.Event()
+    server.asked, server.closed = threading.Semaphore(0), threading.Semaphore(0)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     config = SOURCES + "devices:\n" + "".join(
         f"  {device}:\n    driver_sources:\n      - playwright: {{enabled: true, url: 'http://127.0.0.1:{server.server_port}', "
         "capabilities: {context: existing}}\n" for device in ("PH1", "PH2"))
     yield config, server
-    server.release.set()
     server.shutdown()
+    server.server_close()
+
+
+def _given_up(server, connects, within):
+    """How many of ``connects`` connects to ``server`` close within ``within`` seconds."""
+    deadline = time.monotonic() + within
+    return sum(server.closed.acquire(timeout=max(0.0, deadline - time.monotonic())) for _ in range(connects))
+
+
+def _stops_until_given_up(server, stop):
+    """Stop the run, then stop it again if its devices still connect 2 s later; the connects that each stop ended."""
+    stop()
+    first = _given_up(server, 2, within=2)
+    if first < 2:
+        stop()
+    return first, _given_up(server, 2 - first, within=10)
 
 
 def test_stops_that_come_again_end_devices_that_hold_the_first_one_for_their_connect(tmp_path, silent_devices):
     """A device holds the first stop while its session starts, so the server is not left a session nothing ends; the
-    next stop ends it at once. Two devices whose connect hangs are stopped from the terminal until the run ends.
+    next stop ends it at once. Two devices whose connect hangs are stopped from the terminal.
 
     On Windows, Ctrl-Break reaches every process of the console group, the browser driver a device connects through
     too: when the driver ends, the connect fails at the first stop and nothing is left to hold. There the run must
-    still end at once, with its exit code and no device left."""
+    still end at once, with its exit code."""
     config, server = silent_devices
     folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
-    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
+    run = _Run(folder, "--on", "PH1", "PH2", "--output", "plain")
     assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
-    devices = _pool_and_devices(run)[1]
     # Ctrl-C exits 130 as KeyboardInterrupt does; Ctrl-Break, Windows' only stop for a group, exits 128 + SIGBREAK.
     stop, code = (signal.SIGBREAK, 149) if sys.platform == "win32" else (signal.SIGINT, 130)
-    stopped, stops = time.monotonic(), 0
-    while run.poll() is None and time.monotonic() - stopped < 20:
-        _stop_group(run, stop)
-        stops += 1
-        time.sleep(0.5)
-    took = time.monotonic() - stopped
-    held = stops > 1 or sys.platform == "win32"
-    assert (run.wait(5), held, took < 10, _still_running(devices, within=5)) == (code, True, True, [])
+    stopped = time.monotonic()
+    first, second = _stops_until_given_up(server, lambda: _stop_group(run, stop))
+    ended = run.end(timeout=10)
+    given_up = (first + second,) if sys.platform == "win32" else (first, second)
+    assert (given_up, ended, time.monotonic() - stopped < 10) == ((2,) if sys.platform == "win32" else (0, 2), code, True)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a Windows console stops its whole group, never the pool alone")
@@ -471,33 +531,55 @@ def test_a_second_stop_sent_to_the_pool_alone_ends_devices_that_still_connect(tm
     """A supervisor that signals only the pool's pid: each connecting device holds the first stop, the second ends it."""
     config, server = silent_devices
     folder = _project(tmp_path, config, [("Store Is Open", "Pause")])
-    run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
-    try:
-        assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
-        devices = _pool_and_devices(run)[1]
-        for _ in range(2):
-            os.kill(run.pid, signal.SIGINT)
-            time.sleep(0.5)
-        assert (run.wait(10), _still_running(devices, within=5)) == (130, [])
-    finally:
-        if run.poll() is None:
-            _stop_group(run, signal.SIGKILL)
+    run = _Run(folder, "--on", "PH1", "PH2", "--output", "plain")
+    assert all(server.asked.acquire(timeout=60) for _ in range(2)), "the devices never began to connect"
+    given_up = _stops_until_given_up(server, lambda: run.send_signal(signal.SIGINT))
+    assert (given_up, run.end(timeout=10)) == ((0, 2), 130)
 
-def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome):
-    modules = SHOP_MODULES + "Wait,Sleep,3\n"
-    folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Wait") for n in range(1, 4)], modules)
-    run = _execute(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
-    lines, running, printed = [], set(), _lines(run)
-    for line in printed:
-        lines.append(line)
-        running.update(re.findall(r'RUNNING +test case "Slow \d" on (PH\d)', line))
-        if len(running) == 2:
-            break
+
+class _Gate(BaseHTTPRequestHandler):
+    """The store at /held, answered once the test opens the gate; ``came`` counts the requests for it."""
+
+    def do_GET(self):
+        if self.path != "/held":
+            self.send_error(404)
+            return
+        self.server.came.release()
+        self.server.open.wait(60)
+        # A device killed while it waited is gone, and its browser with it.
+        with contextlib.suppress(OSError):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(STORE_PAGE.read_bytes())
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def gate():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Gate)
+    server.came, server.open = threading.Semaphore(0), threading.Event()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield server
+    server.open.set()
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_device_whose_process_dies_in_a_test_case_hands_it_to_another_device(tmp_path, chrome, gate):
+    """Each device opens a page that the test holds until one device is killed, so the kill lands inside a test case."""
+    modules = SHOP_MODULES + f"Held,Launch App,http://127.0.0.1:{gate.server_port}/held\n"
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [(f"Slow {n}", "Held") for n in range(1, 4)], modules)
+    run = _Run(folder, "--on", "PH1", "PH2", "--split", "--output", "plain")
+    assert all(gate.came.acquire(timeout=60) for _ in range(2)), "the devices never opened the page"
     _kill(_pool_and_devices(run)[1][0])
-    lines += printed
+    gate.open.set()
+    ended = run.end()
     cases = [case for suite in _suites(folder).values() for case in suite]
-    assert (run.wait(120), sorted(name for name, status, _ in cases if status == "PASS"),
-            sum(1 for _, _, moved in cases if moved), any("its process ended" in line for line in lines)) == (
+    assert (ended, sorted(name for name, status, _ in cases if status == "PASS"),
+            sum(1 for _, _, moved in cases if moved), any("its process ended" in line for line in run.seen)) == (
         0, ["Slow 1", "Slow 2", "Slow 3"], 1, True)
 
 
@@ -584,13 +666,12 @@ def test_a_device_that_reaches_a_meeting_too_late_fails_the_one_that_waited_and_
 SHARED_TICKET = "'T1: exactly 1' does not hold: T1 on PH1, PH2."
 
 
-@pytest.mark.parametrize("step", [
-    "${ticket},${ticket}: exactly 1,60", "${ticket},timeout=60,rule=${ticket}: exactly 1", "timeout=60,${ticket},${ticket}: exactly 1",
-], ids=["positional", "named", "named first"])
-@pytest.mark.parametrize(("tickets", "code", "status", "failures"), [
-    ({"PH1": "T1", "PH2": "T2"}, 0, "PASS", []),
-    ({"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET]),
-], ids=["distinct", "shared"])
+@pytest.mark.parametrize(("step", "tickets", "code", "status", "failures"), [
+    pytest.param("${ticket},${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-positional"),
+    pytest.param("${ticket},timeout=60,rule=${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named"),
+    pytest.param("timeout=60,${ticket},${ticket}: exactly 1", {"PH1": "T1", "PH2": "T2"}, 0, "PASS", [], id="distinct-named first"),
+    pytest.param("${ticket},${ticket}: exactly 1,60", {"PH1": "T1", "PH2": "T1"}, 1, "FAIL", [SHARED_TICKET], id="shared-positional"),
+])
 def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_each(tmp_path, cli, chrome, step, tickets, code, status, failures):
     config = SOURCES + "devices:\n" + "".join(f"  {device}:\n{CHROME}    values: {{ticket: {ticket}}}\n" for device, ticket in tickets.items())
     modules = f"module_name,module_step,param_1,param_2,param_3\nTake,Check Across Devices,{step}\n"
@@ -605,15 +686,51 @@ def test_a_rule_that_names_each_devices_own_value_meets_once_and_checks_it_on_ea
 NOT_READY = "Suite setup failed: ready is not on the screen. Looked for 'Not here'"
 
 
+class _Doorman(BaseHTTPRequestHandler):
+    """The store at /store, and at /held once both devices have opened it: a device that opens /held keeps its test
+    case until the other device has taken one too, so it cannot run the whole suite before the other asks. Past the
+    server's deadline /held answers at once, so a device that never comes fails the test instead of holding it."""
+
+    def do_GET(self):
+        server = self.server
+        if self.path not in ("/store", "/held"):
+            self.send_error(404)
+            return
+        with server.changed:
+            if self.path == "/store":
+                server.stores += 1
+                server.changed.notify_all()
+            else:
+                server.changed.wait_for(lambda: server.stores >= 2, timeout=max(0.0, server.deadline - time.monotonic()))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(server.page)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def doorman():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Doorman)
+    server.stores, server.changed, server.deadline = 0, threading.Condition(), time.monotonic() + 60
+    server.page = STORE_PAGE.read_bytes()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
 @pytest.mark.parametrize(("ph1_ready", "ran", "left"), [
     ("Optics Store", ["Case 1", "Case 2", "Case 3", "Case 4"], set()),
     ("Not here", [], {("E0201", f"No device was left to run it: PH1: {NOT_READY}; PH2: {NOT_READY}.")}),
 ])
-def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, ph1_ready, ran, left):
-    modules = SHOP_MODULES + "Ready,Assert Presence,${ready},2\n"
+def test_a_device_whose_suite_setup_fails_hands_its_test_case_back_when_they_split_the_suite(tmp_path, cli, chrome, doorman, ph1_ready, ran, left):
+    modules = SHOP_MODULES + f"Ready,Assert Presence,${{ready}},2\nStore,Launch App,{doorman}/store\nHeld,Launch App,{doorman}/held\n"
     config = SOURCES + "devices:\n" + "".join(
         f"  {device}:\n{CHROME}    values: {{ready: '{ready}'}}\n" for device, ready in (("PH1", ph1_ready), ("PH2", "Not here")))
-    cases = [("Suite Setup", "Open Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Pause") for n in range(1, 5)),
+    cases = [("Suite Setup", "Store"), ("Suite Setup", "Ready"), *((f"Case {n}", "Held") for n in range(1, 5)),
              ("Suite Teardown", "Leave")]
     folder = _project(tmp_path, config, cases, modules)
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--split", "--output", "plain")

@@ -45,6 +45,11 @@ def chrome():
         pytest.skip(f"Google Chrome is not installed: {e}")
 
 
+@pytest.fixture(autouse=True)
+def _allow_local_site(monkeypatch):
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "127.0.0.1")
+
+
 @pytest.fixture
 def client():
     with TestClient(expose_api.app) as test_client:

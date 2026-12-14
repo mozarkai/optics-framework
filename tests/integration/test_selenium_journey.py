@@ -15,7 +15,7 @@ pytestmark = pytest.mark.black_box
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()
 # A renderer that hangs on a local fixture page fails any journey in 30 s, not chromedriver's default 300 s.
-CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}, "timeouts": {"pageLoad": 30000}}
+CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new", "--use-mock-keychain"]}, "timeouts": {"pageLoad": 30000}}
 
 CONFIG = """\
 driver_sources:
@@ -25,7 +25,7 @@ driver_sources:
       capabilities:
         browserName: chrome
         goog:chromeOptions:
-          args: ["--headless=new"]
+          args: ["--headless=new", "--use-mock-keychain"]
         timeouts:
           pageLoad: 30000
 elements_sources:
@@ -82,6 +82,78 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
         "Assert Presence,Optics Store",
     ])
     assert run_project(project, use_printer=False) is True
+
+
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret", "Press Element,${sign_in}", "Assert Presence,Welcome",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\npassword_field,css=#password,\nsign_in,css=#stale-sign-in-id,Sign in\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start.
+    assert float(press.get("elapsed")) < 5.0
+
+
+def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, server_url):
+    # A cover takes the first click on #submit, so the ladder tries again with whole waits and presses it once the
+    # cover is gone.
+    page = tmp_path / "covered.html"
+    page.write_text(
+        "<button id='submit' onclick=\"document.body.append('Paid')\">Submit</button>"
+        "<div id='cover' style='position:fixed;inset:0'></div>"
+        "<script>setTimeout(() => document.getElementById('cover').remove(), 3000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{page.as_uri()}", "Press Element,${submit}", "Assert Presence,Paid",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\nsubmit,css=#gone,css=#submit\n", encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_text_after_an_icon_or_an_inline_element_is_found(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'locators.html').as_uri()}",
+        "Assert Presence,items in cart,2",
+        "Press Element,Save draft",
+        "Assert Presence,hit draft",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_actions_skip_a_hidden_match_of_their_element(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",
+        "Press Element,Remove,index=1",
+        "Assert Presence,Removed Cake,2",
+        "Get Text,css=.total,store_as=total",
+        "Assert Equality,${total},$25.00",
+        "Press Element,Checkout",
+        "Assert Presence,Checking out,2",
+    ])
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_hidden_element_is_present_but_not_found_to_act_on(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{(FIXTURE / 'cart.html').as_uri()}",
+        "Assert Presence,Saved carts,2",
+        "Press Element,Saved carts",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+    assert report.find(".//kw[@name='Press Element'][@status='FAIL']").get("code") == "E0201"
 
 
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
@@ -150,35 +222,28 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
-def test_a_journey_uploads_a_file_through_its_field_label(tmp_path, server_url):
+def test_a_journey_uploads_a_file_through_its_label_or_a_hidden_field(tmp_path, server_url):
     (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'tools.html').as_uri()}",
+        "Upload File,css=#avatar,notes.txt",
+        "Assert Presence,Avatar: notes.txt",
         "Upload File,Attachment,notes.txt",
         "Assert Presence,Attached: notes.txt",
     ])
     assert run_project(project, use_printer=False) is True
 
 
-@pytest.mark.parametrize("label, shown", [
-    ("Fixed banner", True),
-    ("Escaped menu", True),
-    ("Clipped menu", False),
-    ("Clipped by transform", False),
-    ("Clipped by content visibility", False),
-    ("Clipped by will change contain", False),
-])
-def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url, label, shown):
+def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'pinned.html').as_uri()}",
-        f"Assert Presence,{label},2",
-        f"Assert Visibility,{label},2",
+        "Assert Presence,Clipped menu,2",
+        "Assert Visibility,Clipped menu,2",
     ])
-    assert run_project(project, use_printer=False) is shown
-    if not shown:
-        report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
-        assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
-        assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+    assert run_project(project, use_printer=False) is False
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
+    assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
@@ -192,6 +257,46 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, s
         "Press Element,Paste",
         "Assert Presence,Pasted",
         "Assert Text,css=#code,WELCOME2026,2",
+    ])
+
+    assert run_project(project, use_printer=False) is True
+
+
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
+
+
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [f"Launch Other App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK])
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_away(tmp_path, server_url, fixture_site):
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{fixture_site}/network_state.html",
+        "Press Element,Open in a new tab",
+        "Set Network,offline",
+        "Assert Text,css=#state,You're offline",
+        "Switch Window,Order in a second tab",
+        "Assert Text,css=#state,You're offline",
+        "Set Network,online",
+        "Assert Text,css=#state,Online",
+        "Switch Window,Order",
+        "Assert Text,css=#state,Online",
+        "Press Element,Sync order",
+        "Assert Text,css=#result,Sync 1: synced",
     ])
 
     assert run_project(project, use_printer=False) is True

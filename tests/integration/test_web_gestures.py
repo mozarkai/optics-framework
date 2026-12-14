@@ -30,7 +30,7 @@ DRIVERS = {
       capabilities:
         browserName: chrome
         goog:chromeOptions:
-          args: ["--headless=new"]
+          args: ["--headless=new", "--use-mock-keychain"]
         element_timeout_ms: 3000
 """,
 }
@@ -181,6 +181,7 @@ def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(serve
 
     options = webdriver.ChromeOptions()
     options.add_argument("--headless=new")
+    options.add_argument("--use-mock-keychain")
     browser = webdriver.Remote(server_url, options=options)
 
     def scrolled():

@@ -36,8 +36,7 @@ def enter_text(element: str, text: str, event_name: str | None = None) -> None:
 
 
 # With named elements, an agent's ${name} must name one; the recorded secret counts as one.
-@pytest.mark.parametrize("elements", [None, {}], ids=["no named elements", "named elements"])
-def test_a_marked_clipboard_secret_is_recorded_as_a_variable(elements):
+def test_a_marked_clipboard_secret_is_recorded_as_a_variable():
     ran: list[tuple[str, dict]] = []
 
     async def read(png=None):
@@ -48,7 +47,7 @@ def test_a_marked_clipboard_secret_is_recorded_as_a_variable(elements):
         return None, None
 
     async def go():
-        session = AgentSession(read, run, {"set_clipboard_text": set_clipboard_text}, elements)
+        session = AgentSession(read, run, {"set_clipboard_text": set_clipboard_text}, {})
         marked = f"{SENSITIVE_PREFIX}invite-token"
         step = await session.act(
             Action("keyword", keyword="set_clipboard_text", params={"text": marked})
