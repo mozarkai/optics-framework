@@ -338,8 +338,8 @@ def checked_in_dry_run(
     """A dry run calls ``defines(instance, value, deferred)`` with the value written for ``param``, or ``None`` when only the run knows it.
 
     For a ``*args`` param the value is the tuple of every value the step gives it, ``()`` for none.
-    A ``written`` check reads only what the step writes, such as how many values it gives and the names at raw
-    positions, so it always gets the params as written, bound to the signature, whatever names they reference.
+    A ``written`` check reads only the shape of what the step passes, such as how many values it gives and the names
+    at raw positions, so it always gets the params as the run passes them, bound to the signature, whatever they reference.
     ``deferred`` are the names another step may define before this one runs, which the check must not fail as undefined.
     What it raises fails the step; it returns the names the step defines.
     """
@@ -450,17 +450,21 @@ def dry_run_value(
     """
     param, _ = getattr(method, "_dry_run_defines", (None, None))
     if param is not None and getattr(method, "_dry_run_reads_written", False):
-        return _written_value(method, param, params)
+        return _passed_value(method, param, params, elements)
     return _known_value(method, param, params, elements, project_names)
 
 
-def _written_value(method: Callable[..., Any] | None, param: str, params: list[str]) -> Any:
-    """``param`` as the step writes it, bound to the keyword's signature; ``None`` when the params do not bind."""
+def _passed_value(method: Callable[..., Any] | None, param: str, params: list[str], elements: ElementData) -> Any:
+    """``param`` as a run passes it: a raw param as written, any other with its ``${name}`` read as the run's first try reads it.
+
+    ``None`` when the params do not bind.
+    """
     signature = readable_signature(method)
     if signature is None:
         return None
     written, _ = utils.split_store_as(params)
-    return _bound_param(signature, param, *split_params_by_signature(method, written))
+    passed = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
+    return _bound_param(signature, param, *split_params_by_signature(method, passed))
 
 
 def dry_run_module(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> str | None:
