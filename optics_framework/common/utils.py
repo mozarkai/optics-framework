@@ -1060,6 +1060,11 @@ def load_config(default_config: dict) -> dict:
             "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads. "
             "Write it as a JSON string, or unset the variable to run on the generated config."
         )) from None
+    except RecursionError:
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads. "
+            "Flatten it, or unset the variable to run on the generated config."
+        )) from None
     if not isinstance(incoming, dict):
         raise OpticsError(Code.E0501, message=(
             f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
