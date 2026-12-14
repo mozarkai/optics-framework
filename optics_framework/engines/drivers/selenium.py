@@ -124,10 +124,6 @@ class SeleniumDriver(DriverInterface):
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "capture_responses", "element_timeout_ms"})
-    _CAPTURE_OFF = (
-        "Wait For Response on Selenium needs capture_responses: true in the driver's capabilities "
-        "(a project with a Wait For Response step turns it on by itself)"
-    )
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
@@ -167,11 +163,10 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
-        # Off by default, as capture costs every action a BiDi round trip. A session whose modules call Wait For
-        # Response sets it beside the capabilities (Session._open); the capability, when given, wins.
-        self.capture_responses = self.capabilities.get("capture_responses", config.get("capture_responses", False))
+        # Off by default, as on Appium: capture costs every action a BiDi round trip.
+        self.capture_responses = self.capabilities.get("capture_responses", False)
         if not isinstance(self.capture_responses, bool):
-            raise OpticsError(Code.E0501, message="capture_responses must be true or false.")
+            raise OpticsError(Code.E0501, message="Selenium capability capture_responses must be a boolean")
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
@@ -740,7 +735,7 @@ class SeleniumDriver(DriverInterface):
 
     def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
         if not self.capture_responses:
-            raise OpticsError(Code.E0104, message=self._CAPTURE_OFF)
+            raise OpticsError(Code.E0105, message="Wait For Response on Selenium needs capture_responses: true in its capabilities.")
         if self.driver is None:
             raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
         return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)
