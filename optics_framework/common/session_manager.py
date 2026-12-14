@@ -5,7 +5,6 @@ import shutil
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -260,25 +259,27 @@ class Session:
                     cause=error, meta={"device": part.device} if part.device else None,
                 ) from error
 
-    def _run_artifact_drivers(self) -> Iterator[tuple[DriverInterface, str]]:
-        output_dir = self.config.execution_output_path
-        if self.config.remote_caller or not output_dir or self.driver is None:
-            return
-        for driver in self.driver.instances:
-            if isinstance(driver, DriverInterface):
-                yield driver, output_dir
+    def _start_driver_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        for part in self.devices.values() if self.devices else (self,):
+            output_dir = part.config.execution_output_path
+            if part.config.remote_caller or not output_dir or part.driver is None:
+                continue
+            for driver in part.driver.instances:
+                if not isinstance(driver, DriverInterface):
+                    continue
+                try:
+                    finish = part.on_device(driver.start_run_artifacts, output_dir)
+                except Exception as exc:
+                    internal_logger.warning("Could not start run artifacts: %s", exc)
+                    continue
+                if finish is not None:
+                    finalizers.append(finish)
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
-        for driver, output_dir in self._run_artifact_drivers():
-            finish = await asyncio.to_thread(driver.start_run_artifacts, output_dir)
-            if finish is not None:
-                finalizers.append(finish)
+        await asyncio.to_thread(self._start_driver_artifacts, finalizers)
 
     def start_run_artifacts_sync(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
-        for driver, output_dir in self._run_artifact_drivers():
-            finish = driver.start_run_artifacts(output_dir)
-            if finish is not None:
-                finalizers.append(finish)
+        self._start_driver_artifacts(finalizers)
 
     @staticmethod
     def _finish_driver_artifacts(finish: Callable[[bool], list[Path]], failed: bool) -> list[Path]:

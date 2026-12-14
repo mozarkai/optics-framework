@@ -61,7 +61,7 @@ Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
 
-With the Python SDK, set `execution_output_path` and use `with Optics(config) as optics:`.
+With the Python SDK (artifacts go under `execution_output_path`, default `execution_output/`), use `with Optics(config) as optics:`.
 An exception leaving the block retains the traces, and `optics.run_artifact_paths`
 lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
 discards the traces.

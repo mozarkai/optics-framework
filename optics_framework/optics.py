@@ -423,11 +423,7 @@ class Optics:
                 identifier: _Target(identifier, own, build_keywords(own), session.idle)
                 for identifier, own in owners
             }
-            for _, owner in owners:
-                try:
-                    owner.start_run_artifacts_sync(self._artifact_finalizers)
-                except Exception as exc:
-                    internal_logger.warning("Could not start run artifacts: %s", exc)
+            session.start_run_artifacts_sync(self._artifact_finalizers)
         except BaseException:
             self.quit()
             raise
