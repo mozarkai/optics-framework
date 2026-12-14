@@ -37,7 +37,7 @@ from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: 
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
 from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -73,7 +73,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
-from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
@@ -1878,10 +1878,13 @@ class Appium(DriverInterface):
     @supported_on(*POINTER)
     def press_element(self, element: Any, repeat: int, event_name: Optional[str] = None) -> None:
         timestamp = None
-        for _ in range(repeat):
+        for done in range(repeat):
             try:
                 timestamp = self.event_sdk.get_current_time_for_events()
-                self._press_target(element).click()
+                with nth_press(done, repeat):
+                    self._press_target(element).click()
+            except PartlyActed:
+                raise
             except Exception as e:
                 raise_if_session_dead(e)
                 raise OpticsError(Code.E0401, message=f"Error occurred while clicking on element: {plain(e)}", cause=e) from e

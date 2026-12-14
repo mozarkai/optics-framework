@@ -545,6 +545,25 @@ def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_p
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_repeated_press_that_failed_after_clicking_is_not_pressed_again(tmp_path):
+    # The first click covers the button for 4 s, so the second click times out after the page counted one. No other
+    # strategy may press the button again: the step fails with one click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='submit'>Submit</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " document.getElementById('submit').onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) {"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,css=#submit,2"], launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
 def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
     # 3 fields times 10 words is 30 combinations; the ladder tries 20, so it never reaches the third field, the only
     # one on the page. A wait that a later value cuts short must not type into it either.

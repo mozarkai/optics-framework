@@ -33,7 +33,7 @@ from optics_framework.common.caller_policy import (
     resolve_remote_cdp_url,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, nth_press
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -1035,7 +1035,8 @@ class Playwright(DriverInterface):
         timeout_ms = timeout_s * 1000
         zoomed = self._touch and await self._zoom() != 1
         for count in range(int(repeat)):
-            await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
+            with nth_press(count, int(repeat)):
+                await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
 
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)

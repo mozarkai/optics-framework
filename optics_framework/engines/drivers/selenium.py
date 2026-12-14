@@ -35,7 +35,7 @@ from optics_framework.common.caller_policy import (
     remote_webdriver_connection,
 )
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -491,10 +491,9 @@ class SeleniumDriver(DriverInterface):
             for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
                 try:
-                    element.click()
+                    with nth_press(count, repeat):
+                        element.click()
                 except (ElementClickInterceptedException, ElementNotInteractableException) as e:
-                    if count:
-                        raise
                     # WebDriver refuses the first click before it sends it, so the page got nothing.
                     raise NotActed(f"The page did not take the press: {plain(e)}", cause=e) from e
             internal_logger.debug(

@@ -25,7 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -654,8 +654,8 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0403, Code.E0405, Code.E0106):
-                raise  # the action ran, or the device is gone: another result cannot do better
+            if e.code in (Code.E0403, Code.E0405, Code.E0106) or isinstance(e, PartlyActed):
+                raise  # the action ran, or part of it did, or the device is gone: another result would repeat it
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             error = e
