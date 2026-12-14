@@ -157,7 +157,8 @@ def _serving(tmp_path, backend: _Backend, **env: str):
     # run in tmp_path, which keeps its outputs, with this checkout's code first
     path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))
     environ = {**os.environ, "PYTHONPATH": path, "PROMETHEUS_MULTIPROC_DIR": str(tmp_path),
-               "OPTICS_API_ALLOWED_HOSTS": f"127.0.0.1:{backend.server_port}", **env}
+               "OPTICS_API_ALLOWED_HOSTS": f"127.0.0.1:{backend.server_port}",
+               "OPTICS_DRIVER_ALLOWED_HOSTS": f"127.0.0.1:{backend.server_port}", **env}
     log_path = tmp_path / "serve.log"
     with log_path.open("wb") as log:
         server = subprocess.Popen(
