@@ -37,7 +37,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.audio_interface", "common.audio_recorder", "common.sound_match", "engines.audiosources.",
     )),
     ("agent kernel", (
-        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation",
+        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation", "common.trajectory",
         "common.llm_interface", "engines.llm_models.",
         "common.speech_interface", "common.speech_match", "engines.speech_to_text.", "engines.text_to_speech.",
     )),
