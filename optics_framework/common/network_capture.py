@@ -221,6 +221,7 @@ class NetworkCapture:
         self._responses = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
         # Events have a buffer of their own, so a busy stream never pushes a response out.
         self._events = _Buffer(_BUFFER_COUNT, _BUFFER_BYTES)
+        self._records_events = False
         self._sequence = self._boundary = 0
         self._sequence_lock = Lock()
         self._completion_lock = asyncio.Lock()
@@ -237,6 +238,11 @@ class NetworkCapture:
         self._scopes.clear()
         self._responses.clear()
         self._events.clear()
+        self._records_events = False
+
+    def record_events(self) -> None:
+        """Say that the source reports server-sent events through ``event_received``; until then a wait for one is refused."""
+        self._records_events = True
 
     def action_started(self) -> None:
         with self._sequence_lock:
@@ -321,7 +327,7 @@ class NetworkCapture:
         status: int | None,
         timeout_s: float,
     ) -> dict[str, Any]:
-        method = method.upper() if method else None
+        method = self._wanted_method(method)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while (found := self._claim(scope, url, method, status)) is None:
@@ -330,6 +336,15 @@ class NetworkCapture:
                 raise self._timeout(scope, url, method, status, timeout_s)
             await asyncio.sleep(min(0.1, remaining))
         return found
+
+    def _wanted_method(self, method: str | None) -> str | None:
+        method = method.upper() if method else None
+        if method == EVENT and not self._records_events:
+            raise OpticsError(
+                Code.E0105,
+                message=f"This driver does not record server-sent events, so a wait with method={EVENT} cannot be met.",
+            )
+        return method
 
     def _sleep_until(self, end: float) -> None:
         remaining = end - time.monotonic()
@@ -348,7 +363,7 @@ class NetworkCapture:
         deadline: float | None = None,
     ) -> dict[str, Any]:
         """Claim a matching response synchronously, calling ``poll`` between checks when provided."""
-        method = method.upper() if method else None
+        method = self._wanted_method(method)
         end = time.monotonic() + timeout_s if deadline is None else deadline
         while (found := self._claim(scope, url, method, status)) is None:
             if end - time.monotonic() <= 0 or scope not in self._scopes:

@@ -513,6 +513,7 @@ class Playwright(DriverInterface):
         try:
             await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
             await self._context.add_init_script(self._STREAM_RECORDER)
+            self._network.record_events()
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
 

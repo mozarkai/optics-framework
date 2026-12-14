@@ -6,6 +6,7 @@ from optics_framework.common.network_capture import EVENT, NetworkCapture, RawRe
 async def test_an_event_does_not_wait_behind_a_slow_body_read():
     capture = NetworkCapture()
     capture.open_scope("page")
+    capture.record_events()
     capture.action_started()
     start = capture.request_started("page")
     # The body read lasts until the wait is over, so an event that queues behind it misses the wait.
