@@ -70,6 +70,7 @@ class _Contexts:
 def session():
     driver = SimpleNamespace(
         network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"},
         execute_script=lambda script: time.time() * 1000,  # the browser's Date.now(), on this machine's clock
     )
     source = BidiNetworkSource()
@@ -233,6 +234,7 @@ def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
 
     class _ClassicOnly:
         current_window_handle = "window"
+        capabilities: dict = {}
 
         @property
         def network(self):
@@ -247,3 +249,32 @@ def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
         driver.wait_for_response("/api/orders", None, None, 1)
     assert caught.value.code == Code.E0105
     assert "WebDriver BiDi" in str(caught.value)
+
+
+def test_a_remote_caller_never_connects_to_a_private_bidi_url_its_server_hands_back(monkeypatch):
+    """The server picks webSocketUrl, so a public WebDriver server could point Optics at the cloud metadata host."""
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+
+    connected = []
+
+    class _Session:
+        session_id = "s1"
+        current_window_handle = "window"
+        capabilities = {"browserName": "chrome", "webSocketUrl": "ws://169.254.169.254/session/s1/se/bidi"}
+
+        @property
+        def network(self):
+            connected.append(self.capabilities["webSocketUrl"])
+            return _Network()
+
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "grid.test:4444")
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: _Session())
+    driver = SeleniumDriver({"url": "http://grid.test:4444/wd/hub", "capabilities": CAPTURING},
+                            event_sdk=EventSDK(ConfigHandler(Config(remote_caller=True))))
+    driver.start_session()
+
+    with pytest.raises(OpticsError) as caught:
+        driver.wait_for_response("/api/orders", None, None, 1)
+    assert (connected, caught.value.code, driver.supports("wait_for_response")) == ([], Code.E0105, False)
+    assert "169.254.169.254" in str(caught.value)
