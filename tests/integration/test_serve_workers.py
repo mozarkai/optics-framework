@@ -151,8 +151,8 @@ def _worker_pids(tmp_path) -> set[int]:
 
 
 @contextlib.contextmanager
-def _serving(tmp_path, backend: _Backend, **env: str):
-    """``optics serve --workers 2`` on a free port, its metrics under ``tmp_path``; killed with its workers at the end."""
+def _serving(tmp_path, backend: _Backend, workers: int = 2, **env: str):
+    """``optics serve --workers N`` on a free port, its metrics under ``tmp_path``; killed with its workers at the end."""
     port = _free_port()
     # run in tmp_path, which keeps its outputs, with this checkout's code first
     path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))
@@ -162,7 +162,7 @@ def _serving(tmp_path, backend: _Backend, **env: str):
     log_path = tmp_path / "serve.log"
     with log_path.open("wb") as log:
         server = subprocess.Popen(
-            [sys.executable, "-m", "optics_framework.helper.cli", "serve", "--port", str(port), "--workers", "2"],
+            [sys.executable, "-m", "optics_framework.helper.cli", "serve", "--port", str(port), "--workers", str(workers)],
             cwd=tmp_path, env=environ, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True,  # a SIGTERM to it reaches the parent alone, as docker stop's does
         )
@@ -249,3 +249,15 @@ def test_ctrl_c_stops_the_workers_at_once_with_a_session_open(tmp_path, backend)
 
         assert server.wait(30) == 0
 
+
+@needs_extra
+def test_one_process_counts_its_own_sessions_beside_a_folder_an_earlier_run_left(tmp_path, backend):
+    # a process that held 5 sessions and was killed: nothing marked it dead, so its file still says 5
+    left = "from prometheus_client import Gauge; Gauge('optics_sessions_open', '', multiprocess_mode='livesum').set(5)"
+    subprocess.run([sys.executable, "-c", left], env={**os.environ, "PROMETHEUS_MULTIPROC_DIR": str(tmp_path)},
+                   check=True)
+
+    with _serving(tmp_path, backend, workers=1) as (_, port):
+        _open_session(port, backend)
+
+        assert _metric(port, SESSIONS) == 1
