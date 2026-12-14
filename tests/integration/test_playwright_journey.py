@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import traceback
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from html import escape
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from xml.etree import ElementTree
@@ -390,10 +390,12 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
 def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, monkeypatch):
     from optics_framework.engines.drivers.playwright import Playwright
 
+    # Give Chromium room to launch under parallel CI load while keeping slow_export below TRACE_EXPORT_TIMEOUT_S.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 12.0, raising=False)
     driver = Playwright({"capabilities": {
         "headless": True,
         "trace_on_failure": True,
-        "connect_timeout_ms": 1000,
+        "connect_timeout_ms": 4000,
         # No URL is opened, so this only keeps the held export below TRACE_EXPORT_TIMEOUT_S.
         "navigation_timeout_ms": 200,
         "action_timeout_ms": 1000,
@@ -404,11 +406,16 @@ def test_browser_relaunch_survives_trace_export_past_the_old_deadline(tmp_path, 
         await asyncio.sleep(driver._launch_budget_s() + 0.5)
         return await stop(tracing, **options)
 
+    # The tight timeouts keep the old deadline short, so the export can outlast it cheaply. Nothing else may
+    # race them: a slow CI runner can need more than 3 s to start Chromium, or over 1 s to start tracing.
+    monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 30.0)
     try:
-        driver.launch_app()
-        finish = driver.start_run_artifacts(str(tmp_path))
-        browser = driver._browser
-        driver.run(driver.page.close())
+        with monkeypatch.context() as patch:
+            patch.setattr(driver, "_action_timeout_s", lambda: 30.0)
+            driver.launch_app()
+            finish = driver.start_run_artifacts(str(tmp_path))
+            browser = driver._browser
+            driver.run(driver.page.close())
         tracing_type = type(driver._context.tracing)
         stop = tracing_type.stop
         with monkeypatch.context() as patch:
@@ -468,9 +475,187 @@ def test_the_report_shows_how_long_each_step_looked_with_each_strategy(tmp_path,
         # The pytest runner gives a step no elapsed. Elapsed has 2 decimals and each lookup 3, so allow for rounding.
         if kw.get("elapsed") is not None:
             assert sum(lookups.values()) <= float(kw.get("elapsed")) + 0.005 + 0.0005 * len(lookups)
-    # ${sign_in} names a stale id first, which waits out element_timeout_ms before "Sign in" matches.
-    assert float(found.find("lookup[@strategy='Text']").get("time")) >= 3.0
+    # #not-on-the-page never shows, so its lookup waits out element_timeout_ms.
+    assert float(missing.find("lookup[@strategy='Text']").get("time")) >= 3.0
     assert (asserted.get("status"), missing.get("status")) == ("PASS", "FAIL")
+
+
+@pytest.mark.parametrize(("setting", "elapsed_s"), [
+    pytest.param("", (0.0, 3.0), id="default"),
+    pytest.param("fallbacks_while_waiting: false" + chr(10), (3.0, 6.0), id="off"),
+])
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, setting, elapsed_s):
+    project = _project(tmp_path, ["Press Element,${sign_in}", "Assert Presence,${welcome}"], config=CONFIG + setting)
+
+    assert run_project(project, use_printer=False) is True
+    report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # element_timeout_ms is 3000; "Sign in", after the stale id, is on the page from the start.
+    assert elapsed_s[0] <= float(press.get("elapsed")) < elapsed_s[1]
+
+
+def test_a_later_locator_with_an_undefined_variable_fails_only_on_its_own_try(tmp_path):
+    reached = _project(tmp_path / "reached", ["Press Element,${row_button}", "Assert Presence,${welcome}"])
+    unreached = _project(tmp_path / "unreached", ["Press Element,${row_button}"])
+    for project, values in ((reached, "Sign in,css=#row-${missing}"), (unreached, "#gone,css=#row-${missing}")):
+        with open(pathlib.Path(project) / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+            elements.write(f"row_button,{values}\n")
+
+    assert run_project(reached, use_printer=False) is True
+    assert run_project(unreached, use_printer=False) is False
+    report = ElementTree.parse(pathlib.Path(unreached) / "execution_output" / "junit_output.xml")
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    assert (press.get("status"), press.get("code")) == ("FAIL", "E0403")
+
+
+_PAID = "() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Paid'}))"
+
+
+@pytest.mark.parametrize(("html", "values", "steps"), [
+    pytest.param(
+        # #pay shows a second after the disabled button.
+        "<button disabled>Pay later</button><script>setTimeout(() => { const pay = document.createElement('button');"
+        f" pay.id = 'pay'; pay.textContent = 'Pay now'; pay.onclick = {_PAID}; document.body.append(pay); }}, 1000);"
+        "</script>",
+        "css=#pay,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], id="press",
+    ),
+    pytest.param(
+        "<input disabled placeholder='Old email'><p id='typed'></p><script>setTimeout(() => {"
+        " const field = document.createElement('input'); field.id = 'email';"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };"
+        " document.body.append(field); }, 1000);</script>",
+        "css=#email,css=input[disabled]", ["Enter Text,${later},hello", "Assert Presence,Typed hello"], id="enter text",
+    ),
+    pytest.param(
+        # #gone never shows, so the disabled button, enabled 2 s in, is pressed on its own try.
+        f"<button id='later' disabled onclick=\"({_PAID})()\">Pay later</button><script>"
+        "setTimeout(() => { document.getElementById('later').disabled = false; }, 2000);</script>",
+        "css=#gone,Pay later", ["Press Element,${later}", "Assert Presence,Paid"], id="its own try",
+    ),
+])
+def test_a_later_locator_that_cannot_take_the_action_does_not_end_the_wait(tmp_path, html, values, steps):
+    # The waiting source is the only one, so no later lookup finds the element on its own.
+    page = tmp_path / "page.html"
+    page.write_text(html, encoding="utf-8")
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, steps, config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write(f"later,{values}" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_repeated_press_that_failed_after_clicking_is_not_pressed_again(tmp_path):
+    # The first click covers the button for 4 s, so the second click times out after the page counted one. No other
+    # strategy may press the button again: the step fails with one click counted.
+    page = tmp_path / "submit.html"
+    page.write_text(
+        "<button id='submit'>Submit</button><p id='count'>Clicked 0</p><script>let n = 0;"
+        " document.getElementById('submit').onclick = () => { n += 1;"
+        " document.getElementById('count').textContent = 'Clicked ' + n; if (n === 1) {"
+        " const cover = Object.assign(document.createElement('div'), {style: 'position:fixed;inset:0'});"
+        " document.body.append(cover); setTimeout(() => cover.remove(), 4000); } };</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,css=#submit,2"], launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Clicked 1<" in source.read_text(encoding="utf-8")
+
+
+def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
+    # 3 fields times 10 words is 30 combinations; the ladder tries 20, so it never reaches the third field, the only
+    # one on the page. A wait that a later value cuts short must not type into it either.
+    page = tmp_path / "name.html"
+    page.write_text(
+        "<input id='name'><p id='typed'>Typed nothing</p><script>const field = document.getElementById('name');"
+        " field.oninput = () => { document.getElementById('typed').textContent = 'Typed ' + field.value; };</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("element_timeout_ms: 3000", "element_timeout_ms: 200")
+    project = _project(tmp_path, ["Enter Text,${field},${word}"], config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("field,#gone-1,#gone-2,css=#name" + chr(10) + "word,a,b,c,d,e,f,g,h,i,j" + chr(10))
+
+    assert run_project(project, use_printer=False) is False
+    (source,) = (tmp_path / "execution_output").glob("*failure_Shop.html")
+    assert ">Typed nothing<" in source.read_text(encoding="utf-8")
+
+
+def test_a_wait_for_another_match_index_does_not_cut_the_next_wait_short(tmp_path):
+    # The ladder tries #a at index 1, then at index 0, before #b. Only one #a ever shows, 5 s after the page loads: the
+    # index-1 try must not leave the index-0 try without its wait for #a.
+    page = tmp_path / "late.html"
+    page.write_text(
+        "<p id='done'>Not pressed</p><script>setTimeout(() => { const a = document.createElement('button');"
+        " a.id = 'a'; a.textContent = 'A'; a.onclick = () => { document.getElementById('done').textContent = 'Pressed'; };"
+        " document.body.append(a); }, 5000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${late},1,0,0,${at}", "Assert Presence,Pressed"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("late,css=#a,css=#b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_value_is_not_pressed_before_the_elements_other_index(tmp_path):
+    # One #a and two .b buttons, tried at index 1 and then 0. The ladder presses #a at index 0 before it tries .b, so
+    # no wait for the second #a may end on the second .b and press it.
+    page = tmp_path / "buttons.html"
+    page.write_text(
+        "<p id='pressed'>None</p><script>const shown = document.getElementById('pressed');"
+        " for (const [id, cls, name] of [['a', '', 'A'], ['', 'b', 'B1'], ['', 'b', 'B2']]) {"
+        " const button = Object.assign(document.createElement('button'), {textContent: name});"
+        " if (id) button.id = id; if (cls) button.className = cls;"
+        " button.onclick = () => { shown.textContent = 'Pressed ' + name; }; document.body.append(button); }</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, ["Press Element,${button},1,0,0,${at}", "Assert Presence,Pressed A"], launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("button,css=#a,css=.b" + chr(10) + "at,1,0" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_later_locator_outside_the_aoi_does_not_end_the_wait(tmp_path):
+    # The heading is on the page from the start, above the area; the welcome link shows inside it a second after
+    # Sign in. A later value is checked on the whole screen, so the heading must not end the link's wait.
+    project = _project(tmp_path, [
+        "Enter Text,${password_field},secret",
+        "Press Element,Sign in",
+        "Press Element,${welcome_link},aoi_y=25,aoi_height=75",
+        "Assert Presence,${orders_heading}",
+    ])
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("welcome_link,css=#welcome a,css=h1\n")
+
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_through_them(tmp_path):
+    # The option shows 4 s after the menu opens, past the 3 s check, so the keyword presses it with a wait of its own.
+    # The option's text is also one of the dropdown's locators, but its press is not one of the step's lookups of the
+    # dropdown: it must not take the dropdown's other locators, so the visible backup button is never pressed.
+    page = tmp_path / "menu.html"
+    page.write_text(
+        "<p id='done'>Nothing chosen</p><button id='backup-toggle'>Backup</button>"
+        "<button id='menu-toggle'>Menu</button><script>const done = document.getElementById('done');"
+        " document.getElementById('backup-toggle').onclick = () => { done.textContent = 'Pressed backup'; };"
+        " document.getElementById('menu-toggle').onclick = () => setTimeout(() => {"
+        " const choice = Object.assign(document.createElement('button'), {textContent: 'Choice'});"
+        " choice.onclick = () => { done.textContent = 'Chose Choice'; }; document.body.append(choice); }, 4000);</script>",
+        encoding="utf-8",
+    )
+    config = CONFIG.replace("  - playwright_page_source:" + chr(10) + "      enabled: true" + chr(10), "")
+    config = config.replace("  - playwright_screenshot:" + chr(10) + "      enabled: true" + chr(10), "")
+    project = _project(tmp_path, ["Select Dropdown Option,${menu},text=Choice", "Assert Presence,Chose Choice"],
+                       config=config, launch_url=page.as_uri())
+    with open(tmp_path / "test_data" / "elements.csv", "a", encoding="utf-8") as elements:
+        elements.write("menu,css=#menu-toggle,text=Choice,css=#backup-toggle" + chr(10))
+
+    assert run_project(project, use_printer=False) is True
 
 
 def test_typing_into_a_caption_reaches_the_field_it_names(tmp_path):
@@ -831,6 +1016,29 @@ async def test_mcp_tap_waits_through_a_blank_sign_in_hop():
 
     assert "· verified: pass" in tapped.content[0].text
     assert '"Settings"' in tapped.content[0].text
+
+
+async def test_mcp_session_exports_as_a_trajectory_with_its_screens_and_no_typed_password():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "index.html")
+        try:
+            rows = (await client.call_tool("observe", {})).content[0].text.splitlines()
+            email, password = (next(r.split()[0] for r in rows if f'"{name}"' in r and "input" in r) for name in ("Email", "Password"))
+            await client.call_tool("type_text", {"target": email, "text": "ada@example.com"})
+            await client.call_tool("type_text", {"target": password, "text": 'hunter2"pass'})
+            await client.call_tool("tap", {"target": "Sign in", "expect_present": ["Wrong password"]})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+        read = await client.read_resource(f"optics://session/{session_id}/trajectory")
+    document = json.loads(read[0].text)
+    steps = document["steps"]
+
+    assert [s["step_id"] for s in steps] == list(range(1, len(steps) + 1))
+    assert [s["tool_calls"][-1]["function_name"] for s in steps] == ["launch_app", "enter_text", "enter_text", "press_element"]
+    assert "Wrong password" in steps[-1]["observation"]["results"][0]["content"]
+    assert "hunter2" not in read[0].text
 
 
 async def test_mcp_offers_and_taps_an_option_a_script_handles():
@@ -1287,6 +1495,61 @@ def test_a_refused_get_logs_leaves_its_lines_for_the_next_read(tmp_path, option,
     assert "checkout failed" in [r["message"] for r in unread]
 
 
+CONSOLE_URL = (FIXTURE / "console.html").as_uri()
+# The second read finds nothing only when both its level and its contains reached Get Logs.
+LOG_STEPS = [
+    f"Launch App,{CONSOLE_URL}",
+    "Assert Presence,Console ready",
+    "Get Logs,level=error,contains=checkout,store_as=errors",
+    "Evaluate,${hit},'checkout failed' in errors",
+    "Assert Equality,${hit},True",
+    "Get Logs,level=error,contains=cart,store_as=quiet",
+    "Assert Equality,${quiet},[]",
+]
+LOG_SUITE_YAML = {
+    "test_cases.yaml": "Test Cases:\n  - Read Logs:\n      - Read\n",
+    "modules.yaml": f"""\
+Modules:
+  - Read:
+      - Launch App {CONSOLE_URL}
+      - Assert Presence "Console ready"
+      - Get Logs level=error contains=checkout store_as=errors
+      - Evaluate ${{hit}} "'checkout failed' in errors"
+      - Assert Equality ${{hit}} True
+      - Get Logs level=error contains=cart store_as=quiet
+      - Assert Equality ${{quiet}} []
+      - Close And Terminate App
+""",
+    "elements.yaml": 'Elements:\n  state: "#state"\n',
+    "config.yaml": CONFIG,
+}
+
+
+def _log_suite(tmp_path, suite_format):
+    if suite_format == "csv":
+        return _project(tmp_path, LOG_STEPS)
+    for name, content in LOG_SUITE_YAML.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize(("suite_format", "surface"), [
+    pytest.param("csv", "execute", id="execute-csv"),
+    pytest.param("yaml", "execute", id="execute-yaml"),
+    pytest.param("csv", "dry_run", id="dry_run"),
+])
+def test_get_logs_runs_in_every_suite_format(tmp_path, cli, suite_format, surface):
+    project = _log_suite(tmp_path, suite_format)
+
+    if surface == "execute":
+        passed, output = run_project(project, use_printer=False), ""
+    else:
+        checked = cli("dry_run", project, "--no-use-printer")
+        passed, output = checked.returncode == 0, checked.stdout + checked.stderr
+
+    assert passed is True, output
+
+
 async def test_mcp_reads_the_session_logs_without_the_typed_password():
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
@@ -1297,10 +1560,17 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
             await client.call_tool("type_text", {"target": "css=#password", "text": "hunter-two-secret"})
             await client.call_tool("tap", {"target": "Sign in"})
             signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
+            await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"level": "error", "store_as": "errors"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
+            steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
+    rows = steps["modules_csv"].splitlines()[1:]
+    recorded = [row.split(",")[1] for row in rows]
+    get_logs_rows = [row for row in rows if ",Get Logs," in row]
+    assert [("store_as=errors" in row) for row in get_logs_rows] == [True], get_logs_rows
+    assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text
     assert {(r["level"], r["message"]) for r in resource} >= {("warning", "cart is almost full"), ("error", "checkout failed")}
@@ -1429,23 +1699,9 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
     suite = tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.{extension}"
     args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(tmp_path)]
     result = subprocess.run([sys.executable, "-m", framework, *args, str(suite)],
-                            capture_output=True, text=True, timeout=90)
+                            capture_output=True, text=True, timeout=90, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-
-
-@pytest.fixture(scope="module")
-def fixture_site():
-    """The fixture pages over http://localhost, an origin a browser trusts with the clipboard as it trusts https."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(FIXTURE)))
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    yield f"http://localhost:{server.server_address[1]}"
-    server.shutdown()
 
 
 def _require_browser(name):
@@ -1482,6 +1738,55 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, f
     assert run_project(project, use_printer=False) is True
 
 
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, fixture_site, engine):
+    project = _project(tmp_path, [f"Launch App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK],
+                       config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+
+
+async def test_mcp_offers_and_runs_set_network(fixture_site):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool(
+            "start_session",
+            {"driver": "playwright", "app": f"{fixture_site}/network_state.html", "capabilities": {"headless": True}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            catalog = json.loads((await client.read_resource("optics://keywords"))[0].text)
+            assert any(row["keyword"] == "set_network" for row in catalog)
+            offline = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "offline"}, "expect_present": ["You're offline"]}
+            )
+            online = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "online"}, "expect_present": ["Online"]}
+            )
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "· verified: pass" in offline.content[0].text
+    assert "· verified: pass" in online.content[0].text
+
+
 COOKIE = "sid=c00kie-9b2e7a"
 TICKET = "s3cret-ticket-4f1d"
 SECRET_KEY = 'escaped-"key'
@@ -1495,8 +1800,8 @@ class _Shop(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
-        if route == "/network.html":
-            self._send(200, "text/html", (FIXTURE / "network.html").read_bytes())
+        if route in ("/network.html", "/events.html", "/named-events.html", "/api/events", "/api/named", "/api/press", "/api/chatty"):
+            self._send_page_or_updates(route)
         elif route == "/api/orders":
             self._send_json(200, {"n": next(self.server.orders), "items": ["tea", "milk", "rice"]})
         elif route == "/api/fail":
@@ -1561,6 +1866,74 @@ class _Shop(BaseHTTPRequestHandler):
             self._send(200, "text/event-stream", b"data: ready\n\n", length=False)
             self.server.release.wait(10)
 
+    def _send_page_or_updates(self, route):
+        if route == "/api/events":
+            self._send_events()
+        elif route == "/api/named":
+            self._send_named_event()
+        elif route == "/api/chatty":
+            self._send_chatty_events()
+        elif route == "/api/press":
+            self.server.pressed.set()
+            if "late" in parse_qs(urlsplit(self.path).query):
+                # The response finishes only after the stream has sent every event.
+                self.server.sent.wait(10)
+            self._send_json(200, {})
+        else:
+            self._send(200, "text/html", (FIXTURE / route.lstrip("/")).read_bytes())
+
+    def _send_events(self):
+        # EventSource needs HTTP/1.1 to keep the stream open between events.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        events = [
+            (None, {"n": 0, "kind": "hello"}),
+            ("order", {"n": 1, "kind": "progress"}),
+            (None, {"n": 2, "kind": "progress"}),
+            (None, {"n": 3, "kind": "done"}),
+        ]
+        for index, (name, data) in enumerate(events):
+            if index == 1:
+                self.server.pressed.wait(10)
+            head = f"event: {name}\n" if name else ""
+            self.wfile.write(f"{head}id: {data['n']}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+        self.server.sent.set()
+        self.server.release.wait(10)
+
+    def _send_chatty_events(self):
+        # More events than a buffer holds, sent at once.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write("".join(f"data: {json.dumps({'n': n})}\n\n" for n in range(1, 251)).encode())
+        self.wfile.flush()
+        self.server.release.wait(10)
+
+    def _send_named_event(self):
+        # One event with the query's name and data; `data:` with nothing after it is a valid empty event.
+        # Without data in the query the stream is a 404, so the browser fails the connection.
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if "data" not in query:
+            self._send(404, "text/plain", b"")
+            return
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(f"event: {query['name'][0]}\ndata: {query['data'][0]}\n\n".encode())
+        self.wfile.flush()
+        self.server.release.wait(10)
+
     def _send_json(self, status, body):
         self._send(status, "application/json", json.dumps(body).encode())
 
@@ -1582,6 +1955,8 @@ def shop():
     server.orders = itertools.count(1)
     server.held = threading.Event()
     server.release = threading.Event()
+    server.pressed = threading.Event()
+    server.sent = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -1767,6 +2142,112 @@ def test_an_open_stream_times_out_while_page_requests_still_complete(tmp_path, s
     assert "streaming response" in failure
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_server_sent_events_after_a_press_are_claimed_one_at_a_time(tmp_path, shop, engine):
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        # The hello event arrived before the press, so the first claim is n=1.
+        "Wait For Response,/api/events,method=EVENT,store_as=first",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,method=EVENT,store_as=second",
+        """Evaluate,${second_ok},'"n": 2' in '${second}'""",
+        "Assert Equality,${second_ok},True",
+        "Wait For Response,/api/events,method=EVENT,path=$.kind,condition=$ == 'done'",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize(("name", "data"), [
+    ("error", '{"n": 1}'),
+    ("open", '{"n": 2}'),
+    ("error", ""),
+], ids=["error with data", "open with data", "error with empty data"])
+def test_a_server_event_named_open_or_error_is_claimed(tmp_path, shop, engine, name, data):
+    # Server events can use the names of EventSource's own signals; they are MessageEvents and carry data.
+    stored = json.dumps({"event": name, "data": json.loads(data) if data else ""})[1:-1]
+    project = _project(tmp_path, [
+        _step("Launch App", f"{shop}/named-events.html?" + urlencode({"name": name, "data": data})),
+        "Press Element,Connect",
+        f"Assert Presence,Got {name} with data,5",
+        "Wait For Response,/api/named,method=EVENT,store_as=named",
+        _step("Evaluate", "${named_ok}", f"'{stored}' in '${{named}}'"),
+        "Assert Equality,${named_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_failed_stream_connection_is_not_claimed(tmp_path, shop, engine):
+    # The stream is a 404: the page's error listener gets the browser's plain Event, which is not a response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/named-events.html?name=error",
+        "Press Element,Connect",
+        "Assert Presence,Got error,5",
+        "Wait For Response,/api/named,method=EVENT,timeout=2",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is False
+    assert "No event to '/api/named' came within 2s" in _failure(project)
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("handler", ["onerror", "addEventListener"])
+def test_server_event_named_error_with_a_property_handler(tmp_path, shop, handler, engine):
+    # A server event named error is a MessageEvent, whether the page handles it with onerror or a listener.
+    stream = "/api/named?" + urlencode({"name": "error", "data": '{"n": 1}'})
+    listen = "s.onerror = show;" if handler == "onerror" else "s.addEventListener('error', show);"
+    script = (
+        "() => { const s = new EventSource('" + stream + "');"
+        " const show = (e) => { const p = document.createElement('p');"
+        " p.textContent = 'Got ' + e.type + (e instanceof MessageEvent ? ' with data' : ''); document.body.append(p); };"
+        f" {listen} }}"
+    )
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", script),
+        "Assert Presence,Got error with data,5",
+        "Wait For Response,/api/named,method=EVENT,timeout=3",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_url_wait_claims_the_press_response_not_an_event_of_a_stream_under_its_glob(tmp_path, shop, engine):
+    # Every event arrives before the press's response finishes, yet the plain wait claims the response.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/events.html",
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send late updates",
+        "Assert Presence,All updates in,5",
+        "Wait For Response,**/api/**,store_as=claimed",
+        """Evaluate,${claimed_ok},'/api/press?late=1' in '${claimed}' and '"event"' not in '${claimed}'""",
+        "Assert Equality,${claimed_ok},True",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_busy_stream_does_not_push_an_earlier_response_out(tmp_path, shop, engine):
+    # 250 events arrive after the tab response: more than the 200 entries a buffer keeps. The stream opens
+    # a second after the response, so the response is queued before every event.
+    project = _project(tmp_path, [
+        f"Launch App,{shop}/network.html",
+        _step("Execute Script", (
+            "async () => { await fetch('/api/tab?busy'); await new Promise((later) => setTimeout(later, 1000));"
+            " const stream = new EventSource('/api/chatty'); await new Promise((done) => { let seen = 0;"
+            " stream.onmessage = () => { if (++seen === 250) { stream.close(); done(); } }; }); }"
+        )),
+        "Sleep,1",
+        "Wait For Response,/api/tab,path=$.tab,condition=$ == 'busy'",
+        # Events keep their own newest 200, so the oldest one left is the 51st.
+        "Wait For Response,/api/chatty,method=EVENT,path=$.n,condition=$ == 51",
+    ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
     project = _project(tmp_path, [
         f"Launch App,{shop}/network.html",
@@ -1907,3 +2388,47 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         report = _report(project)
         assert report.find(".//kw[@name='Assert Presence'][@status='PASS']") is not None
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
+
+
+def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    def act(keyword, params):
+        ran = client.post(f"/v1/sessions/{session_id}/action", json={"mode": "keyword", "keyword": keyword, "params": params})
+        assert ran.status_code == 200, ran.text
+        return ran.json()["data"]["result"]
+
+    def logs(**query):
+        read = client.get(f"/v1/sessions/{session_id}/logs", params=query)
+        return read.status_code, read.json()
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element"],
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        try:
+            act("Launch App", [f"{fixture_site}/console.html"])
+            act("Assert Presence", ["Console ready"])
+            _, errors = logs(level="error")
+            _, none_text = logs(contains="None")
+            _, first = logs(level="all", since_last_call="true")
+            act("Press Element", ["Open popup"])
+            act("Assert Presence", ["Popup ready"])
+            _, later = logs(level="all", since_last_call="true")
+            refused, _ = logs(max_lines=0)
+            by_action = act("Get Logs", {"level": "warning"})
+        finally:
+            client.delete(f"/v1/sessions/{session_id}/stop")
+
+    error_lines = errors["data"]["result"]
+    assert {"checkout failed", "frame says hi"} <= {r["message"] for r in error_lines}
+    assert all(r["level"] == "error" for r in error_lines)
+    assert none_text["data"]["result"] == []
+    assert "page ready" in [r["message"] for r in first["data"]["result"]]
+    assert [r["message"] for r in later["data"]["result"]] == ["popup says hi"]
+    assert refused == 422
+    assert {("warning", "cart is almost full"), ("error", "checkout failed")} <= {(r["level"], r["message"]) for r in by_action}

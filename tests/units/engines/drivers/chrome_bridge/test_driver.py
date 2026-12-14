@@ -200,6 +200,36 @@ def test_failed_connect_not_retried_for_artifacts(broker, tmp_path, fake_chrome,
     assert len(launches.browsers) == 1, f"{len(launches.browsers)} browser launches for one failed connect"
 
 
+@pytest.mark.parametrize(("keycode", "pressed"), [
+    ("ctrl+a", {"key": "a", "modifierKeys": ["Control"]}),
+    ("ctrl + a", {"key": "a", "modifierKeys": ["Control"]}),
+    ("<enter>", {"key": "Enter"}),
+    ("<A>", {"key": "A"}),
+    ("KEYCODE_ENTER", {"key": "Enter"}),
+    ("esc", {"key": "Escape"}),
+    ("page_down", {"key": "PageDown"}),
+    ("Entr", Code.E0403),
+    ("shift+Entr", Code.E0403),
+    ("printscreen", Code.E0105),
+], ids=[
+    "a chord", "a chord with spaces", "an angle-bracketed name", "an angle-bracketed character", "an Android keycode", "a synonym", "an underscored name",
+    "a misspelt name", "a misspelt name in a chord", "a key Chrome cannot press",
+])
+def test_press_keycode_sends_a_key_the_page_sees_or_refuses_it(broker, keycode, pressed):
+    with FakeExtensionHost(label="Work", handler=tab_handler) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        if isinstance(pressed, Code):
+            with pytest.raises(OpticsError) as refused:
+                driver.press_keycode(keycode)
+            assert refused.value.code == pressed
+        else:
+            driver.press_keycode(keycode)
+        driver.terminate()
+    sent = [{k: v for k, v in m["params"].items() if k in ("key", "modifierKeys")} for m in host.received if m["method"] == "cdp.key"]
+    assert sent == ([] if isinstance(pressed, Code) else [pressed])
+
+
 @pytest.mark.parametrize(("locator", "query"), [
     ("css=#login", {"kind": "css", "value": "#login", "exact": False, "visibleOnly": False}),
     ("CSS=#login", {"kind": "css", "value": "#login", "exact": False, "visibleOnly": False}),

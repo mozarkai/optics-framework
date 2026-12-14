@@ -38,6 +38,7 @@ from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
     ActionStatus, NLRunStatus, NLStepKind, SaveConflictError, UnsavedStepsError,
 )
+from optics_framework.common.session_logs import format_log_rows
 
 
 _STATUS_HINT_BASE = "/help · /quit · Tab complete · Ctrl-K keywords"
@@ -53,6 +54,9 @@ _POPUP_MAX_ROWS = 30
 _POPUP_MAX_COLS = 72
 # Rows/columns the surrounding Frame's border takes off the popup body.
 _FRAME_BORDER = 2
+
+# Room for the rows Get Logs reads: the history scrolls, so as many as an MCP reply holds.
+_LOG_CHARS = 4000
 
 _HELP_TEXT = """\
 Optics Live — command reference
@@ -78,6 +82,11 @@ Slash commands (work in both modes)
                  Save recorded actions as <module_name> in modules/modules.csv and a
                  <test_case> row in test_cases/test_cases.csv (appends if they exist;
                  clears the buffer so the next actions form the next module)
+  /export [folder]
+                 Write every keyword and instruction of the session so far, passed or
+                 failed, as trajectory.json (ATIF agent trace) in [folder], by default
+                 traces/session_<time>/. Screens are text rows; secrets are masked.
+                 Nothing is written until you run it.
   /device [id]   List/switch connected Android + iOS devices (Appium sessions only).
                  With a devices block in config.yaml: select the device that the
                  next steps act on (save or discard its recorded steps first)
@@ -312,6 +321,9 @@ class LiveTUI:
             msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
             out.append((msg_style, f"  {result.message}"))
         out.append(("", "\n"))
+        if result.status == ActionStatus.PASS:
+            rows = format_log_rows(result.keyword, result.value, _LOG_CHARS) or []
+            out += [(_META, f"{detail_lead}{row}\n") for row in rows]
         return out
 
     def _history_cursor(self) -> Point:
@@ -751,6 +763,7 @@ class LiveTUI:
                 pending.elapsed = result.elapsed
                 pending.strategy = result.strategy
                 pending.message = result.message
+                pending.value = result.value
             except Exception as exc:  # noqa: BLE001 - never crash the UI
                 pending.status = ActionStatus.FAIL
                 pending.message = f"{type(exc).__name__}: {exc}"
@@ -864,6 +877,7 @@ class LiveTUI:
         arg = parts[1].strip() if len(parts) > 1 else ""
         handlers: Dict[str, Callable[[str], None]] = {
             "/save": self._cmd_save,
+            "/export": self._cmd_export,
             "/device": self._cmd_device,
             "/elements": self._cmd_elements,
             "/screenshot": self._cmd_screenshot,
@@ -913,6 +927,27 @@ class LiveTUI:
         if result.artifacts_path:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
+
+    def _cmd_export(self, arg: str) -> None:
+        self._busy = True
+        app = get_app()
+        pending = ActionResult(raw=f"/export {arg}".strip(), status=ActionStatus.RUNNING)
+        self.entries.append(pending)
+
+        async def task() -> None:
+            loop = asyncio.get_event_loop()
+            try:
+                path = await loop.run_in_executor(None, self.controller.export, arg)
+                pending.status = ActionStatus.INFO
+                pending.message = f"Exported {len(self.controller.trace.steps)} trajectory step(s) → {path}"
+            except Exception as exc:  # noqa: BLE001 - a failed export never ends the session
+                pending.status = ActionStatus.FAIL
+                pending.message = f"Export failed: {exc}"
+            finally:
+                self._finish_command(pending.status == ActionStatus.FAIL)
+
+        app.create_background_task(task())
+        app.invalidate()
 
     def _pause_for_save(self) -> None:
         if not self._commands:

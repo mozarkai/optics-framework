@@ -22,6 +22,8 @@ driver_sources:
 - deviceName: Your device name
 - udid: Your device's unique identifier (find with adb devices)
 - url: Your Appium server address (usually localhost)
+- appium:skipLogcatCapture (Android) and appium:skipLogCapture (iOS): leave these out to use Get Logs. Set to true, they turn off the device log it reads.
+- capture_responses: Optional boolean (default `false`). Set `capture_responses: true` in Android `capabilities` to enable `Wait For Response` on Chrome and debuggable WebViews. Off by default because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
 
 ### selenium
 **Web application testing**
@@ -36,6 +38,7 @@ driver_sources:
         browserURL: <website name>
         }
 ```
+- Get Logs reads Chrome's browser log. Chromedriver leaves out console.log and other INFO lines unless the capabilities set `goog:loggingPrefs: {browser: ALL}`.
 
 ### Playwright failure traces
 
@@ -315,6 +318,12 @@ json_path: "./logs/test_logs.json"
 - What it does: While a web find-element lookup waits for a text, reads the screen with a local OCR engine and acts on a hit once the text is still in place on a new screenshot. Text only OCR can see (a canvas, an image) is then found in about a second instead of after `element_timeout_ms`. With it on, OCR-visible text wins over a page element that appears after about the first second. On by default; set to `false` to turn off. Cloud OCR engines are never read early.
 ```bash
 ocr_while_waiting: true  # on by default; set to false to turn off
+```
+
+### fallbacks_while_waiting
+- What it does: When an element has more than one value (`Element_ID`, `Element_ID_2`, ...), a lookup that waits in the app (Playwright, Selenium, Chrome) stops waiting for a value once a value after it is on the screen, and the step goes on to that value. A stale first locator then costs about one look instead of `element_timeout_ms`. When the later value cannot take the action either, the step tries every value again with its whole wait. A step with an area of interest waits for each value as before. On by default; set to `false` to wait for each value in turn.
+```bash
+fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
 ### project_path

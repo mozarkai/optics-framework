@@ -35,6 +35,7 @@ from optics_framework.engines.drivers.chrome_bridge.connect import (
 from optics_framework.engines.drivers.chrome_bridge.install import describe
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 _LOCK_TTL_MS = 60_000
 _CLOSE_TIMEOUT_MS = 5_000
@@ -46,25 +47,6 @@ _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
 
-
-_KEY_ALIASES: dict[SpecialKey, str] = {
-    SpecialKey.ENTER: "Enter",
-    SpecialKey.TAB: "Tab",
-    SpecialKey.BACKSPACE: "Backspace",
-    SpecialKey.SPACE: "Space",
-    SpecialKey.ESCAPE: "Escape",
-    SpecialKey.LEFT: "ArrowLeft",
-    SpecialKey.RIGHT: "ArrowRight",
-    SpecialKey.UP: "ArrowUp",
-    SpecialKey.DOWN: "ArrowDown",
-    SpecialKey.INSERT: "Insert",
-    SpecialKey.DELETE: "Delete",
-    SpecialKey.HOME: "Home",
-    SpecialKey.END: "End",
-    SpecialKey.PAGE_UP: "PageUp",
-    SpecialKey.PAGE_DOWN: "PageDown",
-    **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-}
 
 _MODIFIERS = {
     "ctrl": "Control",
@@ -129,11 +111,18 @@ def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
     return vec[0] * pixels, vec[1] * pixels
 
 
+def _special_key(key: SpecialKey) -> str:
+    if key not in WEB_KEYS:
+        raise OpticsError(Code.E0105, f"'<{key.value}>' is not supported by the Chrome driver.")
+    return WEB_KEYS[key]
+
+
 def _key_name(raw: str) -> str:
-    try:
-        return _KEY_ALIASES.get(SpecialKey(raw.lower()), raw)
-    except ValueError:
-        return raw
+    """The key ``raw`` names; an unknown name is refused, since the extension would send a key no page sees."""
+    key = written_key(raw)
+    if key is None:
+        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {key_names()}.")
+    return key if isinstance(key, str) else _special_key(key)
 
 
 def _modifier(name: str, keycode: str) -> str:
@@ -146,10 +135,10 @@ def _modifier(name: str, keycode: str) -> str:
 def _key_press(keycode: str | SpecialKey) -> dict[str, Any]:
     """The ``cdp.key`` params of a key name, a ``SpecialKey`` or a chord such as ``ctrl+a``."""
     if isinstance(keycode, SpecialKey):
-        return {"key": _KEY_ALIASES.get(keycode, keycode.value)}
+        return {"key": _special_key(keycode)}
     raw = utils.strip_sensitive_prefix(str(keycode))
     raw = raw.strip() or raw[:1]
-    parts = raw.split("+")
+    parts = [part.strip() for part in raw.split("+")]
     if len(parts) < 2 or not all(parts):
         return {"key": _key_name(raw)}
     return {"key": _key_name(parts[-1]), "modifierKeys": [_modifier(name, raw) for name in parts[:-1]]}

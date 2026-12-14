@@ -35,6 +35,7 @@ from optics_framework.common.screen_snapshot import (
     hide,
     prompt_rows,
 )
+from optics_framework.common.session_logs import format_log_rows
 from optics_framework.common.step_curation import curate_steps, curation_prompt
 
 Vision = Literal["auto", "always", "never"]
@@ -119,7 +120,7 @@ You operate an app or a web page for a test-automation framework. You reach the 
 
 EACH TURN:
 1. Judge LAST STEP against the current SCREEN in `last_step`: pass, fail or unknown (none on \
-the first turn). When LAST STEP ends with "by code", copy that verdict.
+the first turn). When LAST STEP's first line ends with "by code", copy that verdict.
 2. Choose ONE action.
 
 SCREEN ROWS look like this:
@@ -192,6 +193,8 @@ _NO_PROGRESS_STEPS = 3
 _HISTORY_LEN = 8
 _CHECK_WAIT_S = 1
 _SOURCE_CHARS = 12000
+# Get Logs' rows ride in every prompt's LAST STEP until the next action, beside a SCREEN of up to 80 rows.
+_LOG_CHARS = 1500
 _BLIND_ADVICE = (
     "Repeated gesture/coordinate actions did not reach the goal. Name the target by its on-screen text, or use a "
     "keycode for system buttons (home=3/back=4/recents=187). If the instruction was just a gesture, one is enough."
@@ -472,6 +475,20 @@ class NaturalLanguageAgent:
         state.failures = 0 if met else state.failures
         state.add(step)
 
+    @staticmethod
+    def _lost(step: AgentStep, state: _RunState, action: Action, lost: Fail, start: float) -> None:
+        """Keep the turn whose action lost the session, with the step ``act`` recorded before it raised."""
+        recorded = state.session.steps[-1] if state.session.steps else None
+        if recorded is None or recorded.action is not action or recorded.prepared is None:
+            return
+        step.ran = recorded
+        tried = recorded.prepared.calls[-1].params.values()
+        step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in tried]
+        step.exec_result = ExecResult(False, recorded.strategy, lost.message, time.time() - start)
+        step.observation = f"FAIL: {lost.message}"
+        step.outcome, step.verdict = f"FAIL[{lost.kind}]: {clean_label(lost.message, 40)}", "fail"
+        state.add(step)
+
     def _act(self, p: Prepared, step: AgentStep, state: _RunState) -> AgentResult | None:
         session, last = state.session, p.calls[-1]
         step.keyword = last.keyword
@@ -482,7 +499,11 @@ class NaturalLanguageAgent:
             state.add(step)
             return self._result("failed", state, _BLIND_ADVICE)
         start = time.time()
-        step.ran = ran = asyncio.run(session.act(p.action))
+        try:
+            step.ran = ran = asyncio.run(session.act(p.action))
+        except Fail as lost:
+            self._lost(step, state, p.action, lost, start)
+            raise
         message = ran.error.message if ran.error is not None else None
         step.params = [hide(v[0] if isinstance(v, list) else v, _secret(step)) for v in last.params.values()]
         step.exec_result = ExecResult(ran.ok, ran.strategy, message, time.time() - start)
@@ -556,9 +577,11 @@ class NaturalLanguageAgent:
             f'{"met" if c.met else "NOT met"}' for c in ran.verdict.checks
         ]
         if ran.verdict.verified in ("pass", "fail"):
-            return "; ".join(parts) + f" => {ran.verdict.verified.upper()} by code"
-        parts += [] if ran.verdict.checks else ["no expectations"]
-        return "; ".join(parts) + " => unknown: judge it from SCREEN"
+            line = "; ".join(parts) + f" => {ran.verdict.verified.upper()} by code"
+        else:
+            parts += [] if ran.verdict.checks else ["no expectations"]
+            line = "; ".join(parts) + " => unknown: judge it from SCREEN"
+        return "\n".join([line, *(format_log_rows(turn.keyword, ran.result, _LOG_CHARS) or [])])
 
     @staticmethod
     def _describe(turn: AgentStep) -> str:

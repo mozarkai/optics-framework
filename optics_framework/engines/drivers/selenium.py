@@ -6,6 +6,8 @@ import re
 
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
     InvalidSessionIdException,
     NoSuchElementException,
     NoSuchWindowException,
@@ -33,12 +35,12 @@ from optics_framework.common.caller_policy import (
     remote_webdriver_connection,
 )
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.error import Code, NotActed, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -102,6 +104,13 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     if _SeleniumClientConfig is not None:
         kwargs["client_config"] = _SeleniumClientConfig(remote_server_addr=server_url)
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
+
+
+def _shares_chrome(options: dict) -> bool:
+    """Whether Chrome options attach to a browser, name a profile, or drop ChromeDriver's temporary ``--user-data-dir``."""
+    flags = (str(flag) for name in ("args", "excludeSwitches") for flag in options.get(name) or ())
+    profile = any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags)
+    return profile or any(options.get(key) for key in ("debuggerAddress", "detach")) or any(key.startswith("android") for key in options)
 
 
 class SeleniumDriver(DriverInterface):
@@ -170,8 +179,10 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
+        self._network_conditions = False
         self.initialized = True
         self._logs = SessionLog()
+        self._isolating_cases = False
 
     def _session_config(self) -> Any:
         return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
@@ -211,6 +222,8 @@ class SeleniumDriver(DriverInterface):
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
+        if self._isolating_cases and browser_name_val != "chrome":
+            raise OpticsError(Code.E0501, "Selenium case_isolation requires Chrome.")
         options = self._get_browser_options(browser_name_val)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
@@ -287,6 +300,8 @@ class SeleniumDriver(DriverInterface):
             return str(capabilities.get("browserName", "")).lower() == "chrome"
         if capability in self._CLIPBOARD_METHODS and self._browser_name() not in self._CLIPBOARD_BROWSERS:
             return False
+        if capability == "set_network" and self._browser_name() != "chrome":
+            return False
         return super().supports(capability)
 
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
@@ -308,6 +323,23 @@ class SeleniumDriver(DriverInterface):
         self.start_session()
         return None
 
+    def validate_case_isolation(self) -> None:
+        options = self.capabilities.get(ChromeOptions.KEY) or {}
+        if self._browser_name() != "chrome" or not isinstance(options, dict) or _shares_chrome(options):
+            raise OpticsError(
+                Code.E0501,
+                "Selenium case_isolation needs desktop Chrome that ChromeDriver starts with a temporary profile: "
+                "remove profile flags, debuggerAddress, detach and android options.",
+            )
+
+    def start_isolated_case(self) -> None:
+        self._isolating_cases = True
+        if self.driver is not None:
+            with suppress(InvalidSessionIdException):
+                self._quit_session()
+            self._clear_session_handles()
+        self.start_session()
+
     def keep_alive(self) -> None:
         if self.driver is not None:
             self.driver.get_window_size()
@@ -320,9 +352,7 @@ class SeleniumDriver(DriverInterface):
     def terminate(self, event_name: str | None = None) -> None:
         if self.driver is not None:
             try:
-                if not self._clear_clipboard():
-                    internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
-                self.driver.quit()
+                self._quit_session()
                 internal_logger.debug("Selenium session ended")
                 if event_name:
                     internal_logger.debug(
@@ -331,10 +361,32 @@ class SeleniumDriver(DriverInterface):
             except Exception as e:
                 internal_logger.error(f"Failed to end Selenium session: {e}")
             finally:
-                self.driver = None
-                self._clipboard_origins = set()
-                self._clipboard_used = False
-                self._clipboard_site = None
+                self._clear_session_handles()
+
+    def _quit_session(self) -> None:
+        self._restore_network(self.driver)
+        if not self._clear_clipboard():
+            internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
+        self.driver.quit()
+
+    def _clear_session_handles(self) -> None:
+        self.driver = None
+        self._clipboard_origins.clear()
+        self._clipboard_used = False
+        self._clipboard_site = None
+        self._network_conditions = False
+
+    def _restore_network(self, driver: webdriver.Remote) -> None:
+        """Bring Chrome back online before the session empties the clipboard, which may need to load a page.
+
+        A failure is logged, so the clipboard is still emptied and the session still quits."""
+        if not self._network_conditions:
+            return
+        try:
+            self._delete_network_conditions(driver)
+        except Exception as e:  # a lost connection raises urllib3's errors too
+            internal_logger.warning("Could not bring the browser back online before ending the session: %s",
+                                    getattr(e, "msg", None) or e)
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         if self.driver is None:
@@ -471,9 +523,14 @@ class SeleniumDriver(DriverInterface):
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
             timestamp = None
-            for _ in range(repeat):
+            for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
-                element.click()
+                try:
+                    with nth_press(count, repeat):
+                        element.click()
+                except (ElementClickInterceptedException, ElementNotInteractableException) as e:
+                    # WebDriver refuses the first click before it sends it, so the page got nothing.
+                    raise NotActed(f"The page did not take the press: {plain(e)}", cause=e) from e
             internal_logger.debug(
                 f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
@@ -749,6 +806,46 @@ class SeleniumDriver(DriverInterface):
         if error:
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Take Chrome offline or back online through chromedriver's network conditions, which hold for the tab in
+        use and each tab the session switches to; geckodriver has none, so Firefox refuses."""
+        browser = self._browser_name()
+        if browser != "chrome":
+            raise OpticsError(Code.E0105, f"Set Network is not supported in {browser or 'this browser'}; use chrome.")
+        driver = self.require_webdriver()
+        try:
+            if state == "offline":
+                driver.execute("setNetworkConditions", {"network_conditions": {
+                    "offline": True, "latency": 0, "download_throughput": -1, "upload_throughput": -1}})
+                self._network_conditions = True
+            elif self._network_conditions:
+                self._delete_network_conditions(driver)
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, f"Could not set the network {state}: {e.msg or e}", cause=e) from e
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def _delete_network_conditions(self, driver: webdriver.Remote) -> None:
+        """Delete the network conditions on every open tab, then come back to the tab in use.
+
+        chromedriver sets them on the tab in use and again on each tab it switches to while they are set, but deletes
+        them on the tab in use only, so any open tab may still be offline. A tab closed meanwhile is skipped."""
+        current = self._current_handle()
+        selected = current
+        try:
+            for handle in [*([current] if current else []), *(h for h in driver.window_handles if h != current)]:
+                with suppress(NoSuchWindowException):
+                    if handle != selected:
+                        driver.switch_to.window(handle)
+                        selected = handle
+                    driver.execute("deleteNetworkConditions")
+        finally:
+            if current and selected != current:
+                with suppress(NoSuchWindowException):
+                    driver.switch_to.window(current)
+        self._network_conditions = False
 
     def go_back(self, event_name: Optional[str] = None) -> None:
         if self.driver is None:

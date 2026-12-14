@@ -51,7 +51,9 @@ literal `${`.
 
 Give an element more than one value when you can: the runner tries them in
 order. Put a locator that matches only that element first and the visible label
-last:
+last. Every value must match that same element: on the web, the wait for a value
+ends as soon as a later one is on the screen, so a stale first locator costs no
+wait:
     Element_Name,Element_ID,Element_ID_2
     password_field,[data-test="password"],Password
     login_button,[data-test="login-button"],Login

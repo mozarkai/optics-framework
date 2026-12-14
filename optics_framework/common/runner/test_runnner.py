@@ -64,8 +64,8 @@ from optics_framework.common.Junit_eventhandler import get_junit_handler_registr
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
+    ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE,
     describe_detected_error,
-    extract_visible_text,
     detect_errors_in_text,
 )
 
@@ -81,6 +81,44 @@ class Runner:
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
+    _case_start_error: str | None = None
+    _case_scope_devices: set[str] | None = None
+
+    def _start_case_scope(self, node: TestCaseNode, dry_run: bool) -> bool:
+        if dry_run or not self.config.case_isolation or not node.starts_case_scope:
+            return True
+        self._case_start_error = None
+        self._case_scope_devices = self._devices_for_case_scope(node) if self._devices else None
+        try:
+            with test_context.case_start_guard.get()():
+                self.session.start_isolated_case(self._case_scope_devices)
+        except OpticsError as error:
+            self._case_start_error = explain(error).summary
+            self._note_failure(self._case_start_error, error.code, EventStatus.ERROR)
+            self._last_failure_device = (error.meta or {}).get("device")
+            return False
+        return True
+
+    @staticmethod
+    def _devices_for_case_scope(node: TestCaseNode) -> set[str]:
+        """Collect the devices used by the case and both of its hooks."""
+        devices: set[str] = set()
+        current: TestCaseNode | None = node
+        while current is not None:
+            module = current.modules_head
+            while module is not None:
+                if module.device is not None:
+                    devices.add(module.device)
+                module = module.next
+            current = current.next
+            if current is not None and current.starts_case_scope:
+                break
+        return devices
+
+    def _case_start_skip(self, kind: CaseKind) -> str | None:
+        if kind is CaseKind.TEARDOWN and self._case_start_error:
+            return self._case_start_error
+        return None
 
     def _use_device(self, identifier: Optional[str]) -> None:
         """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
@@ -126,10 +164,15 @@ class Runner:
         return {name: value for name, value in known.items() if value}
 
     def _screens(self) -> list[tuple[Optional[str], Session]]:
-        """The session of each device of the run, by its identifier; a project with no devices block has one session and no identifier."""
+        """Screens for the current case when isolated, or for every device in a shared run."""
+        if self._case_start_error is not None:
+            return []
         if not self._devices:
             return [(None, self.screen)]
-        return [(identifier, session) for identifier, (session, _) in self._devices.items()]
+        return [
+            (identifier, session) for identifier, (session, _) in self._devices.items()
+            if self._case_scope_devices is None or identifier in self._case_scope_devices
+        ]
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
         """Where a failure's captures go, or None when captures are off or the driver is closed."""
@@ -481,7 +524,7 @@ class TestRunner(Runner):
             )
             test_case_result = self.result_printer.test_state.get(test_case_name)
             if test_case_result:
-                self.result_printer.print_tree_log(test_case_result)
+                self.result_printer.print_tree_log(test_case_result, result)
 
     async def _send_event(
         self,
@@ -724,6 +767,8 @@ class TestRunner(Runner):
 
     async def _capture_end_of_run_artifacts(self) -> None:
         """Save what each device shows at the end of the run, and report the on-screen errors of all of them once."""
+        error_defs = getattr(self.session, "error_definitions", None)
+        rules = error_defs.get_all() if error_defs else {}
         detected: list[dict] = []
         stamp = None
         for identifier, screen in self._screens():
@@ -732,29 +777,77 @@ class TestRunner(Runner):
                 continue
             try:
                 with self.session.idle.busy(identifier):
-                    page_source, timestamp = self._save_end_of_run(identifier, self._strategy_manager(screen))
-                stamp = stamp or timestamp
-                detected += self._detect_errors(page_source, identifier)
+                    searchable, timestamp = self._read_final_screen(identifier, self._strategy_manager(screen), bool(rules))
             except Exception as e:
                 internal_logger.warning("End-of-run artifact capture failed: %s", e)
+                if rules:
+                    await self._report_screen_check_error(identifier, e)
+                continue
+            stamp = stamp or timestamp
+            if searchable:
+                device = {"device": identifier} if identifier else {}
+                matched = detect_errors_in_text(searchable, rules, context_label="end_of_run")
+                detected.extend({**error, **device} for error in matched)
         await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 
-    def _save_end_of_run(self, identifier: Optional[str], strategy_manager: StrategyManager) -> tuple[Optional[str], Optional[str]]:
-        """Save the final screenshot and page source of one device; the page source and its time are for error detection."""
+    def _read_final_screen(self, identifier: str | None, strategy: StrategyManager, check: bool) -> tuple[str, str | None]:
+        """Read one device's final screen for the configured checks and optional captures."""
         output_dir = self.session.config.capture_dir
         name = "_".join(filter(None, ("end_of_run", identifier)))
         time_stamp = utils.capture_time_stamp()
+        if not check:
+            if output_dir is not None:
+                self._save_end_of_run_captures(identifier, strategy, name, output_dir, time_stamp)
+            return "", None
+        saved_frame = False
+
+        def save_frame(frame: Any) -> None:
+            nonlocal saved_frame
+            saved_frame = True
+            self._save_frame(frame, name, output_dir, time_stamp)
+
+        screen = strategy.read_screen_text(on_frame=save_frame if output_dir is not None else None)
         if output_dir is not None:
-            self._save_screenshot(strategy_manager, name, output_dir, time_stamp)
-        if not strategy_manager.pagesource_strategies:
-            return None, None
+            self._save_read_artifacts(identifier, strategy, screen, saved_frame, name, output_dir, time_stamp)
+        return screen.text, screen.timestamp or time_stamp
+
+    def _save_read_artifacts(
+        self, identifier: str | None, strategy: StrategyManager, screen: Any,
+        saved_frame: bool, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if screen.page_source:
+            self._write_page_source(identifier, screen.page_source, screen.timestamp or time_stamp, name, output_dir, time_stamp)
+        if not saved_frame and strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _save_frame(frame: Any, name: str, output_dir: str | None, time_stamp: str) -> None:
+        if output_dir is None:
+            return
         try:
-            page_source, timestamp = strategy_manager.capture_pagesource()
+            utils.save_screenshot(frame, name, output_dir, time_stamp)
+        except OSError as e:
+            internal_logger.warning("Screenshot '%s' not saved: %s", name, e)
+
+    def _save_end_of_run_captures(
+        self, identifier: str | None, strategy: StrategyManager, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+        if not strategy.pagesource_strategies:
+            return
+        try:
+            page_source, timestamp = strategy.capture_pagesource()
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
-            return None, None
-        if output_dir is None:
-            return page_source, timestamp
+            return
+        if page_source:
+            self._write_page_source(identifier, page_source, timestamp, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _write_page_source(
+        identifier: str | None, page_source: str, timestamp: str, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
         try:
             if identifier is not None:
                 # One log of unnamed entries cannot say which device showed a page.
@@ -765,17 +858,28 @@ class TestRunner(Runner):
                 internal_logger.debug("End-of-run page source saved.")
         except OSError as e:
             internal_logger.warning("End-of-run page source not saved: %s", e)
-        return page_source, timestamp
 
-    def _detect_errors(self, page_source: Optional[str], identifier: Optional[str]) -> list[dict]:
-        """The user-defined errors that a final page source shows, each with the device that shows it."""
-        error_defs = getattr(self.session, "error_definitions", None)
-        if not (error_defs and error_defs.get_all() and page_source):
-            return []
-        matched = detect_errors_in_text(extract_visible_text(page_source), error_defs.get_all(), context_label="end_of_run")
-        if not matched:
-            internal_logger.debug("No user-defined errors detected in end-of-run page source.")
-        return [{**error, "device": identifier} for error in matched] if identifier else matched
+    async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:
+        name = (
+            f"{ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE} on {identifier}"
+            if identifier and len(self._devices) > 1
+            else ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE
+        )
+        result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state[name] = result
+        self.result_printer.print_tree_log(result)
+        extra = {"session_id": self.session_id, "kind": CaseKind.TEST.value}
+        if identifier:
+            extra["device"] = identifier
+        event = Event(entity_type=EntityType.TEST_CASE, entity_id=result.id, name=name, status=EventStatus.RUNNING, extra=extra)
+        await queue_event(event, self.event_manager)
+        explanation = explain(error)
+        await queue_event(event.model_copy(update={
+            "status": EventStatus.ERROR,
+            "message": f"Final screen check could not complete. {explanation.summary}",
+            "code": explanation.code or Code.X0401,
+            "extra": {**extra, **({"hint": explanation.hint} if explanation.hint else {})},
+        }), self.event_manager)
 
     async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
         try:
@@ -789,9 +893,12 @@ class TestRunner(Runner):
                     m.get("severity", ""), m.get("description", ""),
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+                internal_logger.debug("Detected errors written to %s", out_path)
+            except OSError as e:
+                internal_logger.warning("Detected errors JSON not saved: %s", e)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
@@ -934,31 +1041,24 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        module_current = current.modules_head
-        while module_current:
-            if not await self._process_module(module_current, test_case_result, dry_run):
-                current.state = State.COMPLETED_FAILED
-                await self._send_event(
-                    EntityType.TEST_CASE,
-                    current,
-                    self._last_failure_status,
-                    reason=self._last_failure_reason,
-                    code=self._last_failure_code,
-                    start_time=start_time,
-                    end_time=time.time(),
-                    elapsed=time.time() - start_time,
-                )
-                self._update_status(
-                    test_case_result,
-                    "FAIL",
-                    time.time() - start_time,
-                    test_case_result.name,
-                )
-                # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
-                if not dry_run:
-                    self._capture_failure_artifacts(current.name)
-                return test_case_result
-            module_current = module_current.next
+        case_ready = self._start_case_scope(current, dry_run)
+        if not (case_ready and await self._run_case_modules(current, test_case_result, dry_run)):
+            current.state = State.COMPLETED_FAILED
+            await self._send_event(
+                EntityType.TEST_CASE,
+                current,
+                self._last_failure_status,
+                reason=self._last_failure_reason,
+                code=self._last_failure_code,
+                start_time=start_time,
+                end_time=time.time(),
+                elapsed=time.time() - start_time,
+            )
+            self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
+            # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
+            if case_ready and not dry_run:
+                self._capture_failure_artifacts(current.name)
+            return test_case_result
 
         current.state = State.COMPLETED_PASSED
         await self._send_event(
@@ -973,6 +1073,16 @@ class TestRunner(Runner):
             test_case_result, "PASS", time.time() - start_time, test_case_result.name
         )
         return test_case_result
+
+    async def _run_case_modules(
+        self, case: TestCaseNode, result: TestCaseResult, dry_run: bool,
+    ) -> bool:
+        module = case.modules_head
+        while module:
+            if not await self._process_module(module, result, dry_run):
+                return False
+            module = module.next
+        return True
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
@@ -1105,7 +1215,7 @@ class TestRunner(Runner):
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
                     captured = True
-                skip = guard.reason(current.kind)
+                skip = guard.reason(current.kind) or self._case_start_skip(current.kind)
                 if skip is not None:
                     await self._skip_test_case(current, skip)
                 else:
@@ -1200,8 +1310,8 @@ class PytestRunner(TestRunner):
         PytestRunner.instance = self
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        # A project with no devices block keeps the files that this runner gave it: none.
-        if self._devices:
+        # A project with no devices block keeps the files that this runner gave it: none, unless each case starts its own session.
+        if self._devices or self.config.case_isolation:
             super()._capture_failure_artifacts(test_case)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
@@ -1210,7 +1320,7 @@ class PytestRunner(TestRunner):
     async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
         with test_context.case_scope(test_case):
             node = self._cases.get(test_case) or TestCaseNode(name=test_case)
-            skip = self._guard.reason(node.kind)
+            skip = self._guard.reason(node.kind) or self._case_start_skip(node.kind)
             if skip is not None:
                 await self._skip_test_case(node, skip)
                 pytest.skip(skip)

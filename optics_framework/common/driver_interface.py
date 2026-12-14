@@ -3,15 +3,30 @@ import functools
 import inspect
 import textwrap
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn, Optional
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, PartlyActed, plain
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_logs import LogRecord
 
+
+
+@contextmanager
+def nth_press(done: int, repeat: int) -> Iterator[None]:
+    """Around press ``done`` (from 0) of ``repeat``. A press that fails after an earlier one went through raises
+    ``PartlyActed``, so the step ends instead of pressing again through another result or value."""
+    try:
+        yield
+    except Exception as e:
+        if done == 0:
+            raise
+        raise_if_session_dead(e)
+        raise PartlyActed(f"The press failed after {done} of {repeat} presses: {plain(e)}", cause=e) from e
 
 class StepObservation(NamedTuple):
     source_kind: str
@@ -185,6 +200,10 @@ class DriverInterface(ABC):
         """Put the app in the background for ``seconds``, then bring it back to the front."""
         self._unsupported("background_app")
 
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the session's network (``offline``) or give it back (``online``)."""
+        self._unsupported("set_network")
+
     def get_clipboard_text(self) -> str:
         """Return the plaintext text on the device clipboard."""
         self._unsupported("get_clipboard_text")
@@ -278,6 +297,14 @@ class DriverInterface(ABC):
 
         Returns what names the one physical device that the session got, where the driver knows it."""
         return None
+
+    def validate_case_isolation(self) -> None:
+        """Refuse case_isolation when this driver cannot give each case a fresh session that it owns."""
+        self._unsupported("case_isolation")
+
+    def start_isolated_case(self) -> None:
+        """Replace the previous case's session state with a fresh one for the next case and its hooks."""
+        self._unsupported("case_isolation")
 
     def keep_alive(self) -> None:
         """Send the session's server one cheap command, so it does not end a session that waits for its turn."""

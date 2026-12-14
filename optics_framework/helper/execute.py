@@ -10,7 +10,7 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn
+from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn, Iterator
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -467,7 +467,9 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     """Build a ``TestCaseNode`` linked list from ordered ``(name, steps, kind)`` triples; returns its head or ``None`` if empty."""
     head = None
     for name, _, kind in reversed(queue):
-        head = TestCaseNode(name=name, kind=kind, next=head)
+        if kind is CaseKind.SETUP and head is not None:
+            head.starts_case_scope = False
+        head = TestCaseNode(name=name, kind=kind, starts_case_scope=kind is not CaseKind.TEARDOWN, next=head)
     return head
 
 
@@ -681,10 +683,8 @@ def start_problem(runner: "BaseRunner", folder_path: str) -> StartProblem | None
     return _first_start_problem(runner, folder_path) or _connect_problem(runner)
 
 
-def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
-    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
-    asked: list[int] = []
-
+@contextmanager
+def _hold_driver_start(asked: list[int]) -> Iterator[None]:
     def hold(signum: int, frame) -> None:
         # The server finishes a session that is starting, and only a session that Optics knows can be ended.
         if asked:
@@ -692,13 +692,37 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
         asked.append(signum)
         internal_logger.warning("The run stops when the session that is starting is ready. Stop again to not wait for it.")
 
+    with stops(hold):
+        yield
+
+
+@contextmanager
+def _isolated_case_start() -> Iterator[None]:
+    asked: list[int] = []
+    try:
+        with _hold_driver_start(asked):
+            yield
+    finally:
+        if asked:
+            _stop_run(asked[0], None)
+
+
+def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
+    """Connect each device of the run before its first step; the first that cannot connect is the problem."""
+    asked: list[int] = []
+
     def stop_if_asked() -> None:
         if asked:
             _stop_run(asked[0], None)
 
-    with stops(hold), runner.connecting(asked):
+    with _hold_driver_start(asked), runner.connecting(asked):
         try:
-            runner.manager.sessions[runner.session_id].connect(stop_if_asked)
+            session = runner.manager.sessions[runner.session_id]
+            if session.config.case_isolation:
+                session.validate_case_isolation()
+                stop_if_asked()
+            else:
+                session.connect(stop_if_asked)
         except BaseException as error:
             if isinstance(error, OpticsError) and not asked:
                 return StartProblem(lines=[error.summary, "", f"Check the setup with:  optics doctor {runner.folder_path}"],
@@ -789,6 +813,10 @@ class RunnerArgs(BaseModel):
         return v.strip()
 
 
+def _abort_unreadable(error: OpticsError) -> NoReturn:
+    abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
+
+
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
@@ -860,10 +888,13 @@ class BaseRunner:
         try:
             self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
         except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+            _abort_unreadable(e)
 
     def _load_modules(self, module_files):
-        self.modules_data: ModuleData = load_modules(module_files)
+        try:
+            self.modules_data: ModuleData = load_modules(module_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_elements(self, element_files):
         self.elements_data: ElementData = load_elements(element_files)
@@ -1034,6 +1065,7 @@ class BaseRunner:
 
     async def run(self, mode: str):
         token = test_context.repeat_recorder.set(self.repeat_recorder)
+        startup = test_context.case_start_guard.set(_isolated_case_start)
         try:
             params = ExecutionParams(
                 session_id=self.session_id,
@@ -1051,6 +1083,7 @@ class BaseRunner:
             raise
         finally:
             test_context.repeat_recorder.reset(token)
+            test_context.case_start_guard.reset(startup)
             try:
                 if self.repeat_recorder is not None:
                     self.repeat_recorder.finish_interrupted()

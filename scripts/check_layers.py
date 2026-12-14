@@ -15,7 +15,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("kernel", (
         "common.error", "common.logging_config", "common.async_utils", "common.safe_fs", "common.image_decode",
         "common.google_credentials", "common.caller_policy", "common.instance_fallback", "common.optics_home",
-        "common.xpath_index", "common.poll_wait", "common.text_match", "common.processes", "helper.version", "helper.abort", "helper.environment",
+        "common.xpath_index", "common.poll_wait", "common.session_owners", "common.text_match", "common.processes", "helper.version", "helper.abort", "helper.environment",
     )),
     ("utils", ("common.utils",)),
     ("project model", (
@@ -37,7 +37,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "common.audio_interface", "common.audio_recorder", "common.sound_match", "engines.audiosources.",
     )),
     ("agent kernel", (
-        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation",
+        "common.agent_core", "common.screen_snapshot", "common.locator_checks", "common.nl_agent", "common.step_curation", "common.trajectory",
         "common.llm_interface", "engines.llm_models.",
         "common.speech_interface", "common.speech_match", "engines.speech_to_text.", "engines.text_to_speech.",
     )),
@@ -47,7 +47,7 @@ LAYERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("project reader", ("common.runner.data_reader",)),
     ("execution engine", ("common.execution", "common.runner.repeat_trace", "common.runner.flaky_runs", "common.runner.flaky_causes",
                           "common.runner.test_runnner", "helper.execute")),
-    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.http_guard", "common.server_metrics", "common.server_ops", "")),
+    ("front ends", ("helper.", "optics", "common.expose_api", "common.locator_routes", "common.http_guard", "common.rate_limit", "common.server_metrics", "common.server_ops", "")),
 )
 
 
