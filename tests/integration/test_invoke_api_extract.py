@@ -31,7 +31,7 @@ class _Server(ThreadingHTTPServer):
 class _Backend(BaseHTTPRequestHandler):
     server: _Server
 
-    def _reply(self, answer: dict) -> None:
+    def _reply(self, answer: dict | None) -> None:
         payload = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -41,6 +41,9 @@ class _Backend(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.sign_ins.append(self.headers.get("Authorization"))
+        if self.path == "/null":
+            self._reply(None)
+            return
         self._reply({"token": TOKEN, "user": {"id": 7, "email": None}, "status": "pending"})
 
     def do_GET(self):
@@ -93,8 +96,12 @@ def _run(tmp_path, backend: _Server, edit: Callable[[dict], object]) -> dict[str
     return {case.get("name"): case for case in suite.findall("testcase")}
 
 
-def _extract(**paths: str) -> Callable[[dict], None]:
-    return lambda login: login["expected_result"].update(extract=paths)
+def _extract(*, endpoint: str = "/login", **paths: str) -> Callable[[dict], None]:
+    def edit(login: dict) -> None:
+        login["endpoint"] = endpoint
+        login["expected_result"].update(extract=paths)
+
+    return edit
 
 
 # A refresh reads the value it replaces, so the call forgets it only once its request is built.
@@ -109,6 +116,11 @@ def test_a_passing_call_hands_its_extract_to_the_next_call(tmp_path, backend):
                  id="extract matches nothing"),
     pytest.param(_extract(access_token="user.email"), "E0410", "Extract 'access_token': 'user.email' is null in the response.",
                  id="extract is null"),
+    pytest.param(_extract(endpoint="/null", access_token="$.token"),
+                 "E0410", "Extract 'access_token': '$.token' matched nothing in the response.",
+                 id="extract field from a null body"),
+    pytest.param(_extract(endpoint="/null", access_token="$"),
+                 "E0410", "Extract 'access_token': '$' is null in the response.", id="extract a null body"),
     pytest.param(_extract(access_token="$.token[?"), "E0503", "Extract 'access_token': '$.token[?' is not a valid JSONPath",
                  id="extract path does not parse"),
 ])

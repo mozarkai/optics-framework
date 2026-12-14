@@ -1402,9 +1402,6 @@ class FlowControl:
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
-        if response_data is None:
-            return
-
         self._log_extraction_attempt(api_def.expected_result.extract)
 
         if api_def.expected_result.extract:
