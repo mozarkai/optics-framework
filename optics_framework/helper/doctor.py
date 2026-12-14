@@ -3,6 +3,7 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import csv
 import errno
 import importlib
 import importlib.util
@@ -1144,7 +1145,7 @@ def _module_load_rows(module_files: list[str]) -> list[Check]:
         load_modules(module_files)
     except OpticsError as exc:
         return [_file_failure(exc.message, exc.hint)]
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, csv.Error, yaml.YAMLError) as exc:
         return [_file_failure(str(exc), _FIX_PROJECT_FILE)]
     return []
 

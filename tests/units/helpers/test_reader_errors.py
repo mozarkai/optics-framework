@@ -99,6 +99,20 @@ def test_doctor_reports_a_broken_module_file_as_a_failing_row(cli, tmp_path, mod
     assert shown in shown_text
 
 
+def test_doctor_reports_a_module_csv_field_the_reader_refuses(tmp_path):
+    folder = _project(tmp_path, "Modules: {}\n")
+    (folder / "modules" / "modules.csv").write_text(
+        "module_name,module_step\nCheck Total," + ("x" * 131073) + "\n",
+        encoding="utf-8",
+    )
+
+    rows = doctor.validate_project(str(folder))
+
+    failed = [row for row in rows if row.name == "project: files" and row.status == "fail"]
+    assert failed
+    assert failed[0].detail
+
+
 def test_doctor_reports_a_project_file_that_is_not_utf8(tmp_path):
     folder = _project(tmp_path, "Modules: {}\n")
     (folder / "modules" / "suite.yaml").write_bytes(b"Modules: {}\n# \xff\n")
