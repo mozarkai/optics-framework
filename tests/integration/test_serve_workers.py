@@ -239,3 +239,13 @@ def test_a_second_sigterm_stops_the_draining_workers_at_once(tmp_path, backend):
         server.send_signal(signal.SIGTERM)
 
         assert server.wait(WAIT_S) == 0
+
+
+def test_ctrl_c_stops_the_workers_at_once_with_a_session_open(tmp_path, backend):
+    with _serving(tmp_path, backend, OPTICS_DRAIN_TIMEOUT_S="600") as (server, port):
+        _open_session(port, backend)
+
+        server.send_signal(signal.SIGINT)
+
+        assert server.wait(30) == 0
+
