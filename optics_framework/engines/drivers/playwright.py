@@ -1316,7 +1316,15 @@ class Playwright(DriverInterface):
 
     async def _press_key(self, key: str):
         try:
-            await self.page.keyboard.press(key)
+            try:
+                await self.page.keyboard.press(key)
+            except BaseException:
+                # Playwright may leave modifiers down if the final key is invalid.
+                for modifier in reversed(key.split("+")[:-1]):
+                    if modifier in ("Alt", "Control", "ControlOrMeta", "Meta", "Shift"):
+                        with contextlib.suppress(PlaywrightError):
+                            await self.page.keyboard.up(modifier)
+                raise
         except PlaywrightError as e:
             if "Unknown key" not in str(e):
                 raise
