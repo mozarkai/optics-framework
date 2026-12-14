@@ -315,16 +315,12 @@ class TreeResultPrinter(IResultPrinter):
 
     @staticmethod
     def _update_display_row(row: ResultRow, changed: ResultRow) -> None:
-        row.status = changed.status
-        row.elapsed = changed.elapsed
-        if isinstance(row, KeywordResult) and isinstance(changed, KeywordResult):
-            row.resolved_name, row.reason, row.hint = changed.resolved_name, changed.reason, changed.hint
-        if isinstance(row, ModuleResult) and isinstance(changed, ModuleResult):
-            row.reason, row.hint = changed.reason, changed.hint
-            if changed.device and changed.status == "RUNNING":
-                # Device-specific labels are resolved together before the module starts.
-                for display_keyword, keyword in zip(row.keywords, changed.keywords):
-                    display_keyword.resolved_name = keyword.resolved_name
+        for name, value in changed.model_dump(exclude={"modules", "keywords", "stored"}).items():
+            setattr(row, name, value)
+        if isinstance(row, ModuleResult) and isinstance(changed, ModuleResult) and changed.device and changed.status == "RUNNING":
+            # Device-specific labels are resolved together before the module starts.
+            for display_keyword, keyword in zip(row.keywords, changed.keywords):
+                display_keyword.resolved_name = keyword.resolved_name
 
     def print_event_log(self, event_data: dict) -> None:
         event_data = mask_secret_values(event_data)
