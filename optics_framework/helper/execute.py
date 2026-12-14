@@ -27,6 +27,7 @@ from optics_framework.common.runner.data_reader import (
     is_elements_header,
     merge_dicts,
     read_popup_rules,
+    unreadable_yaml,
     yaml_section_name,
 )
 from optics_framework.common.session_manager import SessionManager
@@ -332,6 +333,8 @@ def identify_file_content(file_path: str) -> Set[str]:
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
+    except yaml.YAMLError as e:
+        raise unreadable_yaml(file_path, e) from e
     except Exception as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return set()
@@ -816,7 +819,7 @@ class BaseRunner:
             error_definition_files,
             config_obj,
             self._config_path,
-        ) = _find_files_with_config_path(self.folder_path)
+        ) = self._discover_project_files()
         validate_required_files(test_case_files, module_files, self.folder_path)
 
         self._init_data_readers()
@@ -855,6 +858,12 @@ class BaseRunner:
         self._filter_and_build_execution_queue()
         self._exit_wrong_devices()
         self._setup_session()
+
+    def _discover_project_files(self):
+        try:
+            return _find_files_with_config_path(self.folder_path)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _init_data_readers(self):
         self.csv_reader = CSVDataReader()

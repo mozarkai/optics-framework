@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import ProjectYamlError, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -355,6 +355,23 @@ def yaml_items(written: object) -> list:
     return [item for item in items if item is not None] if isinstance(items, list) else []
 
 
+def unreadable_yaml(file_path: str, error: yaml.YAMLError) -> OpticsError:
+    """The E0503 a YAML file that does not parse raises, naming the file and the line.
+
+    A refusal the loader already made (a YAML alias bomb) keeps its own code and message.
+    """
+    if isinstance(error, ProjectYamlError):
+        return error
+    mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+    location = f"{file_path}:{mark.line + 1}" if mark is not None else file_path
+    problem = getattr(error, "problem", None) or "invalid YAML"
+    return OpticsError(
+        Code.E0503,
+        message=f"{location}: YAML does not parse ({problem}).",
+        hint="Fix the YAML syntax at that line, then run again.",
+    )
+
+
 _QUOTE_THE_STEP = "Put the whole step in quotes, for example - \"Assert Text ${total} Total: 5\"."
 
 
@@ -553,8 +570,7 @@ class YAMLDataReader(DataReader):
         try:
             return load_project_yaml(file_path) or {}
         except yaml.YAMLError as e:
-            internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
-            return {}
+            raise unreadable_yaml(file_path, e) from e
 
     def read_test_cases(self, file_path: str) -> dict:
         """Read a YAML file containing test cases and return a dictionary mapping

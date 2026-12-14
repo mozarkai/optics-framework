@@ -1479,6 +1479,8 @@ def live_main(folder_path: Optional[str] = None) -> None:
         controller = LiveController(folder_path)
     except OpticsError as exc:
         print(f"Error: {exc.message}", file=sys.stderr)
+        if exc.hint:
+            print(exc.hint, file=sys.stderr)
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001 - surface setup failures cleanly
         print(f"Error: failed to start live session: {exc}", file=sys.stderr)
