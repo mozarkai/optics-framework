@@ -1888,6 +1888,7 @@ class Appium(DriverInterface):
         driver.background_app(seconds)
 
     @supported_on(ANDROID)
+    @network_action
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """Offline turns Wi-Fi and mobile data off. Online turns airplane mode off and turns back on the radios that
         were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
