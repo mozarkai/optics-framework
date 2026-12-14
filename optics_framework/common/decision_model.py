@@ -196,16 +196,24 @@ def _chosen(ids: Any, pick: str, offered: set[str]) -> tuple[str, ...]:
     if isinstance(ids, str) or not all(isinstance(each, str) for each in ids):
         raise _NoDecision("its chosen ids are not a list of ids")
     chosen = tuple(dict.fromkeys(ids))
+    problem = _choice_problem(chosen, pick, offered)
+    if problem:
+        raise _NoDecision(problem)
+    return chosen
+
+
+def _choice_problem(chosen: tuple[str, ...], pick: str, offered: set[str]) -> str:
+    """Why ``chosen`` is not a choice among ``offered``, or "" when it is one."""
     unknown = [each for each in chosen if each not in offered and each != NONE]
     if unknown:
-        raise _NoDecision(f"it chose {unknown[0]!r}, which was not offered")
+        return f"it chose {unknown[0]!r}, which was not offered"
     if not chosen:
-        raise _NoDecision(f"it chose nothing; none of the options is ({NONE!r},)")
+        return f"it chose nothing; none of the options is ({NONE!r},)"
     if NONE in chosen and len(chosen) > 1:
-        raise _NoDecision(f"it chose {NONE!r} together with other options")
+        return f"it chose {NONE!r} together with other options"
     if pick == "one" and len(chosen) > 1:
-        raise _NoDecision(f"it chose {len(chosen)} options where one was asked for")
-    return chosen
+        return f"it chose {len(chosen)} options where one was asked for"
+    return ""
 
 
 def _confidence(value: Any) -> float | None:
@@ -293,25 +301,26 @@ def decision_schema(ids: Sequence[str], pick: str) -> dict[str, Any]:
 def _reply_decision(reply: Any, pick: str, name: str) -> Decision:
     if not isinstance(reply, dict):
         raise _NoDecision("the reply is not a JSON object")
+    ranking = reply.get("ranking")
+    return Decision(
+        _reply_chosen(reply, pick),
+        reply.get("reason") if isinstance(reply.get("reason"), str) else "",
+        name,
+        _confidence(reply.get("confidence")),
+        tuple(each for each in ranking if isinstance(each, str)) if isinstance(ranking, list) else (),
+    )
+
+
+def _reply_chosen(reply: dict[str, Any], pick: str) -> tuple[str, ...]:
     if pick == "one":
         choice = reply.get("choice")
         if not isinstance(choice, str):
             raise _NoDecision('the reply has no "choice"')
-        chosen: tuple[str, ...] = (choice,)
-    else:
-        listed = reply.get("chosen")
-        if not isinstance(listed, list) or not all(isinstance(each, str) for each in listed):
-            raise _NoDecision('the reply has no "chosen" list')
-        chosen = tuple(listed) or (NONE,)
-    ranking = reply.get("ranking")
-    confidence = reply.get("confidence")
-    return Decision(
-        chosen,
-        reply.get("reason") if isinstance(reply.get("reason"), str) else "",
-        name,
-        float(confidence) if isinstance(confidence, (int, float)) and not isinstance(confidence, bool) else None,
-        tuple(each for each in ranking if isinstance(each, str)) if isinstance(ranking, list) else (),
-    )
+        return (choice,)
+    listed = reply.get("chosen")
+    if not isinstance(listed, list) or not all(isinstance(each, str) for each in listed):
+        raise _NoDecision('the reply has no "chosen" list')
+    return tuple(listed) or (NONE,)
 
 
 def _llm_name(llm: LLMInterface) -> str:
