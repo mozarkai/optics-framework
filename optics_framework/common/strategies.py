@@ -17,6 +17,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
+from optics_framework.common.error_detection import extract_visible_text
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.text_match import TextMatch, find_text
 
@@ -123,6 +124,14 @@ class LocateValueWithFrame(NamedTuple):
     """Result from vision strategies: coordinates (or value) plus optional annotated image."""
     value: Tuple[int, int] | object
     annotated_frame: Optional[Any]
+
+
+class ScreenText(NamedTuple):
+    """Visible text read from the current screen, with whichever raw artifact produced it."""
+    text: str
+    timestamp: str | None = None
+    page_source: str | None = None
+    frame: Optional[np.ndarray] = None
 
 
 class LocatorStrategy(ABC):
@@ -1190,22 +1199,69 @@ class StrategyManager:
         internal_logger.debug("No screenshot captured.")
         raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error)
 
+    def _ocr_detector(self) -> Any:
+        detector = self.locator_factory.text_detection
+        if detector is None:
+            return None
+        if isinstance(detector, InstanceFallback) and not detector.instances and not detector.session_ended:
+            return None
+        return detector
+
     @property
     def has_ocr(self) -> bool:
-        return self.locator_factory.text_detection is not None
+        return self._ocr_detector() is not None
+
+    @staticmethod
+    def _join_ocr_text(result: Any) -> str:
+        if result is None or result[1] is None:
+            raise OpticsError(Code.X0401, message="OCR returned no result for the screenshot")
+        return " ".join(str(text).strip() for _, text, _ in result[1] if text and str(text).strip())
 
     def read_screenshot_text(self, frame: np.ndarray) -> str:
         """Read an acquired frame with the configured OCR, without capturing again."""
-        detector = self.locator_factory.text_detection
+        detector = self._ocr_detector()
         if detector is None:
             raise OpticsError(Code.E0501, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
         try:
             result = detector.detect_text(frame)
-            if result is not None and result[1] is not None:
-                return " ".join(text.strip() for _, text, _ in result[1] if text.strip())
+        except OpticsError:
+            raise
         except Exception as exc:
+            raise_if_session_dead(exc)
             raise OpticsError(Code.X0401, message="OCR could not read the screenshot", cause=exc) from exc
-        raise OpticsError(Code.X0401, message="OCR returned no result for the screenshot")
+        return self._join_ocr_text(result)
+
+    def _try_pagesource_text(self) -> tuple[ScreenText | None, Exception | None]:
+        if not self.pagesource_strategies:
+            return None, None
+        try:
+            page_source, timestamp = self.capture_pagesource()
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            return None, exc
+        if page_source and page_source.strip():
+            return ScreenText(extract_visible_text(page_source), timestamp, page_source=page_source), None
+        return None, None
+
+    def _read_ocr_screen_text(self, on_frame: Callable[[np.ndarray], None] | None) -> ScreenText:
+        frame = self.capture_screenshot()
+        if frame is None:
+            raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
+        if on_frame is not None:
+            on_frame(frame)
+        return ScreenText(self.read_screenshot_text(frame), utils.capture_time_stamp(), frame=frame)
+
+    def read_screen_text(self, *, on_frame: Callable[[np.ndarray], None] | None = None) -> ScreenText:
+        """Read visible screen text from page source, falling back to screenshot OCR when no usable page source exists."""
+        self.require_screen()
+        page_text, page_error = self._try_pagesource_text()
+        if page_text is not None:
+            return page_text
+        if self.screenshot_strategies and (self.has_ocr or not self.pagesource_strategies):
+            return self._read_ocr_screen_text(on_frame)
+        if page_error is not None:
+            raise page_error
+        return ScreenText(text="")
 
     def capture_screenshot_bytes(self) -> bytes:
         """Return the current screen as encoded PNG bytes.

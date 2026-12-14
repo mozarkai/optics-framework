@@ -13,7 +13,11 @@ from optics_framework.common.logging_config import (
 )
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code
-from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE, describe_detected_error
+from optics_framework.common.error_detection import (
+    ON_SCREEN_ERROR_CASE,
+    describe_detected_error,
+    is_incomplete_error_check_case,
+)
 from optics_framework.common.models import CaseKind, TestCaseNode
 
 
@@ -435,11 +439,13 @@ class JUnitEventHandler(EventSubscriber):
         self.flush()
 
     def _move_detection_last(self) -> None:
-        """Put the on-screen error test case after the test cases, which may still have been queued when it was added."""
+        """Put the on-screen error test cases after the test cases, which may still have been queued when they were added."""
         for suite in self.session_suites.values():
-            for testcase in suite.findall(f"testcase[@name='{ON_SCREEN_ERROR_CASE}']"):
-                suite.remove(testcase)
-                suite.append(testcase)
+            for testcase in list(suite.findall("testcase")):
+                name = testcase.get("name", "")
+                if name == ON_SCREEN_ERROR_CASE or is_incomplete_error_check_case(name):
+                    suite.remove(testcase)
+                    suite.append(testcase)
 
     def _mark_unfinished(self) -> None:
         for session_id, suite in self.session_suites.items():
