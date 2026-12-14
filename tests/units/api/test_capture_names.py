@@ -18,7 +18,7 @@ def _clock_held_at(instant: datetime) -> type[datetime]:
 def test_a_run_names_its_screenshots_in_the_order_taken_and_by_the_lookup_that_drew_them(tmp_path, monkeypatch):
     # Every capture falls in one clock tick, as fast steps do on Windows' coarse clock.
     held = datetime(2001, 2, 3, 4, 5, 6)
-    monkeypatch.setattr(utils, "_last_stamp", datetime.min, raising=False)
+    monkeypatch.setattr(utils, "_last_stamp", datetime.min)
     monkeypatch.setattr(utils, "datetime", _clock_held_at(held))
     keywords = phone_keywords(Phone([Node("Submit", (10, 20)), Node("Total", (30, 40), ocr=True)]), tmp_path, ocr=True)
     steps = [

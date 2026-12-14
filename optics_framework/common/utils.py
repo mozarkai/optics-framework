@@ -674,9 +674,7 @@ _last_stamp: datetime = datetime.min
 def capture_time_stamp() -> str:
     """Local wall-clock time to the microsecond, or one microsecond past the last stamp if the clock has not passed it.
 
-    A clock can tick coarser than a microsecond or step back (a correction, a daylight-saving fall-back); two captures
-    with one stamp sort by name, not by when they were taken, and with the same name the second overwrites the first.
-    The comparison is on the wall time the stamp shows, so the names sort in capture order across a fall-back too.
+    Compares the wall time the name shows, so names keep capture order across a coarse tick, a clock step back or a DST fall-back.
     """
     global _last_stamp
     with _stamp_lock:
