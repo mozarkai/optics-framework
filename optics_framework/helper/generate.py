@@ -5,7 +5,8 @@ import inspect
 import keyword as keyword_module
 import unicodedata
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from collections.abc import Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
@@ -254,6 +255,19 @@ class TestFrameworkGenerator(ABC):
             )
         return sanitized
 
+    def _prepare_names(
+        self, test_cases: TestCases, modules: Modules, session: dict[str, Any], devices: frozenset[str], *, per_test: bool,
+    ) -> set[str]:
+        names = {module: _module_names(steps, modules) for module, steps in modules.items()}
+        stored = frozenset(name for module in names.values() for name in module.stored)
+        self._by_name = stored | devices
+        runtime = {name for module in names.values() for name in module.outputs}
+        unseeded = (runtime | stored) - devices - session.get("elements", {}).keys()
+        if unseeded:
+            cases = {case: [step for step in steps if step in modules] for case, steps in test_cases.items()}
+            _check_read_order(cases, names, unseeded, bool(session.get("modules")), per_test)
+        return runtime
+
     def _arguments(
         self, params: list[str], elements: Mapping[str, Any], method_name: str, runtime_names: set[str] | None = None,
     ) -> list[_Arg]:
@@ -267,12 +281,6 @@ class TestFrameworkGenerator(ABC):
                 item = replace(item, name=names[i - by_name_from], looks_named=False)
             resolved.append(item)
         return resolved
-
-
-def _stored_names(modules: Modules) -> frozenset[str]:
-    """The names the project's steps keep a value under; the SDK fills their ``${name}`` when the step runs."""
-    names = (split_store_as(params)[1] for steps in modules.values() for _, params in steps)
-    return frozenset(name for name in names if name)
 
 
 def _devices(config: Config) -> Dict[str, Any]:
@@ -289,11 +297,6 @@ def _device_values(config: Config) -> frozenset[str]:
         if isinstance(entry, dict)
         for name in entry.get("values") or {}
     )
-
-
-def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
-    """The ``${name}`` params the SDK fills when the step runs: a value a step stores, and a value of a device."""
-    return _stored_names(modules) | _device_values(config)
 
 
 def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
@@ -354,17 +357,82 @@ def _is_output(arg: _Arg, position: int, method_name: str) -> bool:
     return parameter is not None and (arg.name == parameter or (arg.name is None and position == 0))
 
 
-def _runtime_names(modules: Modules) -> set[str]:
-    names = set()
-    for steps in modules.values():
-        for keyword, params in steps:
-            method = "_".join(keyword.lower().split())
-            if keyword not in modules and method in _OUTPUT_VARIABLE_PARAMS:
-                names.update(
-                    whole_var_name(arg.value) or arg.value.strip()
-                    for i, arg in enumerate(_written_args(params, method)) if _is_output(arg, i, method)
-                )
+def _step_names(method: str, params: list[str]) -> tuple[set[str], set[str]]:
+    """Inputs are read before the keyword writes its outputs, even for a self-reference."""
+    reads, outputs = set(), set()
+    for i, arg in enumerate(_written_args(params, method)):
+        if _is_output(arg, i, method):
+            outputs.add(whole_var_name(arg.value) or arg.value.strip())
+        elif method == "evaluate":
+            reads.update(_expression_names(arg.value))
+        else:
+            reads.update(ref.name.strip() for ref in var_refs(arg.value) if not ref.escaped)
+    return reads, outputs
+
+
+@dataclass
+class _ModuleNames:
+    inputs: set[str] = field(default_factory=set)
+    uncertain_inputs: set[str] = field(default_factory=set)
+    outputs: set[str] = field(default_factory=set)
+    stored: set[str] = field(default_factory=set)
+    has_indirect_steps: bool = False
+
+
+def _module_names(steps: list[tuple[str, list[str]]], modules: Modules) -> _ModuleNames:
+    """Summarize a module once, without following its calls or assuming a branch runs."""
+    names = _ModuleNames()
+    for keyword, params in steps:
+        method = "_".join(keyword.lower().split())
+        if keyword in modules:
+            names.has_indirect_steps = True
+            continue
+        written, stored = split_store_as(params)
+        reads, outputs = _step_names(method, written)
+        if method in {"condition", "run_loop", "execute_module", "invoke_api"}:
+            names.has_indirect_steps = True
+        inputs = names.uncertain_inputs if names.has_indirect_steps else names.inputs
+        inputs.update(reads - names.outputs - names.stored)
+        names.outputs.update(outputs)
+        if stored:
+            names.stored.add(stored)
     return names
+
+
+def _pytest_writers(test_cases: TestCases, modules: dict[str, _ModuleNames], unseeded: set[str]) -> dict[str, set[str]]:
+    """Another pytest test might run first, but a selected test can also run alone."""
+    writers: dict[str, set[str]] = defaultdict(set)
+    for case, steps in test_cases.items():
+        for module in steps:
+            names = modules[module]
+            possible = unseeded if names.has_indirect_steps else names.outputs | names.stored
+            for name in possible:
+                writers[name].add(case)
+    return writers
+
+
+def _check_read_order(
+    test_cases: TestCases, modules: dict[str, _ModuleNames], unseeded: set[str], popups: bool, per_test: bool,
+) -> None:
+    writers = {} if per_test else _pytest_writers(test_cases, modules, unseeded)
+    indirect = set(modules)
+    for case, steps in test_cases.items():
+        missing = unseeded.copy()
+        uncertain = popups
+        for module in steps:
+            indirect.discard(module)
+            names = modules[module]
+            for name in sorted((names.inputs | names.uncertain_inputs) & missing):
+                other_writers = writers.get(name, set()) - {case}
+                if not uncertain and name in names.inputs and not other_writers:
+                    raise ValueError(f"Test '{case}' reads '${{{name}}}' in '{module}' before it is set.")
+                logger.warning("Test '%s' may read '${%s}' in '%s' before it is set.", case, name, module)
+            missing.difference_update(names.outputs, names.stored)
+            uncertain |= names.has_indirect_steps
+    for module in sorted(indirect):
+        names = modules[module]
+        for name in sorted((names.inputs | names.uncertain_inputs) & unseeded):
+            logger.warning("Module '%s' may read '${%s}' before it is set.", module, name)
 
 
 @lru_cache(maxsize=None)
@@ -416,10 +484,16 @@ def _resolve_argument(
 
 
 def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names: set[str]) -> None:
+    for name in _expression_names(value):
+        if name not in elements and name not in runtime_names:
+            raise ValueError(f"Element '{name}' not found in elements.")
+
+
+def _expression_names(value: str) -> Iterator[str]:
     refs = tuple(var_refs(value))
     marker = "_optics_reference"
     if refs:
-        _validate_refs(refs, elements, runtime_names)
+        yield from (ref.name.strip() for ref in refs if not ref.escaped)
         # Two substitutions can surround arbitrary text with quotes at execution time.
         if len(refs) > 1 or refs[0].escaped:
             return
@@ -431,8 +505,8 @@ def _validate_expression(value: str, elements: Mapping[str, Any], runtime_names:
     except (SyntaxError, ValueError):
         return
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and not (refs and marker in node.id) and node.id not in elements and node.id not in runtime_names:
-            raise ValueError(f"Element '{node.id}' not found in elements.")
+        if isinstance(node, ast.Name) and not (refs and marker in node.id):
+            yield node.id
 
 
 def _resolve_inline_argument(
@@ -516,9 +590,8 @@ class PytestGenerator(TestFrameworkGenerator):
         of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
-        runtime_names = _runtime_names(modules)
-        self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
+        runtime_names = self._prepare_names(test_cases, modules, session, _device_values(config) | of_other_devices, per_test=False)
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(elements, config),
@@ -635,10 +708,9 @@ class RobotGenerator(TestFrameworkGenerator):
         of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
         names = _Identifiers()
-        self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
-        runtime_names = _runtime_names(modules)
         session = _session_data(modules, elements, config)
+        runtime_names = self._prepare_names(test_cases, modules, session, _device_values(config) | of_other_devices, per_test=True)
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
