@@ -24,6 +24,7 @@ import cv2
 import uvicorn
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from starlette.routing import Match, Route
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES
@@ -1723,9 +1724,13 @@ def _serve_http(mcp: "FastMCP", transport: str, host: str, port: int) -> None:
         timeout_s = drain_timeout_s()
     except ValueError as e:
         raise SystemExit(f"optics mcp: {e}") from e
-    routes = {**probe_endpoints(expose_api.server_state), METRICS_PATH: serve_metrics}
-    # A route at MCP's own path would never answer, and an open probe path there would let anyone reach MCP.
-    routes.pop(fastmcp_settings.streamable_http_path, None)
+    mcp_route = Route(fastmcp_settings.streamable_http_path, endpoint=serve_metrics)
+    # fastmcp matches MCP's path first, so a route whose path it takes would never answer, and an open probe path
+    # there would let anyone reach MCP without the token.
+    routes = {
+        path: endpoint for path, endpoint in {**probe_endpoints(expose_api.server_state), METRICS_PATH: serve_metrics}.items()
+        if mcp_route.matches({"type": "http", "path": path, "method": "GET"})[0] is Match.NONE
+    }
     for path, endpoint in routes.items():
         mcp.custom_route(path, methods=["GET"], include_in_schema=False)(endpoint)
     app = mcp.http_app(

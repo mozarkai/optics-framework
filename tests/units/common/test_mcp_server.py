@@ -89,19 +89,21 @@ _INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
 _MCP_ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 
-@pytest.mark.parametrize(("token", "authorization", "path", "status"), [
-    ("s3cret", None, "/mcp", 401),
-    ("s3cret", "Bearer s3cret", "/mcp", 200),
-    # Probe paths stay open without the token; MCP served at one of them must not.
-    ("s3cret", None, "/", 401),
-    ("s3cret", None, "/livez", 401),
-], ids=["no credential", "right token", "no credential at /", "no credential at a probe path"])
-def test_a_set_api_token_guards_the_http_transport(monkeypatch, token, authorization, path, status):
-    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+@pytest.mark.parametrize(("authorization", "path", "sent_to", "status"), [
+    (None, "/mcp", "/mcp", 401),
+    ("Bearer s3cret", "/mcp", "/mcp", 200),
+    # Probe paths stay open without the token; MCP served at one of them, or at a path that takes one in, must not.
+    (None, "/", "/", 401),
+    (None, "/livez", "/livez", 401),
+    (None, "/{name}", "/livez", 401),
+], ids=["no credential", "right token", "no credential at /", "no credential at a probe path",
+        "no credential at a probe path MCP's path template takes"])
+def test_a_set_api_token_guards_the_http_transport(monkeypatch, authorization, path, sent_to, status):
+    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
     monkeypatch.setattr(fastmcp.settings, "streamable_http_path", path)
     headers = _MCP_ACCEPT | ({"Authorization": authorization} if authorization else {})
     with _served_http_app(monkeypatch) as client:
-        assert client.post(path, json=_INITIALIZE, headers=headers).status_code == status
+        assert client.post(sent_to, json=_INITIALIZE, headers=headers).status_code == status
 
 
 def test_a_malformed_token_list_stops_the_http_transport_at_start(monkeypatch):
