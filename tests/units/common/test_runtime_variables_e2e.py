@@ -123,10 +123,10 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
 
 
 @pytest.mark.parametrize(("users", "where", "entered"), [
-    ("name,pin\nalice,4821\nbob,7395\n", "", [("alice", "4821"), ("bob", "7395")]),
-    ("name,pin\nalice,4821\nbob,7395\n", "name == 'bob';", [("bob", "7395")]),
-    ("name,pin\n\"a, b\",4821\nx|y,7395\nAsha ह,6150\n", "",
-     [("a, b", "4821"), ("x|y", "7395"), ("Asha ह", "6150")]),
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "", [("alice", "pin-4821"), ("bob", "pin-7395")]),
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "name == 'bob';", [("bob", "pin-7395")]),
+    ("name,pin\n\"a, b\",pin-4821\nx|y,pin-7395\nAsha ह,pin-6150\n", "",
+     [("a, b", "pin-4821"), ("x|y", "pin-7395"), ("Asha ह", "pin-6150")]),
 ], ids=["several rows", "one row", "a value holding |"])
 def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, users, where, entered):
     (tmp_path / "users.csv").write_text(users, encoding="utf-8")
