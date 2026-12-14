@@ -47,6 +47,7 @@ from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 
 _FIELD_SELECTOR = (
@@ -172,25 +173,6 @@ class Playwright(DriverInterface):
         return snapshot.outerHTML;
     }"""
 
-    _SPECIAL_KEYS = {
-        SpecialKey.ENTER: "Enter",
-        SpecialKey.TAB: "Tab",
-        SpecialKey.BACKSPACE: "Backspace",
-        SpecialKey.SPACE: "Space",
-        SpecialKey.ESCAPE: "Escape",
-        SpecialKey.LEFT: "ArrowLeft",
-        SpecialKey.RIGHT: "ArrowRight",
-        SpecialKey.UP: "ArrowUp",
-        SpecialKey.DOWN: "ArrowDown",
-        SpecialKey.INSERT: "Insert",
-        SpecialKey.DELETE: "Delete",
-        SpecialKey.HOME: "Home",
-        SpecialKey.END: "End",
-        SpecialKey.PAGE_UP: "PageUp",
-        SpecialKey.PAGE_DOWN: "PageDown",
-        **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-    }
-
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
         "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until",
@@ -199,12 +181,6 @@ class Playwright(DriverInterface):
 
     # Playwright's device profiles by name, read from its driver the first time one is needed before a launch.
     _DEVICES: dict | None = None
-
-    _KEY_ALIASES = {
-        "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
-        "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
-        "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
-    }
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
@@ -1234,18 +1210,11 @@ class Playwright(DriverInterface):
         return keyboard.type(utils.strip_sensitive_prefix(str(text)))
 
     def _web_key(self, keycode) -> str:
-        """The Playwright name of ``keycode``; case, ``<...>``, ``_`` and an Android ``KEYCODE_`` prefix are ignored."""
-        if len(str(keycode)) == 1:
-            return str(keycode)
-        name = str(keycode).strip().strip("<>")
-        if len(name) == 1 or "+" in name:
-            return name
-        folded = name.upper().removeprefix("KEYCODE_").replace("_", "").lower()
-        folded = self._KEY_ALIASES.get(folded, folded)
-        try:
-            return self._SPECIAL_KEYS[SpecialKey(folded)]
-        except (ValueError, KeyError):
-            return name
+        """The Playwright name of ``keycode``; a name ``written_key`` does not know is passed on for Playwright to read."""
+        key = written_key(str(keycode))
+        if isinstance(key, str):
+            return key
+        return WEB_KEYS.get(key) or str(keycode).strip().strip("<>")
 
     async def _press_key(self, key: str):
         try:
@@ -1253,13 +1222,13 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             if "Unknown key" not in str(e):
                 raise
-            names = ", ".join(sorted(set(self._SPECIAL_KEYS.values())))
+            names = key_names()
             raise OpticsError(Code.E0403, f"Unknown key {key!r}; use a web key name: {names}, or a character") from None
 
     def _key_name(self, key: SpecialKey) -> str:
-        if key not in self._SPECIAL_KEYS:
+        if key not in WEB_KEYS:
             self._unsupported(f"<{key.value}>")
-        return self._SPECIAL_KEYS[key]
+        return WEB_KEYS[key]
 
     @network_action
     def clear_text(self, event_name=None):
