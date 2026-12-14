@@ -48,20 +48,22 @@ def test_duplicate_test_case_name_raises_conflict(c):
     "test_case,module",
     [
         ("!!!", "mod"),
+        ("   ", "mod"),
         ("TC", "@@@"),
         ("Pay Now!", "mod"),
-        ("Pay Now?", "mod"),
+        ("Pay_Now?", "mod"),
         ("TC", "Café Login"),
-        ("TC", "login/button"),
+        ("TC", "../login"),
     ],
 )
-def test_invalid_names_are_refused(c, test_case, module):
+def test_invalid_names_are_refused_and_nothing_is_written(c, test_case, module):
     c.recorded = [("launch_app", [])]
     with pytest.raises(OpticsError) as exc:
         c.save(test_case, module)
     assert exc.value.code == Code.E0501
-    assert "Invalid name" in str(exc.value)
-    assert "will not silently drop" in str(exc.value)
+    assert c.recorded == [("launch_app", [])]
+    assert not os.path.exists(os.path.join(c.folder_path, "modules", "modules.csv"))
+    assert not os.path.exists(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))
 
 
 @pytest.mark.parametrize(

@@ -780,12 +780,8 @@ class LiveController:
         """
         if not self.recorded:
             raise OpticsError(Code.E0501, message="Nothing recorded to save")
-        tc = self._sanitize_name(test_case)
-        if not tc:
-            raise OpticsError(Code.E0501, message=f"Invalid test case name: {test_case!r}")
-        mod = self._sanitize_name(module_name)
-        if not mod:
-            raise OpticsError(Code.E0501, message=f"Invalid module name: {module_name!r}")
+        tc = self._checked_name(test_case, "test case")
+        mod = self._checked_name(module_name, "module")
 
         modules_dir = os.path.join(self.folder_path, "modules")
         test_cases_dir = os.path.join(self.folder_path, "test_cases")
@@ -834,24 +830,14 @@ class LiveController:
         )
 
     @staticmethod
-    def _sanitize_name(name: str) -> str:
-        """Keep letters, digits, spaces, ``_`` and ``-``; refuse names that would lose characters.
-
-        A silent strip made ``Pay Now!`` and ``Pay Now?`` the same module (and the same
-        ``execution_output/`` folder), and turned ``Café Login`` into ``Caf Login`` with
-        no error. Empty-after-clean still fails at the call site as an invalid name.
-        """
+    def _checked_name(name: str, kind: str) -> str:
+        """``name`` without surrounding whitespace; E0501 unless only letters, digits, spaces, ``_`` and ``-`` remain."""
         stripped = name.strip()
-        cleaned = re.sub(r"[^A-Za-z0-9_ -]", "", stripped)
-        if cleaned != stripped:
+        if not re.fullmatch(r"[A-Za-z0-9_ -]+", stripped):
             raise OpticsError(
-                Code.E0501,
-                message=(
-                    f"Invalid name {name!r}: only letters, digits, spaces, '_' and '-' "
-                    "are kept, and Optics will not silently drop the rest."
-                ),
+                Code.E0501, message=f"Invalid {kind} name {name!r}: use only letters, digits, spaces, '_' and '-'"
             )
-        return cleaned
+        return stripped
 
     @staticmethod
     def _read_rows(path: str) -> List[Dict[str, str]]:
