@@ -1,12 +1,12 @@
 """ChromeDriver performance-log capture through an Android Appium session."""
 
-import asyncio
-import json
 from base64 import b64decode
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
+import json
 from math import isfinite
 from time import monotonic
 from typing import Any
@@ -25,7 +25,7 @@ _CDP_EXECUTE = "opticsExecuteCdp"
 _RECREATE = ("appium:recreateChromeDriverSessions", "recreateChromeDriverSessions")
 UNSUPPORTED_CAPTURE = "Wait For Response needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
 _COMMAND_DEADLINE: ContextVar[float | None] = ContextVar("appium_command_deadline", default=None)
-_TRANSPORT_TIMEOUTS = (HTTPTimeout, MaxRetryError)
+TRANSPORT_TIMEOUTS = (HTTPTimeout, MaxRetryError)
 
 
 @contextmanager
@@ -63,10 +63,13 @@ def network_action(method):
 
 
 def enable_performance_log(caps: dict[str, Any]) -> None:
-    prefs = caps.pop("chromeLoggingPrefs", {})
-    named_prefs = caps.get("appium:chromeLoggingPrefs", prefs)
-    if isinstance(named_prefs, dict):
-        caps["appium:chromeLoggingPrefs"] = {**named_prefs, "performance": "ALL"}
+    legacy = caps.pop("chromeLoggingPrefs", None)
+    named = caps.get("appium:chromeLoggingPrefs")
+    caps["appium:chromeLoggingPrefs"] = {
+        **(legacy if isinstance(legacy, dict) else {}),
+        **(named if isinstance(named, dict) else {}),
+        "performance": "ALL",
+    }
 
 
 def can_keep_chromedriver(caps: dict[str, Any]) -> bool:
@@ -78,11 +81,15 @@ def execute_cdp(driver: WebDriver, method: str, **params: Any) -> Any:
     return driver.execute(_CDP_EXECUTE, {"cmd": method, "params": params})["value"]
 
 
+def _is_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
 def _target(driver: WebDriver) -> tuple[str, str, str]:
     return driver.session_id, driver.current_context, driver.current_window_handle
 
 
-def _performance_log(driver: WebDriver) -> list[dict]:
+def _performance_log(driver: WebDriver) -> list[dict[str, Any]]:
     records = driver.get_log("performance")
     if not isinstance(records, list):
         raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
@@ -93,7 +100,7 @@ def _timestamp(driver: WebDriver) -> float:
     result = execute_cdp(driver, "Performance.getMetrics")
     metrics = result.get("metrics", []) if isinstance(result, dict) else []
     stamp = next((metric.get("value") for metric in metrics if metric.get("name") == "Timestamp"), None)
-    if not isinstance(stamp, (int, float)) or not isfinite(stamp):
+    if not _is_number(stamp) or not isfinite(stamp):
         raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
     return float(stamp)
 
@@ -105,12 +112,42 @@ def _read_body(driver: WebDriver, request_id: str) -> bytes | None:
         if data.get("base64Encoded"):
             return b64decode(body, validate=True)
         return body.encode("utf-8")
-    except (WebDriverException, *_TRANSPORT_TIMEOUTS) as error:
+    except WebDriverException as error:
         raise_if_session_dead(error)
         # Chrome evicts old bodies and does not retain every response.
         return None
     except (KeyError, AttributeError, TypeError, ValueError):
         return None
+
+
+def _parse_event(scope: tuple[str, str, str], record: dict[str, Any]) -> tuple[str, dict[str, Any], str] | None:
+    try:
+        event = json.loads(record["message"])
+        if event["webview"] != scope[2]:
+            return None
+        message = event["message"]
+        method, params = message["method"], message["params"]
+        request_id = params["requestId"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(method, str) or not isinstance(params, dict) or not isinstance(request_id, str):
+        return None
+    return method, params, request_id
+
+
+def _accepted_request_method(params: dict[str, Any], cutoff: float) -> str | None:
+    stamp = params.get("timestamp")
+    request_info = params.get("request")
+    req_method = request_info.get("method") if isinstance(request_info, dict) else None
+    if params.get("type") not in _CAPTURE_TYPES or not isinstance(req_method, str):
+        return None
+    if not _is_number(stamp) or not isfinite(stamp) or stamp <= cutoff:
+        return None
+    return req_method
+
+
+def _positive_int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 @dataclass
@@ -123,8 +160,15 @@ class _Pending:
     @property
     def empty_body(self) -> bool:
         return self.method == "HEAD" or (
-            self.response is not None and self.response["status"] in (204, 205, 304)
+            self.response is not None and self.response.get("status") in (204, 205, 304)
         )
+
+
+def _completed_request(pending: _Pending, method: str, params: dict[str, Any]) -> bool:
+    # Chromium sends ERR_ABORTED for a valid 204 fetch after delivering its headers.
+    return method == "Network.loadingFinished" or (
+        pending.empty_body and params.get("errorText") == "net::ERR_ABORTED" and params.get("canceled") is True
+    )
 
 
 class AppiumNetwork:
@@ -136,10 +180,12 @@ class AppiumNetwork:
         self._active: tuple[str, str, str] | None = None
         self._cutoff = 0.0
         self._pending: dict[str, _Pending] = {}
+        self._backlog: deque[dict[str, Any]] = deque()
 
     def action_started(self) -> None:
         self._active = None
         self._pending.clear()
+        self._backlog.clear()
         self._capture.clear()
         self._capture.action_started()
 
@@ -161,98 +207,88 @@ class AppiumNetwork:
         execute_cdp(driver, "Performance.enable")
         self._configured = scope
 
-    async def wait(
+    def wait(
         self, driver: WebDriver, url: str, method: str | None,
         status: int | None, timeout_s: float, deadline: float,
     ) -> dict[str, Any]:
-        scope = await asyncio.to_thread(_target, driver)
+        scope = _target(driver)
         if scope != self._active:
             # Verify support even if no action was armed for this target.
-            await asyncio.to_thread(self._verify, driver, scope)
+            self._verify(driver, scope)
 
-        async def poll() -> None:
-            try:
-                records = await asyncio.to_thread(_performance_log, driver)
-                for record in records:
-                    if monotonic() >= deadline:
-                        break
-                    await self._event(driver, scope, record)
-            except _TRANSPORT_TIMEOUTS as error:
-                raise_if_session_dead(error)
-                if monotonic() < deadline:
-                    raise
+        def poll() -> None:
+            self._drain(driver, scope, deadline)
 
         if not timeout_s and scope == self._active:
-            await poll()
-            return await self._capture.wait(scope, url, method, status, timeout_s)
-        return await self._capture.wait(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
+            poll()
+            return self._capture.wait_sync(scope, url, method, status, timeout_s)
+        return self._capture.wait_sync(scope, url, method, status, timeout_s, poll=poll, deadline=deadline)
+
+    def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
+        try:
+            self._backlog.extend(_performance_log(driver))
+            while self._backlog and monotonic() < deadline:
+                self._event(driver, scope, self._backlog[0])
+                self._backlog.popleft()
+        except TRANSPORT_TIMEOUTS as error:
+            raise_if_session_dead(error)
+            if monotonic() < deadline:
+                raise
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
         _performance_log(driver)
         _timestamp(driver)
 
-    async def _event(self, driver: WebDriver, scope: tuple[str, str, str], record: dict) -> None:
-        try:
-            event = json.loads(record["message"])
-            if event["webview"] != scope[2]:
-                return
-            message = event["message"]
-            method, params = message["method"], message["params"]
-            request_id = params["requestId"]
-        except (KeyError, TypeError, ValueError):
+    def _event(self, driver: WebDriver, scope: tuple[str, str, str], record: dict[str, Any]) -> None:
+        parsed = _parse_event(scope, record)
+        if parsed is None:
             return
-        if not isinstance(request_id, str):
-            return
+        method, params, request_id = parsed
         pending = self._pending.get(request_id)
         if method == "Network.requestWillBeSent":
-            await self._request(driver, scope, request_id, params, pending)
+            self._request(driver, scope, request_id, params, pending)
         elif pending is not None:
-            await self._update(driver, request_id, pending, method, params)
+            self._update(driver, request_id, pending, method, params)
 
-    async def _request(
+    def _request(
         self, driver: WebDriver, scope: tuple[str, str, str], request_id: str,
         params: dict[str, Any], pending: _Pending | None,
     ) -> None:
-        if pending is not None and (redirect := params.get("redirectResponse")):
-            await self._store(driver, request_id, pending, redirect, redirected=True)
+        if pending is not None and isinstance(redirect := params.get("redirectResponse"), dict):
+            self._store(driver, request_id, pending, redirect, redirected=True)
         self._pending.pop(request_id, None)
-        stamp = params.get("timestamp")
-        if params.get("type") not in _CAPTURE_TYPES or not isinstance(stamp, (int, float)):
-            return
-        if not isfinite(stamp) or stamp <= self._cutoff:
+        req_method = _accepted_request_method(params, self._cutoff)
+        if req_method is None:
             return
         if len(self._pending) >= _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
-        self._pending[request_id] = _Pending(self._capture.request_started(scope), params["request"]["method"])
+        self._pending[request_id] = _Pending(self._capture.request_started(scope), req_method)
 
-    async def _update(
+    def _update(
         self, driver: WebDriver, request_id: str, pending: _Pending, method: str, params: dict[str, Any],
     ) -> None:
-        if method == "Network.responseReceived":
-            pending.response = params["response"]
+        if method == "Network.responseReceived" and isinstance(response := params.get("response"), dict):
+            pending.response = response
         elif method == "Network.dataReceived":
-            pending.decoded_bytes += params["dataLength"]
+            pending.decoded_bytes += _positive_int(params.get("dataLength"))
         elif method in ("Network.loadingFinished", "Network.loadingFailed"):
-            self._pending.pop(request_id)
-            # Chromium sends ERR_ABORTED for a valid 204 fetch after delivering its headers.
-            finished = method == "Network.loadingFinished" or (
-                pending.empty_body and params.get("errorText") == "net::ERR_ABORTED" and params.get("canceled") is True
-            )
-            if pending.response is not None and finished:
-                await self._store(driver, request_id, pending, pending.response)
+            if pending.response is not None and _completed_request(pending, method, params):
+                self._store(driver, request_id, pending, pending.response)
+            self._pending.pop(request_id, None)
 
-    async def _store(
+    def _store(
         self, driver: WebDriver, request_id: str, pending: _Pending, response: dict[str, Any],
         *, redirected: bool = False,
     ) -> None:
-        async def read_body() -> bytes | None:
-            return await asyncio.to_thread(_read_body, driver, request_id)
-
-        headers = {name.lower(): str(value) for name, value in response["headers"].items()}
+        url, status = response.get("url"), response.get("status")
+        if not isinstance(url, str) or not _is_number(status):
+            return
+        raw_headers = response.get("headers")
+        headers = {str(name).lower(): str(value) for name, value in raw_headers.items()} if isinstance(raw_headers, dict) else {}
         body_size = 0 if pending.empty_body else pending.decoded_bytes or None
         raw = RawResponse(
-            response["url"], pending.method, int(response["status"]), headers, read_body,
-            redirected, body_size,
+            url, pending.method, int(status), headers,
+            lambda: _read_body(driver, request_id), redirected, body_size,
         )
-        await self._capture.request_finished(pending.start, raw)
+        self._capture.record_response(pending.start, raw)

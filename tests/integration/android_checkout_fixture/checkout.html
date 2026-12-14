@@ -24,16 +24,14 @@
   const query = new URLSearchParams(location.search);
   const mode = query.get("mode") || "accepted";
   const path = "/api/orders?run=" + encodeURIComponent(query.get("run") || "prototype");
-  async function order(kind) {
-    try {
-      await fetch(path, {
-        method: "POST",
-        headers: {"content-type": "application/json"},
-        body: JSON.stringify({sku: "canvas-tote", quantity: 1, kind})
-      });
-    } catch (error) {
+  function order(kind) {
+    fetch(path, {
+      method: "POST",
+      headers: {"content-type": "application/json"},
+      body: JSON.stringify({sku: "canvas-tote", quantity: 1, kind})
+    }).catch((error) => {
       console.error(error);
-    }
+    });
   }
   if (mode === "stale") {
     order("stale");

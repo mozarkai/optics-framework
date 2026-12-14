@@ -22,6 +22,7 @@ driver_sources:
 - deviceName: Your device name
 - udid: Your device's unique identifier (find with adb devices)
 - url: Your Appium server address (usually localhost)
+- capture_responses: Optional boolean (default `false`). Set `capture_responses: true` in Android `capabilities` to enable `Wait For Response` on Chrome and debuggable WebViews. Off by default because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
 
 ### selenium
 **Web application testing**

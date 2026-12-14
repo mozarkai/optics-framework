@@ -8,9 +8,8 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NoReturn, Optional
 from lxml import etree  # type: ignore
-from urllib3.exceptions import MaxRetryError, TimeoutError as HTTPTimeout
 from urllib.parse import urlsplit, urlunsplit
 from appium import webdriver
 from appium.common.exceptions import NoSuchContextException
@@ -37,7 +36,6 @@ from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
-from optics_framework.common.async_utils import run_async
 from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
 from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.popup_screen import PopupScreen
@@ -56,7 +54,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_network import (
-    AppiumNetwork, can_keep_chromedriver, command_deadline, enable_performance_log,
+    AppiumNetwork, TRANSPORT_TIMEOUTS, can_keep_chromedriver, command_deadline, enable_performance_log,
     execute_cdp, network_action, remaining_command_time, UNSUPPORTED_CAPTURE,
 )
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
@@ -717,7 +715,7 @@ class Appium(DriverInterface):
         return permissions if isinstance(permissions, dict) else {}
 
     def _is_android(self, caps: dict[str, Any]) -> bool:
-        return normalize_platform(self._platform_capability(caps)) == ANDROID
+        return normalize_platform(self._platform_capability_any_case(caps)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
         """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
@@ -2131,37 +2129,49 @@ class Appium(DriverInterface):
         try:
             with self.web_context(deadline=time.monotonic() + _CAPTURE_PREPARE_S) as driver:
                 network.arm(driver)
-        except (OpticsError, WebDriverException, HTTPTimeout, MaxRetryError) as error:
+        except (OpticsError, WebDriverException, *TRANSPORT_TIMEOUTS) as error:
             raise_if_session_dead(error)
             # A native screen or unsupported log transport must leave the action usable.
             network.action_started()
 
+    def _raise_unsupported_capture(self, cause: Exception) -> NoReturn:
+        if self._is_remote_caller():
+            raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE) from None
+        raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE, cause=cause) from cause
+
+    def _require_android_network(self) -> AppiumNetwork:
+        if self._active_platform() != ANDROID:
+            raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
+        if not self._capture_responses:
+            raise OpticsError(Code.E0105, message=f"{UNSUPPORTED_CAPTURE} Set capture_responses: true in Appium capabilities.")
+        network = self._network
+        if network is None or not can_keep_chromedriver(self._session_capabilities()):
+            raise OpticsError(
+                Code.E0105,
+                message=f"{UNSUPPORTED_CAPTURE} Leave recreateChromeDriverSessions at its default of false.",
+            )
+        return network
+
     def wait_for_response(
         self, url: str, method: str | None, status: int | None, timeout_s: float,
     ) -> dict[str, Any]:
-        network = self._network
-        if not self._capture_responses:
-            raise OpticsError(Code.E0105, message=f"{UNSUPPORTED_CAPTURE} Set capture_responses: true in Appium capabilities.")
-        if network is None or not self._android_network_enabled():
-            raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
+        network = self._require_android_network()
         self._require_driver()
         # Even a zero-second wait needs one command exchange to read the browser's buffer.
         deadline = time.monotonic() + (timeout_s or _CAPTURE_RESTORE_S)
         try:
             with self.web_context(deadline=deadline) as driver:
-                return run_async(
-                    network.wait(driver, url, method, status, timeout_s, deadline),
-                    timeout=max(0, deadline - time.monotonic()) + 1,
-                )
+                return network.wait(driver, url, method, status, timeout_s, deadline)
         except OpticsError as error:
             if error.code != Code.E0201:
                 raise
-        except (HTTPTimeout, MaxRetryError) as error:
+            self._raise_unsupported_capture(error)
+        except TRANSPORT_TIMEOUTS as error:
             raise_if_session_dead(error)
             raise OpticsError(Code.E0401, message="Appium did not read the browser response within the timeout") from None
         except WebDriverException as error:
             raise_if_session_dead(error)
-        raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
+            self._raise_unsupported_capture(error)
 
     @supported_on(*MOBILE)
     @contextmanager
@@ -2182,7 +2192,7 @@ class Appium(DriverInterface):
             try:
                 with command_deadline(restore_by):
                     driver.switch_to.context(self.NATIVE_CONTEXT)
-            except (WebDriverException, HTTPTimeout, MaxRetryError) as e:
+            except (WebDriverException, *TRANSPORT_TIMEOUTS) as e:
                 raise_if_session_dead(e)
                 raise OpticsError(
                     Code.E0106,

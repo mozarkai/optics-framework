@@ -14,6 +14,7 @@ case "$fixture_host" in
         printf '%s\n' 'Use a hostname or IPv4 address for the optional fixture host.' >&2
         exit 2
         ;;
+    *) ;;
 esac
 mkdir -p "$output/classes" "$output/res/xml"
 awk -v host="$fixture_host" '
