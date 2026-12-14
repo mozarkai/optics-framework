@@ -20,6 +20,7 @@ from optics_framework.common.decision_model import (
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger, use_secrets
+from optics_framework.common.nl_agent import NaturalLanguageAgent
 from optics_framework.common.optics_builder import session_decider
 from tests.units.fakes import Node, Phone, ScriptedDecisionModel, ScriptedModel, phone_keywords
 
@@ -360,3 +361,35 @@ class TestRecordingCleanup:
         kept, _, llm = self.heal(tmp_path, ScriptedDecisionModel(reply))
 
         assert (kept, len(llm.prompts)) == (["scroll", "press_element"], 2)
+
+
+
+def _row(text, act=("tap",)):
+    return {"text": text, "act": list(act), "bounds": [0, 0, 10, 10], "loc": f'//button[@name="{text}"]', "extra": {"class": "button"}}
+
+
+def test_an_instruction_keeps_only_the_steps_its_cleanup_model_chooses():
+    screen = [_row("Menu"), _row("Login")]
+
+    def run(keyword, params):
+        if "Login" in str(params):
+            screen.append(_row("Welcome", act=()))
+        return None, None
+    llm = ScriptedModel(
+        {"last_step": "none", "thought": "the menu may hold Login", "action": "tap", "target": "e1"},
+        {"last_step": "unknown", "thought": "Login signs in", "action": "tap", "target": "e2", "expect_present": ["Welcome"]},
+        {"last_step": "pass", "thought": "signed in", "action": "done", "expect_present": ["Welcome"]},
+    )
+    model = ScriptedDecisionModel(chose("2", reason="the menu was a detour"))
+    agent = NaturalLanguageAgent(
+        llm, lambda: b"", lambda _png: [dict(row) for row in screen], run, {"press_element": lambda element: None},
+        curate_on_done=True, decider=Decider({CLEANUP: model}),
+    )
+
+    result = agent.run("sign in")
+
+    assert (result.status, result.message) == ("done", "signed in (kept 1 of 2 steps)")
+    assert result.successful_steps == [("press_element", ["${login_button}"])]
+    assert len(llm.prompts) == 3
+    [(shown, options)] = model.shown
+    assert [option.id for option in options] == ["1", "2"]
