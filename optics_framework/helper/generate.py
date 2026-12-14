@@ -8,7 +8,7 @@ import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
@@ -1119,11 +1119,13 @@ def _runs(indices: list[int]) -> Iterator[tuple[int, int]]:
     yield start, previous + 1
 
 
-def _mask_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
+def _mask_spans(text: str, spans: Iterable[tuple[int, int]], literal: Callable[[int], bool] = lambda _start: False) -> str:
+    """``text`` with each span masked, keeping its environment references; a span that ``literal`` accepts by its start
+    is masked whole."""
     parts: list[str] = []
     done = 0
     for start, end in spans:
-        parts += (text[done:start], _redact_secret_value(text[start:end]))
+        parts += (text[done:start], "****" if literal(start) else _redact_secret_value(text[start:end]))
         done = end
     return "".join(parts) + text[done:]
 
@@ -1132,7 +1134,8 @@ def _mask_url_passwords(text: str) -> str:
     """``text`` with each URL's userinfo password masked, read as written and with each ``${NAME:-default}`` in place
     of its reference, as the URL is when ``NAME`` is unset: ``https://${AUTH:-user:pass}@host`` has a password. A user
     that only a default holds with its ``@``, as in ``https://${GH:-token@github.com}``, is masked too, since a token
-    is often written there; ``https://${USER:-me}@host`` keeps it."""
+    is often written there; ``https://${USER:-me}@host`` keeps it. A password or user inside a default is masked whole:
+    ``expand_env`` uses a default as written, so a ``$`` in it is part of the secret."""
     text = _mask_spans(text, [(colon + 1, at) for _user, colon, at in _Userinfos(text) if colon is not None])
     view, where, bounds = _with_defaults(text)
 
@@ -1147,7 +1150,7 @@ def _mask_url_passwords(text: str) -> str:
             *_, (start, end) = _runs(where[user:at + 1])
             if end - 1 > start:
                 spans.append((start, end - 1))
-    return _mask_spans(text, spans)
+    return _mask_spans(text, spans, in_default)
 
 
 class _QueryValueEnd:
@@ -1161,10 +1164,12 @@ class _QueryValueEnd:
         self._text = text
         self._references = EnvReferences(text, _QUERY_DEFAULT_STOPS)
         self._counted = self._open = 0
+        # Whether the value the last call read starts inside a ${NAME:- default.
+        self.in_default = False
 
     def __call__(self, start: int) -> int:
         text = self._text
-        in_default = self._opens_before(start)
+        in_default = self.in_default = self._opens_before(start)
         depth = 0
         pos = start
         while mark := _QUERY_VALUE_MARK.search(text, pos):
@@ -1197,9 +1202,23 @@ class _QueryValueEnd:
 
 
 def _mask_url_secrets(text: str) -> str:
-    """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references."""
+    """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references. A value
+    inside a ``${NAME:-default}`` is masked whole, since ``expand_env`` uses a default as written and a ``$`` in it is
+    part of the secret, unless it is one whole ``${NAME}``, which holds only a name."""
     text = _mask_url_passwords(text)
-    return mask_secret_url_params(text, _QueryValueEnd(text), _redact_secret_value)
+    value_end = _QueryValueEnd(text)
+
+    def mask(value: str) -> str:
+        if value_end.in_default and not _one_braced_reference(value):
+            return "****"
+        return _redact_secret_value(value)
+
+    return mask_secret_url_params(text, value_end, mask)
+
+
+def _one_braced_reference(value: str) -> bool:
+    reference = EnvReferences(value).at(0)
+    return reference is not None and value.startswith("${") and reference.default is None and reference.end == len(value)
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:

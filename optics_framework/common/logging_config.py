@@ -426,7 +426,7 @@ def mask_secret_url_params(text: str, value_end: Callable[[int], int], mask: Cal
     and goes on after each secret's value.
 
     ``value_end(start)`` says where the value that starts at ``start`` in ``text`` ends (``start`` for none); it is
-    called with ascending starts. The caller decides, since its readers differ. A log line must only hold none of a
+    called with ascending starts, and ``mask`` gets each value right after ``value_end`` measured it. The caller decides, since its readers differ. A log line must only hold none of a
     secret, so ``mask_secrets`` runs a value to the next ``&``, ``#``, whitespace, quote or ``<>``:
     ``?token=alpha;omega`` and ``?token=alpha;page=1`` mask all after ``=``. Generated code must still run, so
     ``optics generate`` also ends a value at a ``;`` that starts another ``name=``, keeping ``;page=1``, and at the
