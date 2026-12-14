@@ -230,6 +230,25 @@ def test_press_keycode_sends_a_key_the_page_sees_or_refuses_it(broker, keycode, 
     assert sent == ([] if isinstance(pressed, Code) else [pressed])
 
 
+def test_scroll_moves_one_viewport_in_each_direction(broker):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "bridge.info" and params.get("viewport"):
+            return {"viewport": {"width": 1280, "height": 800}}
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        driver.scroll("down", 1000)
+        driver.scroll("up", 250)
+        driver.scroll("right")
+        driver.scroll("left")
+        driver.terminate()
+
+    scrolls = [m["params"] for m in host.received if m["method"] == "page.scroll"]
+    assert [(p["dx"], p["dy"]) for p in scrolls] == [(0, 800), (0, -800), (1280, 0), (-1280, 0)]
+
+
 @pytest.mark.parametrize(("locator", "query"), [
     ("css=#login", {"kind": "css", "value": "#login", "exact": False, "visibleOnly": False}),
     ("CSS=#login", {"kind": "css", "value": "#login", "exact": False, "visibleOnly": False}),
