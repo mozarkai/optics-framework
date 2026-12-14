@@ -350,10 +350,10 @@ def checked_in_dry_run(
     return decorator
 
 
-def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], list[str]]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], None]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """A dry run calls ``check(instance, args)`` with each written param as a run reads it, or ``None`` where only the run knows it.
 
-    What it raises fails the step, since every run of it fails; it returns warnings, for what fails only the runs that reach it.
+    What it raises fails the step, since every run of it fails; what fails only the runs that reach it goes to ``dry_run_warning``.
     Not ``checked_in_dry_run`` on ``args``: that check gets one value for the param, ``None`` when only the run knows any of
     it, and ``Condition`` must check each arg it knows while the run alone knows another.
     """
@@ -361,6 +361,13 @@ def checked_args_in_dry_run(check: Callable[[Any, list[str | None]], list[str]])
         func._dry_run_args_check = check  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return func
     return decorator
+
+
+def dry_run_warning(text: str) -> None:
+    """Note, on the step a dry run checks, what fails only a run that reaches it; the step's PASS event and report carry it."""
+    warnings = test_context.dry_run_warnings.get()
+    if warnings is not None:
+        warnings.append(text)
 
 
 def dry_run_placeholder(name: str) -> str:
@@ -626,7 +633,8 @@ def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements:
     ]
 
 
-def check_dry_run_args(method: Callable[..., Any] | None, args: list[str | None] | None) -> list[str]:
-    """Run a ``checked_args_in_dry_run`` step's check on what ``dry_run_args`` read; what it raises fails the step, and it returns warnings."""
+def check_dry_run_args(method: Callable[..., Any] | None, args: list[str | None] | None) -> None:
+    """Run a ``checked_args_in_dry_run`` step's check on what ``dry_run_args`` read; what it raises fails the step."""
     check = getattr(method, "_dry_run_args_check", None)
-    return check(method.__self__, args) if check is not None and args is not None else []  # type: ignore[union-attr]
+    if check is not None and args is not None:
+        check(method.__self__, args)  # type: ignore[union-attr]

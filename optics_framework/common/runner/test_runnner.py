@@ -380,8 +380,6 @@ class TestRunner(Runner):
         self.popup_run = popup_run
         self.heals = heals
         self._project_names: Counter[str] | None = None
-        # What the dry run of the current step found that fails only a run that reaches it.
-        self._dry_run_warnings: list[str] = []
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -1119,7 +1117,7 @@ class TestRunner(Runner):
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
-        self._dry_run_warnings += check_dry_run_args(method, args)
+        check_dry_run_args(method, args)
         others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
         self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
@@ -1186,9 +1184,8 @@ class TestRunner(Runner):
         )
         self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
-        self._dry_run_warnings = []
         try:
-            self._dry_run_keyword(keyword_node, keyword_result)
+            warning = self._dry_run_warned(keyword_node, keyword_result)
         except (ValueError, OpticsError) as e:
             explanation = explain(e)
             reason = explanation.summary
@@ -1220,10 +1217,21 @@ class TestRunner(Runner):
             start_time=start_time,
             end_time=time.time(),
             elapsed=time.time() - start_time,
-            warning=mask_secrets(" ".join(self._dry_run_warnings)) or None,
+            warning=warning or None,
         )
+        keyword_result.warning = warning
         self._update_status(keyword_result, "PASS", 0.0, test_case_result.name)
         return True
+
+    def _dry_run_warned(self, keyword_node: KeywordNode, keyword_result: Any) -> str:
+        """Dry-run the step, and return what its checks warn of, masked."""
+        warnings: list[str] = []
+        collecting = test_context.dry_run_warnings.set(warnings)
+        try:
+            self._dry_run_keyword(keyword_node, keyword_result)
+        finally:
+            test_context.dry_run_warnings.reset(collecting)
+        return mask_secrets(" ".join(warnings))
 
     async def execute_test_case(self, test_case: str) -> TestCaseResult:
         return await self._process_test_case(test_case, dry_run=False)
