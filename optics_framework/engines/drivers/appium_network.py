@@ -18,6 +18,9 @@ from optics_framework.common.network_capture import BODY_LIMIT, NetworkCapture
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.cdp_responses import CdpResponses, decode_body, is_number
 
+_STREAM_TYPE = "EventSource"
+_FINISHED = ("Network.loadingFinished", "Network.loadingFailed")
+_MAX_STREAMS = 200
 _CDP_EXECUTE = "opticsExecuteCdp"
 _RECREATE = ("appium:recreateChromeDriverSessions", "recreateChromeDriverSessions")
 UNSUPPORTED_CAPTURE = "Wait For Response needs a debuggable Android web page and Appium access to ChromeDriver performance logs and CDP."
@@ -124,6 +127,11 @@ def _parse_event(scope: tuple[str, str, str], record: dict[str, Any]) -> tuple[s
     return method, params, request_id
 
 
+def _after(params: dict[str, Any], cutoff: float) -> bool:
+    stamp = params.get("timestamp")
+    return is_number(stamp) and isfinite(stamp) and stamp > cutoff
+
+
 class AppiumNetwork:
     """One Appium session owns the active target, cutoff and response buffer."""
 
@@ -132,6 +140,8 @@ class AppiumNetwork:
         self._responses = CdpResponses(self._capture)
         self._configured: tuple[str, str, str] | None = None
         self._active: tuple[str, str, str] | None = None
+        # An EventSource's URL by request id. A stream outlives actions, so a new action keeps it.
+        self._streams: dict[str, str] = {}
         self._backlog: deque[dict[str, Any]] = deque()
 
     def action_started(self) -> None:
@@ -147,10 +157,11 @@ class AppiumNetwork:
         self._configure(driver, scope)
         # ChromeDriver retains logs across proxy suspension. Drain the previous batch; request timestamps
         # also guard against old starts arriving after this drain or in a later batch.
-        _performance_log(driver)
+        self._skip_log(driver, scope)
         self._responses.cutoff = _timestamp(driver)
         self._active = scope
         self._capture.open_scope(scope)
+        self._capture.record_events()
 
     def _configure(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         if self._configured == scope:
@@ -189,11 +200,46 @@ class AppiumNetwork:
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
-        _performance_log(driver)
+        self._skip_log(driver, scope)
         _timestamp(driver)
+
+    def _skip_log(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
+        """Drop the logged batch but keep which streams it opened or closed: their later events still count."""
+        for record in _performance_log(driver):
+            if (parsed := _parse_event(scope, record)) is not None:
+                self._follow_stream(*parsed)
 
     def _event(self, driver: WebDriver, scope: tuple[str, str, str], record: dict[str, Any]) -> None:
         parsed = _parse_event(scope, record)
-        if parsed is not None:
-            method, params, _ = parsed
-            self._responses.event(scope, method, params, lambda request_id: _read_body(driver, request_id))
+        if parsed is None:
+            return
+        method, params, request_id = parsed
+        self._follow_stream(method, params, request_id)
+        if method == "Network.eventSourceMessageReceived":
+            self._stream_event(scope, request_id, params)
+        else:
+            self._responses.event(scope, method, params, lambda body_id: _read_body(driver, body_id))
+
+    def _follow_stream(self, method: str, params: dict[str, Any], request_id: str) -> None:
+        request_info = params.get("request")
+        url = request_info.get("url") if isinstance(request_info, dict) else None
+        if method in _FINISHED:
+            self._streams.pop(request_id, None)
+        # A redirect keeps the first URL, as EventSource.url does.
+        elif (
+            method == "Network.requestWillBeSent" and params.get("type") == _STREAM_TYPE
+            and isinstance(url, str) and request_id not in self._streams
+        ):
+            if len(self._streams) >= _MAX_STREAMS:
+                self._streams.pop(next(iter(self._streams)))
+            self._streams[request_id] = url
+
+    def _stream_event(self, scope: tuple[str, str, str], request_id: str, params: dict[str, Any]) -> None:
+        url = self._streams.get(request_id)
+        if url is None or not _after(params, self._responses.cutoff):
+            return
+        # Chrome reports an unnamed event as "message" and no id as "", as the page's MessageEvent does.
+        self._capture.record_event(
+            scope, url, str(params.get("eventName", "message")),
+            str(params.get("data", "")), str(params.get("eventId", "")),
+        )
