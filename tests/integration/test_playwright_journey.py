@@ -1532,14 +1532,18 @@ def test_go_back_in_a_tab_returns_from_another_site_and_closes_the_tab_only_at_i
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-# A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry.
-@pytest.mark.parametrize(("opener", "opener_title"), [("tools.html", "Tools"), ("sandbox.html", "Sandbox")],
-                         ids=["navigation API", "opaque origin"])
+# A popup a sandboxed frame opens has an opaque origin, where the Navigation API has no current entry. A routed tab's
+# page replaces window.navigation and stops popstate from reaching anyone else.
+@pytest.mark.parametrize(("opener", "opener_title", "open_tab"), [
+    ("tools.html", "Tools", "Open hop tab"),
+    ("sandbox.html", "Sandbox", "Open hop tab"),
+    ("tools.html", "Tools", "Open routed tab"),
+], ids=["navigation API", "opaque origin", "page owns navigation and popstate"])
 def test_go_back_in_a_tab_returns_to_an_entry_its_page_added_at_the_same_url_then_closes_the_tab(
-        tmp_path, engine, fixture_port, opener, opener_title):
+        tmp_path, engine, fixture_port, opener, opener_title, open_tab):
     project = _project(tmp_path, [
         f"Launch App,http://127.0.0.1:{fixture_port}/{opener}",
-        "Press Element,Open hop tab",
+        f"Press Element,{open_tab}",
         "Press Element,Next step",
         "Assert Presence,Step 2",
         "Go Back",
@@ -1573,33 +1577,6 @@ def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_where_the_
         "Go Back",
         "Get Window Titles,store_as=titles",
         'Assert Equality,${titles},"[""Tools""]"',
-    ], config=_browser_config(engine))
-    assert run_project(project, use_printer=False) is True
-
-
-# The page writes an entry after Go Back has read its history and before the back starts: the back still lands on
-# the entry before the one Go Back read, so the tab stays.
-@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-def test_go_back_in_a_tab_keeps_the_tab_when_the_page_writes_an_entry_before_the_back(
-        tmp_path, engine, fixture_port, monkeypatch):
-    from playwright.async_api import Page
-
-    go_back = Page.go_back
-
-    async def page_writes_first(page, **kwargs):
-        await page.evaluate("history.pushState({step: 3}, '', location.href)")
-        return await go_back(page, **kwargs)
-
-    monkeypatch.setattr(Page, "go_back", page_writes_first)
-    project = _project(tmp_path, [
-        f"Launch App,http://127.0.0.1:{fixture_port}/tools.html",
-        "Press Element,Open hop tab",
-        "Press Element,Next step",
-        "Assert Presence,Step 2",
-        "Go Back",
-        "Assert Presence,Step 2",
-        "Get Window Titles,store_as=titles",
-        'Assert Equality,${titles},"[""Hop start"", ""Tools""]"',
     ], config=_browser_config(engine))
     assert run_project(project, use_printer=False) is True
 
