@@ -101,7 +101,6 @@ class TestGenerateTestFile:
         code = _generated_output(tmp_path, framework).lower()
         assert code.index("alpha") < code.index("zulu")
 
-
     @pytest.mark.parametrize(("framework", "step"), [
         ("pytest", "optics.swipe('50', '50', swipe_length=ELEMENTS['length'])"),
         ("robot", "Swipe    50    50    swipe_length=${ELEMENTS}[length]"),
