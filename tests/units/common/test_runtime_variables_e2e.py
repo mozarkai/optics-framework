@@ -382,15 +382,19 @@ MISSING = "Module 'Missing' not found in modules."
     ([("Condition", "${basket}")], None, None),
     ([("Condition", "True", "Choose"), ("Condition", "1 == 1", "${target}")], None, None),
     ([("Condition", "True", "Choose"), ("Condition", "${target}")], None, None),
+    ([("Condition", "${outer}")], None, None),
+    ([("Condition", "${pick}", "store_as=pick")], MISSING, None),
+    ([("Evaluate", "${count}", "2"), ("Condition", "${count} >", "Small")], "Cannot evaluate the condition '${count} >'", None),
 ], ids=["no params", "a first condition that names no module and does not parse", "a first condition the evaluator refuses",
         "a lone target that names no module", "a missing target in a branch a run does not take", "a later condition a run never reaches",
         "a module condition",
         "a negated module condition", "a negated condition a run cannot evaluate", "an element target that names a module",
         "a lone element target that names a module", "a target only another branch defines",
-        "a lone target only another branch defines"])
+        "a lone target only another branch defines", "a lone target an element names through another",
+        "a lone target the step stores over", "a first condition with a name an earlier step defines that does not parse"])
 def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, capsys, tmp_path, steps, failure, warning):
     project = ({**BRANCHES, "M": steps}, {"TC": ["M"]})
-    elements = ELEMENTS | {"basket": "Small", "x": "1"}
+    elements = ELEMENTS | {"basket": "Small", "x": "1", "outer": "${inner}", "inner": "Small", "pick": "Missing"}
     checked = run(*project, elements=elements, dry=True, output=OutputMode.PLAIN)
     lines = capsys.readouterr().out.splitlines()
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
