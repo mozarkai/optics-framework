@@ -1619,20 +1619,6 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
     assert "1 passed" in result.stdout
 
 
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-
-
-@pytest.fixture(scope="module")
-def fixture_site():
-    """The fixture pages over http://localhost, an origin a browser trusts with the clipboard as it trusts https."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(FIXTURE)))
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    yield f"http://localhost:{server.server_address[1]}"
-    server.shutdown()
-
-
 def _require_browser(name):
     async def launch():
         async with playwright_api.async_playwright() as pw:
@@ -1665,6 +1651,55 @@ def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, f
     ], config)
 
     assert run_project(project, use_printer=False) is True
+
+
+OFFLINE_AND_BACK = [
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 1: synced",
+    "Set Network,offline",
+    "Assert Text,css=#state,You're offline",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 2: failed",
+    "Set Network,online",
+    "Assert Text,css=#state,Online",
+    "Press Element,Sync order",
+    "Assert Text,css=#result,Sync 3: synced",
+]
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_path, fixture_site, engine):
+    project = _project(tmp_path, [f"Launch App,{fixture_site}/network_state.html", *OFFLINE_AND_BACK],
+                       config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+
+
+async def test_mcp_offers_and_runs_set_network(fixture_site):
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.helper.mcp_server import build_server
+
+    async with fastmcp.Client(build_server("core")) as client:
+        started = await client.call_tool(
+            "start_session",
+            {"driver": "playwright", "app": f"{fixture_site}/network_state.html", "capabilities": {"headless": True}},
+        )
+        session_id = started.content[0].text.split()[1]
+        try:
+            catalog = json.loads((await client.read_resource("optics://keywords"))[0].text)
+            assert any(row["keyword"] == "set_network" for row in catalog)
+            offline = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "offline"}, "expect_present": ["You're offline"]}
+            )
+            online = await client.call_tool(
+                "run_keyword", {"keyword": "set_network", "params": {"state": "online"}, "expect_present": ["Online"]}
+            )
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "· verified: pass" in offline.content[0].text
+    assert "· verified: pass" in online.content[0].text
 
 
 COOKIE = "sid=c00kie-9b2e7a"
