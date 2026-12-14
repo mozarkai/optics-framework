@@ -1,6 +1,8 @@
 name: lock-deps
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/benchmark-and-container-scan]
+    paths: ["pyproject.toml", ".github/workflows/lock-deps.yml"]
 permissions:
   contents: write
 jobs:

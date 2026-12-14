@@ -7,6 +7,7 @@ on:
       - "Docker/**"
       - "pyproject.toml"
       - "poetry.lock"
+      - "scripts/lock_pins.py"
       - ".github/workflows/container-scan.yml"
   push:
     branches: [main]
@@ -14,6 +15,7 @@ on:
       - "Docker/**"
       - "pyproject.toml"
       - "poetry.lock"
+      - "scripts/lock_pins.py"
       - ".github/workflows/container-scan.yml"
   schedule:
     - cron: "0 3 * * 1"
