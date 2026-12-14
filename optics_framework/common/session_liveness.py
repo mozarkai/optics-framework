@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, OpticsError, plain
 from optics_framework.common.logging_config import internal_logger
 
 DEAD_SESSION_MESSAGE = (
@@ -80,10 +80,11 @@ def restarting(held: bool) -> Iterator[None]:
     """A start that cannot open a session (E0102) after the driver ``held`` one means the device has gone: E0106."""
     try:
         yield
-    except OpticsError as error:
-        if not held or error.code is not Code.E0102:
+    except Exception as error:
+        # A raw backend error from a start is a failed start too: the driver would report it as E0102.
+        if not held or (isinstance(error, OpticsError) and error.code is not Code.E0102):
             raise
-        raise OpticsError(Code.E0106, message=f"The session ended and a new one did not start: {error.message}",
+        raise OpticsError(Code.E0106, message=f"The session ended and a new one did not start: {plain(error)}",
                           cause=error) from error
 
 
