@@ -1047,7 +1047,9 @@ def load_config(default_config: dict) -> dict:
 
     try:
         incoming = parse_json(env_config, "TEST_SESSION_ENV_VARIABLES")
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
+        # Beside JSONDecodeError, json.loads raises ValueError for a number past the digit limit and
+        # RecursionError for deep nesting; a repeated key's OpticsError is neither and still stops the suite.
         internal_logger.info(f"Failed to load config from env: {e}")
         return default_config
     if not isinstance(incoming, dict):
