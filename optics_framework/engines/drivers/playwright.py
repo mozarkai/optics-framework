@@ -40,7 +40,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
-from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.session_liveness import raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -247,6 +247,7 @@ class Playwright(DriverInterface):
         self._pw = None
         self._browser = None
         self._context = None
+        self._held_session = False
         self._local_user_agent: str | None = None
         self.page: Optional[Page] = None
         self._touch = False
@@ -386,7 +387,8 @@ class Playwright(DriverInterface):
             if self.page is None or self.page.is_closed():
                 await self._end_session()
                 started_browser = True
-                await self._start_browser()
+                with restarting(self._held_session):
+                    await self._start_browser()
 
             if app_identifier:
                 internal_logger.debug("[Playwright] Navigating to %s", app_identifier)
@@ -431,6 +433,7 @@ class Playwright(DriverInterface):
             self._local_user_agent = await self._launch_browser(browser_type)
             await self._open_new_context(self._local_user_agent)
         await self._configure_context()
+        self._held_session = True
 
     async def _configure_context(self) -> None:
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
@@ -1924,6 +1927,7 @@ class Playwright(DriverInterface):
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")
+        self._held_session = False
         cleared = await self._end_session()
         if cleared:
             internal_logger.info("[Playwright] Session terminated successfully")
