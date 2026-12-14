@@ -5,6 +5,7 @@ import yaml
 
 import optics_framework
 
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import Config, DependencyConfig, config_from
 from optics_framework.common.decision_model import (
     NONE,
@@ -328,11 +329,11 @@ class TestRecordingCleanup:
     """Self-heal's recovery steps, kept or dropped by the session's recording_cleanup model."""
 
     def heal(self, tmp_path, model):
-        llm = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)
+        llm, heals = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN), HealRecord()
         phone = Phone([Node("Welcome", (50, 10))], below=[Node("Login", (50, 90))])
-        action = phone_keywords(phone, tmp_path, llm=llm, decisions={CLEANUP: model}).action_keyword
+        action = phone_keywords(phone, tmp_path, llm=llm, decisions={CLEANUP: model}, heals=heals).action_keyword
         action.press_element("Sign in")
-        kept = [step["keyword"] for step in action._pop_last_heal_info()["suggested_steps"]]
+        kept = [step["keyword"] for step in heals.pop()["suggested_steps"]]
         return kept, phone, llm
 
     def test_the_model_keeps_the_steps_it_chooses_and_the_session_llm_only_heals(self, tmp_path):
