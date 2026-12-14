@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from optics_framework.common.config_handler import WEBDRIVER_DRIVERS, DependencyConfig, DeviceEntry, LeaseConfig
+from optics_framework.common.config_handler import DependencyConfig, DeviceEntry, LeaseConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
@@ -74,8 +74,9 @@ class Provider:
 class WebDriverProvider(Provider):
     """A provider whose lease is a session on its WebDriver hub: ending the session releases the device."""
 
-    # The drivers whose sessions the provider's hub grants and its plan counts.
-    drivers: tuple[str, ...] = WEBDRIVER_DRIVERS
+    # The drivers whose sessions the provider's hub grants and its plan counts. A provider opts in to each one, since
+    # a cloud often counts app and browser sessions against different plans (BrowserStack's App Automate and Automate).
+    drivers: tuple[str, ...] = ("appium",)
 
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)

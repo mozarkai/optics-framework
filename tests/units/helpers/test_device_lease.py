@@ -226,7 +226,7 @@ def test_the_pool_ends_the_selenium_session_of_a_device_killed_mid_run(tmp_path,
     process is killed in Launch App, the pool ends the session it left open, which nothing else would end before the
     hub's idle limit."""
     grid = types.ModuleType("optics_framework.helper.leases.grid")
-    grid.PROVIDER = type("Grid", (WebDriverProvider,), {"name": "grid"})
+    grid.PROVIDER = type("Grid", (WebDriverProvider,), {"name": "grid", "drivers": ("selenium",)})
     monkeypatch.setitem(sys.modules, grid.__name__, grid)
     cloud = Cloud(5)
     cloud.kill_on = "/url"
