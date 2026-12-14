@@ -80,10 +80,11 @@ def _locate_element(
     aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float,
     index: int,
     is_aoi_used: bool,
+    later: tuple[Any, ...] = (),
 ):
     if is_aoi_used:
-        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index)
-    return strategy_manager.locate(element, index=index)
+        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index, later=later)
+    return strategy_manager.locate(element, index=index, later=later)
 
 
 def _save_annotated_for_result(
@@ -549,7 +550,11 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
+                # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
+                results, screenshot_np = self._look(
+                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
+                    later=() if is_aoi_used else fallback.later_values(element),
+                )
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
@@ -558,14 +563,14 @@ class ActionKeyword:
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
-        wait_s: float = LOCATE_WAIT_S,
+        wait_s: float = LOCATE_WAIT_S, later: tuple[Any, ...] = (),
     ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
@@ -710,6 +715,8 @@ class ActionKeyword:
             if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
             raise _not_located(element, locate_error)
+        if act_ran:
+            fallback.input_sent()
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
         return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
 
@@ -1442,7 +1449,9 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
+                results, screenshot_np = self._look(
+                    element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
+                )
                 if read_again(frames):
                     # The element was found on a newer screen than the target, or finding it moved the page: look for
                     # the target on the screen as it is now, without waiting and without moving it.
