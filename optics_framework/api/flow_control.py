@@ -438,12 +438,13 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
-    def _loop_variable_names(self, args: Tuple[str, ...] | None, _deferred: frozenset[str] = frozenset()) -> List[str]:
-        """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs.
+    def _loop_variable_names(self, args: Tuple[str, ...] | None, _deferred: frozenset[str]) -> List[str]:
+        """A dry run's check of ``Run Loop``: the variables its args set; ``None``, when they do not bind, checks nothing."""
+        return [] if args is None else self._loop_variables_of(args)
 
-        It reads only what is written, so a dry run passes the args as written; ``None``, when they do not bind, checks nothing.
-        """
-        if args is None or len(args) == 1:
+    def _loop_variables_of(self, args: Tuple[str, ...]) -> List[str]:
+        """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs."""
+        if len(args) == 1:
             return []
         if not args:
             raise OpticsError(
@@ -469,7 +470,7 @@ class FlowControl:
         """
         internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
         self._ensure_session()
-        var_names = self._loop_variable_names(args)
+        var_names = self._loop_variables_of(args)
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
