@@ -204,6 +204,7 @@ def test_failed_connect_not_retried_for_artifacts(broker, tmp_path, fake_chrome,
     ("ctrl+a", {"key": "a", "modifierKeys": ["Control"]}),
     ("ctrl + a", {"key": "a", "modifierKeys": ["Control"]}),
     ("<enter>", {"key": "Enter"}),
+    ("<A>", {"key": "A"}),
     ("KEYCODE_ENTER", {"key": "Enter"}),
     ("esc", {"key": "Escape"}),
     ("page_down", {"key": "PageDown"}),
@@ -211,7 +212,7 @@ def test_failed_connect_not_retried_for_artifacts(broker, tmp_path, fake_chrome,
     ("shift+Entr", Code.E0403),
     ("printscreen", Code.E0105),
 ], ids=[
-    "a chord", "a chord with spaces", "an angle-bracketed name", "an Android keycode", "a synonym", "an underscored name",
+    "a chord", "a chord with spaces", "an angle-bracketed name", "an angle-bracketed character", "an Android keycode", "a synonym", "an underscored name",
     "a misspelt name", "a misspelt name in a chord", "a key Chrome cannot press",
 ])
 def test_press_keycode_sends_a_key_the_page_sees_or_refuses_it(broker, keycode, pressed):

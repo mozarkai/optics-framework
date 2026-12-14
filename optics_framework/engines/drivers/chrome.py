@@ -142,11 +142,15 @@ def _special_key(key: SpecialKey) -> str:
 
 
 def _key_name(raw: str) -> str:
-    """The key ``raw`` names: one character as it is, else a key name in any case, with or without ``<...>``, ``_``
-    or an Android ``KEYCODE_`` prefix. An unknown name is refused: the extension would send a key no page sees."""
+    """The key ``raw`` names, with or without ``<...>``: one character as it is, else a key name in any case, with or
+    without ``_`` or an Android ``KEYCODE_`` prefix. An unknown name is refused: the extension would send a key no
+    page sees."""
     if len(raw) == 1:
         return raw
-    folded = raw.strip().strip("<>").lower().removeprefix("keycode_").replace("_", "")
+    name = raw.strip().strip("<>")
+    if len(name) == 1:
+        return name
+    folded = name.lower().removeprefix("keycode_").replace("_", "")
     try:
         return _special_key(SpecialKey(_KEY_SYNONYMS.get(folded, folded)))
     except ValueError:
