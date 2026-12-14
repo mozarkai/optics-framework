@@ -23,6 +23,9 @@ except ImportError:  # the extra is optional; /metrics then says how to install 
 METRICS_PATH = "/metrics"
 # prometheus_client's own variable: with it set, each process writes its samples to files in that folder
 ENV_MULTIPROC_DIR = "PROMETHEUS_MULTIPROC_DIR"
+# the folder optics serve's supervisor made for its workers: only then does /metrics add up files, never those of a
+# PROMETHEUS_MULTIPROC_DIR set for something else
+ENV_WORKERS_DIR = "OPTICS_SERVE_WORKERS_METRICS_DIR"
 INSTALL_HINT = "Prometheus metrics need the metrics extra: pip install 'optics-framework[metrics]'"
 UNMATCHED_ROUTE = "unmatched"
 OTHER_METHOD = "other"
@@ -38,10 +41,10 @@ class _Instruments:
         self.registry = CollectorRegistry()
         # Under ``optics serve --workers``, /metrics adds up the files of every worker instead of its own samples, and
         # leaves out the process figures, which would be those of whichever worker answers.
-        shared = bool(os.environ.get(ENV_MULTIPROC_DIR))
+        shared = os.environ.get(ENV_WORKERS_DIR)
         own = None if shared else self.registry
         if shared:
-            MultiProcessCollector(self.registry)
+            MultiProcessCollector(self.registry, path=shared)
         else:
             ProcessCollector(registry=self.registry)
         Gauge("optics_build_info", "The running optics-framework version.", ["version"],
@@ -175,7 +178,7 @@ def add_metrics(app: FastAPI, open_sessions: Callable[[], int], version: str) ->
 
 
 def shared_by_workers() -> AbstractContextManager[Optional[str]]:
-    """A new folder for the samples of ``optics serve``'s workers, which they find in ``PROMETHEUS_MULTIPROC_DIR``.
+    """A new folder for the samples of ``optics serve``'s workers, which they find in ``ENV_WORKERS_DIR``.
 
     It is made inside a ``PROMETHEUS_MULTIPROC_DIR`` already set, never that folder itself, since files an earlier run
     left there would add to the counts, and it is removed when the workers have ended. Without the extra, every worker
@@ -186,16 +189,20 @@ def shared_by_workers() -> AbstractContextManager[Optional[str]]:
 
 @contextmanager
 def _new_folder() -> Iterator[str]:
-    outer = os.environ.get(ENV_MULTIPROC_DIR)
-    folder = tempfile.mkdtemp(prefix="optics-metrics-", dir=outer or None)
-    os.environ[ENV_MULTIPROC_DIR] = folder
+    outer = os.environ.get(ENV_MULTIPROC_DIR) or None
+    if outer:
+        os.makedirs(outer, exist_ok=True)
+    folder = tempfile.mkdtemp(prefix="optics-metrics-", dir=outer)
+    saved = {name: os.environ.get(name) for name in (ENV_MULTIPROC_DIR, ENV_WORKERS_DIR)}
+    os.environ.update({ENV_MULTIPROC_DIR: folder, ENV_WORKERS_DIR: folder})
     try:
         yield folder
     finally:
-        if outer is None:
-            os.environ.pop(ENV_MULTIPROC_DIR, None)
-        else:
-            os.environ[ENV_MULTIPROC_DIR] = outer
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         shutil.rmtree(folder, ignore_errors=True)
 
 
