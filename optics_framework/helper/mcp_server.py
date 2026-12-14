@@ -77,7 +77,7 @@ from optics_framework.common.logging_config import (
     internal_logger,
 )
 from optics_framework.common.server_metrics import METRICS_PATH, request_timer, serve_metrics
-from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, probe_endpoints
+from optics_framework.common.server_ops import DrainingServer, drain_timeout_s, max_sessions, probe_endpoints
 from optics_framework.common.screen_snapshot import (
     diff,
     Row,
@@ -1722,6 +1722,7 @@ def _serve_http(mcp: "FastMCP", transport: str, host: str, port: int) -> None:
     """Serve MCP with the probes and ``/metrics`` of ``optics serve``; a SIGTERM drains as it does there."""
     try:
         timeout_s = drain_timeout_s()
+        expose_api.session_manager.limit = max_sessions()
     except ValueError as e:
         raise SystemExit(f"optics mcp: {e}") from e
     mcp_route = Route(fastmcp_settings.streamable_http_path, endpoint=serve_metrics)
@@ -1785,6 +1786,7 @@ def run_mcp_server(
         expose_api.session_manager.terminate_all()
         expose_api.server_reads_allowed = False
         expose_api.server_state.draining = False
+        expose_api.session_manager.limit = 0
     if transport == "stdio" and not drain_console_logs():
         # The listener is stuck writing to an unread stderr while holding the stdout
         # buffer lock, so a normal interpreter shutdown would hang or abort.

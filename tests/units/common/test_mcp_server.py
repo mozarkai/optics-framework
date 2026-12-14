@@ -302,6 +302,33 @@ def test_a_sigterm_lets_a_running_tool_call_finish_and_refuses_new_sessions_mean
     assert (code, time.monotonic() - signaled < timeout_s) == (None, True)
 
 
+def test_an_http_mcp_server_at_its_session_limit_reports_full_and_refuses_another(monkeypatch):
+    monkeypatch.setenv(server_ops.ENV_MAX_SESSIONS, "1")
+    _named_caller(monkeypatch)
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=PAGE).remote)
+
+    async def agent(base, stop):
+        async with httpx.AsyncClient(base_url=base) as http:
+            await _answered(http, "/livez", 200)
+            async with Client(StreamableHttpTransport(f"{base}/mcp", headers=TOKEN)) as client:
+                sid = await _appium_session(client)
+                full = await http.get("/readyz")
+                another = await client.call_tool("start_session", {
+                    "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
+                    "elements_sources": ["appium_find_element"],
+                }, raise_on_error=False)
+                await client.call_tool("terminate_session", {"session_id": sid})
+                ready = await http.get("/readyz")
+        stop()
+        return full, another, ready
+
+    (full, another, ready), _ = _serving_http(agent)
+
+    assert (full.status_code, full.json(), ready.status_code) == (503, {"status": "full"}, 200)
+    assert another.is_error
+    assert "limit of 1 sessions" in another.content[0].text
+
+
 def test_metrics_of_an_http_mcp_server_need_its_token_and_count_each_keyword_run(monkeypatch):
     pytest.importorskip("prometheus_client")
     _named_caller(monkeypatch)
