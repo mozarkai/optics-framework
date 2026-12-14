@@ -175,6 +175,43 @@ def test_strict_element_match_tells_a_near_miss_from_the_label(tmp_path, engine)
     assert run_project(loose, use_printer=False) is True
 
 
+@pytest.mark.parametrize(("enabled", "failed", "devices"), [
+    pytest.param(True, True, (), id="failure"),
+    pytest.param(True, False, (), id="success"),
+    pytest.param(False, True, (), id="disabled"),
+    pytest.param(True, True, ("First", "Second"), id="multi-device-failure"),
+])
+def test_sdk_context_retains_traces_only_for_opted_in_failures(tmp_path, enabled, failed, devices):
+    from contextlib import nullcontext
+
+    from optics_framework.optics import Optics
+
+    driver = {"driver_sources": [{"playwright": {"enabled": True, "capabilities": {
+        "headless": True, "trace_on_failure": enabled,
+    }}}]}
+    config = {"elements_sources": [], "execution_output_path": str(tmp_path)}
+    if devices:
+        config["devices"] = {device: driver for device in devices}
+    else:
+        config.update(driver)
+
+    outcome = pytest.raises(RuntimeError, match="journey failed") if failed else nullcontext()
+    with outcome, Optics(config) as optics:
+        for device in devices or (None,):
+            target = optics.device(device) if device else optics
+            target.launch_app("about:blank")
+        if failed:
+            raise RuntimeError("journey failed")
+
+    traces = set(tmp_path.glob("playwright-traces-*/trace.zip"))
+    assert len(traces) == ((len(devices) or 1) if enabled and failed else 0)
+    for trace in traces:
+        with ZipFile(trace) as archive:
+            assert archive.testzip() is None
+    assert set(optics.run_artifact_paths) == traces
+    assert optics.session_id is None
+
+
 def test_a_browser_that_never_answers_close_still_ends_the_run(tmp_path, monkeypatch):
     async def never_answers(*args, **kwargs):
         await asyncio.Event().wait()
