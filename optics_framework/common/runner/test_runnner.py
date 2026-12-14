@@ -81,6 +81,44 @@ class Runner:
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
+    _browser_start_error: str | None = None
+    _browser_scope_devices: set[str] | None = None
+
+    def _prepare_case_browser(self, node: TestCaseNode, dry_run: bool) -> bool:
+        if dry_run or not self.config.browser_case_isolation or not node.starts_browser_scope:
+            return True
+        self._browser_start_error = None
+        self._browser_scope_devices = self._devices_for_browser_scope(node) if self._devices else None
+        try:
+            with test_context.browser_start_guard.get()():
+                self.session.start_isolated_case(self._browser_scope_devices)
+        except OpticsError as error:
+            self._browser_start_error = explain(error).summary
+            self._note_failure(self._browser_start_error, error.code, EventStatus.ERROR)
+            self._last_failure_device = (error.meta or {}).get("device")
+            return False
+        return True
+
+    @staticmethod
+    def _devices_for_browser_scope(node: TestCaseNode) -> set[str]:
+        """Collect the devices used by the case and both of its hooks."""
+        devices: set[str] = set()
+        current: TestCaseNode | None = node
+        while current is not None:
+            module = current.modules_head
+            while module is not None:
+                if module.device is not None:
+                    devices.add(module.device)
+                module = module.next
+            current = current.next
+            if current is not None and current.starts_browser_scope:
+                break
+        return devices
+
+    def _browser_skip(self, kind: CaseKind) -> str | None:
+        if kind is CaseKind.TEARDOWN and self._browser_start_error:
+            return self._browser_start_error
+        return None
 
     def _use_device(self, identifier: Optional[str]) -> None:
         """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
@@ -126,10 +164,15 @@ class Runner:
         return {name: value for name, value in known.items() if value}
 
     def _screens(self) -> list[tuple[Optional[str], Session]]:
-        """The session of each device of the run, by its identifier; a project with no devices block has one session and no identifier."""
+        """Screens for the current case when isolated, or for every device in a shared run."""
+        if self._browser_start_error is not None:
+            return []
         if not self._devices:
             return [(None, self.screen)]
-        return [(identifier, session) for identifier, (session, _) in self._devices.items()]
+        return [
+            (identifier, session) for identifier, (session, _) in self._devices.items()
+            if self._browser_scope_devices is None or identifier in self._browser_scope_devices
+        ]
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
         """Where a failure's captures go, or None when captures are off or the driver is closed."""
@@ -934,31 +977,24 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        module_current = current.modules_head
-        while module_current:
-            if not await self._process_module(module_current, test_case_result, dry_run):
-                current.state = State.COMPLETED_FAILED
-                await self._send_event(
-                    EntityType.TEST_CASE,
-                    current,
-                    self._last_failure_status,
-                    reason=self._last_failure_reason,
-                    code=self._last_failure_code,
-                    start_time=start_time,
-                    end_time=time.time(),
-                    elapsed=time.time() - start_time,
-                )
-                self._update_status(
-                    test_case_result,
-                    "FAIL",
-                    time.time() - start_time,
-                    test_case_result.name,
-                )
-                # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
-                if not dry_run:
-                    self._capture_failure_artifacts(current.name)
-                return test_case_result
-            module_current = module_current.next
+        browser_ready = self._prepare_case_browser(current, dry_run)
+        if not (browser_ready and await self._run_case_modules(current, test_case_result, dry_run)):
+            current.state = State.COMPLETED_FAILED
+            await self._send_event(
+                EntityType.TEST_CASE,
+                current,
+                self._last_failure_status,
+                reason=self._last_failure_reason,
+                code=self._last_failure_code,
+                start_time=start_time,
+                end_time=time.time(),
+                elapsed=time.time() - start_time,
+            )
+            self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
+            # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
+            if browser_ready and not dry_run:
+                self._capture_failure_artifacts(current.name)
+            return test_case_result
 
         current.state = State.COMPLETED_PASSED
         await self._send_event(
@@ -973,6 +1009,16 @@ class TestRunner(Runner):
             test_case_result, "PASS", time.time() - start_time, test_case_result.name
         )
         return test_case_result
+
+    async def _run_case_modules(
+        self, case: TestCaseNode, result: TestCaseResult, dry_run: bool,
+    ) -> bool:
+        module = case.modules_head
+        while module:
+            if not await self._process_module(module, result, dry_run):
+                return False
+            module = module.next
+        return True
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
@@ -1105,7 +1151,7 @@ class TestRunner(Runner):
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
                     captured = True
-                skip = guard.reason(current.kind)
+                skip = guard.reason(current.kind) or self._browser_skip(current.kind)
                 if skip is not None:
                     await self._skip_test_case(current, skip)
                 else:
@@ -1200,8 +1246,8 @@ class PytestRunner(TestRunner):
         PytestRunner.instance = self
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        # A project with no devices block keeps the files that this runner gave it: none.
-        if self._devices:
+        # A project with no devices block keeps the files that this runner gave it: none, unless each case has its own browser.
+        if self._devices or self.config.browser_case_isolation:
             super()._capture_failure_artifacts(test_case)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
@@ -1210,7 +1256,7 @@ class PytestRunner(TestRunner):
     async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
         with test_context.case_scope(test_case):
             node = self._cases.get(test_case) or TestCaseNode(name=test_case)
-            skip = self._guard.reason(node.kind)
+            skip = self._guard.reason(node.kind) or self._browser_skip(node.kind)
             if skip is not None:
                 await self._skip_test_case(node, skip)
                 pytest.skip(skip)

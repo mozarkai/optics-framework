@@ -462,6 +462,7 @@ class Config(BaseModel):
     event_attributes_json: Optional[str] = None
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    browser_case_isolation: bool = Field(default=False, strict=True)
     ocr_while_waiting: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
