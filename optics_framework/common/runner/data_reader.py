@@ -361,10 +361,8 @@ _QUOTE_THE_STEP = "Put the whole step in quotes, for example - \"Assert Text ${t
 def yaml_steps(written: object, where: str) -> list[str]:
     """A YAML module's steps, written as a list or as one string; empty items are dropped.
 
-    YAML reads an unquoted step that holds ``": "`` as a mapping (``- Assert Text ${el} Total: 5``),
-    and one that starts with ``[`` or ``{`` as a list or a mapping; a module written as one such
-    string, with no list, is a mapping too. The step's text cannot be rebuilt from either, so such a
-    module or item is refused, never run as something else or dropped.
+    A step that YAML read as a mapping or a list (an unquoted ``": "``, ``[`` or ``{``) is refused:
+    its text cannot be rebuilt, and running or dropping it would pass the module without that step.
     """
     if isinstance(written, dict):
         raise OpticsError(
@@ -579,8 +577,6 @@ class YAMLDataReader(DataReader):
         for step in steps:
             keyword, params = parse_module_step(step, module_names)
             if not keyword:
-                # A step whose first word holds a `${...}` names no keyword; skipping it would
-                # let the module pass without the check it was written to make.
                 raise OpticsError(
                     Code.E0503,
                     message=f"{where} has the step {step!r}, which names no keyword or module before its first ${{...}}.",
