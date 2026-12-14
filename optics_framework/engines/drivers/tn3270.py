@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from optics_framework.common import caller_policy, utils
 from optics_framework.common.config_handler import expand_env
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, nth_press
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger, register_marked_secret
@@ -327,8 +327,10 @@ class Tn3270(DriverInterface):
 
     def press_element(self, element: Any, repeat: int = 1, event_name: Optional[str] = None) -> None:
         if isinstance(element, PFKey):
-            for _ in range(max(1, int(repeat))):
-                self.press_keycode(element.key, event_name=event_name)
+            count = max(1, int(repeat))
+            for done in range(count):
+                with nth_press(done, count):
+                    self.press_keycode(element.key, event_name=event_name)
             return
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
