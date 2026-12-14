@@ -43,6 +43,19 @@ devices:
 """
 
 
+APPIUM_CONFIG = """\
+elements_sources:
+  - appium_find_element: {{enabled: true}}
+driver_sources:
+  - appium:
+      enabled: true
+      url: 'http://127.0.0.1:4723'
+      capabilities: {{{caps}}}
+"""
+CHROME = "platformName: Android, deviceName: pixel, browserName: Chrome"
+RECREATE_OFF = ("warn", "recreateChromeDriverSessions: true turns capture_responses off: Wait For Response fails")
+
+
 def _write_config(tmp_path, answers=None, raw=None) -> str:
     folder = str(tmp_path / "demo")
     os.makedirs(folder, exist_ok=True)
@@ -72,3 +85,18 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+    @pytest.mark.parametrize(("caps", "expected"), [
+        (CHROME + ", capture_responses: 'true'",
+         ("fail", "capture_responses must be true or false: the session does not start")),
+        (CHROME + ", capture_responses: true, recreateChromeDriverSessions: true", RECREATE_OFF),
+        (CHROME + ", capture_responses: true, 'appium:recreateChromeDriverSessions': true", RECREATE_OFF),
+        (CHROME + ", capture_responses: true, 'appium:options': {recreateChromeDriverSessions: true}", RECREATE_OFF),
+        ("platformName: iOS, deviceName: iphone, bundleId: com.example.app, capture_responses: true",
+         ("warn", "capture_responses: true does nothing on iOS: Wait For Response needs Android")),
+        (CHROME + ", capture_responses: true, recreateChromeDriverSessions: false", ("ok", "required settings present")),
+    ], ids=["a value that is not a boolean", "recreateChromeDriverSessions", "appium:recreateChromeDriverSessions",
+            "recreateChromeDriverSessions in appium:options", "an iOS session", "an Android Chrome session that captures"])
+    def test_the_appium_settings_row_names_a_capture_responses_that_cannot_work(self, tmp_path, caps, expected):
+        rows = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=APPIUM_CONFIG.format(caps=caps)))}
+        assert (rows["config: appium settings"].status, rows["config: appium settings"].detail) == expected

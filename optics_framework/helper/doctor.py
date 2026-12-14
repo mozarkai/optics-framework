@@ -1076,11 +1076,39 @@ def _enabled_caps(stack: dict, section: str, name: str) -> dict | None:
 
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
-    """The missing capabilities, and whether one stops the session from starting."""
+    """The missing or conflicting capabilities, and whether one stops the session from starting."""
     caps = promote_appium_options(caps)
     desktop = _desktop_problem(caps)
-    if desktop is not None:
-        return desktop
+    problems, stops = desktop if desktop is not None else _device_problems(caps)
+    capture, capture_stops = _capture_problems(caps)
+    return problems + capture, stops or capture_stops
+
+
+def _capture_problems(caps: dict) -> tuple[list[str], bool]:
+    """``capture_responses`` as the Appium driver reads it, and whether its value stops the session from starting."""
+    capture = caps.get("capture_responses", False)
+    if not isinstance(capture, bool):
+        return ["capture_responses must be true or false: the session does not start"], True
+    if not capture:
+        return [], False
+    platform = str(_cap(caps, "platformName") or "android").strip()
+    if platform.lower() != "android":
+        return [f"capture_responses: true does nothing on {platform}: Wait For Response needs Android"], False
+    if not _keeps_chromedriver(caps):
+        return ["recreateChromeDriverSessions: true turns capture_responses off: Wait For Response fails"], False
+    return [], False
+
+
+def _keeps_chromedriver(caps: dict) -> bool:
+    try:
+        from optics_framework.engines.drivers.appium_network import can_keep_chromedriver
+    except ImportError:  # no Appium client: the Engines section names the install
+        return True
+    return can_keep_chromedriver(caps)
+
+
+def _device_problems(caps: dict) -> tuple[list[str], bool]:
+    """A phone or TV session's missing capabilities, and whether one stops the session from starting."""
     problems = [f"{key} missing in capabilities" for key in ("deviceName", "platformName") if not _cap(caps, key)]
     platform = str(_cap(caps, "platformName") or "android").lower()
     # iOS launches apps by bundleId — without one XCUITest has nothing to
