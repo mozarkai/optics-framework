@@ -177,32 +177,16 @@ Each run writes to `my_test_project/execution_output/`:
 
 `optics execute` exits with `1` when a test fails, so CI marks the build as failed. See [Run in CI](https://optics-framework.org/docs/run/ci?ref=readme) for GitHub Actions and GitLab.
 
-### Isolate independent browser cases
+### Isolate independent cases
 
-Set `browser_case_isolation: true` at the top level of `config.yaml`. It applies to
-both `optics execute` runners, each `--repeat` attempt and each browser worker
-selected by `--on`. The default is `false` for suites that intentionally share
-browser state.
+Set `case_isolation: true` at the top level of `config.yaml` to start each test case in a fresh session. Test Setup, the case and Test Teardown share that session. Suite Setup and Suite Teardown each get their own. The default is `false`, because many suites share state between cases on purpose, for example a sign-in in Suite Setup.
 
-Test Setup, the case, and Test Teardown use one fresh browser environment.
-Case teardown can still inspect the browser after a failed assertion. Suite
-Setup and Suite Teardown get separate browser environments. Put navigation or
-browser login needed by each case in Test Setup, or seed a Playwright context
-with a configured `storage_state` snapshot. Each new context reads that snapshot
-again, including any cookies, local storage or IndexedDB it contains. Changes
-to a live context do not update the snapshot.
+| Driver | Fresh session per case |
+| --- | --- |
+| `playwright` (launched locally, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
+| `selenium` (Chrome) | A new ChromeDriver session with a temporary profile. |
 
-Each selected device needs one supported driver. Locally launched,
-nonpersistent Playwright browsers open a fresh context and tab. Selenium
-opens a new ChromeDriver session, which requires an endpoint that creates a
-temporary Chrome profile. Persistent profiles, browser attachments, Electron,
-leased devices and driver fallback are refused. An environment that cannot be
-created is reported as an error before its keywords run. Cookies, site
-storage and tabs written by earlier cases disappear at the boundary.
-For steps that name devices, a case opens fresh browsers only on the devices
-its steps and hooks use. Failure captures and final screen checks read the
-browsers from that case. Server data, Optics variables and host state are
-outside this setting.
+Other drivers, persistent profiles, attached browsers, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
 
 ## One suite, many targets
 

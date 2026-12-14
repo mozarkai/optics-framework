@@ -15,8 +15,8 @@ step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=Non
 driver_session_opened: ContextVar[Any] = ContextVar("driver_session_opened", default=None)
 # True while the popup guard runs a rule's module, whose steps are not steps of the test.
 popup_working: ContextVar[bool] = ContextVar("popup_working", default=False)
-browser_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = ContextVar(
-    "browser_start_guard", default=nullcontext,
+case_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = ContextVar(
+    "case_start_guard", default=nullcontext,
 )
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
 

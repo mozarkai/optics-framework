@@ -233,16 +233,16 @@ class Session:
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
 
-    def _case_browser(self) -> DriverInterface:
+    def _case_driver(self) -> DriverInterface:
         instances = self.driver.instances if self.driver else ()
         if len(instances) != 1:
-            raise OpticsError(Code.E0501, "browser_case_isolation requires exactly one browser driver per device.")
+            raise OpticsError(Code.E0501, "case_isolation requires exactly one driver per device.")
         return instances[0]
 
     def validate_case_isolation(self) -> None:
         for part in self.devices.values() if self.devices else (self,):
             try:
-                part._case_browser().validate_case_isolation()
+                part._case_driver().validate_case_isolation()
             except OpticsError as error:
                 prefix = f"Device {part.device}: " if part.device else ""
                 raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
@@ -251,11 +251,11 @@ class Session:
         parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
         for part in parts:
             try:
-                part.on_device(part._case_browser().start_isolated_case)
+                part.on_device(part._case_driver().start_isolated_case)
             except Exception as error:
                 device = f" on device {part.device}" if part.device else ""
                 raise OpticsError(
-                    Code.E0102, f"Could not create an isolated browser{device}",
+                    Code.E0102, f"Could not start a fresh session for the case{device}",
                     cause=error, meta={"device": part.device} if part.device else None,
                 ) from error
 

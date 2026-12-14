@@ -309,7 +309,7 @@ class Playwright(DriverInterface):
         persistent = next((key for key in ("app", "profile", "user_data_dir") if self._setting(key, None)), None)
         if setting := ("url" if self.config.get("url") else persistent):
             raise OpticsError(
-                Code.E0501, f"browser_case_isolation needs a locally launched, nonpersistent Playwright browser (remove {setting}).",
+                Code.E0501, f"case_isolation needs a locally launched, nonpersistent Playwright browser (remove {setting}).",
             )
 
     def start_isolated_case(self) -> None:
