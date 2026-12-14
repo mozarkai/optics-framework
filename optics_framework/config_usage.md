@@ -22,6 +22,7 @@ driver_sources:
 - deviceName: Your device name
 - udid: Your device's unique identifier (find with adb devices)
 - url: Your Appium server address (usually localhost)
+- appium:skipLogcatCapture (Android) and appium:skipLogCapture (iOS): leave these out to use Get Logs. Set to true, they turn off the device log it reads.
 - capture_responses: Optional boolean (default `false`). Set `capture_responses: true` in Android `capabilities` to enable `Wait For Response` on Chrome and debuggable WebViews. Off by default because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
 
 ### selenium
@@ -37,6 +38,7 @@ driver_sources:
         browserURL: <website name>
         }
 ```
+- Get Logs reads Chrome's browser log. Chromedriver leaves out console.log and other INFO lines unless the capabilities set `goog:loggingPrefs: {browser: ALL}`.
 
 ### Playwright failure traces
 
