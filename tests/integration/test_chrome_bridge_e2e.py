@@ -405,6 +405,17 @@ def test_driver_and_screen_journey(bridge, chrome):
     assert len(bridge.devtools.pages()) == pages_before
 
 
+def test_go_back_returns_from_another_site(chrome, other_site):
+    driver, _ = chrome("form.html")
+    screen = ChromeScreen(driver)
+    driver.execute_script(f"location.href = {json.dumps(other_site + '/page2.html')}")
+    screen.assert_elements(["Welcome to Page Two"], timeout=5)
+    driver.go_back()
+    screen.assert_elements(["Optics Real Chrome"], timeout=5)
+    driver.go_back()
+    screen.assert_elements(["Optics Real Chrome"], timeout=5)
+
+
 def test_large_page_source_and_screenshot(fresh_bridge):
     url, _ = fresh_bridge.url("big.html")
     driver = Chrome({"capabilities": CAPS})
