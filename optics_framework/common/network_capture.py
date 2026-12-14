@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from functools import wraps
@@ -23,6 +24,7 @@ _BUFFER_COUNT = 200
 _TEXT_TYPES = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 _CHARSET = re.compile(r'charset="?([\w.:-]+)')
 _SHOWN_CHARS = 200
+_TOO_LARGE = "too large"
 
 
 def network_action(method):
@@ -48,8 +50,9 @@ class RawResponse:
     method: str
     status: int
     headers: dict[str, str]
-    read_body: Callable[[], Awaitable[bytes | None]]
+    read_body: Callable[[], Awaitable[bytes | None] | bytes | None]
     redirected: bool = False
+    body_size: int | None = None
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -118,18 +121,26 @@ def _media_type(header: str) -> str:
     return header.partition(";")[0].strip().lower()
 
 
+def _declared_length_reason(headers: dict[str, str]) -> str | None:
+    length = headers.get("content-length", "").strip()
+    if not (length.isascii() and length.isdecimal()):
+        return None
+    length = length.lstrip("0") or "0"
+    if len(length) > len(str(BODY_LIMIT)) or int(length) > BODY_LIMIT:
+        return _TOO_LARGE
+    return "empty" if length == "0" else None
+
+
 def _body_skip_reason(response: RawResponse) -> str | None:
     if response.redirected:
         return "redirect"
-    headers = response.headers
-    length = headers.get("content-length", "").strip()
-    if length.isascii() and length.isdecimal():
-        length = length.lstrip("0") or "0"
-        if len(length) > len(str(BODY_LIMIT)) or int(length) > BODY_LIMIT:
-            return "too large"
-        if length == "0":
-            return "empty"
-    content_type = _media_type(headers.get("content-type", ""))
+    if response.body_size == 0:
+        return "empty"
+    if response.body_size is not None and response.body_size > BODY_LIMIT:
+        return _TOO_LARGE
+    if reason := _declared_length_reason(response.headers):
+        return reason
+    content_type = _media_type(response.headers.get("content-type", ""))
     if content_type and not any(kind in content_type for kind in _TEXT_TYPES):
         return "binary"
     return None
@@ -150,21 +161,14 @@ def _decode(raw: bytes, content_type: str) -> Any:
     return text
 
 
-async def _read_body(response: RawResponse) -> tuple[Any, str | None, int]:
-    if reason := _body_skip_reason(response):
-        return None, reason, 0
-    raw = await response.read_body()
+def _finalize_body(raw: bytes | None, content_type: str) -> tuple[Any, str | None, int]:
     if raw is None:
         return None, "unavailable", 0
     if not raw:
         return None, "empty", 0
     if len(raw) > BODY_LIMIT:
-        return None, "too large", 0
-    return (
-        _decode(raw, response.headers.get("content-type", "").lower()),
-        None,
-        len(raw),
-    )
+        return None, _TOO_LARGE, 0
+    return _decode(raw, content_type), None, len(raw)
 
 
 class NetworkCapture:
@@ -219,12 +223,28 @@ class NetworkCapture:
                 return
             await self._capture(start, raw)
 
+    def record_response(self, start: RequestStart, raw: RawResponse) -> None:
+        """Store a completed response from a synchronous source using the shared policy."""
+        if start.scope not in self._scopes:
+            return
+        skip = _body_skip_reason(raw)
+        self._finish_capture(start, raw, None if skip else raw.read_body(), skip)  # type: ignore[arg-type]
+
     async def _capture(self, start: RequestStart, raw: RawResponse) -> None:
+        skip = _body_skip_reason(raw)
+        self._finish_capture(start, raw, None if skip else await raw.read_body(), skip)  # type: ignore[misc]
+
+    def _finish_capture(
+        self, start: RequestStart, raw: RawResponse, payload: bytes | None, skip: str | None,
+    ) -> None:
         if start.scope not in self._scopes:
             return
-        body, reason, size = await _read_body(raw)
-        if start.scope not in self._scopes:
-            return
+        body, reason, size = (None, skip, 0) if skip else _finalize_body(payload, raw.headers.get("content-type", "").lower())
+        self._store_result(start, raw, body, reason, size)
+
+    def _store_result(
+        self, start: RequestStart, raw: RawResponse, body: Any, reason: str | None, size: int,
+    ) -> None:
         headers = {
             key: "***" if key.lower() == "set-cookie" else value
             for key, value in raw.headers.items()
@@ -259,6 +279,35 @@ class NetworkCapture:
             if remaining <= 0 or scope not in self._scopes:
                 raise self._timeout(scope, url, method, status, timeout_s)
             await asyncio.sleep(min(0.1, remaining))
+        return found
+
+    def _sleep_until(self, end: float) -> None:
+        remaining = end - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.1, remaining))
+
+    def wait_sync(
+        self,
+        scope: Hashable,
+        url: str,
+        method: str | None,
+        status: int | None,
+        timeout_s: float,
+        *,
+        poll: Callable[[], None] | None = None,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """Claim a matching response synchronously, calling ``poll`` between checks when provided."""
+        method = method.upper() if method else None
+        end = time.monotonic() + timeout_s if deadline is None else deadline
+        while (found := self._claim(scope, url, method, status)) is None:
+            if end - time.monotonic() <= 0 or scope not in self._scopes:
+                raise self._timeout(scope, url, method, status, timeout_s)
+            if poll is not None:
+                poll()
+                if (found := self._claim(scope, url, method, status)) is not None:
+                    return found
+            self._sleep_until(end)
         return found
 
     def _claim(

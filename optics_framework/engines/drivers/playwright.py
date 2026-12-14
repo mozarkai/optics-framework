@@ -33,7 +33,7 @@ from optics_framework.common.caller_policy import (
     resolve_remote_cdp_url,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, nth_press
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -47,6 +47,7 @@ from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 
 _FIELD_SELECTOR = (
@@ -172,25 +173,6 @@ class Playwright(DriverInterface):
         return snapshot.outerHTML;
     }"""
 
-    _SPECIAL_KEYS = {
-        SpecialKey.ENTER: "Enter",
-        SpecialKey.TAB: "Tab",
-        SpecialKey.BACKSPACE: "Backspace",
-        SpecialKey.SPACE: "Space",
-        SpecialKey.ESCAPE: "Escape",
-        SpecialKey.LEFT: "ArrowLeft",
-        SpecialKey.RIGHT: "ArrowRight",
-        SpecialKey.UP: "ArrowUp",
-        SpecialKey.DOWN: "ArrowDown",
-        SpecialKey.INSERT: "Insert",
-        SpecialKey.DELETE: "Delete",
-        SpecialKey.HOME: "Home",
-        SpecialKey.END: "End",
-        SpecialKey.PAGE_UP: "PageUp",
-        SpecialKey.PAGE_DOWN: "PageDown",
-        **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-    }
-
     _CAPABILITIES = frozenset({
         "action_timeout_ms", "app", "args", "browser", "channel", "connect_timeout_ms", "context", "device",
         "element_timeout_ms", "env", "headers", "headless", "navigation_timeout_ms", "navigation_wait_until",
@@ -199,12 +181,6 @@ class Playwright(DriverInterface):
 
     # Playwright's device profiles by name, read from its driver the first time one is needed before a launch.
     _DEVICES: dict | None = None
-
-    _KEY_ALIASES = {
-        "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
-        "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
-        "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
-    }
 
     _CLOSED_SESSION_MARKERS = ("has been closed", "target closed", "target crashed")
 
@@ -239,6 +215,7 @@ class Playwright(DriverInterface):
         self._pw = None
         self._browser = None
         self._context = None
+        self._local_user_agent: str | None = None
         self.page: Optional[Page] = None
         self._touch = False
         self._electron: ElectronApp | None = None
@@ -328,6 +305,38 @@ class Playwright(DriverInterface):
     def connect(self) -> None:
         self.launch_app()
 
+    def validate_case_isolation(self) -> None:
+        persistent = next((key for key in ("app", "profile", "user_data_dir") if self._setting(key, None)), None)
+        if setting := ("url" if self.config.get("url") else persistent):
+            raise OpticsError(
+                Code.E0501, f"case_isolation needs a locally launched, nonpersistent Playwright browser (remove {setting}).",
+            )
+
+    def start_isolated_case(self) -> None:
+        budget = self._launch_budget_s() + self._action_timeout_s() + self.TRACE_EXPORT_TIMEOUT_S
+        self.run(self._start_isolated_case(), timeout_s=budget)
+
+    async def _start_isolated_case(self) -> None:
+        self._dialog_answer = (False, None)
+        self._dialog_message = None
+        try:
+            if self._browser is None or not self._browser.is_connected():
+                await self._end_session()
+                await self._start_browser()
+                return
+            if self._context is not None:
+                await self._clear_session_clipboard()
+                await self._stop_failure_trace(keep=True)
+                self.page = None
+                await asyncio.wait_for(self._context.close(), self._action_timeout_s() / 2)
+            self._reset_context_state()
+            self._logs = SessionLog()
+            await self._open_new_context(self._local_user_agent)
+            await self._configure_context()
+        except BaseException:
+            await self._cleanup_resources()
+            raise
+
     @network_action
     def launch_app(self, app_identifier=None, app_activity=None, event_name=None):
         """Open the browser, or navigate the one already open."""
@@ -387,7 +396,11 @@ class Playwright(DriverInterface):
             await self._open_persistent(browser_type)
         else:
             internal_logger.info("[Playwright] Launching browser")
-            await self._open_new_context(await self._launch_browser(browser_type))
+            self._local_user_agent = await self._launch_browser(browser_type)
+            await self._open_new_context(self._local_user_agent)
+        await self._configure_context()
+
+    async def _configure_context(self) -> None:
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         if self._is_remote_caller():
             await self._context.route("**/*", self._guard_remote_route)
@@ -1022,7 +1035,8 @@ class Playwright(DriverInterface):
         timeout_ms = timeout_s * 1000
         zoomed = self._touch and await self._zoom() != 1
         for count in range(int(repeat)):
-            await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
+            with nth_press(count, int(repeat)):
+                await self._press_once(locator, timeout_ms, zoomed, first=count == 0)
 
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
@@ -1234,18 +1248,11 @@ class Playwright(DriverInterface):
         return keyboard.type(utils.strip_sensitive_prefix(str(text)))
 
     def _web_key(self, keycode) -> str:
-        """The Playwright name of ``keycode``; case, ``<...>``, ``_`` and an Android ``KEYCODE_`` prefix are ignored."""
-        if len(str(keycode)) == 1:
-            return str(keycode)
-        name = str(keycode).strip().strip("<>")
-        if len(name) == 1 or "+" in name:
-            return name
-        folded = name.upper().removeprefix("KEYCODE_").replace("_", "").lower()
-        folded = self._KEY_ALIASES.get(folded, folded)
-        try:
-            return self._SPECIAL_KEYS[SpecialKey(folded)]
-        except (ValueError, KeyError):
-            return name
+        """The Playwright name of ``keycode``; a name ``written_key`` does not know is passed on for Playwright to read."""
+        key = written_key(str(keycode))
+        if isinstance(key, str):
+            return key
+        return WEB_KEYS.get(key) or str(keycode).strip().strip("<>")
 
     async def _press_key(self, key: str):
         try:
@@ -1253,13 +1260,13 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             if "Unknown key" not in str(e):
                 raise
-            names = ", ".join(sorted(set(self._SPECIAL_KEYS.values())))
+            names = key_names()
             raise OpticsError(Code.E0403, f"Unknown key {key!r}; use a web key name: {names}, or a character") from None
 
     def _key_name(self, key: SpecialKey) -> str:
-        if key not in self._SPECIAL_KEYS:
+        if key not in WEB_KEYS:
             self._unsupported(f"<{key.value}>")
-        return self._SPECIAL_KEYS[key]
+        return WEB_KEYS[key]
 
     @network_action
     def clear_text(self, event_name=None):
@@ -1597,6 +1604,23 @@ class Playwright(DriverInterface):
         # What the page held before the reload is gone; nothing puts it back.
         return lambda: None
 
+    @network_action
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Take the browser context offline or back online: every page of the session, a tab or popup it opens later
+        included. A browser that Launch App starts again comes up online."""
+        self.run(self._set_network_async(state))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _set_network_async(self, state: str) -> None:
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        try:
+            await self._context.set_offline(state == "offline")
+        except PlaywrightError as e:
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, f"Could not set the network {state}: {plain(e)}", cause=e) from e
+
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
         # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
@@ -1801,12 +1825,8 @@ class Playwright(DriverInterface):
         browser, pw, electron = self._browser or self._context, self._pw, self._electron
         guard, self._network_guard = self._network_guard, None
         self.page = self._context = self._browser = self._pw = self._electron = None
-        self._blocked_navigation = None
-        self._downloads = []
-        self._network.clear()
-        self._started.clear()
-        self._clipboard_origins = set()
-        self._clipboard_used = False
+        self._local_user_agent = None
+        self._reset_context_state()
         try:
             await self._close_browser(browser)
         finally:
@@ -1824,21 +1844,31 @@ class Playwright(DriverInterface):
                     await pw.stop()
             except Exception as e:
                 internal_logger.warning("[Playwright] Error stopping Playwright: %s", e)
-            if self._repeat_requests is not None:
-                self._repeat_requests.clear()
+
+    def _reset_context_state(self) -> None:
+        self._blocked_navigation = None
+        self._downloads.clear()
+        self._network.clear()
+        self._started.clear()
+        self._clipboard_origins.clear()
+        self._clipboard_used = False
+        if self._repeat_requests is not None:
+            self._repeat_requests.clear()
+
+    async def _clear_session_clipboard(self) -> bool:
+        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
+        try:
+            return await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
+        except TimeoutError:
+            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+            return False
 
     async def _end_session(self) -> bool:
         """Empty the clipboard a keyword used, then close the browser; say whether the clipboard is empty."""
-        # Half the call's budget at most, so closing the browser always has time left.
-        budget_s = min(self._CLIPBOARD_CLEAR_TIMEOUT_S, self._action_timeout_s() / 2)
-        cleared = False
         try:
-            cleared = await asyncio.wait_for(self._clear_clipboard(), timeout=budget_s)
-        except TimeoutError:
-            internal_logger.warning("[Playwright] Could not empty the clipboard in %gs", budget_s)
+            return await self._clear_session_clipboard()
         finally:
             await self._cleanup_resources()
-        return cleared
 
     async def _terminate_async(self):
         internal_logger.info("[Playwright] Terminating session")

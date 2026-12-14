@@ -8,7 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NoReturn, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
 from appium import webdriver
@@ -37,7 +37,7 @@ from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: 
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
 from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
-from optics_framework.common.driver_interface import DriverInterface, StepObservation
+from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -53,6 +53,10 @@ from optics_framework.common.utils import (
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
+from optics_framework.engines.drivers.appium_network import (
+    AppiumNetwork, TRANSPORT_TIMEOUTS, can_keep_chromedriver, command_deadline, enable_performance_log,
+    execute_cdp, network_action, remaining_command_time, UNSUPPORTED_CAPTURE,
+)
 from optics_framework.engines.drivers.appium_popup import ANDROID_SYSTEM_PACKAGES, AppiumScreen
 from optics_framework.engines.drivers.appium_tv import TvWebApp
 from optics_framework.engines.drivers.appium_platforms import (
@@ -73,7 +77,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
-from optics_framework.common.error import OpticsError, Code, plain
+from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
@@ -81,7 +85,8 @@ from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE
 _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
 
-_CDP_EXECUTE = "opticsExecuteCdp"
+_CAPTURE_PREPARE_S = 10
+_CAPTURE_RESTORE_S = 3
 _DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Android and iOS lift a list row or a draggable view only after a long press (400 to 500 ms by default), so a touch drag
 # holds before it moves; a mouse drag moves at once. The pause at the end lets the target take the hover before the drop.
@@ -232,16 +237,26 @@ def _merge_capabilities(defaults: dict[str, Any], caps: dict[str, Any]) -> dict[
 
 
 class _QueryForwardingConnection(AppiumConnection):
-    """Re-appends the server URL's query string after each command path."""
+    """Keep server URL queries and apply a deadline to network capture commands."""
 
     def __init__(self, query: str, client_config: AppiumClientConfig, **kwargs: Any) -> None:
         self._forwarded_query = query
         super().__init__(client_config=client_config, **kwargs)
 
     def _request(self, method, url, body=None):  # type: ignore[override]
-        parts = urlsplit(url)
-        query = "&".join(q for q in (parts.query, self._forwarded_query) if q)
-        return super()._request(method, urlunsplit(parts._replace(query=query)), body=body)
+        if self._forwarded_query:
+            parts = urlsplit(url)
+            query = "&".join(q for q in (parts.query, self._forwarded_query) if q)
+            url = urlunsplit(parts._replace(query=query))
+        remaining = remaining_command_time()
+        if remaining is None:
+            return super()._request(method, url, body=body)
+        original_timeout = self._client_config.timeout
+        self._client_config.timeout = remaining
+        try:
+            return super()._request(method, url, body=body)
+        finally:
+            self._client_config.timeout = original_timeout
 
 
 _JSON_WIRE_NO_SUCH_DRIVER = 6
@@ -290,6 +305,7 @@ _APP_HINT = "Make sure that the app is installed on the device and that its pack
 _LAUNCH_SETTLE_S = 5.0
 _LAUNCH_POLL_S = 0.5
 _IOS_HOME = "com.apple.springboard"
+_CONNECTIVITY = ("wifi", "data", "airplaneMode")
 
 
 def _command_executor_and_config(
@@ -298,9 +314,10 @@ def _command_executor_and_config(
     *,
     remote: bool = False,
     addresses: tuple[str, ...] = (),
+    capture_responses: bool = False,
 ) -> tuple[str | AppiumConnection, AppiumClientConfig | None]:
     """Return ``(command_executor, client_config)``; ``client_config`` is ``None`` when the executor owns it."""
-    if "?" not in server_url and "#" not in server_url:
+    if not capture_responses and "?" not in server_url and "#" not in server_url:
         cfg = AppiumClientConfig(remote_server_addr=server_url, timeout=timeout)
         if remote:
             return remote_webdriver_connection(AppiumConnection, server_url, addresses, client_config=cfg), None
@@ -428,6 +445,11 @@ class Appium(DriverInterface):
         self.appium_server_url: str = str(config.get(self.CONFIG_URL, self.DEFAULT_APPIUM_URL))
 
         self.capabilities: Dict[str, Any] = promote_appium_options(config.get(self.CONFIG_CAPABILITIES, {}))
+        self._capture_responses = self.capabilities.get("capture_responses", False)
+        if not isinstance(self._capture_responses, bool):
+            raise OpticsError(Code.E0501, message="Appium capability capture_responses must be a boolean")
+        self._network_action_active = False
+        self._network = AppiumNetwork() if self._capture_responses else None
         if not self.capabilities:
             internal_logger.debug("No capabilities found in config")
             raise OpticsError(Code.E0104, message="Appium capabilities not found in config")
@@ -444,6 +466,9 @@ class Appium(DriverInterface):
         self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
+        self._session_server_url: str = self.appium_server_url
+        # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by _network_owner; terminate restores.
+        self._network_before: dict[tuple[str, str, str], dict[str, bool]] = {}
 
     def _require_driver(self) -> WebDriver:
         if self.driver is None:
@@ -494,6 +519,8 @@ class Appium(DriverInterface):
         return self.native_ui_platform() is None and (self.is_web_ui() or _starts_in_web(self._session_capabilities()))
 
     def supports(self, capability: str) -> bool:
+        if capability == "wait_for_response":
+            return self._android_network_enabled()
         method = getattr(type(self), capability)
         platform, allowed = self._active_platform(), getattr(method, "_supported_platforms", None)
         if allowed and platform and platform not in allowed:
@@ -524,10 +551,14 @@ class Appium(DriverInterface):
         return profile
 
     def _cleanup_existing_driver(self) -> None:
+        """Quit and clear current driver if present, with the network Set Network changed put back first."""
+        if self._network is not None:
+            self._network = AppiumNetwork()
         if self.driver is None:
             return
         old_session_id = self.driver.session_id
         internal_logger.info(f"Cleaning up old driver with session_id: {old_session_id}")
+        self._restore_network(self.driver)
         try:
             internal_logger.info("Cleaning up existing driver before starting new session")
             self.driver.quit()
@@ -598,6 +629,7 @@ class Appium(DriverInterface):
             self.CONNECTION_TIMEOUT,
             remote=self._is_remote_caller(),
             addresses=addresses,
+            capture_responses=self._capture_responses,
         )
         try:
             self.driver = webdriver.Remote(
@@ -605,6 +637,7 @@ class Appium(DriverInterface):
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
+            self._session_server_url = self.appium_server_url
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
@@ -652,6 +685,9 @@ class Appium(DriverInterface):
         self._logs = SessionLog()
         self._app_logcat = {}
         all_caps = self.capabilities.copy() if self.capabilities else {}
+        all_caps.pop("capture_responses", None)
+        if self._capture_responses and self._is_android(all_caps) and can_keep_chromedriver(all_caps):
+            enable_performance_log(all_caps)
         self._apply_app_identifier_caps(all_caps, app_package, app_activity)
 
         attached_sid = self._try_attach_or_clear_session_caps(all_caps, event_name=event_name)
@@ -679,7 +715,7 @@ class Appium(DriverInterface):
         return permissions if isinstance(permissions, dict) else {}
 
     def _is_android(self, caps: dict[str, Any]) -> bool:
-        return normalize_platform(self._platform_capability(caps)) == ANDROID
+        return normalize_platform(self._platform_capability_any_case(caps)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
         """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
@@ -841,6 +877,7 @@ class Appium(DriverInterface):
                 cause=e
             ) from e
 
+    @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         driver = self._require_driver()
 
@@ -873,7 +910,7 @@ class Appium(DriverInterface):
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return
-            live = {name.removeprefix("appium:") for name in capabilities}
+            live = {name.removeprefix("appium:") for name in capabilities} | {self.CAP_SESSION_DEVICE_UDID}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
             if hasattr(driver, "caps"):
@@ -895,7 +932,11 @@ class Appium(DriverInterface):
         addresses = refuse_private_driver_url(self._session_config(), self.NAME, executor)
 
         command_executor, client_config = _command_executor_and_config(
-            executor, self.CONNECTION_TIMEOUT, remote=self._is_remote_caller(), addresses=addresses
+            executor,
+            self.CONNECTION_TIMEOUT,
+            remote=self._is_remote_caller(),
+            addresses=addresses,
+            capture_responses=self._capture_responses,
         )
 
         class SessionAttachmentWebDriver(webdriver.Remote):
@@ -936,6 +977,7 @@ class Appium(DriverInterface):
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
+            self._session_server_url = executor
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
@@ -993,6 +1035,8 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Failed to force terminate app '{app_name}': {plain(e)}", cause=e) from e
 
     def terminate(self, event_name: Optional[str] = None) -> None:
+        if self._network is not None:
+            self._network = AppiumNetwork()
         if self.driver:
 
             current_session_id = self.driver.session_id
@@ -1002,6 +1046,7 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event(event_name)
             try:
+                self._restore_network(self.driver)
                 self.driver.quit()
             except Exception as e:
                 internal_logger.warning(f"Failed to end Appium session {current_session_id}: {e}")
@@ -1178,8 +1223,10 @@ class Appium(DriverInterface):
         if app_identifier and self._is_deeplink(app_identifier):
             if not alive:
                 session_id = self.start_session(event_name=event_name)
+            self._arm_network_capture()
             self._open_deeplink(self._require_driver(), app_identifier)
             return session_id
+        self._arm_network_capture()
         if not alive:
             session_id = self.start_session(
                 app_package=app_identifier,
@@ -1263,6 +1310,7 @@ class Appium(DriverInterface):
         except Exception as exc:
             raise OpticsError(Code.E0401, message=f"Could not open {app}", cause=exc, hint=_APP_HINT) from exc
 
+    @network_action
     def launch_other_app(
             self,
             app_name: str,
@@ -1299,6 +1347,7 @@ class Appium(DriverInterface):
         return self.driver
 
     @supported_on(*POINTER)
+    @network_action
     def tap_at_coordinates(self, x: int, y: int, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         timestamp = self.event_sdk.get_current_time_for_events()
@@ -1312,6 +1361,7 @@ class Appium(DriverInterface):
         internal_logger.debug(f"Tapped at coordinates ({x}, {y})")
 
     @supported_on(*POINTER)
+    @network_action
     def swipe(
         self,
         x_coor: int,
@@ -1356,6 +1406,7 @@ class Appium(DriverInterface):
         self.swipe(start_x, start_y, direction, int(axis * swipe_length_percentage / 100), event_name=event_name)
 
     @supported_on(*POINTER)
+    @network_action
     def swipe_element(
         self,
         element: Any,
@@ -1383,6 +1434,7 @@ class Appium(DriverInterface):
         self._run_touch_swipe(start, end, hold_s=0.2, release_s=0.2, event_name=event_name)
 
     @supported_on(*POINTER)
+    @network_action
     def scroll(self, direction: str, duration: int = 1000, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         fractions = utils.SCROLL_FRACTIONS.get(direction)
@@ -1397,6 +1449,7 @@ class Appium(DriverInterface):
 
     @_on_tv
     @supported_on(*POINTER)
+    @network_action
     def enter_text_element(self, element: Any, text: str | SpecialKey, event_name: Optional[str] = None) -> None:
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -1428,6 +1481,7 @@ class Appium(DriverInterface):
 
     @_on_tv
     @supported_on(*POINTER)
+    @network_action
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -1626,6 +1680,7 @@ class Appium(DriverInterface):
             time.sleep(_POLL_S)
 
     @supported_on(*POINTER)
+    @network_action
     def enter_text(self, text: str | SpecialKey, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         if event_name:
@@ -1657,6 +1712,7 @@ class Appium(DriverInterface):
             driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": text_to_send})
 
     @supported_on(*POINTER)
+    @network_action
     def clear_text(self, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         if event_name:
@@ -1669,6 +1725,7 @@ class Appium(DriverInterface):
             return
         driver.execute_script(self.MOBILE_CLEAR)
 
+    @network_action
     def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         if event_name:
@@ -1731,6 +1788,7 @@ class Appium(DriverInterface):
             driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": ch})
 
     @supported_on(*POINTER)
+    @network_action
     def enter_text_using_keyboard(
         self,
         text: str | SpecialKey,
@@ -1799,6 +1857,7 @@ class Appium(DriverInterface):
         return mapping.get(char.lower())
 
     @supported_on(*MOBILE)
+    @network_action
     def go_back(self, event_name: Optional[str] = None) -> None:
         """Navigate back; on iOS verifies a nav-bar button exists because XCUITest silently logs when none does."""
         driver = self._require_driver()
@@ -1813,6 +1872,7 @@ class Appium(DriverInterface):
         driver.back()
 
     @supported_on(*MOBILE)
+    @network_action
     def rotate(self, orientation: str, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         if event_name:
@@ -1820,11 +1880,68 @@ class Appium(DriverInterface):
         driver.orientation = orientation
 
     @supported_on(*MOBILE)
+    @network_action
     def background_app(self, seconds: float, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
         driver.background_app(seconds)
+
+    @supported_on(ANDROID)
+    @network_action
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Offline turns Wi-Fi and mobile data off. Online turns airplane mode off and turns back on the radios that
+        were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
+        session when Wi-Fi goes off, so drive it over USB."""
+        driver = self._require_driver()
+        device = self._network_owner(driver)
+        before = self._network_before.get(device)
+        try:
+            if before is None:
+                before = self._read_connectivity(driver)
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            driver.execute_script("mobile: setConnectivity", self._connectivity_for(state, before))
+        except WebDriverException as e:
+            if before and self.is_dead_session_error(e):
+                self._network_before.setdefault(device, before)
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"Could not set the network {state}: {plain(e)}", cause=e) from e
+        if before:
+            self._network_before.setdefault(device, before)
+
+    @staticmethod
+    def _read_connectivity(driver: WebDriver) -> dict[str, bool]:
+        raw = driver.execute_script("mobile: getConnectivity", {})
+        if not isinstance(raw, dict):
+            return {}
+        return {name: bool(on) for name, on in raw.items() if name in _CONNECTIVITY}
+
+    @staticmethod
+    def _connectivity_for(state: str, before: dict[str, bool]) -> dict[str, bool]:
+        if state == "offline":
+            return {"wifi": False, "data": False}
+        wifi, data = before.get("wifi", False), before.get("data", False)
+        if not (wifi or data):
+            wifi = data = True
+        return {"airplaneMode": False, "wifi": wifi, "data": data}
+
+    def _restore_network(self, driver: WebDriver) -> None:
+        """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them.
+
+        A restore that fails, as on a session that died, keeps the saved state on this driver instance, so a later
+        session on the same driver reporting the same device at the same server puts it back; a session on another
+        device or server, or one that reported no ``deviceUDID``, leaves it alone."""
+        device = self._network_owner(driver)
+        before = self._network_before.get(device)
+        if not before:
+            return
+        try:
+            driver.execute_script("mobile: setConnectivity", before)
+        except Exception as e:  # the session must still quit
+            internal_logger.warning(f"Could not restore the device's network to {before}: {plain(e)}")
+            return
+        del self._network_before[device]
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
@@ -1876,12 +1993,16 @@ class Appium(DriverInterface):
 
     @_on_tv
     @supported_on(*POINTER)
+    @network_action
     def press_element(self, element: Any, repeat: int, event_name: Optional[str] = None) -> None:
         timestamp = None
-        for _ in range(repeat):
+        for done in range(repeat):
             try:
                 timestamp = self.event_sdk.get_current_time_for_events()
-                self._press_target(element).click()
+                with nth_press(done, repeat):
+                    self._press_target(element).click()
+            except PartlyActed:
+                raise
             except Exception as e:
                 raise_if_session_dead(e)
                 raise OpticsError(Code.E0401, message=f"Error occurred while clicking on element: {plain(e)}", cause=e) from e
@@ -1896,6 +2017,7 @@ class Appium(DriverInterface):
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
 
     @supported_on(*POINTER)
+    @network_action
     def press_percentage_coordinates(
         self,
         percentage_x: float,
@@ -1914,6 +2036,7 @@ class Appium(DriverInterface):
             self.press_coordinates(x, y, event_name=event_name)
 
     @supported_on(*POINTER)
+    @network_action
     def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
         x, y = self._gesture_point(target)
         actions = self._pointer_sequence(self._pointer_actions(), (x, y), hold_s=seconds)
@@ -1921,6 +2044,7 @@ class Appium(DriverInterface):
         self._perform_gesture(actions, "long press", event_name)
 
     @supported_on(*POINTER)
+    @network_action
     def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
         (x, y), (to_x, to_y) = self._gesture_point(source), self._gesture_point(target)
         hold_s = 0 if self._is_desktop() else _TOUCH_DRAG_HOLD_S
@@ -1990,21 +2114,86 @@ class Appium(DriverInterface):
     def _is_deeplink(self, value: str) -> bool:
         return isinstance(value, str) and "://" in value
 
+    def _android_network_enabled(self) -> bool:
+        return (
+            self._capture_responses and self._active_platform() == ANDROID
+            and can_keep_chromedriver(self._session_capabilities())
+        )
+
+    def _arm_network_capture(self) -> None:
+        network = self._network
+        if network is None or self.driver is None:
+            return
+        network.action_started()
+        if not self._android_network_enabled():
+            return
+        try:
+            with self.web_context(deadline=time.monotonic() + _CAPTURE_PREPARE_S) as driver:
+                network.arm(driver)
+        except (OpticsError, WebDriverException, *TRANSPORT_TIMEOUTS) as error:
+            raise_if_session_dead(error)
+            # A native screen or unsupported log transport must leave the action usable.
+            network.action_started()
+
+    def _raise_unsupported_capture(self, cause: Exception) -> NoReturn:
+        if self._is_remote_caller():
+            raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE) from None
+        raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE, cause=cause) from cause
+
+    def _require_android_network(self) -> AppiumNetwork:
+        if self._active_platform() != ANDROID:
+            raise OpticsError(Code.E0105, message=UNSUPPORTED_CAPTURE)
+        if not self._capture_responses:
+            raise OpticsError(Code.E0105, message=f"{UNSUPPORTED_CAPTURE} Set capture_responses: true in Appium capabilities.")
+        network = self._network
+        if network is None or not can_keep_chromedriver(self._session_capabilities()):
+            raise OpticsError(
+                Code.E0105,
+                message=f"{UNSUPPORTED_CAPTURE} Leave recreateChromeDriverSessions at its default of false.",
+            )
+        return network
+
+    def wait_for_response(
+        self, url: str, method: str | None, status: int | None, timeout_s: float,
+    ) -> dict[str, Any]:
+        network = self._require_android_network()
+        self._require_driver()
+        # Even a zero-second wait needs one command exchange to read the browser's buffer.
+        deadline = time.monotonic() + (timeout_s or _CAPTURE_RESTORE_S)
+        try:
+            with self.web_context(deadline=deadline) as driver:
+                return network.wait(driver, url, method, status, timeout_s, deadline)
+        except OpticsError as error:
+            if error.code != Code.E0201:
+                raise
+            self._raise_unsupported_capture(error)
+        except TRANSPORT_TIMEOUTS as error:
+            raise_if_session_dead(error)
+            raise OpticsError(Code.E0401, message="Appium did not read the browser response within the timeout") from None
+        except WebDriverException as error:
+            raise_if_session_dead(error)
+            self._raise_unsupported_capture(error)
+
     @supported_on(*MOBILE)
     @contextmanager
-    def web_context(self, queries: Sequence[tuple[str, str]] = ()) -> Iterator[WebDriver]:
-        """Run the body in the foreground app's front web page, on iOS the first holding a ``queries`` match; then go native."""
+    def web_context(
+        self, queries: Sequence[tuple[str, str]] = (), *, deadline: float | None = None,
+    ) -> Iterator[WebDriver]:
+        """Run in the foreground app's front web page, then return to the native context."""
         driver = self._require_driver()
         try:
-            if self._is_ios():
-                self._enter_ios_web_context(driver, queries)
-            else:
-                self._enter_android_web_context(driver)
-            yield driver
+            with command_deadline(deadline):
+                if self._is_ios():
+                    self._enter_ios_web_context(driver, queries)
+                else:
+                    self._enter_android_web_context(driver)
+                yield driver
         finally:
+            restore_by = time.monotonic() + _CAPTURE_RESTORE_S if deadline is not None else None
             try:
-                driver.switch_to.context(self.NATIVE_CONTEXT)
-            except WebDriverException as e:
+                with command_deadline(restore_by):
+                    driver.switch_to.context(self.NATIVE_CONTEXT)
+            except (WebDriverException, *TRANSPORT_TIMEOUTS) as e:
                 raise_if_session_dead(e)
                 raise OpticsError(
                     Code.E0106,
@@ -2123,8 +2312,7 @@ class Appium(DriverInterface):
         attached = self._attach_open_tab(driver, handles)
         if len(handles) < 2 or not page_url:
             return
-        driver.command_executor.add_command(_CDP_EXECUTE, "POST", "/session/$sessionId/goog/cdp/execute")
-        targets = driver.execute(_CDP_EXECUTE, {"cmd": "Target.getTargets", "params": {}})["value"]["targetInfos"]
+        targets = execute_cdp(driver, "Target.getTargets")["targetInfos"]
         matches = [
             target["targetId"] for target in targets
             if target.get("url") == page_url and target.get("targetId") in handles
@@ -2359,3 +2547,10 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    def _network_owner(self, driver: WebDriver) -> tuple[str, str, str]:
+        """The device at the session's Appium server. A session that reports no ``deviceUDID`` owns only what it saved
+        itself: a configured udid does not prove which phone an attached session is on."""
+        endpoint = server_address(self._session_server_url)
+        serial = (driver.capabilities or {}).get(self.CAP_SESSION_DEVICE_UDID)
+        return ("device", endpoint, str(serial)) if serial else ("session", endpoint, str(driver.session_id))

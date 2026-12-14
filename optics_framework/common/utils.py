@@ -7,6 +7,7 @@ import os
 import cv2
 import json
 import base64
+import threading
 import time
 import types
 import numpy as np
@@ -637,8 +638,20 @@ def compare_text(given_text, target_text, strict: bool = False):
     internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
     return False
 
+
+_stamp_lock = threading.Lock()
+_last_stamp: datetime = datetime.min
+
+
 def capture_time_stamp() -> str:
-    return datetime.now().astimezone().strftime('%Y-%m-%dT%H-%M-%S-%f')
+    """Local wall-clock time to the microsecond, or one microsecond past the last stamp if the clock has not passed it.
+
+    Compares the wall time the name shows, so names keep capture order across a coarse tick, a clock step back or a DST fall-back.
+    """
+    global _last_stamp
+    with _stamp_lock:
+        _last_stamp = max(datetime.now(), _last_stamp + timedelta(microseconds=1))
+        return _last_stamp.strftime('%Y-%m-%dT%H-%M-%S-%f')
 
 
 def capture_file_label(name: str) -> str:

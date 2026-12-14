@@ -16,6 +16,7 @@ from typing import Optional
 from xml.etree import ElementTree  # nosec B405 - reads only the report this command wrote
 
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error_detection import is_incomplete_error_check_case
 from optics_framework.common.events import EntityType, Event, EventStatus
 from optics_framework.common.Junit_eventhandler import JUnitEventHandler, run_plan, suite_name
 from optics_framework.common.logging_config import console_logs_to_stderr
@@ -82,6 +83,9 @@ class _Project(BaseRunner):
             selected = select_devices(list(self.config.devices), self.on)
         except OpticsError as error:
             abort_with_panel(error.message.splitlines(), error.code.value, status=3)
+        if self.config.case_isolation and any(self.config.devices[name].lease for name in selected):
+            abort_with_panel(["case_isolation requires sessions it owns; select devices without a lease."],
+                             Code.E0501.value)
         # An entry that leases several devices is that many devices of the pool, each named after it.
         self.entries = {device: entry for entry in selected for device in self.config.leased_names(entry)}
         self.devices = list(self.entries)
@@ -328,8 +332,8 @@ class _Pool:
         if event.entity_type == EntityType.TEST_CASE and event.name in self.moved and event.name == device.case:
             extra["moved_from"] = self.moved[event.name][0]
         event = event.model_copy(update={"extra": extra})
-        # The runner gives a test case ERROR only when the driver's session is gone, whatever code the driver raised.
-        gone = event.status is EventStatus.ERROR or (event.status is EventStatus.FAIL and event.code in _DEVICE_GONE)
+        # The runner gives a test case ERROR for a dead session, or for an incomplete final screen check.
+        gone = _is_device_lost(event)
         if event.entity_type == EntityType.TEST_CASE and event.status in (EventStatus.FAIL, EventStatus.ERROR):
             device.failed_code = event.code or ""
         if event.entity_type == EntityType.TEST_CASE and gone and not device.lost:
@@ -557,6 +561,13 @@ class _Pool:
 
     def _ran_on(self, case: str) -> str:
         return ", ".join(self.results.get(case, {})) or "no device"
+
+
+def _is_device_lost(event: Event) -> bool:
+    """True when a test-case outcome means the driver session died rather than a failed check."""
+    if event.status in (EventStatus.FAIL, EventStatus.ERROR) and event.code in _DEVICE_GONE:
+        return True
+    return event.status is EventStatus.ERROR and not is_incomplete_error_check_case(event.name)
 
 
 def _tell(link: Connection, message: tuple) -> None:

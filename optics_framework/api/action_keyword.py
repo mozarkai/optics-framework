@@ -25,7 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
-from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, element_label, is_element_not_found
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.screen_snapshot import read_screen
@@ -80,10 +80,11 @@ def _locate_element(
     aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float,
     index: int,
     is_aoi_used: bool,
+    later: tuple[Any, ...] = (),
 ):
     if is_aoi_used:
-        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index)
-    return strategy_manager.locate(element, index=index)
+        return strategy_manager.locate(element, aoi_x, aoi_y, aoi_width, aoi_height, index=index, later=later)
+    return strategy_manager.locate(element, index=index, later=later)
 
 
 def _save_annotated_for_result(
@@ -200,6 +201,7 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
+_NETWORK_STATES = ("offline", "online")
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -211,6 +213,14 @@ def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], 
     if number is None or not low <= number <= high:
         raise OpticsError(Code.E0403, message=f"'{name}' must be a number from {low} to {high}, got '{str(value)[:20]}'")
     return number
+
+
+def _choice(value: Any, name: str, allowed: tuple[str, ...]) -> str:
+    """``value`` stripped and lowercased; E0403 unless it is one of ``allowed``."""
+    wanted = str(value).strip().lower()
+    if wanted not in allowed:
+        raise OpticsError(Code.E0403, message=f"'{name}' must be {' or '.join(allowed)}, got '{str(value)[:20]}'")
+    return wanted
 
 
 def _repeat(value: Any) -> int:
@@ -549,7 +559,11 @@ class ActionKeyword:
 
         def attempt() -> Any:
             with one_capture_per_source():
-                results, screenshot_np = self._look(element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used)
+                # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
+                results, screenshot_np = self._look(
+                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
+                    later=() if is_aoi_used else fallback.later_values(element),
+                )
                 return self._act_until_success(
                     results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
                 )
@@ -558,14 +572,14 @@ class ActionKeyword:
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
-        wait_s: float = LOCATE_WAIT_S,
+        wait_s: float = LOCATE_WAIT_S, later: tuple[Any, ...] = (),
     ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used)
+            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
             except OpticsError as miss:
@@ -649,8 +663,8 @@ class ActionKeyword:
             with changing_screen(), self.driver.routed_to(getattr(result.strategy.element_source, "driver", None)):
                 return act(result.value), None
         except OpticsError as e:
-            if e.code in (Code.E0403, Code.E0405, Code.E0106):
-                raise  # the action ran, or the device is gone: another result cannot do better
+            if e.code in (Code.E0403, Code.E0405, Code.E0106) or isinstance(e, PartlyActed):
+                raise  # the action ran, or part of it did, or the device is gone: another result would repeat it
             error: Exception = e
         except Exception as e:  # noqa: BLE001 - try the next strategy's result
             error = e
@@ -717,6 +731,8 @@ class ActionKeyword:
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
         heal: bool = True,
     ) -> bool:
+        if act_ran:
+            fallback.input_sent()
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
@@ -1442,7 +1458,9 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(element, "drag_element", _NO_AOI, element_at, False)
+                results, screenshot_np = self._look(
+                    element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
+                )
                 if read_again(frames):
                     # The element was found on a newer screen than the target, or finding it moved the page: look for
                     # the target on the screen as it is now, without waiting and without moving it.
@@ -1588,9 +1606,7 @@ class ActionKeyword:
         :param orientation: portrait or landscape.
         :param event_name: The event triggering the rotation.
         """
-        wanted = str(orientation).strip().lower()
-        if wanted not in _ORIENTATIONS:
-            raise OpticsError(Code.E0403, message=f"'orientation' must be portrait or landscape, got '{str(orientation)[:20]}'")
+        wanted = _choice(orientation, "orientation", _ORIENTATIONS)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "rotate_device")
         self.driver.rotate(wanted, event_name=event_name)
 
@@ -1607,6 +1623,26 @@ class ActionKeyword:
         duration = _bounded(seconds, "seconds", 0, _MAX_BACKGROUND_S, float)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "send_app_to_background")
         self.driver.background_app(duration, event_name=event_name)
+
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """
+        Cut the network or give it back, as a person who loses the connection mid-journey and gets it back.
+
+        The steps after ``offline`` show how the app copes, such as an offline banner or a retry; after
+        ``online``, whether it picks up where it stopped, such as syncing a saved order.
+
+        Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
+        were when the session ends), Playwright sessions in every browser, and Selenium sessions in Chrome. Other
+        drivers and browsers raise E0105. A phone can take a few seconds to reconnect after ``online``, so check the
+        app with an assertion that waits.
+
+        :param state: offline or online.
+        :param event_name: The event triggering the change.
+        """
+        wanted = _choice(state, "state", _NETWORK_STATES)
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
+        self.driver.set_network(wanted, event_name=event_name)
+
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.

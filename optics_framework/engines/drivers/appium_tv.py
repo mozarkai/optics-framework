@@ -10,6 +10,7 @@ from typing import Any
 from selenium.webdriver.common.keys import Keys  # type: ignore
 
 from optics_framework.common import utils
+from optics_framework.common.driver_interface import nth_press
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger, is_secret_value
 from optics_framework.common.utils import SpecialKey
@@ -270,8 +271,9 @@ class TvWebApp:
     def press_element(self, element: Any, repeat: int, event_name: str | None = None) -> None:
         self.focus(element)
         timestamp = self._events.get_current_time_for_events()
-        for _ in range(repeat):
-            self._press("ENTER")
+        for done in range(repeat):
+            with nth_press(done, repeat):
+                self._press("ENTER")
         if event_name:
             self._events.capture_event_with_time_input(event_name, timestamp)
 

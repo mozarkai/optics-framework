@@ -592,7 +592,7 @@ class Optics:
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Capture page source and run on-screen error detection.
+        """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
         Returns a list of matched error dicts (may be empty). Each entry carries
         ``error_code``, ``matched_on`` (``"match_string"`` or ``"code"``),
@@ -607,10 +607,7 @@ class Optics:
         break the surrounding workflow.
         """
         from optics_framework.common.strategies import StrategyManager
-        from optics_framework.common.error_detection import (
-            extract_visible_text,
-            detect_errors_in_text,
-        )
+        from optics_framework.common.error_detection import detect_errors_in_text
 
         target = self._target()
         if target is None:
@@ -626,10 +623,9 @@ class Optics:
                 session.optics.get_image_detection(),
             )
             with target.idle.busy(target.device):
-                page_source, _ts = sm.capture_pagesource()
-            searchable = extract_visible_text(page_source)
+                screen = sm.read_screen_text()
             return detect_errors_in_text(
-                searchable,
+                screen.text,
                 error_defs.get_all(),
                 context_label=context_label,
                 test_case=test_case,
@@ -1018,6 +1014,11 @@ class Optics:
         if not self.action_keyword:
             raise ValueError(INVALID_SETUP)
         self.action_keyword.send_app_to_background(seconds=str(seconds), event_name=event_name)
+
+    @keyword("Set Network")
+    @_forwards("action_keyword")
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Cut the network (offline) or give it back (online)."""
 
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")

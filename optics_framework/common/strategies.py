@@ -1,12 +1,12 @@
 from abc import ABC, abstractmethod
 import ast
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
 import textwrap
 import time
-from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Optional, Any
+from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -17,6 +17,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
+from optics_framework.common.error_detection import extract_visible_text
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.text_match import TextMatch, find_text
 
@@ -123,6 +124,14 @@ class LocateValueWithFrame(NamedTuple):
     """Result from vision strategies: coordinates (or value) plus optional annotated image."""
     value: Tuple[int, int] | object
     annotated_frame: Optional[Any]
+
+
+class ScreenText(NamedTuple):
+    """Visible text read from the current screen, with whichever raw artifact produced it."""
+    text: str
+    timestamp: str | None = None
+    page_source: str | None = None
+    frame: Optional[np.ndarray] = None
 
 
 class LocatorStrategy(ABC):
@@ -924,7 +933,12 @@ class StrategyManager:
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
-    def locate(self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0) -> Generator[LocateResult, None, None]:
+    def locate(
+        self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0,
+        later: Sequence[str] = (),
+    ) -> Generator[LocateResult, None, None]:
+        """The results of each strategy for ``element``, in ladder order. A web lookup that waits for it stops waiting
+        once one of ``later``, the values the step tries after this one, is on the screen."""
         self.require_screen()
         effective_element, text_only = utils.parse_text_only_prefix(element)
         if not text_only:
@@ -937,13 +951,15 @@ class StrategyManager:
         last_error: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only, effective_element)
+        later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
-                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                )
+                with _ending_on(strategy, later):
+                    locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
+                        strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+                    )
             except Exception as e:
                 raise_if_session_dead(e)
                 last_error, blind = _missed(e, strategy, text_only, last_error, blind)
@@ -1190,6 +1206,70 @@ class StrategyManager:
         internal_logger.debug("No screenshot captured.")
         raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error)
 
+    def _ocr_detector(self) -> Any:
+        detector = self.locator_factory.text_detection
+        if detector is None:
+            return None
+        if isinstance(detector, InstanceFallback) and not detector.instances and not detector.session_ended:
+            return None
+        return detector
+
+    @property
+    def has_ocr(self) -> bool:
+        return self._ocr_detector() is not None
+
+    @staticmethod
+    def _join_ocr_text(result: Any) -> str:
+        if result is None or result[1] is None:
+            raise OpticsError(Code.X0401, message="OCR returned no result for the screenshot")
+        return " ".join(str(text).strip() for _, text, _ in result[1] if text and str(text).strip())
+
+    def read_screenshot_text(self, frame: np.ndarray) -> str:
+        """Read an acquired frame with the configured OCR, without capturing again."""
+        detector = self._ocr_detector()
+        if detector is None:
+            raise OpticsError(Code.E0501, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        try:
+            result = detector.detect_text(frame)
+        except OpticsError:
+            raise
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            raise OpticsError(Code.X0401, message="OCR could not read the screenshot", cause=exc) from exc
+        return self._join_ocr_text(result)
+
+    def _try_pagesource_text(self) -> tuple[ScreenText | None, Exception | None]:
+        if not self.pagesource_strategies:
+            return None, None
+        try:
+            page_source, timestamp = self.capture_pagesource()
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            return None, exc
+        if page_source and page_source.strip():
+            return ScreenText(extract_visible_text(page_source), timestamp, page_source=page_source), None
+        return None, None
+
+    def _read_ocr_screen_text(self, on_frame: Callable[[np.ndarray], None] | None) -> ScreenText:
+        frame = self.capture_screenshot()
+        if frame is None:
+            raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
+        if on_frame is not None:
+            on_frame(frame)
+        return ScreenText(self.read_screenshot_text(frame), utils.capture_time_stamp(), frame=frame)
+
+    def read_screen_text(self, *, on_frame: Callable[[np.ndarray], None] | None = None) -> ScreenText:
+        """Read visible screen text from page source, falling back to screenshot OCR when no usable page source exists."""
+        self.require_screen()
+        page_text, page_error = self._try_pagesource_text()
+        if page_text is not None:
+            return page_text
+        if self.screenshot_strategies and (self.has_ocr or not self.pagesource_strategies):
+            return self._read_ocr_screen_text(on_frame)
+        if page_error is not None:
+            raise page_error
+        return ScreenText(text="")
+
     def capture_screenshot_bytes(self) -> bytes:
         """Return the current screen as encoded PNG bytes.
 
@@ -1347,6 +1427,37 @@ def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     return kept if kept is not None and _is_blind(kept) else new
 
 
+def _ending_on(strategy: "LocatorStrategy", later: Sequence[str]) -> AbstractContextManager[None]:
+    """For a lookup that waits in the app, an end to the wait once one of ``later`` is on the screen of its source."""
+    source = strategy.element_source
+    if not later or getattr(source, "polls_for_element", False) is not True or not _session_setting(source, "fallbacks_while_waiting"):
+        return nullcontext()
+    return poll_wait.ending_when(lambda: _any_shown(source, later))
+
+
+def _as_looked_up(values: Sequence[Any]) -> tuple[str, ...]:
+    """``values`` as a source in the app looks them up (an ``id:`` as its XPath), without the ones only a screen read
+    finds (an image, a ``text_only:`` value) or that name nothing."""
+    looked_up = []
+    for value in values:
+        if not isinstance(value, str) or utils.parse_text_only_prefix(value)[1] or utils.determine_element_type(value) == "Image":
+            continue
+        try:
+            looked_up.append(utils.resolve_locator(value))
+        except OpticsError:
+            continue
+    return tuple(looked_up)
+
+
+def _any_shown(source: ElementSourceInterface, elements: Sequence[str]) -> bool:
+    try:
+        return any(source.check_elements(list(elements), True))
+    # A check that fails is no reason to stop waiting; a dead session is.
+    except Exception as e:  # noqa: BLE001
+        raise_if_session_dead(e)
+        return False
+
+
 def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tuple[Any, Any]:
     """The web lookup that polls for a Text element and the OCR strategy after it that may read during its polls,
     or (None, None). Other lookups answer at once, so there is no wait to spend."""
@@ -1354,7 +1465,7 @@ def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tupl
         return None, None
     for place, strategy in enumerate(strategies):
         if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) is True \
-                and _ocr_while_waiting(strategy.element_source) and strategy.supports(element_type, strategy.element_source):
+                and _session_setting(strategy.element_source, "ocr_while_waiting") and strategy.supports(element_type, strategy.element_source):
             ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and _reads_locally(s)
                         and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
             return (strategy, ocr) if ocr is not None else (None, None)
@@ -1376,10 +1487,10 @@ def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
         and all(getattr(engine, "runs_locally", True) is True for engine in engines)
 
 
-def _ocr_while_waiting(source: Any) -> bool:
-    """Whether the session of ``source`` asked for OCR during web lookups (Config.ocr_while_waiting)."""
+def _session_setting(source: Any, name: str) -> bool:
+    """Whether the session of ``source`` turned on the Config flag ``name``."""
     try:
-        return source.driver.event_sdk.config_handler.config.ocr_while_waiting is True
+        return getattr(source.driver.event_sdk.config_handler.config, name) is True
     except AttributeError:
         return False
 
