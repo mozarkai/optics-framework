@@ -78,7 +78,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_RC_NAMED,
 )
 from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
-from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
+from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
 
@@ -432,6 +432,7 @@ class Appium(DriverInterface):
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None) -> None:
         self.driver: Optional[WebDriver] = None
+        self._held_session = False
         if event_sdk is None:
             internal_logger.debug("No EventSDK instance provided to Appium driver.")
             raise OpticsError(Code.E0101, message="Appium driver requires an EventSDK instance.")
@@ -638,6 +639,7 @@ class Appium(DriverInterface):
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
             self._session_server_url = self.appium_server_url
+            self._held_session = True
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
@@ -978,6 +980,7 @@ class Appium(DriverInterface):
 
             self.driver = attached_driver
             self._session_server_url = executor
+            self._held_session = True
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
@@ -1035,6 +1038,7 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Failed to force terminate app '{app_name}': {plain(e)}", cause=e) from e
 
     def terminate(self, event_name: Optional[str] = None) -> None:
+        self._held_session = False
         if self._network is not None:
             self._network = AppiumNetwork()
         if self.driver:
@@ -1222,17 +1226,19 @@ class Appium(DriverInterface):
         starts_app = self._is_first_launch_after_connect(alive, event_name)
         if app_identifier and self._is_deeplink(app_identifier):
             if not alive:
-                session_id = self.start_session(event_name=event_name)
+                with restarting(self._held_session):
+                    session_id = self.start_session(event_name=event_name)
             self._arm_network_capture()
             self._open_deeplink(self._require_driver(), app_identifier)
             return session_id
         self._arm_network_capture()
         if not alive:
-            session_id = self.start_session(
-                app_package=app_identifier,
-                app_activity=app_activity,
-                event_name=event_name,
-            )
+            with restarting(self._held_session):
+                session_id = self.start_session(
+                    app_package=app_identifier,
+                    app_activity=app_activity,
+                    event_name=event_name,
+                )
             self._show_started_app(app_identifier or self._own_app())
         elif starts_app:
             self._first_launch(app_identifier, app_activity)
