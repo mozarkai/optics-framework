@@ -619,6 +619,7 @@ class BLEDriver(DriverInterface):
         return True
 
     def terminate(self) -> None:
+        self._close_log_reader()
         self._dongle.close()
 
     def launch_app(self, app_identifier: str | None = None, app_activity: str | None = None, event_name: str | None = None) -> None:
