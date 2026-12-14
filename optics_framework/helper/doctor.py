@@ -585,7 +585,7 @@ def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], b
 def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
     match driver:
         case "appium" | "selenium":
-            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            problems, fatal = _appium_problems(caps) if driver == "appium" else _selenium_problems(cfg)
             return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
         case "playwright":
             return _playwright_settings_problems(caps, folder)
@@ -624,6 +624,16 @@ def _chrome_problems(caps: Any) -> list[str]:
     except ValidationError as exc:
         return [invalid_fields(exc, caps, "capabilities")]
     return []
+
+
+def _selenium_problems(cfg: dict) -> tuple[list[str], bool]:
+    from optics_framework.engines.drivers._selenium_config import require_capabilities
+
+    try:
+        require_capabilities(cfg)
+    except ValueError as exc:
+        return [f"{exc} (set capabilities.browserName: chrome or firefox)"], True
+    return [], False
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
