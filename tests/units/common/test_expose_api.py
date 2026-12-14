@@ -127,6 +127,30 @@ def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
     assert len(terminated_drivers) == 1
 
 
+def test_a_session_with_self_heal_on_stops_and_leaves_the_server(client, monkeypatch):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "test-model",
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    session_id = started.json()["session_id"]
+    stopped = client.delete(f"/v1/sessions/{session_id}/stop")
+
+    assert started.status_code == 200
+    assert (stopped.status_code, stopped.json()["status"]) == (200, "terminated")
+    assert expose_api.session_manager.get_session(session_id) is None
+    assert server.commands("quit") == [("quit",)]
+
+
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
                          ids=["its app does not come to the front", "its request is cancelled while its driver opens"])
 def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, error):
