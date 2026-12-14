@@ -6,7 +6,8 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from optics_framework.common.error import NotActed  # noqa: E402
+from optics_framework.common.error import Code, NotActed, OpticsError  # noqa: E402
+from optics_framework.common.session_liveness import is_dead_session_error  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
@@ -89,6 +90,49 @@ def test_zoomed_webkit_reports_the_timeout_when_a_disabled_target_disappears():
     assert error.value.summary.endswith(
         "Waiting for the target button to reappear (Last observed state: The element is disabled.)")
     assert str(error.value.__cause__).splitlines()[1] == "Locator call log"
+
+
+class _Browser:
+    def __init__(self, connected):
+        self._connected = connected
+
+    def is_connected(self):
+        return self._connected
+
+
+class _ClosedPage:
+    def is_closed(self):
+        return True
+
+
+class _OpenPage:
+    def is_closed(self):
+        return False
+
+    async def goto(self, url, timeout=None, wait_until=None):
+        raise pw_driver.PlaywrightError("Target closed")
+
+
+@pytest.mark.parametrize(("browser", "page", "url", "code", "dead"), [
+    pytest.param(None, None, None, Code.E0102, False, id="a first start that is refused"),
+    pytest.param(_Browser(False), _ClosedPage(), None, Code.E0106, True, id="a reconnect that is refused"),
+    pytest.param(_Browser(True), _OpenPage(), "https://shop.example/", Code.E0106, True,
+                 id="a page that closes during launch"),
+])
+def test_launch_reports_a_gone_browser_as_the_session_ending(browser, page, url, code, dead):
+    driver = Playwright({})
+    driver._browser = browser
+    driver.page = page
+    refused = OpticsError(Code.E0102, "BrowserType.connect_over_cdp: connect ECONNREFUSED 127.0.0.1:58384")
+    driver._start_browser = AsyncMock(side_effect=refused)
+    driver._end_session = AsyncMock()
+    driver._cleanup_resources = AsyncMock()
+
+    with pytest.raises(OpticsError) as caught:
+        driver.launch_app(url)
+
+    assert (caught.value.code, is_dead_session_error(caught.value)) == (code, dead)
+    assert "ECONNREFUSED" in caught.value.summary or "Target closed" in caught.value.summary
 
 
 @pytest.mark.parametrize(("gesture", "pressed"), [

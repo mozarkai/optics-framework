@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Optional, Any
+from typing import NoReturn, Optional, Any
 from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
@@ -40,7 +40,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
-from optics_framework.common.session_liveness import raise_if_session_dead
+from optics_framework.common.session_liveness import DEAD_SESSION_MESSAGE, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common import utils
 from optics_framework.common.utils import SpecialKey
@@ -236,6 +236,14 @@ class Playwright(DriverInterface):
         message = str(exc).lower()
         return any(marker in message for marker in Playwright._CLOSED_SESSION_MARKERS)
 
+    @staticmethod
+    def _session_gone(error: BaseException) -> OpticsError:
+        return OpticsError(Code.E0106, DEAD_SESSION_MESSAGE, cause=error)
+
+    def _browser_disconnected(self) -> bool:
+        is_connected = getattr(self._browser, "is_connected", None)
+        return self._browser is not None and callable(is_connected) and not is_connected()
+
     def __init__(self, config: dict, event_sdk: Optional[EventSDK] = None):
         self.config = config or {}
         self.event_sdk = event_sdk
@@ -353,8 +361,14 @@ class Playwright(DriverInterface):
         self._dialog_message = None
         try:
             if self._browser is None or not self._browser.is_connected():
+                reconnecting = self._browser_disconnected()
                 await self._end_session()
-                await self._start_browser()
+                try:
+                    await self._start_browser()
+                except OpticsError as e:
+                    if reconnecting and e.code is Code.E0102:
+                        raise self._session_gone(e) from e
+                    raise
                 return
             if self._context is not None:
                 await self._clear_session_clipboard()
@@ -380,8 +394,17 @@ class Playwright(DriverInterface):
             timeout_s=timeout_s,
         )
 
+    def _launch_error(self, error: BaseException, reconnecting: bool) -> OpticsError:
+        """The error a failed launch surfaces: the session ending when a browser Optics had opened is gone, else a start that failed."""
+        if isinstance(error, OpticsError):
+            return self._session_gone(error) if reconnecting and error.code is Code.E0102 else error
+        if reconnecting or self.is_dead_session_error(error):
+            return self._session_gone(error)
+        return OpticsError(Code.E0102, str(error), cause=error)
+
     async def _launch_app_async(self, app_identifier, event_name):
         started_browser = False
+        reconnecting = self._browser_disconnected()
         try:
             if self.page is None or self.page.is_closed():
                 await self._end_session()
@@ -398,15 +421,23 @@ class Playwright(DriverInterface):
             internal_logger.info("[Playwright] Application launched")
             return "PLAYWRIGHT_SESSION"
 
-        except (asyncio.CancelledError, OpticsError):
+        except asyncio.CancelledError:
             if started_browser:
                 await self._cleanup_resources()
             raise
+        except OpticsError as e:
+            await self._launch_failed(e, started_browser, reconnecting)
         except Exception as e:
-            if started_browser:
-                await self._cleanup_resources()
             internal_logger.debug("[Playwright] Launch failed", exc_info=True)
-            raise OpticsError(Code.E0102, str(e), cause=e)
+            await self._launch_failed(e, started_browser, reconnecting)
+
+    async def _launch_failed(self, error: BaseException, started_browser: bool, reconnecting: bool) -> NoReturn:
+        if started_browser:
+            await self._cleanup_resources()
+        degraded = self._launch_error(error, reconnecting)
+        if degraded is error:
+            raise error
+        raise degraded from error
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
