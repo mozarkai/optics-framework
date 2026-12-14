@@ -1614,7 +1614,7 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
     suite = tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.{extension}"
     args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(tmp_path)]
     result = subprocess.run([sys.executable, "-m", framework, *args, str(suite)],
-                            capture_output=True, text=True, timeout=90)
+                            capture_output=True, text=True, timeout=90, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
 

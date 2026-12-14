@@ -151,7 +151,7 @@ class TestGenerateTestFile:
         args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(csv_project / "robot-results")]
         return subprocess.run(
             [sys.executable, "-m", framework, *args, str(generated)],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, cwd=csv_project,
         )
 
     @pytest.mark.parametrize("step", [
