@@ -213,7 +213,7 @@ def _expression(_flow: Any, written: dict[str, Any]) -> list[Any]:
 def _query(_flow: Any, written: dict[str, Any]) -> list[Any]:
     """``Read Data`` resolves its query, unless an ``ENV:`` source gives one value, which it keeps without reading the query."""
     source = written.get("source")
-    if not isinstance(source, str) or "${" in source or reads_environment(source):
+    if not isinstance(source, str) or any(not ref.escaped for ref in utils.var_refs(source)) or reads_environment(source):
         return []
     return [written.get("query", "")]
 

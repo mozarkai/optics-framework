@@ -249,7 +249,7 @@ def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_d
         assert _reasons(dry, "TC")[0] == _reasons(real, "TC")[0]
 
 
-SHOP = ELEMENTS | {"price": "10", "qty": "3", "stock": "5", "buyer_name": "Asha"}
+SHOP = ELEMENTS | {"price": "10", "qty": "3", "stock": "5", "buyer_name": "Asha", "greeting_source": "ENV:OPTICS_DRY_RUN_GREETING"}
 SHOP_MODULES = {"In Stock": [("Evaluate", "${ok}", "1")], "Set X": [("Evaluate", "${x}", "5")], "Is Ready": [("Evaluate", "${r}", "1")]}
 FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
 
@@ -274,13 +274,14 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     ([("Condition", "!${stok} > 0", "In Stock")], PASSES_BOTH, None),
     ([("Condition", "Is Ready", "In Stock")], PASSES_BOTH, None),
     ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
+    ([("Read Data", "${greeting}", "${greeting_source}", "name == ${nope}")], PASSES_BOTH, None),
     # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
     ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
 ], ids=["evaluate", "named expression", "its own name", "read data query", "named source", "source by its old name", "first condition", "correct names", "whole param",
         "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
         "only a condition branch defines it", "a later condition a run skips", "negated condition",
-        "module condition", "env source keeps its value", "escaped name"])
-def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, device, tmp_path, monkeypatch, steps, statuses, undefined):
+        "module condition", "env source keeps its value", "a source only the run reads", "escaped name"])
+def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, tmp_path, monkeypatch, steps, statuses, undefined):
     (tmp_path / "buyers.csv").write_text("name,age\nAsha,30\n", encoding="utf-8")
     monkeypatch.setenv("OPTICS_DRY_RUN_GREETING", "hello")
     modules = SHOP_MODULES | {"M": steps}
