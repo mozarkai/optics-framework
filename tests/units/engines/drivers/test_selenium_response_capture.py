@@ -11,6 +11,7 @@ pytest.importorskip("selenium")
 import selenium  # noqa: E402
 
 from optics_framework.common.error import Code, OpticsError  # noqa: E402
+from optics_framework.engines.drivers import selenium_network  # noqa: E402
 from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E402
 from optics_framework.engines.drivers.selenium_network import (  # noqa: E402
     BidiNetworkSource,
@@ -140,7 +141,33 @@ def test_the_browsers_stamp_decides_whether_a_late_request_counts(session, stamp
         with pytest.raises(OpticsError) as caught:
             source.wait("window", "/api/orders", None, None, 0.3)
         assert caught.value.code == Code.E0401
-        assert driver.network.dropped == ["r1"]
+        # Reported like a request whose events came before the action: seen, but no wait claims it.
+        assert f"other responses: GET 200 {ORDERS}." in str(caught.value)
+
+
+def test_a_request_the_action_made_counts_on_a_clock_that_ticks_every_15_ms(monkeypatch):
+    """time.time() on Windows before Python 3.13 reads the system clock as of its last 15.625 ms tick."""
+    tick_s = 0.015625
+    now_s = [1000 * tick_s - 0.0001]  # the clock is read just before a tick, so the reading lags by almost one
+    monkeypatch.setattr(selenium_network, "time", SimpleNamespace(
+        time=lambda: now_s[0] // tick_s * tick_s, get_clock_info=lambda name: SimpleNamespace(resolution=tick_s),
+    ))
+    driver = SimpleNamespace(
+        network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=lambda script: now_s[0] * 1000,
+    )
+    source = BidiNetworkSource()
+    source.attach(driver)
+    try:
+        now_s[0] = 1001 * tick_s + 0.0001  # the action begins just after the next tick
+        source.action_started()
+        stamp = now_s[0] * 1000 + 3  # and the page makes its request 3 ms later
+        driver.network.handlers["before_request_sent"]({**_sent("r1"), "timestamp": stamp})
+        driver.network.handlers["response_completed"]({**_completed("r1"), "timestamp": stamp + 5})
+
+        assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+    finally:
+        source.detach()
 
 
 def test_a_frames_request_counts_for_its_window(session):
