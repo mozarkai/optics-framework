@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common import rate_limit
+from optics_framework.common.rate_limit import AuthThrottle, RateLimit, validate as validate_rate_limits
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
@@ -24,7 +24,6 @@ ENV_MAX_REQUEST_BODY_BYTES = "OPTICS_MAX_REQUEST_BODY_BYTES"
 DEFAULT_MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 # probes and the builder page's own files carry no token
 OPEN_PATHS = frozenset({"/", "/health", "/livez", "/readyz", "/builder", "/builder/builder.css", "/builder/builder.js"})
-_REFUSING = "Refusing a request: %s"
 _CALLER: ContextVar[Optional[str]] = ContextVar("optics_caller", default=None)
 
 
@@ -166,21 +165,8 @@ class TokenGuard:
         try:
             callers = api_callers()
         except OpticsError as e:
-            internal_logger.error(_REFUSING, e)
+            internal_logger.error("Refusing a request: %s", e)
             await JSONResponse({"detail": "The server's API tokens are misconfigured"}, status_code=500)(scope, receive, send)
-            return
-        try:
-            locked = rate_limit.auth_blocked(rate_limit.client_ip(scope))
-        except OpticsError as e:
-            internal_logger.error(_REFUSING, e)
-            await JSONResponse({"detail": rate_limit.MISCONFIGURED}, status_code=500)(scope, receive, send)
-            return
-        if locked is not None:
-            await JSONResponse(
-                {"detail": rate_limit.TOO_MANY},
-                status_code=429,
-                headers={"Retry-After": str(locked)},
-            )(scope, receive, send)
             return
         shared = api_token()
         if not callers and not shared:
@@ -195,12 +181,6 @@ class TokenGuard:
             caller = None
             allowed = sent is not None and hmac.compare_digest(sent, shared.encode())
         if not allowed:
-            try:
-                rate_limit.note_auth_failure(rate_limit.client_ip(scope))
-            except OpticsError as e:
-                internal_logger.error(_REFUSING, e)
-                await JSONResponse({"detail": rate_limit.MISCONFIGURED}, status_code=500)(scope, receive, send)
-                return
             response = JSONResponse({"detail": "Not authenticated"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
             await response(scope, receive, send)
             return
@@ -309,19 +289,20 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
     allowed_hosts()
     api_callers()
     max_request_body_bytes()
-    rate_limit.validate()
+    validate_rate_limits()
     origins = cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
         expose_headers=expose_headers,
     )] if origins else []
-    # The token and body limit run inside CORS so preflight stays open and 401/413 keep CORS headers.
-    # Rate limits run inside the token guard so a named caller is already known.
+    # The guards run inside CORS so preflight stays open and 401/413/429 keep CORS headers. The sign-in throttle reads
+    # the token guard's 401 from outside it; the request limit runs inside it, where the caller is named.
     return [
         Middleware(HostGuard),
         *cors,
+        Middleware(AuthThrottle, open_paths=open_paths),
         Middleware(TokenGuard, open_paths=open_paths),
-        Middleware(rate_limit.RateLimit, open_paths=open_paths, caller=current_caller),
+        Middleware(RateLimit, caller=current_caller, open_paths=open_paths),
         Middleware(BodySizeGuard),
     ]
 

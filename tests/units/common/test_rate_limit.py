@@ -17,9 +17,8 @@ def _isolate(monkeypatch):
     monkeypatch.delenv(http_guard.ENV_API_TOKENS, raising=False)
     monkeypatch.delenv(rate_limit.ENV_RATE_LIMIT, raising=False)
     monkeypatch.delenv(rate_limit.ENV_AUTH_FAIL_LIMIT, raising=False)
-    rate_limit.reset_for_tests()
-    yield
-    rate_limit.reset_for_tests()
+    monkeypatch.setattr(rate_limit, "_requests", rate_limit._Buckets())
+    monkeypatch.setattr(rate_limit, "_failures", rate_limit._Buckets())
 
 
 @pytest.fixture
@@ -151,22 +150,14 @@ def test_a_good_token_does_not_reset_auth_failures(monkeypatch):
     assert client.get("/v1/keywords", headers=good).status_code == 429
 
 
-def test_a_full_store_keeps_an_exhausted_auth_lock(monkeypatch):
-    now = {"t": 2_000.0}
-    monkeypatch.setattr(rate_limit, "_now", lambda: now["t"])
-    monkeypatch.setattr(rate_limit, "_MAX_BUCKETS", 1)
+def test_a_full_store_never_locks_out_a_new_address(monkeypatch):
+    monkeypatch.setattr(rate_limit, "_MAX_KEYS", 1)
     monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret-token-value")
-    # 2/min: one more token refill is ~30s, but a store slot frees only after 60s.
-    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, "2/min")
+    monkeypatch.setenv(rate_limit.ENV_AUTH_FAIL_LIMIT, "1/min")
     locked = TestClient(expose_api.app, client=("10.6.0.1", 5000))
+    newcomer = TestClient(expose_api.app, client=("10.6.0.2", 5000))
     good = {"Authorization": "Bearer s3cret-token-value"}
 
     assert locked.get("/v1/keywords").status_code == 401
-    assert locked.get("/v1/keywords").status_code == 401
-    assert locked.get("/v1/keywords", headers=good).status_code == 429
-
-    flooded = TestClient(expose_api.app, client=("10.6.0.2", 5000))
-    response = flooded.get("/v1/keywords", headers=good)
-    assert response.status_code == 429
-    assert int(response.headers["Retry-After"]) == 60
+    assert newcomer.get("/v1/keywords", headers=good).status_code == 200
     assert locked.get("/v1/keywords", headers=good).status_code == 429
