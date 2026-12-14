@@ -340,19 +340,25 @@ def test_a_device_lost_in_a_test_case_hands_it_to_another_device_once(tmp_path, 
     assert (run.wait(120), len(killed), long, [case for case in suites[first] if case[0] == "Long"]) == (code, kills, expected, [])
 
 
-def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm):
+@pytest.mark.parametrize("wait_s", [0.0, 1.5], ids=["killed at launch", "killed during sleep"])
+def test_a_device_lost_while_each_device_runs_the_suite_errs_its_remaining_test_cases(tmp_path, farm, wait_s):
     folder = _project(tmp_path, _farm_config(farm), FARM_CASES, FARM_MODULES)
     run = _execute(folder, "--on", "PH1", "PH2", "--output", "plain")
     lines = []
     for line in _lines(run):
         lines.append(line)
         if 'RUNNING  test case "Long" on PH1' in line:
+            time.sleep(wait_s)
             farm["PH1"][0].kill()
     suites = _suites(folder)
     lost = 'device "PH1": lost:' in "".join(lines)
+    shown = [line for line in lines if 'test case "Long" on PH1' in line]
     assert (run.wait(120), lost, suites["PH1"], suites["PH2"]) == (
         1, True, [(name, "ERROR", None) for name in ("Long", "Quick A", "Quick B")],
         [(name, "PASS", None) for name in ("Long", "Quick A", "Quick B")])
+    # The live line ends with what the report records, whatever step the kill lands in.
+    assert shown
+    assert "ERROR" in shown[-1]
 
 
 if sys.platform == "win32":
