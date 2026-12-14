@@ -460,8 +460,13 @@ def undefined_element(name: str) -> OpticsError:
     )
 
 
+class ConfigFileError(OpticsError, ValueError):
+    """A coded SDK configuration-file failure that existing ValueError handlers still catch."""
+
+
 __all__ = [
     "Category",
+    "ConfigFileError",
     "ElementNotFound",
     "ErrorSpec",
     "ERROR_REGISTRY",
