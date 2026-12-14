@@ -1,6 +1,5 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
 import json
-import logging
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -401,28 +400,35 @@ TIMED_API_FILE = """api:
 """
 
 
-def test_a_max_ms_not_below_the_request_timeout_is_warned_once_and_the_step_passes(project, dry_run, caplog):
+def _dry_run_warnings(project, cli, steps):
+    """Each warning ``optics dry_run --output plain`` prints, and each one its JUnit report holds, with ``file_log`` on."""
+    (project / "config.yaml").write_text(CONFIG + "file_log: true\n")
+    (project / "api.yaml").write_text(TIMED_API_FILE)
+    (project / "elements.csv").write_text(ELEMENTS)
+    (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
+    result = cli("dry_run", str(project), "--output", "plain")
+    report = ET.parse(project / "execution_output" / "junit_output.xml")  # nosec B314
+    assert result.returncode == 0, result.stderr
+    assert list(report.iter("failure")) == []
+    printed = [line.split(": warning: ", 1)[1] for line in result.stdout.splitlines() if ": warning: " in line]
+    return printed, [warning.text for warning in report.iter("warning")]
+
+
+def test_a_max_ms_not_below_the_request_timeout_is_warned_once_and_the_step_passes(project, cli):
     steps = (
         "Press Seven,Invoke API,shop.login",
         "Press Seven,Invoke API,shop.login",
         "Press Seven,Invoke API,shop.discover",
         "Press Seven,Invoke API,shop.search",
     )
-    with caplog.at_level(logging.WARNING, logger="optics.execution"):
-        result, failures = _dry_run_api_steps(project, dry_run, steps, TIMED_API_FILE)
-    assert result.returncode == 0, result.stderr
-    assert failures == []
-    assert [r.getMessage() for r in caplog.records if r.name == "optics.execution" and r.levelno == logging.WARNING] == [
+    warned = [
         "API 'shop.login': expected_result.max_ms of 5000 ms is not below its request.timeout of 5 s,"
         " so a response that stalls that long fails with E0401 before max_ms is checked.",
         "API 'shop.discover': expected_result.max_ms of 30000 ms is not below its default request timeout of 30 s,"
         " so a response that stalls that long fails with E0401 before max_ms is checked.",
     ]
+    assert _dry_run_warnings(project, cli, steps) == (warned, warned)
 
 
-def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, dry_run, caplog):
-    with caplog.at_level(logging.WARNING, logger="optics.execution"):
-        result, failures = _dry_run_api_steps(project, dry_run, ("Press Seven,Invoke API,shop.status",), TIMED_API_FILE)
-    assert result.returncode == 0, result.stderr
-    assert failures == []
-    assert [r.getMessage() for r in caplog.records if r.name == "optics.execution" and r.levelno == logging.WARNING] == []
+def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, cli):
+    assert _dry_run_warnings(project, cli, ("Press Seven,Invoke API,shop.status",)) == ([], [])
