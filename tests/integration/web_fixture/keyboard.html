@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Keyboard</title>
+  <style>
+    body { margin: 0; }
+    #chip { position: fixed; top: 10%; left: 20px; }
+    #field { position: fixed; top: 80%; left: 20px; }
+  </style>
+</head>
+<body>
+  <span id="chip">Chip</span>
+  <input id="field" aria-label="Field">
+  <script>
+    // Chrome on a desktop raises no keyboard. The page reads this stand-in visual viewport, whose height a test lowers
+    // as Android's keyboard would.
+    window.viewport = {width: innerWidth, height: innerHeight, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1};
+    Object.defineProperty(window, 'visualViewport', {configurable: true, get: () => window.viewport});
+    document.getElementById('field').focus();
+  </script>
+</body>
+</html>
