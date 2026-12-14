@@ -56,6 +56,7 @@ class OpticsBuilder:
     def __init__(self, session) -> None:
         self.config: OpticsConfig = OpticsConfig()
         self._instances: Dict[str, Any] = {}
+        self._decider: Optional[Decider] = None
         self.session = session
         self.event_sdk = session.event_sdk
         self.session_config = session.config
@@ -226,9 +227,9 @@ class OpticsBuilder:
 
     def get_decider(self) -> Decider:
         """The session's Decider, so its decision budget and its answers last the whole run."""
-        if "decider" not in self._instances:
-            self._instances["decider"] = session_decider(self.session_config)
-        return self._instances["decider"]
+        if self._decider is None:
+            self._decider = session_decider(self.session_config)
+        return self._decider
 
     def build(self, cls: Type[T]) -> T:
         """Build an instance of the specified class using the stored configurations; raises ``OpticsError`` if required configurations are missing."""
