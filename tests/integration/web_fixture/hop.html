@@ -12,10 +12,14 @@
     const partner = document.getElementById("partner");
     partner.href = partner.href.replace("//127.0.0.1:", "//localhost:");
     let catchBack = false;
+    // A site may keep a global of its own named navigation, and its router may keep popstate to itself.
+    const routed = new URLSearchParams(location.search).has("router");
+    if (routed) window.navigation = {menu: "main"};
     function showStep() {
       document.getElementById("step").textContent = `Step ${history.state?.step ?? 1}`;
     }
-    addEventListener("popstate", () => {
+    addEventListener("popstate", (event) => {
+      if (routed) event.stopImmediatePropagation();
       if (catchBack) {
         // A page that guards its back writes a new entry at the URL the back reached.
         catchBack = false;
