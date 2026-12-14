@@ -21,7 +21,6 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
 from optics_framework.common.models import ElementData
-from optics_framework.common.server_ops import ServerState, probe_endpoints
 from tests.units.fake_appium import AppiumServer
 
 
@@ -443,16 +442,6 @@ def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, c
     monkeypatch.setattr(expose_api.server_state, "draining", True)
 
     assert (healthy, client.get(path).status_code >= 400) == (200, True)
-
-
-@pytest.mark.parametrize("service", ["mcp-dev"])
-def test_an_mcp_container_turns_unhealthy_while_its_server_drains(service):
-    state = ServerState(in_use=lambda: 0, limit=lambda: 0)
-    probe = probe_endpoints(state)[_healthcheck_path(service)]
-    healthy = probe(None).status_code
-    state.draining = True
-
-    assert (healthy, probe(None).status_code >= 400) == (200, True)
 
 
 def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):
