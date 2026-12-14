@@ -569,6 +569,8 @@ class YAMLDataReader(DataReader):
         """Read a YAML file and return its contents as a dictionary."""
         try:
             return load_project_yaml(file_path) or {}
+        except ProjectYamlError:
+            raise
         except yaml.YAMLError as e:
             raise unreadable_yaml(file_path, e) from e
 

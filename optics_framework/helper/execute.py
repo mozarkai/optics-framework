@@ -18,7 +18,7 @@ from pathlib import Path
 from optics_framework.api.keywords import device_keyword_names
 from optics_framework.common import test_context
 from optics_framework.common.config_handler import (
-    Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
+    Config, DependencyConfig, ProjectYamlError, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
 from optics_framework.common.logging_config import console_logs_to_stderr, internal_logger, initialize_handlers
 from optics_framework.common.runner.data_reader import (
@@ -333,6 +333,8 @@ def identify_file_content(file_path: str) -> Set[str]:
         return _identify_csv_content(read_csv_headers(file_path))
     try:
         return _identify_yaml_content(load_project_yaml(file_path) or {})
+    except ProjectYamlError:
+        raise
     except yaml.YAMLError as e:
         raise unreadable_yaml(file_path, e) from e
     except Exception as e:

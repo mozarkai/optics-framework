@@ -99,6 +99,17 @@ def test_doctor_reports_a_broken_module_file_as_a_failing_row(cli, tmp_path, mod
     assert shown in shown_text
 
 
+def test_doctor_reports_a_yaml_alias_the_loader_refuses(tmp_path):
+    folder = _project(tmp_path, "Modules: &x [*x]\n")
+
+    rows = doctor.validate_project(str(folder))
+
+    failed = [row for row in rows if row.name == "project: files" and row.status == "fail"]
+    assert failed
+    assert "suite.yaml" in failed[0].detail
+    assert "alias" in failed[0].detail
+
+
 def test_a_yaml_file_that_does_not_parse_is_not_read_as_empty(tmp_path):
     path = tmp_path / "suite.yaml"
     path.write_text(_BAD_YAML, encoding="utf-8")

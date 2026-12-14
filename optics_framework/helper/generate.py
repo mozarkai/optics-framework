@@ -18,7 +18,7 @@ from urllib.parse import unquote
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import (
-    BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
+    BASE_KEY, ProjectYamlError, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import (
@@ -890,6 +890,8 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
 def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
     try:
         data = load_project_yaml(file_path) or {}
+    except ProjectYamlError:
+        raise
     except yaml.YAMLError as e:
         raise unreadable_yaml(file_path, e) from e
     except Exception as e:
@@ -899,11 +901,17 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
         return "yaml", "config"
     if not isinstance(data, dict):
         return None
-    sections = {section for key in data if (section := yaml_section_name(key))}
-    if "test_cases" in sections:
+    if TestCaseKey in data:
         return "yaml", "test_cases"
+    if "Modules" in data:
+        return "yaml", "modules"
+    if "Elements" in data:
+        return "yaml", "elements"
+    sections = {section for key in data if (section := yaml_section_name(key))}
     if "modules" in sections:
         return "yaml", "modules"
+    if "test_cases" in sections:
+        return "yaml", "test_cases"
     if "elements" in sections:
         return "yaml", "elements"
     return None
