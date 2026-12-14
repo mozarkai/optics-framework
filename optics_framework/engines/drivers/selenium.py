@@ -106,6 +106,13 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
 
 
+def _shares_chrome(options: dict) -> bool:
+    """Whether Chrome options attach to a browser, name a profile, or drop ChromeDriver's temporary ``--user-data-dir``."""
+    flags = (str(flag) for name in ("args", "excludeSwitches") for flag in options.get(name) or ())
+    profile = any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags)
+    return profile or any(options.get(key) for key in ("debuggerAddress", "detach")) or any(key.startswith("android") for key in options)
+
+
 class SeleniumDriver(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "selenium"
@@ -197,7 +204,7 @@ class SeleniumDriver(DriverInterface):
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
         if self._isolating_cases and browser_name_val != "chrome":
-            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires Chrome.")
+            raise OpticsError(Code.E0501, "Selenium case_isolation requires Chrome.")
         options = self._get_browser_options(browser_name_val)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
@@ -296,19 +303,13 @@ class SeleniumDriver(DriverInterface):
         return None
 
     def validate_case_isolation(self) -> None:
-        if self._browser_name() != "chrome":
-            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires ChromeDriver with a temporary profile.")
-        options = self.capabilities.get(ChromeOptions.KEY, {})
-        if not isinstance(options, dict):
-            raise OpticsError(Code.E0501, "goog:chromeOptions must be a mapping.")
-        for name in ("args", "excludeSwitches"):
-            flags = options.get(name, [])
-            if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
-                raise OpticsError(Code.E0501, f"goog:chromeOptions.{name} must be a list of strings.")
-            if any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags):
-                raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires a temporary Chrome profile (remove profile flags).")
-        if options.get("debuggerAddress") or options.get("detach") or any(key.startswith("android") for key in options):
-            raise OpticsError(Code.E0501, "Selenium browser_case_isolation requires an owned desktop Chrome session.")
+        options = self.capabilities.get(ChromeOptions.KEY) or {}
+        if self._browser_name() != "chrome" or not isinstance(options, dict) or _shares_chrome(options):
+            raise OpticsError(
+                Code.E0501,
+                "Selenium case_isolation needs desktop Chrome that ChromeDriver starts with a temporary profile: "
+                "remove profile flags, debuggerAddress, detach and android options.",
+            )
 
     def start_isolated_case(self) -> None:
         self._isolating_cases = True

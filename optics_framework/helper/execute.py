@@ -468,8 +468,8 @@ def create_test_case_nodes(queue: List[Tuple[str, Any, CaseKind]]) -> Optional[T
     head = None
     for name, _, kind in reversed(queue):
         if kind is CaseKind.SETUP and head is not None:
-            head.starts_browser_scope = False
-        head = TestCaseNode(name=name, kind=kind, starts_browser_scope=kind is not CaseKind.TEARDOWN, next=head)
+            head.starts_case_scope = False
+        head = TestCaseNode(name=name, kind=kind, starts_case_scope=kind is not CaseKind.TEARDOWN, next=head)
     return head
 
 
@@ -697,7 +697,7 @@ def _hold_driver_start(asked: list[int]) -> Iterator[None]:
 
 
 @contextmanager
-def _isolated_browser_start() -> Iterator[None]:
+def _isolated_case_start() -> Iterator[None]:
     asked: list[int] = []
     try:
         with _hold_driver_start(asked):
@@ -718,7 +718,7 @@ def _connect_problem(runner: "BaseRunner") -> StartProblem | None:
     with _hold_driver_start(asked), runner.connecting(asked):
         try:
             session = runner.manager.sessions[runner.session_id]
-            if session.config.browser_case_isolation:
+            if session.config.case_isolation:
                 session.validate_case_isolation()
                 stop_if_asked()
             else:
@@ -1065,7 +1065,7 @@ class BaseRunner:
 
     async def run(self, mode: str):
         token = test_context.repeat_recorder.set(self.repeat_recorder)
-        startup = test_context.browser_start_guard.set(_isolated_browser_start)
+        startup = test_context.case_start_guard.set(_isolated_case_start)
         try:
             params = ExecutionParams(
                 session_id=self.session_id,
@@ -1083,7 +1083,7 @@ class BaseRunner:
             raise
         finally:
             test_context.repeat_recorder.reset(token)
-            test_context.browser_start_guard.reset(startup)
+            test_context.case_start_guard.reset(startup)
             try:
                 if self.repeat_recorder is not None:
                     self.repeat_recorder.finish_interrupted()

@@ -280,12 +280,12 @@ class DriverInterface(ABC):
         return None
 
     def validate_case_isolation(self) -> None:
-        """Refuse isolation when the driver cannot create a fresh, owned browser environment."""
-        self._unsupported("browser_case_isolation")
+        """Refuse case_isolation when this driver cannot give each case a fresh session that it owns."""
+        self._unsupported("case_isolation")
 
     def start_isolated_case(self) -> None:
-        """Replace any previous browser environment with one for the next case and its hooks."""
-        self._unsupported("browser_case_isolation")
+        """Replace the previous case's session state with a fresh one for the next case and its hooks."""
+        self._unsupported("case_isolation")
 
     def keep_alive(self) -> None:
         """Send the session's server one cheap command, so it does not end a session that waits for its turn."""

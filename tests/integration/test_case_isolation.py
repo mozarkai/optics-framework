@@ -39,7 +39,7 @@ def _write_csv(path, headers, rows):
 
 def _project(path, driver, capabilities, cases, modules, server=None):
     config = {
-        "browser_case_isolation": True,
+        "case_isolation": True,
         "save_captures": False,
         "halt_duration": 0,
         "driver_sources": [{driver: {"enabled": True, "url": server, "capabilities": capabilities}}],
@@ -175,7 +175,7 @@ def test_unavailable_browser_only_fails_the_case_that_uses_it(tmp_path, server_u
     # The checkout HTTP server rejects WebDriver's session request for Backup.
     unavailable = checkout.rsplit("/", 1)[0]
     config = {
-        "browser_case_isolation": True,
+        "case_isolation": True,
         "save_captures": False,
         "halt_duration": 0,
         "elements_sources": [{"selenium_find_element": {"enabled": True}}],

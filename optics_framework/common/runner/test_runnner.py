@@ -81,26 +81,26 @@ class Runner:
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
-    _browser_start_error: str | None = None
-    _browser_scope_devices: set[str] | None = None
+    _case_start_error: str | None = None
+    _case_scope_devices: set[str] | None = None
 
-    def _prepare_case_browser(self, node: TestCaseNode, dry_run: bool) -> bool:
-        if dry_run or not self.config.browser_case_isolation or not node.starts_browser_scope:
+    def _start_case_scope(self, node: TestCaseNode, dry_run: bool) -> bool:
+        if dry_run or not self.config.case_isolation or not node.starts_case_scope:
             return True
-        self._browser_start_error = None
-        self._browser_scope_devices = self._devices_for_browser_scope(node) if self._devices else None
+        self._case_start_error = None
+        self._case_scope_devices = self._devices_for_case_scope(node) if self._devices else None
         try:
-            with test_context.browser_start_guard.get()():
-                self.session.start_isolated_case(self._browser_scope_devices)
+            with test_context.case_start_guard.get()():
+                self.session.start_isolated_case(self._case_scope_devices)
         except OpticsError as error:
-            self._browser_start_error = explain(error).summary
-            self._note_failure(self._browser_start_error, error.code, EventStatus.ERROR)
+            self._case_start_error = explain(error).summary
+            self._note_failure(self._case_start_error, error.code, EventStatus.ERROR)
             self._last_failure_device = (error.meta or {}).get("device")
             return False
         return True
 
     @staticmethod
-    def _devices_for_browser_scope(node: TestCaseNode) -> set[str]:
+    def _devices_for_case_scope(node: TestCaseNode) -> set[str]:
         """Collect the devices used by the case and both of its hooks."""
         devices: set[str] = set()
         current: TestCaseNode | None = node
@@ -111,13 +111,13 @@ class Runner:
                     devices.add(module.device)
                 module = module.next
             current = current.next
-            if current is not None and current.starts_browser_scope:
+            if current is not None and current.starts_case_scope:
                 break
         return devices
 
-    def _browser_skip(self, kind: CaseKind) -> str | None:
-        if kind is CaseKind.TEARDOWN and self._browser_start_error:
-            return self._browser_start_error
+    def _case_start_skip(self, kind: CaseKind) -> str | None:
+        if kind is CaseKind.TEARDOWN and self._case_start_error:
+            return self._case_start_error
         return None
 
     def _use_device(self, identifier: Optional[str]) -> None:
@@ -165,13 +165,13 @@ class Runner:
 
     def _screens(self) -> list[tuple[Optional[str], Session]]:
         """Screens for the current case when isolated, or for every device in a shared run."""
-        if self._browser_start_error is not None:
+        if self._case_start_error is not None:
             return []
         if not self._devices:
             return [(None, self.screen)]
         return [
             (identifier, session) for identifier, (session, _) in self._devices.items()
-            if self._browser_scope_devices is None or identifier in self._browser_scope_devices
+            if self._case_scope_devices is None or identifier in self._case_scope_devices
         ]
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
@@ -977,8 +977,8 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        browser_ready = self._prepare_case_browser(current, dry_run)
-        if not (browser_ready and await self._run_case_modules(current, test_case_result, dry_run)):
+        case_ready = self._start_case_scope(current, dry_run)
+        if not (case_ready and await self._run_case_modules(current, test_case_result, dry_run)):
             current.state = State.COMPLETED_FAILED
             await self._send_event(
                 EntityType.TEST_CASE,
@@ -992,7 +992,7 @@ class TestRunner(Runner):
             )
             self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
             # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
-            if browser_ready and not dry_run:
+            if case_ready and not dry_run:
                 self._capture_failure_artifacts(current.name)
             return test_case_result
 
@@ -1151,7 +1151,7 @@ class TestRunner(Runner):
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
                     captured = True
-                skip = guard.reason(current.kind) or self._browser_skip(current.kind)
+                skip = guard.reason(current.kind) or self._case_start_skip(current.kind)
                 if skip is not None:
                     await self._skip_test_case(current, skip)
                 else:
@@ -1246,8 +1246,8 @@ class PytestRunner(TestRunner):
         PytestRunner.instance = self
 
     def _capture_failure_artifacts(self, test_case: str) -> None:
-        # A project with no devices block keeps the files that this runner gave it: none, unless each case has its own browser.
-        if self._devices or self.config.browser_case_isolation:
+        # A project with no devices block keeps the files that this runner gave it: none, unless each case starts its own session.
+        if self._devices or self.config.case_isolation:
             super()._capture_failure_artifacts(test_case)
 
     def _save_failure_elements(self, test_case: str, step: str) -> None:
@@ -1256,7 +1256,7 @@ class PytestRunner(TestRunner):
     async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
         with test_context.case_scope(test_case):
             node = self._cases.get(test_case) or TestCaseNode(name=test_case)
-            skip = self._guard.reason(node.kind) or self._browser_skip(node.kind)
+            skip = self._guard.reason(node.kind) or self._case_start_skip(node.kind)
             if skip is not None:
                 await self._skip_test_case(node, skip)
                 pytest.skip(skip)
