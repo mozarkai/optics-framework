@@ -294,7 +294,7 @@ class Optics:
             else:
                 return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
-            if source is not None and isinstance(e, OpticsError):
+            if isinstance(e, OpticsError):
                 raise
             raise OpticsError(
                 Code.E0503,
@@ -451,7 +451,7 @@ class Optics:
                 message = f"{config_file_path}: {message}"
             raise ConfigFileError(
                 e.code, message=message, details=e.details, meta=e.meta, hint=e.own_hint,
-            ) from e
+            ) from e.__cause__
         except Exception as e:
             raise ValueError(
                 f"Failed to read configuration file {config_file_path}: {e}"

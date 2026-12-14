@@ -39,3 +39,13 @@ def test_sdk_config_file_missing_still_raises_file_not_found(tmp_path):
         optics.setup_from_file(config_path)
 
     assert str(path) in str(caught.value)
+
+
+def test_sdk_config_file_error_reason_appears_once(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("driver_sources: []\nelements_sources: []\nfile_log: unknown\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
+        Optics().setup_from_file(str(path))
+
+    assert str(caught.value).count("file_log") == 1
