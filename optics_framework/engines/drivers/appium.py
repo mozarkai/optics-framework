@@ -290,6 +290,7 @@ _APP_HINT = "Make sure that the app is installed on the device and that its pack
 _LAUNCH_SETTLE_S = 5.0
 _LAUNCH_POLL_S = 0.5
 _IOS_HOME = "com.apple.springboard"
+_CONNECTIVITY = ("wifi", "data", "airplaneMode")
 
 
 def _command_executor_and_config(
@@ -444,6 +445,9 @@ class Appium(DriverInterface):
         self._page_unlisted = False
         self._logs = SessionLog()
         self._app_logcat: dict[str, AppLogcat] = {}
+        self._session_server_url: str = self.appium_server_url
+        # Wi-Fi, mobile data and airplane mode before Set Network first changed them, by _network_owner; terminate restores.
+        self._network_before: dict[tuple[str, str, str], dict[str, bool]] = {}
 
     def _require_driver(self) -> WebDriver:
         if self.driver is None:
@@ -524,10 +528,12 @@ class Appium(DriverInterface):
         return profile
 
     def _cleanup_existing_driver(self) -> None:
+        """Quit and clear current driver if present, with the network Set Network changed put back first."""
         if self.driver is None:
             return
         old_session_id = self.driver.session_id
         internal_logger.info(f"Cleaning up old driver with session_id: {old_session_id}")
+        self._restore_network(self.driver)
         try:
             internal_logger.info("Cleaning up existing driver before starting new session")
             self.driver.quit()
@@ -605,6 +611,7 @@ class Appium(DriverInterface):
             )  # type: ignore
             if self.driver is None:
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
+            self._session_server_url = self.appium_server_url
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
@@ -873,7 +880,7 @@ class Appium(DriverInterface):
             capabilities = value.get(self.RESPONSE_CAPABILITIES, value)
             if not isinstance(capabilities, dict):
                 return
-            live = {name.removeprefix("appium:") for name in capabilities}
+            live = {name.removeprefix("appium:") for name in capabilities} | {self.CAP_SESSION_DEVICE_UDID}
             configured = {k: v for k, v in (self.capabilities or {}).items() if k.removeprefix("appium:") not in live}
             capabilities = {**configured, **capabilities}
             if hasattr(driver, "caps"):
@@ -936,6 +943,7 @@ class Appium(DriverInterface):
             self._populate_attached_driver_capabilities(attached_driver)
 
             self.driver = attached_driver
+            self._session_server_url = executor
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
@@ -1002,6 +1010,7 @@ class Appium(DriverInterface):
             if event_name:
                 self.event_sdk.capture_event(event_name)
             try:
+                self._restore_network(self.driver)
                 self.driver.quit()
             except Exception as e:
                 internal_logger.warning(f"Failed to end Appium session {current_session_id}: {e}")
@@ -1826,6 +1835,61 @@ class Appium(DriverInterface):
             self.event_sdk.capture_event(event_name)
         driver.background_app(seconds)
 
+    @supported_on(ANDROID)
+    def set_network(self, state: str, event_name: Optional[str] = None) -> None:
+        """Offline turns Wi-Fi and mobile data off. Online turns airplane mode off and turns back on the radios that
+        were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
+        session when Wi-Fi goes off, so drive it over USB."""
+        driver = self._require_driver()
+        device = self._network_owner(driver)
+        before = self._network_before.get(device)
+        try:
+            if before is None:
+                before = self._read_connectivity(driver)
+            if event_name:
+                self.event_sdk.capture_event(event_name)
+            driver.execute_script("mobile: setConnectivity", self._connectivity_for(state, before))
+        except WebDriverException as e:
+            if before and self.is_dead_session_error(e):
+                self._network_before.setdefault(device, before)
+            raise_if_session_dead(e)
+            raise OpticsError(Code.E0401, message=f"Could not set the network {state}: {plain(e)}", cause=e) from e
+        if before:
+            self._network_before.setdefault(device, before)
+
+    @staticmethod
+    def _read_connectivity(driver: WebDriver) -> dict[str, bool]:
+        raw = driver.execute_script("mobile: getConnectivity", {})
+        if not isinstance(raw, dict):
+            return {}
+        return {name: bool(on) for name, on in raw.items() if name in _CONNECTIVITY}
+
+    @staticmethod
+    def _connectivity_for(state: str, before: dict[str, bool]) -> dict[str, bool]:
+        if state == "offline":
+            return {"wifi": False, "data": False}
+        wifi, data = before.get("wifi", False), before.get("data", False)
+        if not (wifi or data):
+            wifi = data = True
+        return {"airplaneMode": False, "wifi": wifi, "data": data}
+
+    def _restore_network(self, driver: WebDriver) -> None:
+        """Put Wi-Fi, mobile data and airplane mode back as they were before Set Network first changed them.
+
+        A restore that fails, as on a session that died, keeps the saved state on this driver instance, so a later
+        session on the same driver reporting the same device at the same server puts it back; a session on another
+        device or server, or one that reported no ``deviceUDID``, leaves it alone."""
+        device = self._network_owner(driver)
+        before = self._network_before.get(device)
+        if not before:
+            return
+        try:
+            driver.execute_script("mobile: setConnectivity", before)
+        except Exception as e:  # the session must still quit
+            internal_logger.warning(f"Could not restore the device's network to {before}: {plain(e)}")
+            return
+        del self._network_before[device]
+
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
         driver = self._require_driver()
@@ -2362,3 +2426,10 @@ class Appium(DriverInterface):
         if not app:
             return records
         return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+
+    def _network_owner(self, driver: WebDriver) -> tuple[str, str, str]:
+        """The device at the session's Appium server. A session that reports no ``deviceUDID`` owns only what it saved
+        itself: a configured udid does not prove which phone an attached session is on."""
+        endpoint = server_address(self._session_server_url)
+        serial = (driver.capabilities or {}).get(self.CAP_SESSION_DEVICE_UDID)
+        return ("device", endpoint, str(serial)) if serial else ("session", endpoint, str(driver.session_id))
