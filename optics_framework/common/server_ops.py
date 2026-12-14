@@ -103,15 +103,16 @@ def add_probes(app: FastAPI, state: ServerState) -> None:
         return ReadinessResponse(status=readiness)
 
 
-# How long a drained server waits for a request that starts after its last session ended, such as a probe.
+# How long a drained server lets running requests finish, such as the stop of its last session or a probe.
 DRAINED_GRACE_S = 5.0
 
 
 class DrainingServer(uvicorn.Server):
     """A uvicorn server whose first SIGTERM drains: it keeps serving open sessions until they end or the timeout.
 
-    A second SIGTERM, or Ctrl-C, stops at once, as plain uvicorn does. However a drain ends, the requests still
-    running are cancelled, since an event stream never ends by itself, and the sessions are ended as at any shutdown.
+    A second SIGTERM, Ctrl-C or the drain timeout stops at once: the requests still running are cancelled and the
+    sessions are ended as at any shutdown. A drain that ends with every session ended lets running requests finish
+    for up to ``DRAINED_GRACE_S``, since the event stream of an ended session ends by itself.
     """
 
     def __init__(self, config: uvicorn.Config, state: ServerState, timeout_s: float) -> None:
@@ -135,21 +136,13 @@ class DrainingServer(uvicorn.Server):
         # uvicorn otherwise waits on running requests without a bound; the lifespan shutdown still ends the sessions
         self.config.timeout_graceful_shutdown = 0
 
-    def _stop_drained(self) -> None:
-        # A zero timeout cuts the event streams of ended sessions at once, but with no request running uvicorn would
-        # still report "Cancel 0 running task(s), timeout graceful shutdown exceeded" as an ERROR: give it a moment.
-        if self.server_state.tasks:
-            self._stop_now()
-        else:
-            self.config.timeout_graceful_shutdown = DRAINED_GRACE_S
-
     async def on_tick(self, counter: int) -> bool:
         if self._deadline is not None and not self.should_exit:
             active = self._state.in_use()
             if not active:
                 if self._drain_logged:
                     internal_logger.info("Drained: every session has ended; stopping.")
-                self._stop_drained()
+                self.config.timeout_graceful_shutdown = DRAINED_GRACE_S
                 self.should_exit = True
             elif time.monotonic() >= self._deadline:
                 internal_logger.warning("Drain timed out with %d open session(s); ending them.", active)

@@ -1772,20 +1772,26 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+_SESSION_END_POLL_S = 0.5
+
+
 async def event_generator(session: Session):
-    """
-    Generator for streaming execution events and heartbeats for a session.
-    Yields events as SSE data.
-    """
+    """Stream a session's execution events, and a heartbeat when it has none, until the session ends."""
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
+    loop = asyncio.get_running_loop()
+    last_sent = loop.time()
+    # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
+    while session_manager.get_session(session.session_id) is not None or not session.event_queue.empty():
         try:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                event = await asyncio.wait_for(session.event_queue.get(), timeout=_SESSION_END_POLL_S)
                 internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                 yield {KEY_DATA: json.dumps(event)}
+                last_sent = loop.time()
             except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
+                if loop.time() - last_sent < HEARTBEAT_INTERVAL:
+                    continue
+                last_sent = loop.time()
                 internal_logger.debug(f"Heartbeat for session {session.session_id}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_HEARTBEAT,

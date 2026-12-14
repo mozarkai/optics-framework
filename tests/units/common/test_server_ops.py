@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 
+import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI
@@ -40,10 +41,7 @@ def test_a_sigterm_drains_until_the_last_session_ends():
 
     assert (state.draining, state.readiness(), _tick(server)) == (True, "draining", False)
     sessions.clear()
-    # the event stream of the ended session is still running, and would otherwise hold the shutdown open
-    server.server_state.tasks.add(object())
     assert _tick(server) is True
-    assert server.config.timeout_graceful_shutdown == 0
 
 
 def test_a_drain_that_ends_with_nothing_running_stops_at_once_without_an_error():
@@ -67,6 +65,54 @@ def test_a_drain_that_ends_with_nothing_running_stops_at_once_without_an_error()
     finally:
         uvicorn_log.removeHandler(handler)
     assert ([record.getMessage() for record in errors], time.monotonic() - began < 3) == ([], True)
+
+
+def test_a_drain_ends_cleanly_when_the_last_session_is_stopped_while_its_events_stream(monkeypatch):
+    """The stop that ends the last session gets its answer, and its event stream ends, without an ERROR."""
+    from optics_framework.common import expose_api
+    from optics_framework.common.config_handler import Config
+    from sse_starlette.sse import AppStatus
+
+    class _ClosesOnceTheDrainEnds:
+        def terminate(self):
+            # the stop is still running when the drain ends, as with a device that takes a while to close
+            while not server.should_exit:
+                time.sleep(0.01)
+
+    monkeypatch.setattr(expose_api.server_state, "draining", False)
+    # sse_starlette ends every stream of the process once it sees a server exit; keep that out of later tests
+    monkeypatch.setattr(AppStatus, "should_exit", False)
+    session_id = expose_api.session_manager.create_session(Config(), None, None, None, None)
+    expose_api.session_manager.get_session(session_id).driver = _ClosesOnceTheDrainEnds()
+    errors = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = errors.append
+    uvicorn_log = logging.getLogger("uvicorn.error")
+    uvicorn_log.addHandler(handler)
+    server = DrainingServer(
+        uvicorn.Config(expose_api.app, port=0, log_config=None), expose_api.server_state, 60)
+    seen = {}
+
+    def client():
+        while not server.started:
+            time.sleep(0.01)
+        base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        with httpx.Client(base_url=base, timeout=10) as http:
+            with http.stream("GET", f"/v1/sessions/{session_id}/events") as stream:
+                server.handle_exit(signal.SIGTERM, None)
+                seen["stop"] = http.delete(f"/v1/sessions/{session_id}/stop").status_code
+                seen["stream"] = sum(1 for _ in stream.iter_lines())
+
+    reader = threading.Thread(target=client, daemon=True)
+    reader.start()
+    began = time.monotonic()
+    try:
+        server.run()
+    finally:
+        uvicorn_log.removeHandler(handler)
+    reader.join(5)
+    assert (seen.get("stop"), "stream" in seen, [r.getMessage() for r in errors]) == (200, True, [])
+    assert time.monotonic() - began < 5
 
 
 def test_a_drain_ends_at_its_timeout_with_sessions_still_open():
