@@ -149,9 +149,17 @@ def test_disallowed_origin_refused_before_launch(broker):
     assert host.received == []
 
 
-@pytest.mark.parametrize("allowed", ["https://bücher.example", "https://xn--bcher-kva.example"], ids=["allowed as written", "allowed in punycode"])
-@pytest.mark.parametrize("url", ["https://bücher.example/shelf", "https://xn--bcher-kva.example/shelf"], ids=["url as written", "url in punycode"])
-def test_an_internationalized_origin_is_allowed_however_it_is_spelled(broker, allowed, url):
+BUCHER = "https://xn--bcher-kva.example"
+
+
+@pytest.mark.parametrize(("allowed", "url", "browser_origin"), [
+    pytest.param("https://bücher.example", "https://bücher.example/shelf", BUCHER, id="both as written"),
+    pytest.param("https://bücher.example", f"{BUCHER}/shelf", BUCHER, id="allowed as written, url in punycode"),
+    pytest.param(BUCHER, "https://bücher.example/shelf", BUCHER, id="allowed in punycode, url as written"),
+    pytest.param(BUCHER, f"{BUCHER}/shelf", BUCHER, id="both in punycode"),
+    pytest.param("https://ΟΣ-1.example", "https://xn---1-ibcq.example/", "https://xn---1-ibcq.example", id="a capital final sigma"),
+])
+def test_an_internationalized_origin_is_allowed_however_it_is_spelled(broker, allowed, url, browser_origin):
     def loading_tab(method: str, params: dict[str, Any]) -> Any:
         return {"loaded": True} if method == "page.navigate" else tab_handler(method, params)
 
@@ -160,7 +168,7 @@ def test_an_internationalized_origin_is_allowed_however_it_is_spelled(broker, al
         driver.launch_app(url)
         driver.terminate()
     told = {tuple(m["params"]["allowedOrigins"]) for m in host.received if "allowedOrigins" in m["params"]}
-    assert told == {("https://xn--bcher-kva.example",)}, "the extension compares against the browser's punycode origin"
+    assert told == {(browser_origin,)}, "the extension compares against the browser's punycode origin"
 
 
 def test_auto_launch_opens_the_profile_with_the_extension(broker, fake_chrome, launches):

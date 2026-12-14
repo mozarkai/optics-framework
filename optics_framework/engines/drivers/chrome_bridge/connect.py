@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import idna
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -60,12 +60,15 @@ def _port_suffix(parts: Any, scheme: str) -> str | None:
     return f":{port}" if port is not None and port != _DEFAULT_PORTS[scheme] else ""
 
 
-def _ascii_host(host: str) -> str:
-    """``host`` as a browser writes it in an origin: an internationalized name in punycode (UTS #46, as in URLs)."""
+def _origin_host(parts: SplitResult) -> str:
+    """The host as a browser writes it in an origin: an internationalized name in punycode (UTS #46, as in URLs).
+    UTS #46 maps the host as written: ``hostname`` is lowercased by ``str.lower``, which turns a final Σ into ς."""
+    host = parts.hostname or ""
     if host.isascii():
         return host
+    written = parts.netloc.rpartition("@")[2].partition(":")[0]
     try:
-        return idna.encode(host, uts46=True, transitional=False).decode("ascii")
+        return idna.encode(written, uts46=True, transitional=False).decode("ascii")
     except idna.IDNAError:
         return host
 
@@ -74,7 +77,7 @@ def origin_of(url: str) -> str | None:
     """Normalized ``scheme://host[:port]`` origin for an ``http`` or ``https`` URL, else ``None``."""
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()
-    host = _ascii_host((parts.hostname or "").lower())
+    host = _origin_host(parts)
     if scheme not in _DEFAULT_PORTS or not host:
         return None
     suffix = _port_suffix(parts, scheme)
