@@ -54,9 +54,9 @@ from optics_framework.common.events import (
     Event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, dry_run_warnings,
-    names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates,
-    undefined_names,
+    bind_params, check_dry_run_args, defined_variables, dry_run_args, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder,
+    dry_run_value, names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments,
+    step_candidates, undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1102,6 +1102,7 @@ class TestRunner(Runner):
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
@@ -1118,7 +1119,7 @@ class TestRunner(Runner):
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
-        self._dry_run_warnings += dry_run_warnings(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        self._dry_run_warnings += check_dry_run_args(method, args)
         others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
         self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:

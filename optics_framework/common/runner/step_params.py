@@ -607,17 +607,26 @@ def undefined_names(
     return [undefined(*first)] if first else []  # type: ignore[misc]
 
 
-def dry_run_warnings(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str]:
-    """The warnings of a ``checked_args_in_dry_run`` step, whose check gets each param's first value as ``dry_run_value`` reads it."""
-    check = getattr(method, "_dry_run_args_check", None)
-    if check is None:
-        return []
+def dry_run_args(method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str]) -> list[str | None] | None:
+    """Each param of a ``checked_args_in_dry_run`` step as a run reads it, read before the step defines its own names.
+
+    A whole ``${name}`` is ``None`` when only the run knows its value: another step may define it, or it holds a placeholder.
+    Other text is as written, since the keyword reads it itself. ``None`` when the step has no such check.
+    """
+    if getattr(method, "_dry_run_args_check", None) is None:
+        return None
     written, _ = utils.split_store_as(params)
     others = project_names - Counter(names_a_step_may_define(method, params))
-    first_values = [candidates[0] for candidates in step_candidates(method, written, elements)]
-    args = [
-        value if isinstance(value, str) and not (_referenced_names(raw, value) & others.keys())
-        and not holds_dry_run_placeholder(value, elements) else None
-        for raw, value in zip(written, first_values)
+    first = [candidates[0] for candidates in step_candidates(method, written, elements)]  # type: ignore[arg-type]
+    passed, _ = step_arguments(method, first, elements)  # type: ignore[arg-type]
+    return [
+        None if utils.whole_var_name(raw) is not None
+        and (_referenced_names(raw, candidate) & others.keys() or holds_dry_run_placeholder(value, elements)) else value
+        for raw, candidate, value in zip(written, first, passed)
     ]
-    return check(method.__self__, args)  # type: ignore[union-attr]
+
+
+def check_dry_run_args(method: Callable[..., Any] | None, args: list[str | None] | None) -> list[str]:
+    """Run a ``checked_args_in_dry_run`` step's check on what ``dry_run_args`` read; what it raises fails the step, and it returns warnings."""
+    check = getattr(method, "_dry_run_args_check", None)
+    return check(method.__self__, args) if check is not None and args is not None else []  # type: ignore[union-attr]
