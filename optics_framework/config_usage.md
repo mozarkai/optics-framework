@@ -317,6 +317,12 @@ json_path: "./logs/test_logs.json"
 ocr_while_waiting: true  # on by default; set to false to turn off
 ```
 
+### fallbacks_while_waiting
+- What it does: When an element has more than one value (`Element_ID`, `Element_ID_2`, ...), a lookup that waits in the app (Playwright, Selenium, Chrome) stops waiting for a value once a value after it is on the screen, and the step goes on to that value. A stale first locator then costs about one look instead of `element_timeout_ms`. When the later value cannot take the action either, the step tries every value again with its whole wait. A step with an area of interest waits for each value as before. On by default; set to `false` to wait for each value in turn.
+```bash
+fallbacks_while_waiting: true  # on by default; set to false to turn off
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash

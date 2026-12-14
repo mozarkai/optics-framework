@@ -84,6 +84,42 @@ def test_suite_replays_a_sign_in_journey(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_stale_first_locator_costs_one_look_not_a_timeout(tmp_path, server_url):
+    project = _project(tmp_path, server_url, [
+        "Enter Text,${password_field},secret", "Press Element,${sign_in}", "Assert Presence,Welcome",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\npassword_field,css=#password,\nsign_in,css=#stale-sign-in-id,Sign in\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml")  # nosec B314
+    press = next(kw for kw in report.iter("kw") if kw.get("name") == "Press Element")
+    # The default element_timeout_ms is 10000; "Sign in" is on the page from the start.
+    assert float(press.get("elapsed")) < 5.0
+
+
+def test_a_later_locator_whose_click_was_intercepted_gets_its_own_try(tmp_path, server_url):
+    # A cover takes the first click on #submit, so the ladder tries again with whole waits and presses it once the
+    # cover is gone.
+    page = tmp_path / "covered.html"
+    page.write_text(
+        "<button id='submit' onclick=\"document.body.append('Paid')\">Submit</button>"
+        "<div id='cover' style='position:fixed;inset:0'></div>"
+        "<script>setTimeout(() => document.getElementById('cover').remove(), 3000);</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, server_url, [
+        f"Launch Other App,{page.as_uri()}", "Press Element,${submit}", "Assert Presence,Paid",
+    ])
+    (tmp_path / "test_data" / "elements.csv").write_text(
+        "Element_Name,Element_ID,Element_ID_2\nsubmit,css=#gone,css=#submit\n", encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_native_dropdown_fails_without_clicking_an_unrelated_button(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'state.html').as_uri()}",

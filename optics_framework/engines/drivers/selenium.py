@@ -6,6 +6,8 @@ import re
 
 from selenium import webdriver
 from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    ElementNotInteractableException,
     InvalidSessionIdException,
     NoSuchElementException,
     NoSuchWindowException,
@@ -38,7 +40,7 @@ from optics_framework.common.session_liveness import is_webdriver_server_unreach
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
-from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.error import Code, NotActed, OpticsError, plain
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -453,9 +455,15 @@ class SeleniumDriver(DriverInterface):
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
             timestamp = None
-            for _ in range(repeat):
+            for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
-                element.click()
+                try:
+                    element.click()
+                except (ElementClickInterceptedException, ElementNotInteractableException) as e:
+                    if count:
+                        raise
+                    # WebDriver refuses the first click before it sends it, so the page got nothing.
+                    raise NotActed(f"The page did not take the press: {plain(e)}", cause=e) from e
             internal_logger.debug(
                 f"Pressed element {repeat} times with event: {event_name}")
             if event_name and timestamp is not None:
