@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from contextlib import contextmanager
+from copy import deepcopy
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
@@ -18,7 +19,7 @@ import requests
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
-from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
+from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData, TableValues
 from optics_framework.common.caller_policy import open_api_session, refuse_private_target, refuse_server_read, url_origin
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
@@ -133,15 +134,16 @@ def reads_environment(file_path: Any) -> bool:
     return isinstance(file_path, str) and file_path.startswith(ENV_SOURCE_PREFIX)
 
 
-def raw_params(*indices):
-    """Decorator to mark parameter indices that should remain unresolved."""
+def raw_params(*indices: int, references: tuple[int, ...] = ()):
+    """Keep params as written. References still need to name existing inputs in a dry run."""
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             return func(*args, **kwargs)
 
-        wrapper._raw_param_indices = indices  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        wrapper._raw_param_indices = (*indices, *references)  # pylint: disable=protected-access  # type: ignore[attr-defined]
+        wrapper._raw_references = references  # pylint: disable=protected-access  # type: ignore[attr-defined]
         return wrapper
 
     return decorator
@@ -368,13 +370,14 @@ class FlowControl:
 
     @runs_module("target")
     @defines_variables(_loop_variables)
-    @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
+    @raw_params(1, 3, 5, 7, 9, 11, 13, 15, references=(2, 4, 6, 8, 10, 12, 14, 16))
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
 
         :param target: The module name to execute in the loop.
         :param args: A single count (e.g. ``"5"``), or variable-iterable pairs
-            (e.g. ``"${user}", "a|b|c"``) to iterate one value per run. An iterable is a JSON
+            (e.g. ``"${user}", "a|b|c"``) to iterate one value per run. A direct reference to a
+            Read Data table iterates its rows. Other iterables can be a JSON
             list (``["a", "b"]``), values separated by ``|``, or else one value.
         :return: One result list per iteration.
         """
@@ -482,25 +485,29 @@ class FlowControl:
         return parsed_iterables
 
     def _parse_single_iterable(self, iterable: Any, variable: str) -> List[Any]:
-        """Parses a single iterable: a JSON list, pipe-separated values, a list, or else one value."""
-        if isinstance(iterable, str):
-            if iterable.lstrip().startswith("["):
-                try:
-                    return json.loads(iterable)
-                except json.JSONDecodeError:
-                    internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
-            if '|' in iterable:
-                return [value.strip() for value in iterable.split('|')]
-            # Read Data stores a result of one row as its text, so that text is one value, not an error.
-            return [iterable] if iterable else []
-        elif isinstance(iterable, list):
-            # Handle case where we get a list with a single string that contains pipe-separated values
-            if len(iterable) == 1 and isinstance(iterable[0], str) and '|' in iterable[0]:
-                values = [value.strip() for value in iterable[0].split('|')]
-                return values
+        """Keep a referenced table's row boundaries before interpreting text as a list."""
+        if isinstance(iterable, list):
             return iterable
-        else:
-            raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
+        if not isinstance(iterable, str):
+            raise OpticsError(Code.E0403, message=f"Expected a list or text for iterable of variable '{variable}', got {type(iterable).__name__}.")
+        elements = self._get_or_create_session_elements()
+        name = utils.whole_var_name(iterable)
+        if name is not None:
+            values = elements.get_element(name)
+            if isinstance(values, TableValues):
+                return values.rows
+            iterable = self._resolve_param(iterable)
+        elif "${" in iterable:
+            params = utils.substitute_inline(self._parse_single_iterable, [iterable], elements)
+            iterable = utils.unescape_vars(self._parse_single_iterable, params)[0]
+        if iterable.lstrip().startswith("["):
+            try:
+                return json.loads(iterable)
+            except json.JSONDecodeError as exc:
+                raise OpticsError(Code.E0403, message=f"Invalid JSON list for variable '{variable}'.") from exc
+        if '|' in iterable:
+            return [value.strip() for value in iterable.split('|')]
+        return [iterable] if iterable else []
 
     @substitutes_own_vars
     def condition(self, *args: str) -> Optional[List[Any]]:
@@ -690,7 +697,7 @@ class FlowControl:
         select_cols, filter_expr = self._parse_query_string(query)
         df = self._apply_filter(df, filter_expr, query)
         df = self._apply_column_selection(df, select_cols)
-        return self._store_result(elem_name, *self._format_result(df))
+        return self._store_result(elem_name, df)
 
     def _load_data_frame(self, file_path, *, raw_env: bool = False):
         """Loads data into a DataFrame from list, file, or environment variable."""
@@ -861,12 +868,7 @@ class FlowControl:
         return df
 
     def _format_result(self, df) -> tuple[str, List[Any], List[str]]:
-        """The text to store, the value to return and the cells to mask on their own under a secret name.
-
-        One row is stored as its cells joined by commas. Any other number of rows is stored as a JSON
-        list, which Run Loop iterates: of the values when there is one column, else of the rows. Run Loop
-        hands each value on alone, so each cell is masked as well as the whole text.
-        """
+        """The text to store, the value to return and the cells to mask on their own under a secret name."""
         rows = [[str(cell) for cell in row] for row in df.values.tolist()]
         internal_logger.debug(f"[READ_DATA] Resulting data: {len(rows)} row(s).")
         if len(rows) == 1:
@@ -874,14 +876,15 @@ class FlowControl:
         values = [row[0] for row in rows] if len(df.columns) == 1 else rows
         return json.dumps(values, ensure_ascii=False), values, [cell for row in rows for cell in row]
 
-    def _store_result(self, elem_name, store_value, result, cells):
+    def _store_result(self, elem_name: str, df) -> list[Any]:
+        store_value, result, cells = self._format_result(df)
         runner_elements = self.session.elements
         if isinstance(runner_elements, ElementData):
             for text in (store_value, *cells):
                 register_secret(runner_elements.secrets, elem_name, text)
             internal_logger.debug(f"[READ_DATA] Storing value under element '{elem_name}': {store_value}")
-            runner_elements.remove_element(elem_name)
-            runner_elements.add_element(elem_name, store_value)
+            loop_rows = [store_value] if len(df) == 1 else deepcopy(result)
+            runner_elements.store(elem_name, store_value, rows=loop_rows)
         else:
             internal_logger.warning("[READ_DATA] Cannot store value: session.elements is not an ElementData instance.")
         return result

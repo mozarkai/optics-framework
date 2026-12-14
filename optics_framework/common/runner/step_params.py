@@ -151,10 +151,21 @@ def name_locators(
     test_context.element_names.set(names)
 
 
+def _validate_raw_references(method: Callable, params: list[Any], elements: ElementData, undefined: Callable[[str], OpticsError]) -> None:
+    """Check inputs a keyword resolves itself, even when a dry run skips its body."""
+    for index in getattr(method, "_raw_references", ()):
+        if index >= len(params):
+            continue
+        for name in _referenced_names(params[index]):
+            if not elements.get_element(name):
+                raise undefined(name)
+
+
 def step_candidates(method: Callable, params: List[Any], elements: ElementData, undefined: Callable[[str], OpticsError] = undefined_element) -> List[List[Any]]:
     """Each param's values for the fallback ladder: every value of a whole ``${name}`` or expandable ``key=${name}`` param, else the param itself."""
     raw = utils.raw_param_indices(method)
     valid_named = _expandable_named_params(method)
+    _validate_raw_references(method, params, elements, undefined)
     candidates = []
     for i, param in enumerate(params):
         if i in raw:

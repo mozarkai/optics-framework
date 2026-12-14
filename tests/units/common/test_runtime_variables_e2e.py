@@ -127,7 +127,9 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "name == 'bob';", [("bob", "pin-7395")]),
     ("name,pin\n\"a, b\",pin-4821\nx|y,pin-7395\nAsha ह,pin-6150\n", "",
      [("a, b", "pin-4821"), ("x|y", "pin-7395"), ("Asha ह", "pin-6150")]),
-], ids=["several rows", "one row", "a value holding |"])
+    ("name,pin\nalice,pin-4821\nx|y,pin-7395\n", "name == 'x|y';", [("x|y", "pin-7395")]),
+    ('name,pin\nalice,pin-4821\n"[1, 2]",pin-7395\n', "name == '[1, 2]';", [("[1, 2]", "pin-7395")]),
+], ids=["several rows", "one row", "a value holding |", "one row with a pipe", "one row resembling a JSON list"])
 def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, users, where, entered):
     (tmp_path / "users.csv").write_text(users, encoding="utf-8")
     results = run({"Body": [("Enter Text", "${name}", "${pin}")],
@@ -139,6 +141,25 @@ def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, 
     assert results["TC"].status == "PASS"
     assert [c[1:] for c in device.calls if c[0] == "enter_text"] == entered
     assert not any(pin in _logs(tmp_path) for _, pin in entered)
+
+
+@pytest.mark.parametrize("overwrite", [
+    ("Evaluate", "${names}", "'x|y'"),
+    ("Evaluate", "${copy}", "'x|y'", "store_as=names"),
+], ids=["remove and add", "store_as"])
+def test_overwriting_a_table_with_identical_text_restores_literal_loop_parsing(run, device, tmp_path, overwrite):
+    (tmp_path / "names.csv").write_text("name\nx|y\n", encoding="utf-8")
+    results = run({
+        "Body": [("Enter Text", "#field", "${item}")],
+        "M": [("Read Data", "${names}", "names.csv"),
+              ("Enter Text", "#field", "${names}"),
+              ("Run Loop", "Body", "${item}", "${names}"),
+              overwrite,
+              ("Run Loop", "Body", "${item}", "${names}")],
+    }, {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert device.calls == [("enter_text", "#field", value) for value in ("x|y", "x|y", "x", "y")]
 
 
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
@@ -234,13 +255,14 @@ READ = [("Get Text", "${price_label}", "store_as=price")]
 @pytest.mark.parametrize("modules, status, reason", [
     ({"Read": READ, "M": [("Execute Module", "Read"), ("Evaluate", "${old}", "${price}")]}, "PASS", None),
     ({"Read": READ, "M": [("Run Loop", "Read", "2"), ("Press Element", "${price}")]}, "PASS", None),
+    ({"Read": READ, "M": [("Run Loop", "Read", "${item}", "${missing}")]}, "FAIL", "${missing} is not defined"),
     ({"Read": READ, "M": [("Execute Module", "module_name=Read"), ("Press Element", "${price}")]}, "PASS", None),
     ({"Read": [("Sleep", "0")], "M": [("Evaluate", "${target}", "'Read'"), ("Execute Module", "${target}")]}, "PASS", None),
     ({"Read": READ, "Outer": [("Read",)], "M": [("Execute Module", "Outer"), ("Press Element", "${price}")]}, "PASS", None),
     ({"Self": [("Run Loop", "Self", "1")], "M": [("Execute Module", "Self")]}, "FAIL", "'Self' runs itself"),
     ({"Read": [("Get Txt", "#price")], "M": [("Execute Module", "Read")]}, "FAIL", "Get Txt"),
     ({"M": [("Execute Module", "Missing")]}, "FAIL", "Missing"),
-], ids=["execute module", "run loop", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module"])
+], ids=["execute module", "run loop", "missing iterable", "named param", "name only the run knows", "module as a step", "runs itself", "bad step inside", "missing module"])
 def test_a_dry_run_walks_the_modules_execute_module_and_run_loop_run(run, device, modules, status, reason):
     results = run(modules, {"TC": ["M"]}, dry=True)
 
@@ -309,17 +331,18 @@ def test_invalid_loop_names_leave_body_and_existing_values_untouched(run, device
 def test_distinct_loop_variables_reach_each_body_iteration(run, device):
     results = run(
         {"Body": [("Enter Text", "#field", "${user}:${role}")],
-         "Loop": [("Run Loop", "Body", "${user}", "a|b", "${role}", "c|d")]},
-        {"TC": ["Loop"]},
+         "Loop": [("Run Loop", "Body", "${user}", '["a|b", "c"]', "${role}", "${first}|e")]},
+        {"TC": ["Loop"]}, elements={"first": "d"},
     )
 
     assert results["TC"].status == "PASS"
-    assert device.calls == [("enter_text", "#field", "a:c"), ("enter_text", "#field", "b:d")]
+    assert device.calls == [("enter_text", "#field", "a|b:d"), ("enter_text", "#field", "c:e")]
 
 
-def test_run_loop_without_count_or_variables_fails_with_e0403(run, device, tmp_path):
+@pytest.mark.parametrize("args", [(), ("${item}", "[a, b")], ids=["missing iterable", "malformed JSON list"])
+def test_invalid_run_loop_arguments_fail_with_e0403(run, device, tmp_path, args):
     results = run(
-        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body")]},
+        {"Body": [("Press Element", "#body")], "Loop": [("Run Loop", "Body", *args)]},
         {"TC": ["Loop"]},
     )
 
