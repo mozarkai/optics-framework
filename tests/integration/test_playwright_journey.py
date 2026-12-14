@@ -854,6 +854,8 @@ def test_serve_gives_a_remote_caller_the_console_of_its_own_context_only(
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
     monkeypatch.setattr(expose_api, "server_reads_allowed", False)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "127.0.0.1")
+    monkeypatch.setenv("OPTICS_BROWSER_ALLOWED_HOSTS", "localhost")
 
     with TestClient(expose_api.app) as client:
         started = client.post("/v1/sessions/start", json={

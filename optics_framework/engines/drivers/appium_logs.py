@@ -94,16 +94,18 @@ class AppLogcat:
 
     def _own_lines(self, records: list[LogRecord]) -> list[LogRecord]:
         """Only the lines the app's processes wrote, for a reader that must not see another app's. An id from "Start
-        proc" counts from that line on, since before it the id may still have been another app's. An id from a crash
+        proc" counts only on ActivityManager's line, and from that line on, since before it the id may still have been
+        another app's. An id from a crash
         report counts only when its own process wrote the report, since another may claim any id, and only back to
         that crash's "FATAL EXCEPTION"."""
         pids, kept = set(self._pids), set()
         for index, record in enumerate(records):
             line = record["message"]
             found = self._started.search(line)
-            if found and (found.group(1) or found.group(2) == _writer(line)):
-                pids.add(found.group(1) or found.group(2))
-                kept.update(_crash_report(records, index) if found.group(2) else ())
+            started, crashed = (found.group(1), found.group(2)) if found else (None, None)
+            if (started and _ACTIVITY_MANAGER.search(line)) or (crashed and crashed == _writer(line)):
+                pids.add(started or crashed)
+                kept.update(_crash_report(records, index) if crashed else ())
             if _writer(line) in pids:
                 kept.add(index)
             self._end(line, pids)

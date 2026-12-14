@@ -38,6 +38,7 @@ class DeviceLogs:
 
 def session(monkeypatch, tmp_path, capabilities, logs, remote=False):
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"getLog": logs}).remote)
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
     optics = Optics()
     optics.setup(config={
         "driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723", "capabilities": capabilities}}],
@@ -135,6 +136,7 @@ def test_a_remote_session_gets_only_the_lines_the_apps_processes_write(monkeypat
                 "12-04 10:52:23.639  4500  4500 E AndroidRuntime: java.lang.IllegalStateException: cart",
                 "12-04 10:52:23.639  4500  4500 E AndroidRuntime: Process: in.app, PID: 4500",
                 "12-04 10:52:23.700  1859  1900 W GoogleApp: Process: in.app, PID: 2200",
+                "12-04 10:52:23.750  1859  1900 W GoogleApp: Start proc 2200:in.app/u0a190 for activity in.app/.Main",
                 "12-04 10:52:23.800  2200  2200 I Contacts: another app's line")
 
     assert before == []
