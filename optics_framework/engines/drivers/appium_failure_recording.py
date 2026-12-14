@@ -33,8 +33,8 @@ class AndroidFailureRecording:
         try:
             with _recording_timeout(driver):
                 driver.start_recording_screen(timeLimit=180, bitRate=1_000_000)
-        except Exception:
-            internal_logger.warning("[Appium] Could not start the failure recording")
+        except Exception as exc:
+            internal_logger.warning("[Appium] Could not start the failure recording: %s", exc)
         else:
             self._driver = driver
 
@@ -45,8 +45,8 @@ class AndroidFailureRecording:
         try:
             with _recording_timeout(driver):
                 payload = driver.stop_recording_screen()
-        except Exception:
-            internal_logger.warning("[Appium] Could not stop or export the failure recording")
+        except Exception as exc:
+            internal_logger.warning("[Appium] Could not stop or export the failure recording: %s", exc)
             return
         if not keep or not payload:
             return
@@ -54,13 +54,14 @@ class AndroidFailureRecording:
             internal_logger.warning("[Appium] Screen recording response was not encoded video")
             return
         try:
-            video = base64.b64decode(payload, validate=True)
+            video = base64.b64decode("".join(payload.split()), validate=True)
             if self._directory is None:
                 self.output_dir.mkdir(parents=True, exist_ok=True)
                 self._directory = Path(tempfile.mkdtemp(prefix="appium-recordings-", dir=self.output_dir))
             path = self._directory / f"recording-{len(self._staged) + 1}.partial"
             path.write_bytes(video)
             self._staged.append(path)
+            internal_logger.info("[Appium] Staged failure recording %s", path)
         except (OSError, ValueError):
             internal_logger.warning("[Appium] Could not stage the failure recording")
 

@@ -447,13 +447,14 @@ class Appium(DriverInterface):
 
         self.appium_server_url: str = str(config.get(self.CONFIG_URL, self.DEFAULT_APPIUM_URL))
 
-        capabilities = dict(config.get(self.CONFIG_CAPABILITIES, {}))
+        capabilities = promote_appium_options(dict(config.get(self.CONFIG_CAPABILITIES) or {}))
         self._record_on_failure = capabilities.pop("record_on_failure", False)
+        capabilities.pop("appium:record_on_failure", None)
         if not isinstance(self._record_on_failure, bool):
             raise OpticsError(Code.E0501, message="capabilities.record_on_failure must be true or false.")
         self._failure_recording: AndroidFailureRecording | None = None
 
-        self.capabilities: Dict[str, Any] = promote_appium_options(capabilities)
+        self.capabilities: Dict[str, Any] = capabilities
         self._capture_responses = self.capabilities.get("capture_responses", False)
         if not isinstance(self._capture_responses, bool):
             raise OpticsError(Code.E0501, message="Appium capability capture_responses must be a boolean")
@@ -2580,12 +2581,15 @@ class Appium(DriverInterface):
         if not self._record_on_failure or self._active_platform() != ANDROID:
             return None
         recording = self._failure_recording = AndroidFailureRecording(output_dir)
+        if self.driver is not None and not isinstance(self.driver, SessionAttachmentWebDriver):
+            recording.start(self.driver)
 
         def finish(failed: bool) -> list[Path]:
             try:
                 return recording.finish(failed)
             finally:
-                self._failure_recording = None
+                if self._failure_recording is recording:
+                    self._failure_recording = None
 
         return finish
 
