@@ -2514,6 +2514,7 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
     ("Tall under a sideways clip", True),
     ("Inside a boxless parent", True),
     ("Faded banner", False),
+    ("Faded button", False),
 ])
 def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, engine, label, shown):
     project = _project(tmp_path, [
@@ -2583,6 +2584,7 @@ PINNED_SHOWN = {
     "Tall under a sideways clip": True,
     "Inside a boxless parent": True,
     "Faded banner": False,
+    "Faded button": False,
 }
 
 
