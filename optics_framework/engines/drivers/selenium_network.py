@@ -15,8 +15,9 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart
 
-# network.addDataCollector and network.getData, which read a response body over BiDi, arrived in Selenium 4.44.
-BIDI_NETWORK_SELENIUM = (4, 44)
+# network.addDataCollector and network.getData arrived in Selenium 4.44, but until 4.50 its network events carried only
+# their own field (response, initiator, error text), with no request, context or timestamp to match them by.
+BIDI_NETWORK_SELENIUM = (4, 50)
 # The browser keeps each response body up to this encoded size for getData. NetworkCapture then applies
 # its own 1 MB limit to the decoded body, so a small gzip body that decodes past 1 MB is still "too large".
 _KEPT_BODY_BYTES = 20_000_000

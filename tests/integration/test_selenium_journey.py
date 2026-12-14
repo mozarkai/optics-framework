@@ -706,10 +706,10 @@ def test_sdk_wait_before_launch_reports_missing_page(tmp_path):
         sdk.quit()
 
 
-def test_a_selenium_older_than_4_44_refuses_wait_for_response(tmp_path, server_url, shop, monkeypatch):
+def test_a_selenium_older_than_4_50_refuses_wait_for_response(tmp_path, server_url, shop, monkeypatch):
     import selenium
 
-    monkeypatch.setattr(selenium, "__version__", "4.43.0")
+    monkeypatch.setattr(selenium, "__version__", "4.49.0")
     sdk = _sdk(tmp_path, server_url, CAPABILITIES)
     try:
         sdk.launch_app(f"{shop}/network.html")
@@ -719,5 +719,5 @@ def test_a_selenium_older_than_4_44_refuses_wait_for_response(tmp_path, server_u
     finally:
         sdk.quit()
     assert caught.value.code == Code.E0105
-    assert "selenium 4.44 or later" in str(caught.value)
-    assert "4.43.0 is installed" in str(caught.value)
+    assert "selenium 4.50 or later" in str(caught.value)
+    assert "4.49.0 is installed" in str(caught.value)
