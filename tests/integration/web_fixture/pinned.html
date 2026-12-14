@@ -33,5 +33,9 @@
   <div style="height: 0; overflow: hidden">
     <div style="position: fixed; top: 500px; opacity: 0">Faded button</div>
   </div>
+  <div style="transform: translateZ(0); height: 0; overflow: hidden">
+    <div id="lifted" popover style="inset: auto; margin: 0; left: 300px; top: 10px">Popover over a transform</div>
+  </div>
+  <script>document.getElementById('lifted').showPopover()</script>
 </body>
 </html>
