@@ -255,6 +255,13 @@ class TestDateEvaluate:
             flow_control.date_evaluate("${d}", "2025-08-14", expression)
         assert raised.value.code is Code.E0403
 
+    @pytest.mark.parametrize("expression", ["+3 weeks", "-1 month"])
+    def test_non_day_unit_raises_unit_error(self, flow_control, expression):
+        with pytest.raises(OpticsError) as raised:
+            flow_control.date_evaluate("${d}", "2025-08-14", expression)
+        assert raised.value.code is Code.E0403
+        assert "Unsupported unit in expression" in str(raised.value)
+
 
 @pytest.mark.parametrize(
     ("raw_val", "expected_default"),
