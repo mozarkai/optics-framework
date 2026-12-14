@@ -433,7 +433,7 @@ def _sources(capabilities):
 def _network_project(tmp_path, browser_server, shop, steps):
     url, capabilities = browser_server
     # JSON is YAML, and the doubled braces survive _project's format().
-    config = json.dumps(_sources(capabilities)).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
+    config = json.dumps(_sources({**capabilities, "capture_responses": True})).replace("{", "{{").replace("}", "}}").replace("{{url}}", "{url}")
     return _project(tmp_path, url, steps, config=config, launch_url=f"{shop}/network.html")
 
 
@@ -456,29 +456,6 @@ def _failure(project):
     return failure.get("message", "")
 
 
-def test_capture_runs_only_for_a_project_that_waits_for_a_response(tmp_path, browser_server, shop, monkeypatch):
-    from selenium import webdriver
-
-    remote, bidi = webdriver.Remote, []
-
-    def remembered(*args, **kwargs):
-        browser = remote(*args, **kwargs)
-        bidi.append("webSocketUrl" in browser.capabilities)
-        return browser
-
-    monkeypatch.setattr(webdriver, "Remote", remembered)
-    # No capability asks for capture, and the press's response comes before the wait that claims it.
-    waits = _network_project(tmp_path / "waits", browser_server, shop, [
-        "Press Element,Load orders",
-        "Assert Presence,Loaded orders",
-        "Wait For Response,/api/orders,path=$.n,condition=$ == 2",
-    ])
-    presses = _network_project(tmp_path / "presses", browser_server, shop, ["Press Element,Load orders"])
-
-    assert (run_project(waits, use_printer=False), run_project(presses, use_printer=False)) == (True, True)
-    assert bidi == [True, False]
-
-
 def test_without_capture_responses_a_session_opens_no_bidi_and_its_wait_names_the_capability(server_url, shop):
     from selenium.webdriver.common.by import By
 
@@ -497,7 +474,7 @@ def test_without_capture_responses_a_session_opens_no_bidi_and_its_wait_names_th
     finally:
         driver.terminate()
 
-    assert (bidi, offered, refused.value.code) == (None, False, Code.E0104)
+    assert (bidi, offered, refused.value.code) == (None, False, Code.E0105)
     assert "capture_responses: true" in str(refused.value)
 
 

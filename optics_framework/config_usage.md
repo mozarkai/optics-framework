@@ -42,12 +42,10 @@ driver_sources:
 
 ### Selenium network responses
 
-`Wait For Response` on Selenium reads responses over WebDriver BiDi, which costs
-every action one more round trip to the WebDriver server, so it is off by default.
-A session that starts with the project's modules (`optics execute`, `optics live`, or
-`optics serve` given `modules_csv`) turns it on when a module has a `Wait For Response`
-step. Elsewhere (the SDK, `optics mcp`) set `capabilities.capture_responses: true`;
-`false` keeps it off even for a project that waits for a response.
+Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For Response`
+in Chrome, Edge or Firefox. It is off by default, as on Appium, because capture reads
+responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
+server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
 
 ### Playwright failure traces
 
