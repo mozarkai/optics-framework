@@ -595,12 +595,14 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to click using percentage coordinates: {e}")
             raise
 
+    @network_action
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, target)
         actions.pointer_action.pointer_down().pause(seconds).pointer_up()
         self._perform(actions, "long press", event_name)
 
+    @network_action
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, source)
@@ -845,6 +847,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
 
+    @network_action
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """Take Chrome offline or back online through chromedriver's network conditions, which hold for the tab in
         use and each tab the session switches to; geckodriver has none, so Firefox refuses."""

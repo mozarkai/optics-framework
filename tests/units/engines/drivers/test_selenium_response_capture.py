@@ -303,3 +303,34 @@ def test_each_isolated_case_stops_the_capture_of_the_session_it_ends(monkeypatch
 
     assert len(capturing) == 1
     assert not any(thread.name == "optics-selenium-network" for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize("act", [
+    lambda driver: driver.set_network("offline"),
+    lambda driver: driver.long_press((5, 5), 0),
+    lambda driver: driver.drag((5, 5), (9, 9)),
+], ids=["set network", "long press", "drag"])
+def test_an_action_that_can_send_a_request_makes_earlier_requests_stale(monkeypatch, act):
+    from optics_framework.common.config_handler import Config, ConfigHandler
+    from optics_framework.common.eventSDK import EventSDK
+
+    browser = SimpleNamespace(
+        session_id="s1", current_window_handle="window", window_handles=["window"], network=_Network(),
+        browsing_context=_Contexts(), capabilities={"browserName": "chrome", "webSocketUrl": "ws://127.0.0.1:9515/s1"},
+        execute_script=lambda script: time.time() * 1000, execute=lambda *args, **kwargs: {"value": None},
+        quit=lambda: None,
+    )
+    browser.w3c = True
+    monkeypatch.setattr("optics_framework.engines.drivers.selenium.webdriver.Remote", lambda **_: browser)
+    driver = SeleniumDriver({"capabilities": CAPTURING}, event_sdk=EventSDK(ConfigHandler(Config())))
+    driver.start_session()
+    handlers = browser.network.handlers
+    try:
+        handlers["before_request_sent"](_sent("r1"))
+        act(driver)
+        handlers["response_completed"](_completed("r1"))
+        with pytest.raises(OpticsError) as caught:
+            driver.wait_for_response("/api/orders", None, None, 0.3)
+    finally:
+        driver.terminate()
+    assert caught.value.code == Code.E0401
