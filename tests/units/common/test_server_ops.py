@@ -197,7 +197,7 @@ def test_a_worker_of_a_multi_worker_serve_writes_each_uvicorn_line_once(monkeypa
     given = {}
     monkeypatch.setattr(serve, "_apply_optics_logging_to_uvicorn", lambda: None)
     monkeypatch.setattr(serve.updates, "refresh_in_background", lambda *_, **__: None)
-    monkeypatch.setattr(serve.uvicorn, "run", lambda app, **options: given.update(options))
+    monkeypatch.setattr(serve, "_serve_workers", lambda options, workers: given.update(options))
     serve.run_uvicorn_server(workers=2)
     worker = (
         "import json, logging, sys, uvicorn\n"
