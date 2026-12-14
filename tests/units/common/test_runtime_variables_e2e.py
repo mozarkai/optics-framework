@@ -237,7 +237,7 @@ def test_a_dry_run_counts_a_name_evaluate_defines_by_a_named_param(run):
     ([("Evaluate", "${total}", "1 + 1", "store_as=sum")], None),
     ([("Sleep", "0"), ("Press Element", "${title_label}")], None),
 ], ids=["sleep", "sleep inside a module", "validate element", "press element", "get text", "evaluate", "no store_as"])
-def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_does(run, device, steps, stored):
+def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_does(run, steps, stored):
     modules = {"Wait": [("Sleep", "0", "store_as=waited")], "M": steps}
     dry = run(modules, {"TC": ["M"]}, dry=True)
     real = run(modules, {"TC": ["M"]})

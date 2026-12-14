@@ -55,7 +55,7 @@ from optics_framework.common.events import (
 )
 from optics_framework.common.runner.step_params import (
     bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, names_only_the_run_knows,
-    returns_nothing, split_params_by_signature, step_arguments, step_candidates,
+    refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1107,8 +1107,7 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
-        if store_as is not None and returns_nothing(method):
-            raise utils.nothing_to_store(store_as)
+        refuse_store_as_without_value(method, store_as)
         self._hold_placeholders(dry_run_names(method, value))
         if module is not None:
             self._dry_run_steps(module, path)
