@@ -82,9 +82,7 @@ _MAX_ERROR_OUTPUT_LINES = 20
 _ANDROID_PACKAGE = re.compile(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)*", re.ASCII)
 
 _CDP_EXECUTE = "opticsExecuteCdp"
-# A swipe drags the content with the finger, so on a desktop the wheel turns the other way from the swipe.
-_SWIPE_WHEEL = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
-_SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
+_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 # Android and iOS lift a list row or a draggable view only after a long press (400 to 500 ms by default), so a touch drag
 # holds before it moves; a mouse drag moves at once. The pause at the end lets the target take the hover before the drop.
 _TOUCH_DRAG_HOLD_S = 1.0
@@ -251,12 +249,10 @@ _JSON_WIRE_UNKNOWN_ERROR = 13
 
 
 class _HttpStatusErrorHandler(MobileErrorHandler):
-    """Raises for every failed HTTP reply, as Selenium's Java client does, not only for one with a W3C ``error``.
+    """Raise on every failed HTTP reply (not only W3C ``error`` payloads), matching Selenium Java.
 
-    ``MobileErrorHandler`` returns a failed reply with no W3C ``error`` as the command's result, so a page source, a
-    screenshot or a found element would be the error body and a tap would pass. BrowserStack's hub answers each
-    command on a session it dropped that way: HTTP 404 and a JSON Wire body. Selenium's handler reads its JSON Wire
-    status; one that names no particular error and says the session is gone becomes ``InvalidSessionIdException``."""
+    ``MobileErrorHandler`` otherwise returns non-W3C 4xx bodies (like BrowserStack dropped-session 404s) as command results.
+    """
 
     def check_response(self, response: dict[str, Any]) -> None:
         super().check_response(response)
@@ -303,10 +299,7 @@ def _command_executor_and_config(
     remote: bool = False,
     addresses: tuple[str, ...] = (),
 ) -> tuple[str | AppiumConnection, AppiumClientConfig | None]:
-    """The ``command_executor`` and ``client_config`` to hand ``webdriver.Remote``.
-
-    A connection built here holds its own client config, so none is returned with it.
-    """
+    """Return ``(command_executor, client_config)``; ``client_config`` is ``None`` when the executor owns it."""
     if "?" not in server_url and "#" not in server_url:
         cfg = AppiumClientConfig(remote_server_addr=server_url, timeout=timeout)
         if remote:
@@ -334,6 +327,14 @@ def _on_tv(method: Callable[..., Any]) -> Callable[..., Any]:
 
 def _wheel(driver: WebDriver, x: float, y: float, dx: float, dy: float) -> None:
     ActionChains(driver).scroll_from_origin(ScrollOrigin.from_viewport(int(x), int(y)), int(dx), int(dy)).perform()
+
+
+def _swipe_unit(direction: Any) -> tuple[int, int] | None:
+    """Turn a direction into a unit ``(dx, dy)`` vector, or log and return ``None`` if unknown."""
+    unit = _DIRECTIONS.get(direction) if isinstance(direction, str) else None
+    if unit is None:
+        internal_logger.error(f"Unknown swipe direction: {direction}")
+    return unit
 
 
 def _part_inside(rect: dict, area: dict) -> dict | None:
@@ -397,14 +398,11 @@ class Appium(DriverInterface):
     CAP_APPIUM_UDID = "appium:udid"
     CAP_SESSION_DEVICE_UDID = "deviceUDID"
     KEYCODE_MAP = {
-        # Basic keys
         SpecialKey.ENTER: 66,
         SpecialKey.TAB: 61,
         SpecialKey.BACKSPACE: 67,
         SpecialKey.SPACE: 62,
         SpecialKey.ESCAPE: 111,
-
-        # Mobile/System specific keys
         SpecialKey.BACK: 4,
         SpecialKey.HOME: 3,
         SpecialKey.MENU: 82,
@@ -414,7 +412,6 @@ class Appium(DriverInterface):
         SpecialKey.CAMERA: 27,
         SpecialKey.SEARCH: 84,
     }
-
 
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None) -> None:
         self.driver: Optional[WebDriver] = None
@@ -435,7 +432,6 @@ class Appium(DriverInterface):
             internal_logger.debug("No capabilities found in config")
             raise OpticsError(Code.E0104, message="Appium capabilities not found in config")
 
-        # UI Tree handling
         self.ui_helper: Optional[UIHelper] = None
         self.initialized: bool = True
         self._known_web_contexts: dict[tuple[str, str], tuple[str, int]] = {}
@@ -450,7 +446,6 @@ class Appium(DriverInterface):
         self._app_logcat: dict[str, AppLogcat] = {}
 
     def _require_driver(self) -> WebDriver:
-        """Helper to ensure self.driver is initialized, else raise error."""
         if self.driver is None:
             internal_logger.debug(self.NOT_INITIALIZED)
             raise OpticsError(Code.E0101, message=self.NOT_INITIALIZED)
@@ -468,16 +463,19 @@ class Appium(DriverInterface):
                 caps = {}
         return caps or self.capabilities or {}
 
+    @classmethod
+    def _platform_capability(cls, caps: dict[str, Any]) -> Any:
+        return caps.get(cls.CAP_PLATFORM_NAME) or caps.get(cls.CAP_APPIUM_PLATFORM_NAME)
+
+    @classmethod
+    def _platform_capability_any_case(cls, caps: dict[str, Any]) -> Any:
+        """``platformName`` as a session start reads it: the two standard keys first, then the key in any letter case."""
+        platform = cls._platform_capability(caps)
+        return platform or next((value for key, value in caps.items() if key.lower() == cls.KEY_PLATFORMNAME), platform)
+
     def _active_platform(self) -> str:
         """Normalized platformName from live or configured capabilities."""
-        caps = self._session_capabilities()
-        platform = caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)
-        if not platform:
-            for key, value in caps.items():
-                if key.lower() == self.KEY_PLATFORMNAME:
-                    platform = value
-                    break
-        return normalize_platform(platform)
+        return normalize_platform(self._platform_capability_any_case(self._session_capabilities()))
 
     def native_ui_platform(self) -> str | None:
         """``android`` or ``ios`` in a native phone session; None on TVs and in iOS browser or web view sessions."""
@@ -526,7 +524,6 @@ class Appium(DriverInterface):
         return profile
 
     def _cleanup_existing_driver(self) -> None:
-        """Quit and clear current driver if present."""
         if self.driver is None:
             return
         old_session_id = self.driver.session_id
@@ -545,9 +542,8 @@ class Appium(DriverInterface):
         app_package: Optional[str],
         app_activity: Optional[str],
     ) -> None:
-        """Update caps with app_package/app_activity; mutate caps in place."""
         if app_package:
-            platform = caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)
+            platform = self._platform_capability(caps)
             profile = get_profile(platform) if platform else None
             if profile is not None:
                 for cap_key in profile.app_id_caps:
@@ -563,7 +559,6 @@ class Appium(DriverInterface):
     def _try_attach_or_clear_session_caps(
         self, all_caps: Dict[str, Any], event_name: Optional[str]
     ) -> Optional[str]:
-        """If capabilities contain an existing session id, try to attach; return session_id or None."""
         existing_sid = session_to_attach(all_caps)
         if not existing_sid:
             return None
@@ -589,7 +584,6 @@ class Appium(DriverInterface):
         return getattr(self._session_config(), "remote_caller", False) is True
 
     def _create_new_driver_session(self, options: Any, event_name: Optional[str]) -> str:
-        """Create Remote driver, set self.driver and ui_helper; return session_id. Raises on failure."""
         addresses = refuse_private_driver_url(self._session_config(), self.NAME, self.appium_server_url)
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -652,13 +646,7 @@ class Appium(DriverInterface):
         app_activity: Optional[str] = None,
         event_name: Optional[str] = None,
     ) -> str:
-        """
-        Start the Appium session if not already started, incorporating custom capabilities.
-        Optionally override appPackage and appActivity capabilities for Android.
-
-        Returns:
-            str: The session ID of the running Appium session.
-        """
+        """Start (or attach to) an Appium session and return its session ID."""
         self._cleanup_existing_driver()
         # A new session starts a new log: Launch App after Close And Terminate App reuses this driver.
         self._logs = SessionLog()
@@ -691,7 +679,7 @@ class Appium(DriverInterface):
         return permissions if isinstance(permissions, dict) else {}
 
     def _is_android(self, caps: dict[str, Any]) -> bool:
-        return normalize_platform(caps.get(self.CAP_PLATFORM_NAME) or caps.get(self.CAP_APPIUM_PLATFORM_NAME)) == ANDROID
+        return normalize_platform(self._platform_capability(caps)) == ANDROID
 
     def _hold_launch_for_permissions(self, options: Any, caps: dict[str, Any]) -> Optional[tuple[str, Optional[str], bool]]:
         """On Android, keep the session from opening the app until its permissions are set, so no prompt can come
@@ -765,14 +753,12 @@ class Appium(DriverInterface):
         self._require_driver().execute_script("mobile: alert", {"action": "accept", "buttonLabel": button})
 
     def get_session_id(self) -> Optional[str]:
-        """Return the current Appium session id, if a session is active."""
         try:
             return self.driver.session_id if self.driver else None
         except Exception:
             return None
 
     def get_driver_session_id(self) -> Optional[str]:
-        """DriverInterface-compliant getter for Appium session id."""
         return self.get_session_id()
 
     def update_appium_settings(self, settings: Dict[str, Any]) -> None:
@@ -820,12 +806,7 @@ class Appium(DriverInterface):
         return True
 
     def _normalize_args(self, args: tuple) -> list:
-        """
-        Normalize args - unwrap lists containing a single dict (common from JSON parsing).
-
-        :param args: Original arguments tuple
-        :return: Normalized arguments list
-        """
+        """Normalize args - unwrap lists containing a single dict (common from JSON parsing)."""
         normalized_args = []
         for arg in args:
             if isinstance(arg, list) and len(arg) == 1 and isinstance(arg[0], dict):
@@ -835,14 +816,6 @@ class Appium(DriverInterface):
         return normalized_args
 
     def _execute_script_with_args(self, driver: WebDriver, script: str, normalized_args: list) -> Any:
-        """
-        Execute script with normalized arguments.
-
-        :param driver: Appium WebDriver instance
-        :param script: Script to execute
-        :param normalized_args: Normalized arguments list
-        :return: Script execution result
-        """
         if len(normalized_args) == 0:
             return driver.execute_script(script)
         if len(normalized_args) == 1:
@@ -850,13 +823,7 @@ class Appium(DriverInterface):
         return driver.execute_script(script, list(normalized_args))
 
     def _handle_script_execution_error(self, script: str, e: Exception) -> None:
-        """
-        Handle script execution errors with helpful messages.
-
-        :param script: The script that failed
-        :param e: The exception that occurred
-        :raises OpticsError: For unsupported mobile commands
-        """
+        """Raise ``OpticsError`` (E0401) for unsupported ``mobile:`` commands."""
         error_msg = str(e)
         is_not_implemented = "Method is not implemented" in error_msg or "NotImplementedError" in error_msg
 
@@ -875,20 +842,6 @@ class Appium(DriverInterface):
             ) from e
 
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript/script in the current Appium context.
-
-        For mobile commands (starting with "mobile:"), uses execute_script() with dict parameters.
-        For JavaScript code, uses execute_script() with the provided arguments.
-
-        :param script: The JavaScript code or script command to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        """
         driver = self._require_driver()
 
         if event_name:
@@ -898,7 +851,7 @@ class Appium(DriverInterface):
 
         try:
             result = self._execute_script_with_args(driver, script, normalized_args)
-            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"Executed script: {script[:100]}...")
             internal_logger.debug(f"Script execution result: {result}")
             return result
         except Exception as e:
@@ -914,7 +867,6 @@ class Appium(DriverInterface):
             return UiAutomator2Options()
 
     def _populate_attached_driver_capabilities(self, driver: WebDriver) -> None:
-        """Fetch capabilities from the attached session and set them on the driver if possible."""
         try:
             resp = driver.execute(MobileCommand.GET_SESSION, None)
             value = resp.get(self.RESPONSE_VALUE, {}) if isinstance(resp, dict) else {}
@@ -932,23 +884,7 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Could not retrieve capabilities from existing session: {e}")
 
     def attach_to_session(self, session_id: str, executor_url: Optional[str] = None, event_name: Optional[str] = None) -> WebDriver:
-        """
-        Attach this driver instance to an existing Appium session.
-
-        This allows connecting Optics to an already running Appium session so that
-        keywords can be executed without creating a new session.
-
-        Args:
-            session_id: The target Appium session id to attach to.
-            executor_url: Appium server URL. Defaults to configured `self.appium_server_url`.
-            event_name: Optional event name to record when attaching.
-
-        Returns:
-            A WebDriver instance bound to the existing session.
-
-        Raises:
-            OpticsError: If attach fails.
-        """
+        """Attach to an existing Appium session, defaulting ``executor_url`` to ``self.appium_server_url``; raises ``OpticsError`` if attaching fails."""
         if not session_id:
             raise OpticsError(Code.E0104, message="A non-empty session_id is required to attach.")
 
@@ -1020,17 +956,9 @@ class Appium(DriverInterface):
             ) from e
 
     def _get_platform_and_options(self, all_caps: Dict[str, Any]) -> tuple[Any, Dict[str, Any]]:
-        """Helper to determine platform, create options, and set defaults."""
-        platform = all_caps.get(self.CAP_PLATFORM_NAME) or all_caps.get(self.CAP_APPIUM_PLATFORM_NAME)
-
+        platform = self._platform_capability_any_case(all_caps)
         if not platform:
-            # Fallback for case-insensitivity, though keys are usually case-sensitive
-            for key in all_caps:
-                if key.lower() == self.KEY_PLATFORMNAME:
-                    platform = all_caps[key]
-                    break
-            if not platform:
-                raise OpticsError(Code.E0104, message=f"'{self.CAP_PLATFORM_NAME}' capability is required.")
+            raise OpticsError(Code.E0104, message=f"'{self.CAP_PLATFORM_NAME}' capability is required.")
 
         internal_logger.debug(f"Appium Server URL: {self.appium_server_url}")
         internal_logger.debug(f"All capabilities from config: {redact_secret_values(all_caps)}")
@@ -1047,12 +975,6 @@ class Appium(DriverInterface):
         return options, {**profile.default_options, **profile.native_session_options}
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """
-        Forcefully terminates the specified application.
-
-        :param app_name: The name of the application to terminate.
-        :param event_name: The event triggering the forced termination, if any.
-        """
         if not self.driver:
             internal_logger.debug(self.NOT_INITIALIZED)
             return
@@ -1071,7 +993,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Failed to force terminate app '{app_name}': {plain(e)}", cause=e) from e
 
     def terminate(self, event_name: Optional[str] = None) -> None:
-        """End the Appium session if active."""
         if self.driver:
 
             current_session_id = self.driver.session_id
@@ -1089,18 +1010,7 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE, TIZEN, WEBOS)
     def get_app_version(self, app_package: Optional[str] = None) -> str:
-        """
-        Get the version of the currently configured application.
-
-        :param app_package: Optional package name / bundle ID override. When provided,
-            this takes precedence over the value in capabilities.
-        """
-        platform = (
-            self.capabilities.get(self.CAP_PLATFORM_NAME)
-            or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
-            or ""
-        )
-        platform_lower = str(platform).strip().lower()
+        platform_lower = normalize_platform(self._platform_capability(self.capabilities))
 
         if platform_lower == self.PLATFORM_ANDROID:
             return self._get_android_app_version(app_package_override=app_package)
@@ -1114,7 +1024,6 @@ class Appium(DriverInterface):
             session_serial = self.driver.capabilities.get(self.CAP_SESSION_DEVICE_UDID)
             if session_serial:
                 return str(session_serial)
-        # Fall back to user-configured capability values
         return (
             self.capabilities.get(self.CAP_APPIUM_UDID)
             or self.capabilities.get(self.CAP_UDID)
@@ -1122,7 +1031,6 @@ class Appium(DriverInterface):
         )
 
     def _get_ios_device_udid(self) -> Optional[str]:
-        # XCUITest exposes the connected device UDID in session capabilities
         if self.driver is not None:
             session_udid = self.driver.capabilities.get(self.CAP_UDID)
             if session_udid:
@@ -1254,7 +1162,6 @@ class Appium(DriverInterface):
         )
 
     def initialise_setup(self) -> None:
-        """Initialize the Appium setup by starting the session."""
         self.start_session()
         internal_logger.debug("Appium setup initialized.")
 
@@ -1294,8 +1201,7 @@ class Appium(DriverInterface):
         return None if self.is_web_ui() else session_app(self._session_capabilities())
 
     def _is_first_launch_after_connect(self, alive: bool, event_name: Optional[str]) -> bool:
-        """True once, on the session that ``connect`` started: this launch does what the start of a session does for
-        its app, so it also captures the event that the start of a session captures."""
+        """True once on the session ``connect`` started, so this launch owns session-start event capture."""
         first = alive and self._launch_starts_app
         self._launch_starts_app = False
         if first and event_name:
@@ -1362,8 +1268,6 @@ class Appium(DriverInterface):
             app_name: str,
             event_name: Optional[str] = None,
     ) -> None:
-        """Launch application or deep link."""
-
         # This step is the one that starts a session in a project that does not connect first.
         self._launch_starts_app = False
         # If no driver, start session but avoid double-counting the event
@@ -1375,7 +1279,6 @@ class Appium(DriverInterface):
 
         driver = self._require_driver()
 
-        # Only capture event here if session was already active
         if event_name and capture_event_here:
             self.event_sdk.capture_event(event_name)
 
@@ -1388,36 +1291,15 @@ class Appium(DriverInterface):
             internal_logger.debug(f"Activated app: {app_name}")
 
         except OpticsError:
-            # Preserve original OpticsError without wrapping
             raise
         except Exception as exc:
             raise OpticsError(Code.E0401, message=f"Could not open {app_name}", cause=exc, hint=_APP_HINT) from exc
 
-
     def get_driver(self) -> Optional[WebDriver]:
-        """Return the Appium driver instance."""
         return self.driver
-
-    # APPIUM api wrappers
-    @supported_on(*POINTER)
-    def click_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        """
-        Click on the specified element using Appium's click method.
-        """
-        timestamp = self.event_sdk.get_current_time_for_events()
-        try:
-            element.click()
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-                internal_logger.debug(f"Clicked on element: {element} at {timestamp}")
-        except Exception as e:
-            internal_logger.debug(e)
 
     @supported_on(*POINTER)
     def tap_at_coordinates(self, x: int, y: int, event_name: Optional[str] = None) -> None:
-        """
-        Simulates a tap gesture at the specified screen coordinates using Appium's `tap` method.
-        """
         driver = self._require_driver()
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
@@ -1445,64 +1327,15 @@ class Appium(DriverInterface):
     def _swipe_by_touch(
         self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str]
     ) -> None:
-        driver = self._require_driver()
-
-        x_coor = int(x_coor)
-        y_coor = int(y_coor)
-        swipe_length = int(swipe_length)
-
-        end_x: int = x_coor
-        end_y: int = y_coor
-
-        if direction == "up":
-            end_y = y_coor - swipe_length
-        elif direction == "down":
-            end_y = y_coor + swipe_length
-        elif direction == "left":
-            end_x = x_coor - swipe_length
-        elif direction == "right":
-            end_x = x_coor + swipe_length
-        else:
-            internal_logger.error(f"Unknown swipe direction: {direction}")
+        self._require_driver()
+        x_coor, y_coor, swipe_length = int(x_coor), int(y_coor), int(swipe_length)
+        if not (unit := _swipe_unit(direction)):
             return
-
-        platform = (
-            self.capabilities.get(self.CAP_PLATFORM_NAME)
-            or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
-        )
-
-        timestamp = self.event_sdk.get_current_time_for_events()
-
-        try:
-            # The standard driver.swipe() is flaky on iOS, so we're using a script for getting consistent results
-            if str(platform).lower() == self.PLATFORM_IOS:
-                internal_logger.debug(
-                    f"iOS swipe (W3C) from ({x_coor},{y_coor}) to ({end_x},{end_y})"
-                )
-                actions = ActionBuilder(
-                    driver,
-                    mouse=PointerInput(interaction.POINTER_TOUCH, "touch")
-                )
-                actions.pointer_action.move_to_location(x_coor, y_coor)
-                actions.pointer_action.pointer_down()
-                actions.pointer_action.pause(0.4)   # Pausing before next action is important due to API latency
-                actions.pointer_action.move_to_location(end_x, end_y)
-                actions.pointer_action.pointer_up()
-                actions.perform()
-            else:
-                internal_logger.debug(
-                    f"Android swipe from ({x_coor},{y_coor}) to ({end_x},{end_y})"
-                )
-                driver.swipe(x_coor, y_coor, end_x, end_y, 1000)
-
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-
-        except Exception as e:
-            raise_if_session_dead(e)
-            internal_logger.debug(
-                f"Failed swipe from ({x_coor},{y_coor}) to ({end_x},{end_y}): {e}"
-            )
+        end = (x_coor + unit[0] * swipe_length, y_coor + unit[1] * swipe_length)
+        platform = self._platform_capability(self.capabilities)
+        # Standard driver.swipe() is flaky on iOS, so pause before moving for consistent results.
+        hold_s, move_ms = (0.4, 250) if str(platform).lower() == self.PLATFORM_IOS else (None, 1000)
+        self._run_touch_swipe((x_coor, y_coor), end, hold_s=hold_s, move_ms=move_ms, event_name=event_name)
 
     @supported_on(*POINTER)
     def swipe_percentage(
@@ -1514,19 +1347,13 @@ class Appium(DriverInterface):
         event_name: Optional[str] = None
     ) -> None:
         area = self.app_area()
-        width = area["width"]
-        height = area["height"]
+        width, height = area["width"], area["height"]
         start_x = area["x"] + int(width * x_percentage / 100)
         start_y = area["y"] + int(height * y_percentage / 100)
-        swipe_length: int
-        if direction in ("up", "down"):
-            swipe_length = int(height * swipe_length_percentage / 100)
-        elif direction in ("left", "right"):
-            swipe_length = int(width * swipe_length_percentage / 100)
-        else:
-            internal_logger.error(f"Unknown swipe direction: {direction}")
+        if not (unit := _swipe_unit(direction)):
             return
-        self.swipe(start_x, start_y, direction, swipe_length, event_name=event_name)
+        axis = abs(unit[0]) * width + abs(unit[1]) * height
+        self.swipe(start_x, start_y, direction, int(axis * swipe_length_percentage / 100), event_name=event_name)
 
     @supported_on(*POINTER)
     def swipe_element(
@@ -1536,74 +1363,27 @@ class Appium(DriverInterface):
         swipe_length: int,
         event_name: Optional[str] = None
     ) -> None:
+        direction = str(direction).lower()
         if not self._is_desktop():
             return self._swipe_element_by_touch(element, direction, swipe_length, event_name)
         part = self._visible_part(element)
         x, y = part["x"] + part["width"] // 2, part["y"] + part["height"] // 2
-        return self._swipe_as_wheel(x, y, str(direction).lower(), int(swipe_length), event_name)
+        return self._swipe_as_wheel(x, y, direction, int(swipe_length), event_name)
 
     def _swipe_element_by_touch(
         self, element: Any, direction: str, swipe_length: int, event_name: Optional[str]
     ) -> None:
-        driver = self._require_driver()
-        location = element.location
-        swipe_length = int(swipe_length)
-        size = element.size
-        start_x: int = location["x"]
-        start_y: int = location["y"]
-        end_x: int
-        end_y: int
-        dir_lower = direction.lower() if isinstance(direction, str) else direction
-        if dir_lower in ("up", "down"):
-            start_x = location["x"] + size["width"] // 2
-            end_x = start_x
-            end_y = start_y + swipe_length if dir_lower == "down" else start_y - swipe_length
-        elif dir_lower in ("left", "right"):
-            start_y = location["y"] + size["height"] // 2
-            end_y = start_y
-            end_x = start_x + swipe_length if dir_lower == "right" else start_x - swipe_length
-        else:
-            internal_logger.error(f"Unknown swipe direction: {direction}")
+        self._require_driver()
+        location, swipe_length, size = element.location, int(swipe_length), element.size
+        if not (unit := _swipe_unit(direction)):
             return
-        timestamp = self.event_sdk.get_current_time_for_events()
-        try:
-            internal_logger.debug(
-                f"Swiping (W3C Action) from ({start_x}, {start_y}) to ({end_x}, {end_y})"
-            )
-            try:
-                # Use ActionChains + ActionBuilder with a touch pointer for W3C actions
-                actions = ActionChains(driver)
-                actions.w3c_actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_TOUCH, "touch"))
-                # Move to start location, press, move to end location, then release
-                actions.w3c_actions.pointer_action.move_to_location(int(start_x), int(start_y))
-                actions.w3c_actions.pointer_action.pointer_down()
-                actions.w3c_actions.pointer_action.pause(0.2)
-                actions.w3c_actions.pointer_action.move_to_location(int(end_x), int(end_y))
-                actions.w3c_actions.pointer_action.pause(0.2)
-                actions.w3c_actions.pointer_action.pointer_up()
-                actions.perform()
-
-                if event_name:
-                    self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-            except Exception as w3c_e:
-                raise_if_session_dead(w3c_e)
-                # Fallback: log and continue (keeps previous behavior of not raising)
-                internal_logger.debug(
-                    f"W3C Action swipe failed from ({start_x}, {start_y}) to ({end_x}, {end_y}): {w3c_e}"
-                )
-        except Exception as e:
-            raise_if_session_dead(e)
-            internal_logger.debug(
-                f"Failed to perform TouchAction swipe from ({start_x}, {start_y}) to ({end_x}, {end_y}): {e}"
-            )
+        ux, uy = unit
+        start = (location["x"] + abs(uy) * (size["width"] // 2), location["y"] + abs(ux) * (size["height"] // 2))
+        end = (start[0] + ux * swipe_length, start[1] + uy * swipe_length)
+        self._run_touch_swipe(start, end, hold_s=0.2, release_s=0.2, event_name=event_name)
 
     @supported_on(*POINTER)
-    def scroll(
-        self,
-        direction: str,
-        duration: int = 1000,
-        event_name: Optional[str] = None
-    ) -> None:
+    def scroll(self, direction: str, duration: int = 1000, event_name: Optional[str] = None) -> None:
         driver = self._require_driver()
         fractions = utils.SCROLL_FRACTIONS.get(direction)
         if fractions is None:
@@ -1611,24 +1391,9 @@ class Appium(DriverInterface):
             return
         if self._is_desktop():
             return self._wheel_scroll(driver, direction, event_name)
-        window_size = driver.get_window_size()
-        width = window_size["width"]
-        height = window_size["height"]
-        start_x, start_y, end_x, end_y = (
-            int(fraction * size)
-            for fraction, size in zip(fractions, (width, height, width, height))
-        )
-        timestamp = self.event_sdk.get_current_time_for_events()
-        try:
-            internal_logger.debug(
-                f"Scrolling {direction} from ({start_x}, {start_y}) to ({end_x}, {end_y})"
-            )
-            driver.swipe(start_x, start_y, end_x, end_y, duration)
-            if event_name:
-                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-        except Exception as e:
-            raise_if_session_dead(e)
-            internal_logger.debug(f"Failed to scroll {direction}: {e}")
+        win = driver.get_window_size()
+        sx, sy, ex, ey = (int(f * s) for f, s in zip(fractions, (win["width"], win["height"], win["width"], win["height"])))
+        self._run_touch_swipe((sx, sy), (ex, ey), move_ms=duration, event_name=event_name)
 
     @_on_tv
     @supported_on(*POINTER)
@@ -1776,7 +1541,7 @@ class Appium(DriverInterface):
     def _wheel_scroll(self, driver: WebDriver, direction: str, event_name: Optional[str]) -> None:
         """Scroll the app's window with the mouse wheel; a touch swipe would select text on a desktop."""
         bounds = self.app_area()
-        dx, dy = _SCROLL_WHEEL[direction]
+        dx, dy = _DIRECTIONS[direction]
         _wheel(
             driver, bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2,
             dx * bounds["width"] * 0.6, dy * bounds["height"] * 0.6,
@@ -1819,20 +1584,15 @@ class Appium(DriverInterface):
         return part
 
     def _swipe_as_wheel(self, x: int, y: int, direction: str, length: int, event_name: Optional[str]) -> None:
-        if direction not in _SWIPE_WHEEL:
-            internal_logger.error(f"Unknown swipe direction: {direction}")
+        # A swipe drags content with the finger, so on a desktop the wheel turns the other way from the swipe.
+        if not (unit := _swipe_unit(direction)):
             return
-        dx, dy = _SWIPE_WHEEL[direction]
-        _wheel(self._require_driver(), x, y, dx * length, dy * length)
+        _wheel(self._require_driver(), x, y, -unit[0] * length, -unit[1] * length)
         if event_name:
             self.event_sdk.capture_event(event_name)
 
     def _enter_text_ios(self, driver: WebDriver, text: str | SpecialKey) -> None:
-        """XCUITest has no 'mobile: type' or keycodes; type into the element that has keyboard focus.
-
-        With nothing focused this raises: 'mobile: keys' answers 200 there but types nothing, which
-        would let the keyword pass without entering any text.
-        """
+        """Type into the focused element on iOS; raises if nothing is focused because ``mobile: keys`` otherwise silently returns 200."""
         if isinstance(text, SpecialKey):
             keys = self.IOS_SPECIAL_KEYS.get(text)
             if keys is None:
@@ -1954,14 +1714,12 @@ class Appium(DriverInterface):
         self._flush_keyboard_buffer(driver, buffer)
 
     def _flush_keyboard_buffer(self, driver: WebDriver, buffer: List[str]) -> None:
-        """Send buffered chars via mobile:type and clear the buffer."""
         if not buffer:
             return
         driver.execute_script(self.MOBILE_TYPE_COMMAND, {"text": "".join(buffer)})
         buffer.clear()
 
     def _press_keycode_or_type_char(self, driver: WebDriver, ch: str, keycode: int) -> None:
-        """Press keycode for char, or fall back to mobile:type on failure."""
         metastate = 1 if ch.isupper() else None
         try:
             if metastate is not None:
@@ -1997,7 +1755,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"Error during text input: {plain(e)}", cause=e) from e
 
     def get_char_as_keycode(self, char: str) -> Optional[int]:
-        # Basic lowercase mapping; extend as needed
         mapping = {
             "a": 29,
             "b": 30,
@@ -2036,17 +1793,14 @@ class Appium(DriverInterface):
             "8": 15,
             "9": 16,
             " ": 62,
-            "\n": 66,  # Enter key
+            "\n": 66,
         }
 
-        # Handle lowercase input so uppercase letters map to correct keycodes
         return mapping.get(char.lower())
 
     @supported_on(*MOBILE)
     def go_back(self, event_name: Optional[str] = None) -> None:
-        """iOS has no system back: XCUITest taps a navigation bar button, and when the screen has
-        none it only logs, which would let the keyword pass without going back.
-        """
+        """Navigate back; on iOS verifies a nav-bar button exists because XCUITest silently logs when none does."""
         driver = self._require_driver()
         if self._is_ios() and not driver.find_elements(
             AppiumBy.IOS_CLASS_CHAIN, "**/XCUIElementTypeNavigationBar/XCUIElementTypeButton"
@@ -2074,7 +1828,6 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def get_clipboard_text(self) -> str:
-        """Read plaintext from the Android or iOS clipboard (emulator, simulator or device)."""
         driver = self._require_driver()
         try:
             text = driver.get_clipboard_text()
@@ -2087,7 +1840,6 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
-        """Write plaintext to the Android or iOS clipboard (emulator, simulator or device)."""
         driver = self._require_driver()
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -2122,24 +1874,6 @@ class Appium(DriverInterface):
             return str(element.get_attribute("value")).lower() in ("1", "true")
         return str(element.get_attribute("checked")).lower() == "true"
 
-    # helper functions
-    def pixel_2_appium(self, x: int, y: int, screenshot: Any) -> Optional[tuple[int, int]]:
-        driver = self._require_driver()
-        if not x or not y:
-            return None
-        window_size = driver.get_window_size()
-        screen_width = window_size["width"]
-        screen_height = window_size["height"]
-        internal_logger.debug(f"Appium Window Size: {screen_width, screen_height}")
-        screenshot_height, screenshot_width = screenshot.shape[:2]
-        internal_logger.debug(f"screenshot size: {screenshot_width, screen_height}")
-        scaled_x = int(x * screen_width / screenshot_width)
-        scaled_y = int(y * screen_height / screenshot_height)
-        internal_logger.debug(f"scaled values : {scaled_x, scaled_y}")
-        return scaled_x, scaled_y
-
-    # action keywords
-
     @_on_tv
     @supported_on(*POINTER)
     def press_element(self, element: Any, repeat: int, event_name: Optional[str] = None) -> None:
@@ -2157,15 +1891,6 @@ class Appium(DriverInterface):
 
     @supported_on(*POINTER)
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by absolute coordinates.
-
-        Args:
-            self.tap_at_coordinates(coor_x, coor_y, event_name)
-            coor_y (int): The y-coordinate to press.
-            repeat (int): The number of times to repeat the press.
-            event_name (str | None): The name of the event to trigger, if any.
-        """
         coor_x, coor_y = int(coor_x), int(coor_y)
         internal_logger.debug(f"Pressing at coordinates: ({coor_x}, {coor_y})")
         self.tap_at_coordinates(coor_x, coor_y, event_name=event_name)
@@ -2189,44 +1914,19 @@ class Appium(DriverInterface):
             self.press_coordinates(x, y, event_name=event_name)
 
     @supported_on(*POINTER)
-    def press_xpath_using_coordinates(self, xpath: str, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by its XPath using the bounding box coordinates.
-        Can be used as a fallback method when interacting with element is not possible.
-        Args:
-            xpath (str): The XPath of the element to press.
-            event_name (str | None): The name of the event to trigger, if any.
-        """
-        if self.ui_helper is None:
-            raise OpticsError(Code.E0101, message="UIHelper is not initialized.")
-        bbox = self.ui_helper.get_bounding_box_for_xpath(xpath)
-        if bbox:
-            # Unpack bbox as ((x1, y1), (x2, y2))
-            (x1, y1), (x2, y2) = bbox
-            x_centre = (x1 + x2) // 2
-            y_centre = (y1 + y2) // 2
-            self.tap_at_coordinates(x_centre, y_centre, event_name=event_name)
-        else:
-            internal_logger.debug(
-                f"Bounding box not found for element with xpath: {xpath}"
-            )
-
-    @supported_on(*POINTER)
     def long_press(self, target: Any, seconds: float, event_name: Optional[str] = None) -> None:
         x, y = self._gesture_point(target)
-        actions = self._pointer_actions()
-        actions.pointer_action.move_to_location(x, y).pointer_down().pause(seconds).pointer_up()
+        actions = self._pointer_sequence(self._pointer_actions(), (x, y), hold_s=seconds)
         internal_logger.debug(f"Long pressing at ({x}, {y}) for {seconds}s")
         self._perform_gesture(actions, "long press", event_name)
 
     @supported_on(*POINTER)
     def drag(self, source: Any, target: Any, event_name: Optional[str] = None) -> None:
         (x, y), (to_x, to_y) = self._gesture_point(source), self._gesture_point(target)
-        actions = self._pointer_actions()
-        pointer = actions.pointer_action
-        pointer.move_to_location(x, y).pointer_down().pause(0 if self._is_desktop() else _TOUCH_DRAG_HOLD_S)
-        pointer.source.create_pointer_move(duration=_DRAG_MOVE_MS, x=to_x, y=to_y, origin="viewport")
-        pointer.pause(_DROP_PAUSE_S).pointer_up()
+        hold_s = 0 if self._is_desktop() else _TOUCH_DRAG_HOLD_S
+        actions = self._pointer_sequence(
+            self._pointer_actions(), (x, y), (to_x, to_y), hold_s=hold_s, move_ms=_DRAG_MOVE_MS, release_s=_DROP_PAUSE_S,
+        )
         internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
         self._perform_gesture(actions, "drag", event_name)
 
@@ -2242,6 +1942,38 @@ class Appium(DriverInterface):
         kind, name = (interaction.POINTER_MOUSE, "mouse") if self._is_desktop() else (interaction.POINTER_TOUCH, "finger")
         return ActionBuilder(self._require_driver(), mouse=PointerInput(kind, name), duration=0)
 
+    @staticmethod
+    def _pointer_sequence(
+        actions: ActionBuilder, start: tuple[int, int], end: tuple[int, int] | None = None, *,
+        hold_s: float | None = None, move_ms: int = 250, release_s: float | None = None,
+    ) -> ActionBuilder:
+        """Add a press, an optional hold, move and pause, and a release to the pointer of ``actions``."""
+        pointer = actions.pointer_action
+        pointer.move_to_location(int(start[0]), int(start[1])).pointer_down()
+        if hold_s is not None:
+            pointer.pause(hold_s)
+        if end is not None:
+            pointer.source.create_pointer_move(duration=move_ms, x=int(end[0]), y=int(end[1]), origin="viewport")
+        if release_s is not None:
+            pointer.pause(release_s)
+        pointer.pointer_up()
+        return actions
+
+    def _run_touch_swipe(
+        self, start: tuple[int, int], end: tuple[int, int], *,
+        hold_s: float | None = None, move_ms: int = 250, release_s: float | None = None, event_name: Optional[str] = None,
+    ) -> None:
+        timestamp = self.event_sdk.get_current_time_for_events()
+        try:
+            internal_logger.debug(f"Swiping from {start} to {end}")
+            touch = ActionBuilder(self._require_driver(), mouse=PointerInput(interaction.POINTER_TOUCH, "touch"))
+            self._pointer_sequence(touch, start, end, hold_s=hold_s, move_ms=move_ms if move_ms > 0 else 250, release_s=release_s).perform()
+            if event_name:
+                self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        except Exception as e:
+            raise_if_session_dead(e)
+            internal_logger.debug(f"Failed swipe from {start} to {end}: {e}")
+
     def _perform_gesture(self, actions: ActionBuilder, gesture: str, event_name: Optional[str]) -> None:
         timestamp = self.event_sdk.get_current_time_for_events()
         try:
@@ -2254,19 +1986,6 @@ class Appium(DriverInterface):
             raise OpticsError(Code.E0401, message=f"The {gesture} failed: {plain(e)}", cause=e) from e
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
-
-    def appium_find_element(self, element: str) -> Optional[Any]:
-        element_type: str = utils.determine_element_type(element)
-        if self.driver is None:
-            internal_logger.error(self.NOT_INITIALIZED)
-            return None
-        if element_type == "XPath":
-            return self.driver.find_element(AppiumBy.XPATH, element)
-        elif element_type == "Text":
-            return self.driver.find_element(AppiumBy.ACCESSIBILITY_ID, element)
-        else:
-            internal_logger.error(f"Unknown element type: {element_type}")
-            return None
 
     def _is_deeplink(self, value: str) -> bool:
         return isinstance(value, str) and "://" in value
@@ -2543,11 +2262,7 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
-        platform = (
-                self.capabilities.get(self.CAP_PLATFORM_NAME)
-                or self.capabilities.get(self.CAP_APPIUM_PLATFORM_NAME)
-        )
+        platform = self._platform_capability(self.capabilities)
 
         if not platform:
             raise OpticsError(
@@ -2575,7 +2290,6 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
         args = {"url": deeplink}
         # A browser session opens web links in its own browser, not the device default.
         browser = self.ANDROID_BROWSER_PACKAGES.get(str(self._session_capabilities().get("browserName", "")).lower())
@@ -2592,7 +2306,6 @@ class Appium(DriverInterface):
             driver: WebDriver,
             deeplink: str,
     ) -> None:
-
         driver.execute_script(
             "mobile: launchApp",
             {"bundleId": "com.apple.mobilesafari"},
@@ -2611,8 +2324,7 @@ class Appium(DriverInterface):
 
     @supported_on(*MOBILE)
     def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        """logcat on Android, Android TV included, and the system and crash logs on iOS, as the Appium server captured
-        them; each read hands out only the lines that came after the last one, so they are kept here."""
+        """Read Android logcat or iOS syslog/crashlog, buffering lines here because Appium returns only new lines per read."""
         driver = self._require_driver()
         platform = self._active_platform()
         if platform not in LOG_TYPES:

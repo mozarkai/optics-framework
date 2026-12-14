@@ -254,11 +254,12 @@ class NaturalLanguageAgent:
     curate_on_done: bool = False
     vision: Vision = "auto"
     escalation_llm: LLMInterface | None = None
+    sounds: bool = False
 
     def run(
         self, instruction: str, on_step: StepCallback | None = None, should_abort: Callable[[], bool] | None = None,
     ) -> AgentResult:
-        elements, catalog = self.elements(), keyword_catalog(self.keywords)
+        elements, catalog = self.elements(), keyword_catalog(self.keywords, sounds=self.sounds)
         read, run = partial(asyncio.to_thread, self.screen_reader), partial(asyncio.to_thread, self.keyword_runner)
         state = _RunState(AgentSession(read, run, catalog, elements), on_step or (lambda step: None))
         system = self._system_prompt(catalog, elements)

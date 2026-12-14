@@ -299,9 +299,7 @@ class Verifier:
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout), checked_rule(rule)
-        return self._soft_assert("assert_presence", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_presence"))
+        return self._soft_assert("assert_presence", elements, timeout, rule, event_name, fail)
 
     @renamed_params(timeout_str="timeout")
     def assert_visibility(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
@@ -319,13 +317,12 @@ class Verifier:
             this as text, and ``False`` is read case-insensitively.
         :return: True if the rule is satisfied, False otherwise.
         """
-        seconds, rule = int(timeout), checked_rule(rule)
-        return self._soft_assert("assert_visibility", elements, fail, lambda: self._assert_common(
-            elements, seconds, rule, event_name, fail, method_name="assert_visibility"))
+        return self._soft_assert("assert_visibility", elements, timeout, rule, event_name, fail)
 
-    def _soft_assert(self, keyword: str, elements: str, fail: bool | str, look: Callable[[], bool]) -> bool:
+    def _soft_assert(self, keyword: str, elements: str, timeout: str, rule: str, event_name: Optional[str], fail: bool | str) -> bool:
+        seconds, checked = int(timeout), checked_rule(rule)
         try:
-            return self._popup_step(keyword, elements, look)
+            return self._popup_step(keyword, elements, lambda: self._assert_common(elements, seconds, checked, event_name, fail, method_name=keyword))
         except OpticsError as e:
             if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
@@ -530,6 +527,8 @@ class Verifier:
         }
         if el.get("loc"):
             entry["loc"] = el["loc"]
+        if el.get("locators"):
+            entry["locators"] = el["locators"]
         if el.get("offscreen"):
             entry["offscreen"] = True
         return entry
@@ -556,6 +555,8 @@ class Verifier:
             if isinstance(el, dict):
                 if "xpath" in el and el["xpath"] is not None:
                     el["xpath"] = utils.escape_csv_value(str(el["xpath"]))
+                if el.get("locators"):
+                    el["locators"] = [utils.escape_csv_value(str(locator)) for locator in el["locators"]]
                 if "text" in el and el["text"] is not None:
                     el["text"] = utils.escape_csv_value(str(el["text"]))
         # Bounds come from the page source in the driver's window coordinate space;

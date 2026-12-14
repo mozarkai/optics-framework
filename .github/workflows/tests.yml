@@ -163,7 +163,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: chinmayajha/appium-xa11y-driver
-          ref: 63794e7baf50f77c484f55000d495def0402275e # v0.1.5
+          ref: 66b2b9e4ea26c1ed5a313764740b315fe642406c # v0.1.7
           path: xa11y-driver
       - name: Start the Linux Host
         if: runner.os == 'Linux'

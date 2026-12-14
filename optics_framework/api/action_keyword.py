@@ -307,6 +307,7 @@ class ActionKeyword:
             self.element_source, self.text_detection, self.image_detection
         )
         session_config = builder.session_config
+        self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
@@ -741,7 +742,7 @@ class ActionKeyword:
         )
 
     def _start_popup_run(self) -> None:
-        """A served or live request is one run, so its popup limits and events start empty."""
+        """A live request is one run, so its popup limits and events start empty."""
         self._popups = PopupRun()
 
     def _popup_run(self) -> PopupRun:
@@ -919,7 +920,7 @@ class ActionKeyword:
         def act(located: Any) -> None:
             self.driver.upload_files(located, files)
             if event_name:
-                self.session.event_sdk.capture_event(event_name)
+                self._event_sdk.capture_event(event_name)
 
         self._locate_and_act(element, "upload_file", act, (paths,), index=index)
 
@@ -996,8 +997,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_percentage")
         self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
@@ -1010,8 +1010,7 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "press_by_coordinates")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
         self.driver.press_coordinates(x, y, event_name=event_name)
 
@@ -1253,8 +1252,7 @@ class ActionKeyword:
         """
         direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe(x, y, direction, length, event_name=event_name)
 
@@ -1274,8 +1272,7 @@ class ActionKeyword:
         direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_percentage")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
         self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
 
@@ -1291,8 +1288,7 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "swipe_seekbar_to_right_android")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
         self.driver.swipe_element(element, 'right', 50, event_name=event_name)
 
@@ -1355,8 +1351,7 @@ class ActionKeyword:
         :param event_name: The event triggering the scroll.
         """
         direction = self._direction(direction)
-        screenshot_np = self._capture_screenshot_safe()
-        self._save_screenshot_if_available(screenshot_np, "scroll")
+        self._save_screenshot_if_available(self._capture_screenshot_safe(), "scroll")
         internal_logger.info(f"Scrolling {direction} with event {event_name}")
         self.driver.scroll(direction, 1000, event_name=event_name)
 
@@ -1789,13 +1784,8 @@ class ActionKeyword:
         :rtype: Any
         """
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "execute_script")
-
         script, args = self._parse_script_and_args(script_or_json)
-
         internal_logger.info(f'Executing script: {script[:100]}...')  # Log first 100 chars
-        if args:
-            result = self.driver.execute_script(script, *args, event_name=event_name)
-        else:
-            result = self.driver.execute_script(script, event_name=event_name)
+        result = self.driver.execute_script(script, *args, event_name=event_name)
         internal_logger.debug(f'Script execution result: {result}')
         return result

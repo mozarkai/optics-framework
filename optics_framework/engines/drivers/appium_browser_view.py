@@ -30,10 +30,7 @@ def page_area(root: Any, packages: tuple[str, ...]) -> Optional[dict[str, int]]:
 
 
 def viewport_in(area: dict[str, int], width: float, height: float, pixel_ratio: float) -> Optional[dict[str, int]]:
-    """Screen rect of a visual viewport of ``width`` x ``height`` CSS pixels at the top of ``area``.
-
-    None when the page's own pixel ratio or height does not fit the area, so no tap is placed by a guess.
-    """
+    """Screen rect of a ``width`` x ``height`` CSS viewport at the top of ``area``, or ``None`` if ratio or height does not fit."""
     if width <= 0:
         return None
     factor = area["width"] / width

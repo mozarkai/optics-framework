@@ -1,10 +1,4 @@
-"""``optics execute --on``: one suite on several devices of the devices block at once, each device in a process of its own.
-
-Each device runs the project as a devices run of that device alone (``pool_worker``), so its stack, its values, its
-captures and its own report are those of any devices run. The pool reads every device's events, shows them, and writes
-one report with a test suite for each device. With ``split`` the devices share the test cases instead of each running
-them all: a device takes the next one when it is free, longest first by the times of the last report.
-"""
+"""``optics execute --on``: run a suite across pooled devices in separate processes with shared reporting."""
 import asyncio
 import multiprocessing
 import signal
@@ -234,8 +228,7 @@ class _Pool:
             self._release()
 
     def _start_due(self) -> None:
-        """Start each device whose provider has a device for it now; start none once the run stops, or, when the
-        devices split the suite, once every test case has a device."""
+        """Start ready leased devices unless stopping or, in split mode, no queued cases remain."""
         if self.stopping or (self.split and not self.queue and not self._busy()):
             self._cancel_waiting()
             return
@@ -370,11 +363,10 @@ class _Pool:
         return {name for name, device in here.items() if case not in device.finished} | self.broker.waiting_names()
 
     def _release(self) -> None:
-        """Let a meeting go once every device that will come is there: all at once, each with every value.
+        """Release a meeting once every participating device has arrived, sharing all values.
 
-        A device comes when it still has the meeting's test case to run, or, when the devices split the suite, when it
-        holds that test case now; a device that ended the test case without coming is not waited for. With a split
-        suite, a meeting in a suite setup or teardown waits for no other device: an idle one runs neither."""
+        Split-mode suite setup/teardown meetings skip idle devices; devices that already finished the case are excluded.
+        """
         here = {device.name: device for device in self.devices.values() if not device.lost and device.meeting}
         blocked = not self.split and self.broker.blocked()
         ready = [
@@ -391,10 +383,7 @@ class _Pool:
                 _tell(here[name].meeting, (arrived[name][0], None if aborted else values))
 
     def _hand_out(self) -> None:
-        """Answer the devices that wait for a test case, in the order they asked.
-
-        When they split the suite and the queue is empty, a device waits while another still runs a case: a device
-        lost on it hands it back. In a repeat, a device that is ahead on every queued case waits for the others."""
+        """Assign queued cases to waiting devices in FIFO order, holding idle split workers for retries and keeping repeats aligned."""
         still: deque[_Device] = deque()
         while self.waiting:
             device = self.waiting.popleft()
@@ -646,10 +635,7 @@ def run_pool(
     *,
     repeat: int = 1,
 ) -> bool:
-    """Run the project on each device of its devices block that ``on`` names, at once; True when nothing failed.
-
-    With ``split`` the devices share the test cases. Each device's own run is in ``execution_output/<device>/``, and
-    ``execution_output/junit_output.xml`` holds one test suite for each device."""
+    """Run the project on selected devices in parallel (splitting cases if ``split``); returns True when nothing failed."""
     args = RunnerArgs(
         folder_path=folder_path, runner=runner, use_printer=use_printer, output=output, include=include, exclude=exclude,
         repeat=repeat,

@@ -1,8 +1,4 @@
-"""Add steps, elements and test case steps to a project's own CSV and YAML text without changing a byte already there.
-
-Every edit inserts text and nothing else. Before the new text is returned it is read back the way ``optics execute``
-reads a project, and refused unless the project it holds is the old one with exactly the asked additions.
-"""
+"""Append-only CSV/YAML project edits verified by round-tripping through the runner's readers."""
 import csv
 import inspect
 import io
@@ -271,8 +267,7 @@ def edit_project(files: Mapping[str, str], changes: Sequence[Change]) -> tuple[d
 
 
 def _refuse_unknown_device(change: Change, devices: list[str] | None, test_cases: Mapping[str, list]) -> None:
-    """In a project with a devices block, a test case step names a device the block has when the suite's steps do,
-    and none when they name none: such a suite runs with ``optics execute --on``, which refuses a step that names one."""
+    """Validate test-step device names against the devices block (forbidding named devices in ``--on`` suites)."""
     if not isinstance(change, AddTestStep) or devices is None:
         return
     steps = [step for case in test_cases.values() for step in case]
@@ -753,8 +748,7 @@ def config_devices(files: Mapping[str, str]) -> list[str] | None:
 
 
 def config_sources(files: Mapping[str, str]) -> dict[str, Any]:
-    """The source lists of the project's config.yaml as written, for a session start; a ``$NAME`` in them is left as
-    it is, so ``optics serve`` refuses it as it refuses any caller's."""
+    """Return raw ``config.yaml`` source lists without expanding ``$NAME`` so ``optics serve`` enforces caller checks."""
     data = next((data for data in _yaml_maps(files) if "driver_sources" in data), None)
     if data is None:
         return {}

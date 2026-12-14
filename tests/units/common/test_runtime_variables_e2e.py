@@ -133,6 +133,27 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
+@pytest.mark.parametrize("condition", ["not ${over}", "not ${empty}", "${one} + ${two} == 3", "-${two} < 0", '${one} + "px" == "1px"'])
+def test_a_stored_value_inside_a_condition_reads_as_it_does_on_its_own(run, device, condition):
+    results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
+                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${empty}", "[]"),
+                         ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
+                         ("Condition", condition, "Pay", "Skip")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [call for call in device.calls if call[0] == "press_element"] == [("press_element", "#pay")]
+
+
+def test_a_stored_number_inside_a_condition_keeps_the_evaluators_size_limit(run, device):
+    results = run({"Pay": [("Press Element", "#pay")],
+                   "M": [("Evaluate", "${ten}", "10"), ("Condition", "${ten} ** 100000 > 0", "Pay")]},
+                  {"TC": ["M"]})
+
+    assert "the power grows past" in _reasons(results, "TC")[0]
+    assert ("press_element", "#pay") not in device.calls
+
+
 def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
     run({"M": [("Get Text", "#user", "store_as=user_api_key"),
                ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})

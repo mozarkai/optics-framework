@@ -200,14 +200,10 @@ class SeleniumDriver(DriverInterface):
 
     def start_session(
         self,
-        browser_url: str | None = None,
+        *,
         browser_name: str | None = None,
         event_name: str | None = None,
     ) -> webdriver.Remote:
-        """
-        Start a new Selenium session with the specified browser.
-        Optionally override browser_url and browser_name.
-        """
         if self.driver is not None:
             return self.driver
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
@@ -322,7 +318,6 @@ class SeleniumDriver(DriverInterface):
         return StepObservation("selenium_html", self.driver.page_source)
 
     def terminate(self, event_name: str | None = None) -> None:
-        """End the current Selenium session."""
         if self.driver is not None:
             try:
                 if not self._clear_clipboard():
@@ -342,14 +337,6 @@ class SeleniumDriver(DriverInterface):
                 self._clipboard_site = None
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """
-        Forcefully terminates the specified application.
-        :param app_name: The name of the application to terminate.
-        :param event_name: The event triggering the forced termination, if any.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
         try:
@@ -367,18 +354,13 @@ class SeleniumDriver(DriverInterface):
         app_activity: str | None = None,
         event_name: str | None = None,
     ) -> None:
-        """Launch the web application by navigating to the browser URL."""
         # With no URL named, go back to the session's own page, as a new session opens it.
         url = app_identifier or self.browser_url
         config = getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
         refuse_local_resource(config, url)
         refuse_private_navigation(config, url)
         if self.driver is None:
-            self.start_session(
-                browser_url=app_identifier,
-                browser_name=app_activity,
-                event_name=event_name,
-            )
+            self.start_session(browser_name=app_activity, event_name=event_name)
         try:
             self.driver.get(url)
             self._verify_remote_page()
@@ -487,14 +469,6 @@ class SeleniumDriver(DriverInterface):
                 field.send_keys("\n".join(paths))
 
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
-        """
-            Press (click) a located Selenium WebElement a specified number of times.
-
-            Args:
-                element: The WebElement to click (can be XPath string or WebElement)
-                repeat: Number of times to click the element (default: 1)
-                event_name: Optional name of the event for logging
-            """
         try:
             timestamp = None
             for _ in range(repeat):
@@ -507,11 +481,6 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to press element: {e}")
             raise
-
-
-    # Placeholder implementations for remaining abstract methods
-    def get_app_version(self) -> str:
-        self._unsupported("get_app_version")
 
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
@@ -536,7 +505,6 @@ class SeleniumDriver(DriverInterface):
             raise
 
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
-        """Click based on screen percentage coordinates."""
         try:
             size = self.driver.get_window_size()
             abs_x = int(size['width'] * percentage_x / 100)
@@ -562,8 +530,7 @@ class SeleniumDriver(DriverInterface):
 
     @staticmethod
     def _move_to(actions: ActionBuilder, located: Any) -> None:
-        """A point is in the viewport's CSS pixels, as press_coordinates reads it, rounded because W3C pointer moves take
-        integers; an element is pressed at its middle."""
+        """Move to a viewport CSS point (rounded for W3C integer moves) or an element's center."""
         if isinstance(located, tuple):
             x, y = located
             actions.pointer_action.move_to_location(round(x), round(y))
@@ -618,7 +585,6 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError("No active element to type into.")
 
     def enter_text_element(self, element, text: str | SpecialKey, event_name: str | None = None) -> None:
-        """Enter text into a specific Selenium WebElement."""
         if self.driver is None:
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
@@ -636,10 +602,6 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to enter text into element: {e}")
             raise
 
-    def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        """Selenium does not support raw keycodes."""
-        self._unsupported("press_keycode")
-
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         keys = self._keystrokes(text)
         try:
@@ -653,7 +615,6 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError(f"Selenium failed to enter input: {e}")
 
     def clear_text(self, event_name: str | None = None) -> None:
-        """Clear the active element (if possible)."""
         try:
             active_element = self.driver.switch_to.active_element
             if event_name:
@@ -664,7 +625,6 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to clear active element: {e}")
             raise
 
-
     def clear_text_element(self, element, event_name: str | None = None) -> None:
         try:
             if event_name:
@@ -674,16 +634,6 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to clear element: {e}")
             raise
-
-
-    def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe")
-
-    def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_percentage")
-
-    def swipe_element(self, element, direction: str, swipe_length: int, event_name: str | None = None) -> None:
-        self._unsupported("swipe_element")
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
@@ -729,11 +679,9 @@ class SeleniumDriver(DriverInterface):
         return not any(str(arg) in self._HEADLESS_ARGS for arg in args)
 
     def get_clipboard_text(self) -> str:
-        """The text on the clipboard of the browser, as the page would paste it."""
         return self._clipboard(write=False)
 
     def set_clipboard_text(self, text: str, event_name: Optional[str] = None) -> None:
-        """Put ``text`` on the clipboard of the browser, for the page to paste."""
         self._clipboard(write=True, text=text)
         if event_name:
             self.event_sdk.capture_event(event_name)
@@ -766,10 +714,7 @@ class SeleniumDriver(DriverInterface):
         return reply.get("text", "")
 
     def _grant_clipboard(self, driver: webdriver.Remote) -> None:
-        """Grant the clipboard to the current page's site, through the W3C Set Permission command.
-
-        ``about:`` and ``data:`` pages are skipped (not secure); ``file:`` is granted without an HTTP origin key.
-        """
+        """Grant clipboard permission via W3C Set Permission (skips ``about:``/``data:``; grants ``file:`` without origin)."""
         url = urlsplit(driver.current_url)
         if url.scheme in ("http", "https"):
             origin = f"{url.scheme}://{url.netloc}"
@@ -784,12 +729,10 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_origins.add(origin)
 
     def _clear_clipboard(self) -> bool:
-        """Empty the clipboard when a clipboard keyword used it, and say whether it is empty.
+        """Empty the clipboard after clipboard keywords; returns whether it succeeded.
 
-        A headed browser shares its machine's clipboard, so what a keyword set or read, a secret too, must not outlive
-        the session. Selenium has no page of its own to clear from, so when the current page is not secure, a headed
-        browser opens the site where a keyword last used the clipboard in a new tab and clears from there. A headless
-        browser's clipboard ends with it, so it fetches nothing."""
+        Headed browsers share the host clipboard, so an insecure current page opens a tab at the last clipboard site to clear it; headless browsers skip this.
+        """
         driver = self.driver
         if not (self._clipboard_used and driver is not None):
             return True
@@ -817,22 +760,7 @@ class SeleniumDriver(DriverInterface):
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
-    def get_driver_session_id(self) -> Optional[str]:
-        """Not applicable for Selenium; report unsupported."""
-        self._unsupported("get_driver_session_id")
-
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript in the current browser context.
-
-        :param script: The JavaScript code to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        """
         driver = self.require_webdriver()
 
         if event_name:
@@ -840,7 +768,7 @@ class SeleniumDriver(DriverInterface):
 
         try:
             result = driver.execute_script(script, *args)
-            internal_logger.debug(f"Executed script: {script[:100]}...")  # Log first 100 chars
+            internal_logger.debug(f"Executed script: {script[:100]}...")
             internal_logger.debug(f"Script execution result: {result}")
             return result
         except Exception as e:

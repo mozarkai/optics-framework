@@ -200,10 +200,7 @@ class DpadFocus:
 
 
 def directions(focused: Rect, target: Rect) -> list[str]:
-    """Remote keys that bring focus closer to ``target``, the axis with the larger gap first.
-
-    Keys that touch have no gap on either axis, so the centre offset then picks the axis.
-    """
+    """Remote keys moving focus toward ``target`` (larger-gap axis first, falling back to center offset when touching)."""
     fl, ft, fw, fh = focused
     tl, tt, tw, th = target
     dx = tl + tw / 2 - (fl + fw / 2)

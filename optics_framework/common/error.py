@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Dict, Optional, Any
 from pydantic import BaseModel
-from rich import get_console
-from rich.panel import Panel
-from rich.text import Text
 from optics_framework.common import test_context
-from optics_framework.common.logging_config import internal_logger
 
 
 class Category(StrEnum):
@@ -37,6 +32,7 @@ class Code(StrEnum):
     E0106 = "E0106"
     E0107 = "E0107"
     E0108 = "E0108"
+    E0109 = "E0109"
     W0104 = "W0104"
 
     # Element location issue
@@ -47,6 +43,7 @@ class Code(StrEnum):
     E0204 = "E0204"
     E0205 = "E0205"
     E0206 = "E0206"
+    E0207 = "E0207"
 
     # Screenshot issues
     E0301 = "E0301"
@@ -131,6 +128,8 @@ _SPECS = (
      "Other runs use the plan's parallel sessions. Raise lease.wait_s in config.yaml, or run when they are free."),
     (Code.E0108, Category.DRIVER, 400, "The provider has no device that the entry asks for",
      "Widen the device selector of the entry in config.yaml to devices the provider lists."),
+    (Code.E0109, Category.DRIVER, 503, "The device's sound did not reach the host",
+     "Make sure the device is connected to the audio source for the whole step: the board's sound link, or the cable."),
     (Code.W0104, Category.DRIVER, 200, "The driver configuration is incomplete", None),
     (Code.E0201, Category.ELEMENT, 404, "The element is not on the screen", _NOT_FOUND_HINT),
     (Code.X0201, Category.ELEMENT, 500, "The element was not found with any of its locators", _NOT_FOUND_HINT),
@@ -142,6 +141,8 @@ _SPECS = (
      "Use text, an XPath, css=, id: or the file name of an image."),
     (Code.E0206, Category.ELEMENT, 409, "Unknown popup on screen",
      "Add a rule for this popup to popup_rules.json, or close it before this step."),
+    (Code.E0207, Category.ELEMENT, 404, "The device's sound is not what the step expects",
+     "Listen to the clip that the step saved. Raise the timeout if the sound comes later, or correct the reference."),
     (Code.E0301, Category.SCREENSHOT, 400, "Screenshots are off", None),
     (Code.W0302, Category.SCREENSHOT, 200, "Using the next camera driver", None),
     (Code.E0303, Category.SCREENSHOT, 500, "The screenshot is empty or black",
@@ -363,71 +364,6 @@ class OpticsError(Exception):
     def __str__(self) -> str:
         return f"{self.code}: {self.summary}"
 
-    def log(self, logger=None, level=None, extra=None, use_rich: bool | None = None):
-        """
-        Print the error as a rich panel, or log it when ``logger``, ``level`` or ``extra`` is given.
-        Args:
-            logger: logging.Logger instance or compatible. Defaults to internal_logger from logging_config.
-            level: log level (default: ERROR for E/X, WARNING for W).
-            extra: dict of extra metadata for structured logging.
-            use_rich: force the rich panel (True) or the logger (False).
-        """
-        if use_rich is None:
-            use_rich = logger is None and level is None and extra is None
-        code_prefix = str(self.code)[0] if self.code else "E"
-        resolved_level = self._resolve_log_level(level, code_prefix)
-        log_msg, log_extra = self._build_log_message(extra)
-        if use_rich:
-            self._print_rich(log_msg, code_prefix)
-        else:
-            self._log_with_logger(logger, resolved_level, log_msg, log_extra)
-
-    def _resolve_log_level(self, level, code_prefix):
-        if level is not None:
-            return level
-        if code_prefix == "W":
-            return logging.WARNING
-        return logging.ERROR
-
-    def _build_log_message(self, extra):
-        log_msg = f"[{self.code}] {self.summary}"
-        log_extra = {
-            "code": str(self.code),
-            "category": str(self.category),
-            "status": self.status_code,
-            "details": self.details,
-            "meta": self.meta,
-        }
-        if extra:
-            log_extra.update(extra)
-        return log_msg, log_extra
-
-    def _print_rich(self, log_msg, code_prefix):
-        try:
-            console = get_console()
-            code_color = "red" if code_prefix in ("E", "X") else "yellow"
-            body = Text(self.summary, style="bold")
-            if self.hint:
-                body.append(f"\n{self.hint}")
-            if self.details:
-                body.append(f"\n{self.details}", style="dim")
-            console.print(Panel(body, title=str(self.code), title_align="left", border_style=code_color))
-        except ImportError:
-            print(log_msg)
-            if self.details:
-                print(f"Details: {self.details}")
-
-    def _log_with_logger(self, logger, level, log_msg, log_extra):
-        logger = logger or internal_logger
-        if logger:
-            logger.log(level, log_msg, extra=log_extra)
-        else:
-            print(log_msg)
-            if self.details:
-                print(f"Details: {self.details}")
-            if self.meta:
-                print(f"Meta: {self.meta}")
-
     def to_payload(
         self, include_status: bool = False, meta: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
@@ -517,28 +453,6 @@ def undefined_element(name: str) -> OpticsError:
     )
 
 
-def register_error(spec: ErrorSpec) -> None:
-    """Register or override an ErrorSpec at runtime.
-
-    This allows CLI or application code to add domain-specific error codes.
-    """
-    ERROR_REGISTRY[spec.code] = spec
-
-
-def from_code(
-    code: str, message: Optional[str] = None, details: Optional[Any] = None
-) -> OpticsError:
-    """Create an OpticsError from a known code; message/details override defaults."""
-    return OpticsError(code, message=message, details=details)
-
-
-def raise_code(
-    code: str, message: Optional[str] = None, details: Optional[Any] = None
-) -> None:
-    """Convenience to raise an OpticsError created from code."""
-    raise from_code(code, message=message, details=details)
-
-
 __all__ = [
     "Category",
     "ElementNotFound",
@@ -547,10 +461,7 @@ __all__ = [
     "Explanation",
     "OpticsError",
     "explain",
-    "from_code",
     "plain",
-    "raise_code",
-    "register_error",
     "undefined_element",
     "ErrorPayload",
 ]

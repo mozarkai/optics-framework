@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shadow Parts</title></head>
+<body>
+<my-card data-name="First"></my-card>
+<my-card data-name="Second"></my-card>
+<x-shell></x-shell>
+<x-pair></x-pair>
+<x-twin><button data-label="Light twin">Light twin</button></x-twin>
+<script>
+window.pressed = [];
+document.addEventListener("click", (e) => {
+  const button = e.composedPath().find((node) => node.localName === "button");
+  if (button) window.pressed.push(button.dataset.label);
+});
+const fill = (host, html) => { host.attachShadow({mode: "open"}).innerHTML = html; return host.shadowRoot; };
+for (const card of document.querySelectorAll("my-card")) {
+  fill(card, `<div><button data-label="Buy ${card.dataset.name}">Buy ${card.dataset.name}</button></div>`);
+}
+const shell = fill(document.querySelector("x-shell"), `<x-panel id="panel"></x-panel>`);
+fill(shell.querySelector("x-panel"), `<button data-label="Deep">Deep</button>`);
+fill(document.querySelector("x-pair"), `<button data-label="One">One</button><button data-label="Two">Two</button>`);
+fill(document.querySelector("x-twin"), `<slot></slot><button data-label="Shadow twin">Shadow twin</button>`);
+</script>
+</body></html>

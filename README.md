@@ -183,6 +183,7 @@ Each run writes to `my_test_project/execution_output/`:
 |---|---|
 | Android, iOS | `appium` with UiAutomator2 or XCUITest |
 | Web | `playwright` or `selenium` |
+| Your own signed-in Chrome, Brave or Edge | `chrome` with `chrome_screen`, after `optics chrome setup` |
 | Android TV, Samsung Tizen, LG webOS | `appium` |
 | macOS, Linux and Windows apps (Windows is experimental) | `appium` with appium-xa11y-driver |
 | Production devices that block debugging and screenshots | `ble`: a Bluetooth dongle taps and types, and `camera_screenshot` reads the screen |

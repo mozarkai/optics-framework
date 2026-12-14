@@ -15,7 +15,7 @@ pytestmark = pytest.mark.black_box
 FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 STORE_URL = (FIXTURE / "index.html").as_uri()
 # A renderer that hangs on a local fixture page fails any journey in 30 s, not chromedriver's default 300 s.
-CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}, "timeouts": {"pageLoad": 30000}}
+CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new", "--use-mock-keychain"]}, "timeouts": {"pageLoad": 30000}}
 
 CONFIG = """\
 driver_sources:
@@ -25,7 +25,7 @@ driver_sources:
       capabilities:
         browserName: chrome
         goog:chromeOptions:
-          args: ["--headless=new"]
+          args: ["--headless=new", "--use-mock-keychain"]
         timeouts:
           pageLoad: 30000
 elements_sources:
