@@ -1,7 +1,8 @@
 """Which caller started each session, and how many sessions each caller runs, for ``optics serve`` and ``optics mcp``.
 
 A caller is the name ``OPTICS_API_TOKENS`` gives a token, or None when no caller is named; with no named callers
-every request is the same caller, so one limit covers the whole server. Owners live in one server process (#351).
+every request is the same caller, so one limit covers the whole server. Owners live in one server process: a server
+that takes up a session another server started, through a shared session store, adopts the caller stored with it.
 """
 import os
 import threading
@@ -50,6 +51,12 @@ def settle(caller: Optional[str], session_id: Optional[str]) -> None:
         _starting[caller] -= 1
         if session_id:
             _owners[session_id] = caller
+
+
+def adopt(session_id: str, caller: Optional[str]) -> None:
+    """Own a session for the caller that started it on another server; it was counted there, so no place is reserved."""
+    with _lock:
+        _owners[session_id] = caller
 
 
 def release(session_id: str) -> None:
