@@ -128,6 +128,10 @@ class RemoteBrowser:
         return message
 
 
+def _log_time(record: LogRecord) -> str:
+    return record["timestamp"]
+
+
 class Playwright(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "playwright"
@@ -263,7 +267,7 @@ class Playwright(DriverInterface):
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
-        self._logs = SessionLog()
+        self._logs, self._main_logs = SessionLog(), SessionLog()
         self._network_guard: BrowserNetworkGuard | None = None
         self._blocked_navigation: str | None = None
 
@@ -363,7 +367,7 @@ class Playwright(DriverInterface):
                 self.page = None
                 await asyncio.wait_for(self._context.close(), self._action_timeout_s() / 2)
             self._reset_context_state()
-            self._logs = SessionLog()
+            self._logs, self._main_logs = SessionLog(), SessionLog()
             await self._open_new_context(self._local_user_agent)
             await self._configure_context()
         except BaseException:
@@ -412,7 +416,7 @@ class Playwright(DriverInterface):
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
-        self._logs = SessionLog()
+        self._logs, self._main_logs = SessionLog(), SessionLog()
         unknown = sorted(set(self.config.get("capabilities") or {}) - self._CAPABILITIES)
         if unknown:
             internal_logger.warning("[Playwright] Ignoring capabilities it does not use: %s", ", ".join(unknown))
@@ -983,7 +987,10 @@ class Playwright(DriverInterface):
 
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         # Every line is the session's own unless it adopted a browser, which unscoped_logs reports instead.
-        return self._logs.read(since_last_call)
+        if electron := self._electron:
+            self._main_logs.drain(electron.read_main_logs)
+        # Main-process lines keep a buffer of their own, so a noisy main process cannot evict renderer errors.
+        return sorted([*self._logs.read(since_last_call), *self._main_logs.read(since_last_call)], key=_log_time)
 
     @network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
@@ -1904,7 +1911,8 @@ class Playwright(DriverInterface):
             if electron is not None:
                 # Closing the CDP connection leaves the app running.
                 try:
-                    await asyncio.to_thread(electron.stop)
+                    main_logs = self._main_logs
+                    await asyncio.to_thread(electron.stop, lambda: main_logs.drain(electron.read_main_logs))
                 except Exception as e:
                     internal_logger.warning("[Playwright] Error stopping the Electron app: %s", e)
             # Also on cancellation: stopping Playwright ends its driver and any connection a stuck close left open.
