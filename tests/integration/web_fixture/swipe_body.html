@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Swipe body</title>
+  <style>
+    /* The root's own overflow keeps the body's from the viewport, so the body scrolls on its own. */
+    html { overflow: auto; height: 100%; }
+    body { margin: 0; width: 200px; height: 100px; overflow: auto; }
+    body > div, #fixed div { width: 2000px; height: 2000px; }
+    /* Placed against the viewport, so the body's overflow does not clip it. */
+    #fixed { position: fixed; left: 300px; top: 300px; width: 200px; height: 200px; overflow: auto; }
+    #offsets { position: fixed; left: 0; bottom: 0; margin: 0; }
+  </style>
+</head>
+<body>
+  <div>Swipe the body</div>
+  <section id="fixed"><div>Swipe the fixed</div></section>
+  <p id="offsets"></p>
+  <script>
+    const show = () => {
+      const fixed = document.getElementById("fixed");
+      document.getElementById("offsets").textContent =
+        `Body ${document.body.scrollLeft} ${document.body.scrollTop} Fixed ${fixed.scrollLeft} ${fixed.scrollTop}`;
+    };
+    document.addEventListener("scroll", show, true);
+    show();
+  </script>
+</body>
+</html>
