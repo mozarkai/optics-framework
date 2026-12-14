@@ -210,6 +210,18 @@ FARM_MODULES = SHOP_MODULES + "Wait,Sleep,3\n"
 FARM_CASES = [("Long", "Open Store"), ("Long", "Wait"), ("Long", "Open Store"), ("Quick A", "Open Store"), ("Quick B", "Open Store")]
 
 
+_RUNS: list["_Run"] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_run_outlives_its_test():
+    yield
+    while _RUNS:
+        run = _RUNS.pop()
+        if not run.ended:
+            _kill_all(run)
+
+
 class _Run(subprocess.Popen):
     """``optics execute`` in a process group of its own, which a test can stop as a terminal stops its foreground group.
 
@@ -225,6 +237,7 @@ class _Run(subprocess.Popen):
         self.printed: queue.Queue = queue.Queue()
         self.seen: list[str] = []
         self.ended = False
+        _RUNS.append(self)
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -281,7 +294,9 @@ def _kill(pid):
 
 def _kill_all(run):
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True, check=False)  # nosec B603 B607
+        # A pid frees when its process ends, and Windows may hand it to another one.
+        if run.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True, check=False)  # nosec B603 B607
     else:
         # The group may have ended since the run was found stuck.
         with contextlib.suppress(ProcessLookupError, PermissionError):
