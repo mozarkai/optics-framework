@@ -259,6 +259,8 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     ([("Evaluate", "${total}", "param2=${price} * ${qyt}")], FAILS_BOTH, "qyt"),
     ([("Evaluate", "${total}", "${total} + 1")], FAILS_BOTH, "total"),
     ([("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Read Data", "${buyer}", "source=buyers.csv", "query=name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
+    ([("Read Data", "${buyer}", "file_path=buyers.csv", "query=name == ${buyer_nmae}")], FAILS_BOTH, "buyer_nmae"),
     ([("Condition", "${stok} > 0", "In Stock")], FAILS_BOTH, "stok"),
     ([("Evaluate", "${total}", "${price} * ${qty}"), ("Read Data", "${buyer}", "buyers.csv", "name == ${buyer_name}"),
       ("Condition", "${stock} > 0", "In Stock")], PASSES_BOTH, None),
@@ -274,7 +276,7 @@ FAILS_BOTH, PASSES_BOTH = ("FAIL", "FAIL"), ("PASS", "PASS")
     ([("Read Data", "${greeting}", "ENV:OPTICS_DRY_RUN_GREETING", "name == ${nope}")], PASSES_BOTH, None),
     # The docs say an escaped name is a literal, so a dry run keeps it one. How a run reads it is #1152's, so it is not asserted.
     ([("Evaluate", "${e}", "'$${lit}'")], ("PASS", None), None),
-], ids=["evaluate", "named expression", "its own name", "read data query", "first condition", "correct names", "whole param",
+], ids=["evaluate", "named expression", "its own name", "read data query", "named source", "source by its old name", "first condition", "correct names", "whole param",
         "an earlier step defines it", "an earlier evaluate names its output", "an earlier read data names its output",
         "only a condition branch defines it", "a later condition a run skips", "negated condition",
         "module condition", "env source keeps its value", "escaped name"])

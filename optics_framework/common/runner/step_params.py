@@ -493,6 +493,20 @@ def resolves_names(
     return decorator
 
 
+def _written_arguments(method: Callable[..., Any], params: list[str]) -> dict[str, Any] | None:
+    """Each param the step's written values bind to, under its new name; ``None`` when they do not bind."""
+    signature = readable_signature(method)
+    if signature is None:
+        return None
+    written, _ = utils.split_store_as(params)
+    positional, keywords = split_params_by_signature(method, written)
+    try:
+        return new_names(method, dict(signature.bind(*positional, **keywords).arguments))
+    except TypeError:
+        # Params the keyword cannot take fail the step's own check.
+        return None
+
+
 def undefined_names(
     method: Callable[..., Any] | None, params: list[str], elements: ElementData, project_names: Counter[str],
 ) -> list[OpticsError]:
@@ -500,21 +514,14 @@ def undefined_names(
     no other step of the project may define, or nothing; read before the step defines its own names. An escaped one is a literal.
     """
     texts, undefined = getattr(method, "_resolves_names", (None, None))
-    signature = readable_signature(method) if texts is not None else None
-    if signature is None:
-        return []
-    written, _ = utils.split_store_as(params)
-    positional, keywords = split_params_by_signature(method, written)
-    try:
-        arguments = dict(signature.bind(*positional, **keywords).arguments)
-    except TypeError:
-        # Params the keyword cannot take fail the step's own check.
+    arguments = _written_arguments(method, params) if texts is not None else None  # type: ignore[arg-type]
+    if arguments is None:
         return []
     others = project_names - Counter(names_a_step_may_define(method, params))
-    for text in texts(method.__self__, arguments):  # type: ignore[union-attr]
-        if not isinstance(text, str):
-            continue
-        for ref in utils.var_refs(text):
-            if not ref.escaped and not elements.get_element(ref.name.strip()) and ref.name.strip() not in others:
-                return [undefined(ref, text)]  # type: ignore[misc]
-    return []
+    texts_run_resolves = (text for text in texts(method.__self__, arguments) if isinstance(text, str))  # type: ignore[union-attr]
+    refs = ((ref, text) for text in texts_run_resolves for ref in utils.var_refs(text))
+    first = next(
+        ((ref, text) for ref, text in refs if not (ref.escaped or elements.get_element(ref.name.strip()) or ref.name.strip() in others)),
+        None,
+    )
+    return [undefined(*first)] if first else []  # type: ignore[misc]
