@@ -559,6 +559,17 @@ def test_a_session_ended_before_a_restart_names_what_was_kept(desktop, monkeypat
         _trajectory_of(S1)
 
 
+def test_a_short_marked_prompt_answer_is_masked_on_every_screen_of_the_trajectory(desktop):
+    desktop.effect = lambda: desktop.rows.append(_row("Answered 7k2", "label"))
+
+    replies = _calls(_answer("@:7k2"), ("tap", {"target": "Add Event"}))
+    document = json.dumps(_trajectory_of(S1))
+
+    assert "Answered" in document
+    assert "7k2" not in document
+    assert not any(reply.is_error for reply in replies)
+
+
 @pytest.mark.parametrize(("variable", "listed"), [(None, True), ("OPTICS_NO_FEEDBACK", False), ("DO_NOT_TRACK", False)])
 def test_send_feedback_is_a_core_tool_unless_the_user_opts_out(monkeypatch, variable, listed):
     for opt_out in ("OPTICS_NO_FEEDBACK", "DO_NOT_TRACK"):

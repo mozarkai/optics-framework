@@ -139,7 +139,10 @@ class Builder:
     def document(
         self, session_id: str, surface: str, *, model_name: str | None = None, secrets: Collection[str] = (),
     ) -> dict[str, Any]:
-        """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret."""
+        """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret.
+
+        A secret given with its ``@:`` mark is masked as the value it marks, since a screen or a result shows it bare.
+        """
         agent: dict[str, Any] = {"name": AGENT_NAME, "version": VERSION, "extra": {"surface": surface}}
         if model_name:
             agent["model_name"] = model_name
@@ -153,7 +156,7 @@ class Builder:
         }
         if self.subagents:
             document["subagent_trajectories"] = self.subagents
-        return masked(document, {*secrets, *self.typed_secrets})
+        return masked(document, {secret.removeprefix(SENSITIVE_PREFIX) for secret in (*secrets, *self.typed_secrets)})
 
 
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
