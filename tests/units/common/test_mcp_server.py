@@ -155,6 +155,15 @@ PAGE = '<hierarchy><android.widget.TextView text="Welcome" bounds="[0,0][200,50]
 TOKEN = {"Authorization": "Bearer s3cret"}
 
 
+def _named_caller(monkeypatch):
+    """A caller named by its token, allowed to the fake Appium host.
+
+    A client on the stateless MCP protocol sends no mcp-session-id, so only a named token owns its sessions."""
+    monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    monkeypatch.setenv(http_guard.ENV_API_TOKENS, "tester:s3cret")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+
+
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -167,7 +176,7 @@ def _serving_http(agent):
     Only the serving thread takes signals, so the agent calls ``stop`` to send the server SIGTERM. Returns what the
     agent returned and the code the server exited with (None when it returned).
     """
-    port, outcome, stopped = _free_port(), {}, threading.Event()
+    port, outcome, stopped, returned = _free_port(), {}, threading.Event(), threading.Event()
 
     def stop():
         if not stopped.is_set():
@@ -181,6 +190,9 @@ def _serving_http(agent):
             outcome["error"] = e
         finally:
             stop()
+            # A SIGTERM sent before the server took over the handler is lost: resend it until the server returns.
+            while "error" in outcome and not returned.wait(1):
+                signal.raise_signal(signal.SIGTERM)
 
     # A SIGTERM after the server stopped must not end the test run.
     previous = signal.signal(signal.SIGTERM, lambda *_: None)
@@ -192,6 +204,7 @@ def _serving_http(agent):
     except SystemExit as e:
         outcome["code"] = e.code
     finally:
+        returned.set()
         driver.join(timeout=60)
         signal.signal(signal.SIGTERM, previous)
     if "error" in outcome:
@@ -252,6 +265,7 @@ def test_an_http_mcp_server_answers_its_probes_without_the_token_it_asks_of_mcp_
 def test_a_sigterm_lets_a_running_tool_call_finish_and_refuses_new_sessions_meanwhile(monkeypatch):
     timeout_s = 60
     monkeypatch.setenv(server_ops.ENV_DRAIN_TIMEOUT_S, str(timeout_s))
+    _named_caller(monkeypatch)
     pressing, release = threading.Event(), threading.Event()
     device = AppiumServer({"press_keycode": lambda *_: (pressing.set(), release.wait(30))}, page=PAGE)
     monkeypatch.setattr(appium_webdriver, "Remote", device.remote)
@@ -259,7 +273,7 @@ def test_a_sigterm_lets_a_running_tool_call_finish_and_refuses_new_sessions_mean
     async def agent(base, stop):
         async with httpx.AsyncClient(base_url=base) as http:
             await _answered(http, "/livez", 200)
-            async with Client(f"{base}/mcp") as client:
+            async with Client(StreamableHttpTransport(f"{base}/mcp", headers=TOKEN)) as client:
                 sid = await _appium_session(client)
                 press = asyncio.create_task(client.call_tool("press_keycode", {"session_id": sid, "keycode": "4"}))
                 assert await asyncio.to_thread(pressing.wait, 30)
@@ -288,7 +302,7 @@ def test_a_sigterm_lets_a_running_tool_call_finish_and_refuses_new_sessions_mean
 
 def test_metrics_of_an_http_mcp_server_need_its_token_and_count_each_keyword_run(monkeypatch):
     pytest.importorskip("prometheus_client")
-    monkeypatch.setenv(http_guard.ENV_API_TOKEN, "s3cret")
+    _named_caller(monkeypatch)
     monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=PAGE).remote)
 
     async def agent(base, stop):
