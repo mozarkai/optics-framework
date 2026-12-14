@@ -986,11 +986,13 @@ class ActionKeyword:
         and Execute Main Script. Consecutive waits consume one response each in completion order.
         With ``method=EVENT`` the wait claims a server-sent event instead: each event an EventSource
         receives is delivered on its own, as ``url``, ``event``, ``data`` (JSON when it parses) and
-        ``id``; it counts from when it arrives, and ``path`` and ``condition`` check its ``data``. Only
-        messages and the named events the page listens for are seen. A page open before Optics attached
-        is recorded from its next navigation. Any other wait never claims an event, and events are kept
-        apart from responses, so a busy stream does not push responses out. Other streaming responses,
-        including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
+        ``id``; it counts from when it arrives, and ``path`` and ``condition`` check its ``data``. On
+        Playwright only messages and the named events the page listens for are seen, and a page open
+        before Optics attached is recorded from its next navigation. On Android every named event is
+        seen, from streams that open after Optics first enters the web page. Any other wait never
+        claims an event, and events are kept apart from responses, so a busy stream does not push
+        responses out. Other streaming responses, including streams read with fetch(), are never
+        delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
         Redirects and empty, binary, oversized or unavailable bodies return metadata with
         ``body=None`` and a ``reason``.

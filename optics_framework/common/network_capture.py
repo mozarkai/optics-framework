@@ -241,7 +241,7 @@ class NetworkCapture:
         self._records_events = False
 
     def record_events(self) -> None:
-        """Say that the source reports server-sent events through ``event_received``; until then a wait for one is refused."""
+        """Say that the source reports server-sent events through ``event_received`` or ``record_event``; until then a wait for one is refused."""
         self._records_events = True
 
     def action_started(self) -> None:
@@ -310,6 +310,10 @@ class NetworkCapture:
         self, scope: Hashable, url: str, event: str, data: str, event_id: str
     ) -> None:
         """Queue one server-sent event for a wait with method EVENT; it counts from when it arrives, not when its stream opened."""
+        self.record_event(scope, url, event, data, event_id)
+
+    def record_event(self, scope: Hashable, url: str, event: str, data: str, event_id: str) -> None:
+        """Queue a server-sent event from a synchronous source using the shared policy."""
         start = self.request_started(scope)
         # No completion lock: events keep a buffer of their own, so one never waits behind a response's body read.
         if scope not in self._scopes:
