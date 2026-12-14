@@ -7,6 +7,7 @@ import pytest
 
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common import test_context, trajectory
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData, ModuleData
@@ -73,18 +74,18 @@ class TestLongPressElement:
         assert (phone.swipes, phone.holds) == (["down"], [(LOGIN, 2.0)])
 
 
-def suggested(action):
-    return [step["keyword"] for step in action._pop_last_heal_info()["suggested_steps"]]
+def suggested(heals):
+    return [step["keyword"] for step in heals.pop()["suggested_steps"]]
 
 
 class TestRecordingCleanup:
     def test_without_a_decision_model_the_session_llm_keeps_the_steps_it_names(self, tmp_path):
-        llm = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN, {"keep": [2], "reason": "the scroll only revealed Login"})
-        action = phone_keywords(below_the_fold(), tmp_path, llm=llm).action_keyword
+        llm, heals = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN, {"keep": [2], "reason": "the scroll only revealed Login"}), HealRecord()
+        action = phone_keywords(below_the_fold(), tmp_path, llm=llm, heals=heals).action_keyword
 
         action.press_element("Sign in")
 
-        assert suggested(action) == ["press_element"]
+        assert suggested(heals) == ["press_element"]
         assert "CANDIDATE STEPS" in llm.prompts[2]
 
     def test_a_cleanup_engine_in_the_config_decides_over_its_api_with_the_steps_as_options(self, tmp_path, chat_server):
@@ -96,12 +97,12 @@ class TestRecordingCleanup:
                                     "capabilities": {"model": "large-model", "timeout_s": 10}}}],
             decision_models={"features": {"recording_cleanup": {"engine": "openai", "model": "small-model"}}},
         )
-        llm = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN)
-        action = keywords_on(below_the_fold(), config, llm).action_keyword
+        llm, heals = ScriptedModel(SCROLL_DOWN, PRESS_LOGIN), HealRecord()
+        action = keywords_on(below_the_fold(), config, llm, heals).action_keyword
 
         action.press_element("Sign in")
 
-        assert suggested(action) == ["press_element"]
+        assert suggested(heals) == ["press_element"]
         assert len(llm.prompts) == 2
         [request] = chat_server.requests
         assert request["model"] == "small-model"
@@ -109,12 +110,12 @@ class TestRecordingCleanup:
         assert options["items"]["enum"] == ["1", "2", "none"]
 
 
-def keywords_on(phone, config, llm):
-    """The keywords of a session with ``config`` on ``phone``, with ``llm`` as its LLM."""
+def keywords_on(phone, config, llm, heals):
+    """The keywords of a session with ``config`` on ``phone``, with ``llm`` as its LLM and ``heals`` as its heal record."""
     optics = PhoneBuilder(phone, config, llm)
     optics.session = SimpleNamespace(optics=optics, modules=ModuleData(modules={}), elements=ElementData(),
                                      config_handler=ConfigHandler(config))
-    return build_keywords(optics.session)
+    return build_keywords(optics.session, heals=heals)
 
 
 class _ChatCompletions(http.server.BaseHTTPRequestHandler):
