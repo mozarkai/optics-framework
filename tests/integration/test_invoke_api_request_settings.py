@@ -41,13 +41,15 @@ class _Backend(BaseHTTPRequestHandler):
             self.server.release_slow.wait(timeout=5)
         if self.path in ("/v1/late", "/v1/hop"):
             self.server.release_late.wait(timeout=_LATE_S)
-        if self.path == "/v1/hop":
-            self.send_response(302)
-            self.send_header("Location", "/v1/orders/101")
+        if self.path in ("/v1/hop", "/v1/hop-to-error"):
+            self.send_response(302 if self.path == "/v1/hop" else 301)
+            self.send_header("Location", "/v1/orders/101" if self.path == "/v1/hop" else "/v1/error")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
         status = 500 if self.path == "/v1/error" else 200
+        if self.path.startswith("/v1/status/"):
+            status = int(self.path.rsplit("/", 1)[1])
         payload = json.dumps({"status": "PENDING"}).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -110,6 +112,40 @@ def test_configured_request_timeout_is_honored_end_to_end(tmp_path, backend):
     failure = case.find("failure")
     assert failure is not None
     assert failure.get("code") == "E0401"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_result", "expected_status"),
+    [
+        ("/status/500", None, "FAIL"),
+        ("/status/502", None, "FAIL"),
+        ("/status/503", None, "FAIL"),
+        ("/status/500", {}, "FAIL"),
+        ("/status/500", {"extract": {"state": "$.status"}}, "FAIL"),
+        ("/hop-to-error", None, "FAIL"),
+        ("/status/500", {"expected_status": 500}, "PASS"),
+        ("/status/404", None, "PASS"),
+        ("/status/201", None, "PASS"),
+    ],
+    ids=[
+        "500 no expected_result", "502 no expected_result", "503 no expected_result", "500 empty expected_result",
+        "500 extract only", "redirect to 500", "500 expected", "404 no expected_result", "201 no expected_result",
+    ],
+)
+def test_a_server_error_fails_unless_its_status_is_expected(tmp_path, backend, endpoint, expected_result, expected_status):
+    api_def = {"name": "Server error", "endpoint": endpoint, "request": {"method": "GET"}}
+    if expected_result is not None:
+        api_def["expected_result"] = expected_result
+    case = _run_api_project(tmp_path, backend, api_def)
+    assert case.get("status") == expected_status
+    failure = case.find("failure")
+    if expected_status == "PASS":
+        assert failure is None
+    else:
+        assert failure is not None
+        assert failure.get("code") == "E0410"
+        final_status = "500" if endpoint == "/hop-to-error" else endpoint.rsplit("/", 1)[1]
+        assert f"returned status {final_status}" in (failure.get("message") or "") + (failure.text or "")
 
 
 @pytest.mark.parametrize(

@@ -1383,16 +1383,25 @@ class FlowControl:
 
     def _process_response(self, response: requests.Response, api_def: ApiDefinition, elapsed_ms: float) -> None:
         """Checks the response against its definition, then saves what it extracts to session elements."""
-        if not api_def.expected_result:
-            internal_logger.debug("No expected_result defined in API definition.")
-            return
-
-        expected_status = api_def.expected_result.expected_status
+        expected_status = api_def.expected_result.expected_status if api_def.expected_result else None
         if expected_status is not None and response.status_code != expected_status:
             raise OpticsError(
                 Code.E0410,
                 message=f"API '{api_def.name}' returned status {response.status_code}, expected {expected_status}.",
             )
+        # With no expected_status, a server error still fails the step, so a broken backend cannot pass a run.
+        if expected_status is None and 500 <= response.status_code <= 599:
+            raise OpticsError(
+                Code.E0410,
+                message=(
+                    f"API '{api_def.name}' returned status {response.status_code}, and the definition sets no "
+                    f"expected_status. Add expected_status: {response.status_code} to accept this response."
+                ),
+            )
+        if not api_def.expected_result:
+            internal_logger.debug("No expected_result defined in API definition.")
+            return
+
         max_ms = api_def.expected_result.max_ms
         if max_ms is not None and elapsed_ms > max_ms:
             raise OpticsError(
