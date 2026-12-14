@@ -25,8 +25,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, resolves_names,
-    runs_module, step_arguments, step_candidates,
+    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
+    resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -590,8 +590,8 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
-    def _dry_run_condition(self, args: List[Optional[str]]) -> List[str]:
-        """Raise what every run of ``Condition`` with ``args`` fails on; return, as warnings, the targets a run fails on in their branch.
+    def _dry_run_condition(self, args: List[Optional[str]]) -> None:
+        """Raise what every run of ``Condition`` with ``args`` fails on; warn of each target a run fails on in its branch.
 
         An arg is ``None`` when only the run knows it. A run always evaluates the first condition that is not blank, and runs the
         else target when it is the only arg; it runs any other target only when its branch is taken.
@@ -602,12 +602,13 @@ class FlowControl:
         if not pairs:
             if else_target is not None:
                 self._get_validated_module_def(else_target)
-            return []
+            return
         first = _every_run_condition(pairs)
         if first is not None:
             self._check_condition_syntax(first)
-        targets = [target for _, target in pairs] + [else_target]
-        return [warning for target in targets if target is not None and (warning := self._missing_target(target))]
+        for target in [target for _, target in pairs] + [else_target]:
+            if target is not None:
+                self._warn_of_a_missing_target(target)
 
     def _check_condition_syntax(self, cond: str) -> None:
         """Raise what a run raises for ``cond`` before it reads a value: a condition that names no module and does not parse."""
@@ -631,13 +632,12 @@ class FlowControl:
         values = elements if isinstance(elements, ElementData) else ElementData()
         return any(not values.get_element(ref.name.strip()) for ref in utils.var_refs(cond) if not ref.escaped)
 
-    def _missing_target(self, target: str) -> Optional[str]:
-        """Why a run fails when it takes the branch of ``target``; ``None`` when ``target`` names a module."""
+    def _warn_of_a_missing_target(self, target: str) -> None:
+        """Warn of why a run fails when it takes the branch of ``target``, unless ``target`` names a module."""
         try:
             self._get_validated_module_def(target)
         except OpticsError as e:
-            return f"{plain(e)} A run that takes this branch fails with {e.code.value}."
-        return None
+            dry_run_warning(f"{plain(e)} A run that takes this branch fails with {e.code.value}.")
 
     @checked_args_in_dry_run(_dry_run_condition)
     @resolves_names(_first_condition, _unknown_in_first_condition)

@@ -409,6 +409,7 @@ def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, cap
     warned = [f"{warning} A run that takes this branch fails with E0601."] if warning else []
     assert [line.split(": warning: ", 1)[1] for line in lines if ": warning: " in line] == warned
     assert [kw.text for kw in report.iter("warning")] == warned
+    assert [k.warning for m in checked["TC"].modules for k in m.keywords if k.warning] == warned
     assert device.calls == []
 
 
