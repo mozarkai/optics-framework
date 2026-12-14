@@ -981,7 +981,8 @@ class Playwright(DriverInterface):
     def dialog_message(self) -> Optional[str]:
         return self._dialog_message
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is the session's own unless it adopted a browser, which unscoped_logs reports instead.
         return self._logs.read(since_last_call)
 
     @network_action
@@ -1513,11 +1514,19 @@ class Playwright(DriverInterface):
         return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
     @network_action
-    def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
-        delta_x, delta_y = self._scroll_delta(direction, pixels)
-        for _ in range(2):
-            self.run(self._scroll_by(delta_y, delta_x))
-            self.run(self.page.wait_for_timeout(120))
+    def scroll(self, direction: str = "down", duration: int = 1000, event_name=None):
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        self.run(self._scroll_async(direction))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _scroll_async(self, direction: str):
+        # One viewport's worth, as the Selenium driver scrolls; a wheel has no duration.
+        vp = await self._viewport()
+        delta_x, delta_y = self._scroll_delta(direction, vp["width"] if self._scroll_delta(direction, 1)[0] else vp["height"])
+        await self._scroll_by(delta_y, delta_x)
+        await self.page.wait_for_timeout(120)
 
     @network_action
     def go_back(self, event_name=None):
@@ -1682,6 +1691,11 @@ class Playwright(DriverInterface):
         if self._setting("app", None) or self.config.get("url"):
             return True
         return not self._setting("headless", False)
+
+    def unscoped_logs(self) -> Optional[str]:
+        if self.config.get("url") and self._setting("context", "new") == "existing":
+            return "context: existing reads the console of every tab of the browser it adopted"
+        return None
 
     def get_clipboard_text(self) -> str:
         return self.run(self._clipboard_async(write=False))

@@ -122,6 +122,25 @@ def test_run_loop_hands_each_index_into_the_body_locator(run, device):
     assert device.calls[-1] == ("press_element", "second")
 
 
+@pytest.mark.parametrize(("users", "where", "entered"), [
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "", [("alice", "pin-4821"), ("bob", "pin-7395")]),
+    ("name,pin\nalice,pin-4821\nbob,pin-7395\n", "name == 'bob';", [("bob", "pin-7395")]),
+    ("name,pin\n\"a, b\",pin-4821\nx|y,pin-7395\nAsha ह,pin-6150\n", "",
+     [("a, b", "pin-4821"), ("x|y", "pin-7395"), ("Asha ह", "pin-6150")]),
+], ids=["several rows", "one row", "a value holding |"])
+def test_run_loop_runs_once_per_row_that_read_data_found(run, device, tmp_path, users, where, entered):
+    (tmp_path / "users.csv").write_text(users, encoding="utf-8")
+    results = run({"Body": [("Enter Text", "${name}", "${pin}")],
+                   "M": [("Read Data", "${names}", "users.csv", f"{where}select=name"),
+                         ("Read Data", "${pin_codes}", "users.csv", f"{where}select=pin"),
+                         ("Run Loop", "Body", "${name}", "${names}", "${pin}", "${pin_codes}")]},
+                  {"TC": ["M"]})
+
+    assert results["TC"].status == "PASS"
+    assert [c[1:] for c in device.calls if c[0] == "enter_text"] == entered
+    assert not any(pin in _logs(tmp_path) for _, pin in entered)
+
+
 def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device):
     results = run({"Hit": [("Press Element", "#hit")],
                    "M": [("Get Text", "${price_label}", "store_as=price"),
@@ -200,6 +219,13 @@ def test_a_dry_run_resolves_stored_names_and_catches_the_two_mistakes(run, devic
     assert "'${pirce}'" in _reasons(results, "TC2")[0]
     assert "store_as needs a name" in _reasons(results, "TC3")[0]
     assert device.calls == []
+
+
+def test_a_dry_run_counts_a_name_evaluate_defines_by_a_named_param(run):
+    results = run({"M": [("Evaluate", "param1=${total}", "param2=1 + 1"), ("Press Element", "//row[@n='${total}']")]},
+                  {"TC": ["M"]}, dry=True)
+
+    assert results["TC"].status == "PASS"
 
 
 READ = [("Get Text", "${price_label}", "store_as=price")]

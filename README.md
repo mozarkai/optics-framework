@@ -84,7 +84,7 @@ pip install "optics-framework[appium,easyocr]"
 | Kind | Extras |
 |---|---|
 | **Drivers** | `appium` · `selenium` · `playwright` · `ble` |
-| **OCR** | `apple-vision` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
+| **OCR** | `apple-vision` · `windows-ocr` · `rapidocr` · `easyocr` · `pytesseract` · `google-vision` |
 | **AI** | `gemini` · `openai` · `anthropic` |
 | **MCP server** | `mcp` |
 | **Bundles** | `mobile` · `web` · `vision` · `llm` · `all` |
@@ -156,7 +156,7 @@ Each keyword that acts on an element tries these ways in order and stops at the 
 |---|---|---|
 | 1 | XPath | Queries the accessibility tree through the driver |
 | 2 | Text | Finds the visible text, CSS or class in the page source |
-| 3 | OCR | Reads the screenshot with Apple Vision, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
+| 3 | OCR | Reads the screenshot with Apple Vision, Windows OCR, RapidOCR, EasyOCR, Tesseract, Google Vision or a remote OCR server |
 | 4 | Image | Matches a reference picture of the element on the screenshot |
 | 5 | AI self-heal (optional) | An LLM reads the screen and recovers with the same keywords |
 

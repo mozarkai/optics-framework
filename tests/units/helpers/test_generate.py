@@ -90,6 +90,16 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 class TestGenerateTestFile:
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_test_cases_follow_file_name_order_across_formats(self, tmp_path, framework):
+        _write(tmp_path, "modules.csv", CSV_MODULES)
+        _write(tmp_path, "elements.csv", CSV_ELEMENTS)
+        _write(tmp_path, "config.yaml", CONFIG_YAML)
+        _write(tmp_path, "a_cases.yaml", "Test Cases:\n  - Alpha Test:\n      - Verify Module\n")
+        _write(tmp_path, "z_cases.csv", "test_case,test_step\nZulu Test,Login Module\n")
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework).lower()
+        assert code.index("alpha") < code.index("zulu")
 
     @pytest.mark.parametrize(("framework", "step"), [
         ("pytest", "optics.swipe('50', '50', swipe_length=ELEMENTS['length'])"),
@@ -165,6 +175,18 @@ class TestGenerateTestFile:
         folder = str(csv_project)
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework="pytest")
+
+    def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
+        # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
+        # unescaped "=".
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Get Text,css=input[name=email],store_as=label\n"
+               "Verify Module,Validate Element,${login_button},\n"
+               "Run And Store,Sleep,1,\n")
+        generate_test_file(str(csv_project), framework="robot")
+        suite = (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.robot").read_text()
+        assert ("optics_framework.optics.Optics.Run And Store    Get Text    css\\=input[name\\=email]    store_as=label"
+                in suite)
 
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
     def test_redacts_literal_secrets_and_preserves_env_refs(self, tmp_path, caplog, framework):
