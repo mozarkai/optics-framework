@@ -1,4 +1,4 @@
-"""Iframes for every web driver: the ``frame=`` step and where a frame shows on the page.
+"""Iframes for every web driver: where a frame shows on the page.
 
 A driver adds only how it enters a frame and runs a script on an iframe element.
 """
@@ -8,15 +8,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from optics_framework.common import utils
+from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 
-# "frame=<iframe locator> >> <element locator>" looks inside that iframe only; steps nest.
-FRAME_PREFIX = "frame="
-FRAME_SEPARATOR = " >> "  # how a built loc spells it; a written one may leave out the spaces
 # Where a frame's viewport starts in its parent's and the part of the iframe that shows there, or null when the
 # iframe does not render. The iframe count and attributes are read in the same call, to tell later whether a parsed
 # iframe node is this one.
 FRAME_BOX_JS = """el => {
-    const visible = (""" + utils.VISIBLE_RECTS_JS.strip() + """)([el], true)[0];
+    const visible = (""" + VISIBLE_RECTS_JS + """)([el], true)[0];
     const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none') return null;
     const iframes = Array.from(el.ownerDocument.querySelectorAll('iframe, frame'));
@@ -38,33 +36,10 @@ _EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
 _NOWHERE = (0.0, 0.0, 0.0, 0.0)
 
 
-def frame_step(element: str) -> tuple[str, str] | None:
-    """``frame=<iframe> >> <rest>`` split into the iframe locator and the rest, or ``None`` for any other value.
-
-    A ``>>`` inside quotes belongs to the iframe locator, such as ``css=iframe[title="Pay >> card"]``; a backslash
-    escapes only inside quotes.
-    """
-    if element[: len(FRAME_PREFIX)].lower() != FRAME_PREFIX:
-        return None
-    rest = element[len(FRAME_PREFIX):]
-    quote, escaped = None, False
-    for i, ch in enumerate(rest):
-        if escaped:
-            escaped = False
-        elif quote:
-            escaped = ch == "\\"
-            quote = None if ch == quote else quote
-        elif ch in "\"'":
-            quote = ch
-        elif rest.startswith(">>", i):
-            return rest[:i].strip(), rest[i + 2:].strip()
-    return None
-
-
 def frame_steps(element: str) -> tuple[list[str], str]:
     """The iframe locators ``element``'s ``frame=`` steps name, outermost first, and the locator left after them."""
     frames = []
-    while step := frame_step(element):
+    while step := utils.frame_step(element):
         frame, element = step
         frames.append(frame)
     return frames, element

@@ -1,14 +1,4 @@
-"""``optics quickstart`` — the guided golden path for beginners.
-
-One command walks a newcomer from "nothing installed" to a runnable project:
-welcome → pick a domain → install the right engine → scaffold the project →
-answer a short config Q&A → doctor verifies everything → next steps.
-
-The wizard offers to run the new project once, but only after doctor reports
-nothing blocking and only behind a yes/no — the first execution stays an
-intentional, visible act, it just no longer has to be typed out by hand.
-``dry_run`` is never invoked; it stays a printed next move.
-"""
+"""``optics quickstart`` guided onboarding wizard (domain, install, scaffold, configure, doctor, optional first run)."""
 import os
 import types
 
@@ -30,6 +20,9 @@ _DOMAIN_SAMPLE = {"mobile": "android", "web": "browser", "desktop": "mac_local",
 
 # The engine a domain installs, when the domain is not itself a `setup` bundle.
 _INSTALL_TOKEN = {"desktop": "appium"}
+# A web platform installs only its own engine; the chrome driver drives an installed browser and needs none.
+_PLATFORM_ENGINE = {"web-playwright": "playwright", "web-selenium": "selenium", "web-chrome": None}
+_PLATFORM_SAMPLE = {"web-chrome": "browser_profile"}
 
 _TEMPLATE_DOMAINS = {
     "android": "mobile",
@@ -54,11 +47,11 @@ _CONFIGS_THE_EDITOR_CANNOT_WRITE = {"lg_tv", "samsung_tv", "two_browsers"}
 
 
 def run_quickstart() -> None:
-    """Run the full guided journey end to end."""
     onboarding.welcome(first_run=onboarding.is_first_run())
     domain = _ask_domain()
-    _offer_engine_install(domain)
-    template = _choose_start(domain)
+    platform = project_config.ask_platform(domain)
+    _offer_engine_install(_PLATFORM_ENGINE.get(platform, _INSTALL_TOKEN.get(domain, domain)))
+    template = _choose_start(_PLATFORM_SAMPLE.get(platform, _DOMAIN_SAMPLE.get(domain)))
     while template is not None and _TEMPLATE_DOMAINS.get(template, domain) != domain:
         target_domain = _TEMPLATE_DOMAINS[template]
         onboarding.blank_line()
@@ -89,17 +82,12 @@ def run_quickstart() -> None:
             raise SystemExit(1)
         project_path = os.path.join(base_path, name)
 
-    # The wizard resolved its template question above and prints its own next
-    # steps below (configured=True — it just wrote the user's answers into
-    # config.yaml), so suppress create_project's picker and guidance block:
-    # pick_template=False makes template=None deterministically mean "blank"
-    # instead of re-prompting on a TTY, and show_next_steps=False avoids a
-    # duplicate — for blank projects contradictory — advice block.
+    # Suppress create_project's picker and next-steps block; quickstart owns both.
     initialize.create_project(types.SimpleNamespace(
         name=name, path=base_path, force=False, template=template, git_init=False),
         show_next_steps=False, pick_template=False)
 
-    _build_config(project_path, template, domain)
+    _build_config(project_path, template, domain, platform)
     diagnosis = doctor.diagnose(project_path)
     doctor.print_diagnosis(diagnosis)
     if diagnosis.ready and _offer_first_run(project_path):
@@ -109,10 +97,7 @@ def run_quickstart() -> None:
 
 
 def _offer_first_run(project_path: str) -> bool:
-    """Offer to run the new project once; True when the run passed.
-
-    Only reached when doctor found nothing blocking, so the wizard never
-    invites a run it already knows will fail."""
+    """Offer to run the new project once (only called when doctor found no blockers); returns True if passed."""
     onboarding.blank_line()
     if not Confirm.ask("Run your first test now?", default=True):
         return False
@@ -120,11 +105,7 @@ def _offer_first_run(project_path: str) -> bool:
 
 
 def _run_project(project_path: str) -> bool:
-    """Run the project, surviving a run that goes wrong.
-
-    A device dropping mid-test raises out of the runner, which would take the
-    wizard's closing guidance down with it — and a failed first run is when a
-    newcomer most needs to be told what to do next."""
+    """Run the project, catching runner errors so closing guidance still prints on a failed first run."""
     try:
         return execute.run_project(project_path)
     except Exception as error:
@@ -147,19 +128,12 @@ def _ask_domain() -> str:
         default="mobile")
 
 
-def _offer_engine_install(domain: str) -> None:
-    """Offer to pip-install the engines the chosen domain (or one engine name) needs.
-
-    The domain doubles as a ``setup`` bundle token ("mobile"/"web"), so engine
-    resolution keeps a single source of truth in setup.py's bundles — this
-    module never re-lists engines. A desktop needs only the Appium engine.
-
-    A failed install never aborts the wizard. ``install_extras`` already
-    explains an environment that refuses the install and names the command that
-    would work there, so this only adds that the wizard is carrying on."""
-    token = _INSTALL_TOKEN.get(domain, domain)
+def _offer_engine_install(token: str | None) -> None:
+    """Offer to install engines for a ``setup`` bundle/engine token; failures warn and continue."""
+    if token is None:
+        return
     requests, invalid = resolve_engines([token])
-    if invalid or not requests:  # defensive: the domain is a fixed bundle token
+    if invalid or not requests:
         return
     names = ", ".join(sorted({req.engine.name for req in requests}))
     onboarding.blank_line()
@@ -175,12 +149,8 @@ def _offer_engine_install(domain: str) -> None:
             "still created.")
 
 
-def _choose_start(domain: str) -> str | None:
-    """Sample to start from, or None for a blank project.
-
-    Offering the domain's own sample as a yes/no keeps the common path to one
-    keystroke; the full list is shown only to whoever declines it."""
-    sample = _DOMAIN_SAMPLE.get(domain)
+def _choose_start(sample: str | None) -> str | None:
+    """Confirm the platform's default sample in one prompt, falling back to the full list if declined."""
     if sample and sample in initialize.available_templates():
         onboarding.blank_line()
         if Confirm.ask(f"Start from the '{sample}' example, so you have a test "
@@ -206,27 +176,21 @@ def _choose_template() -> str | None:
     return None if index == 0 else options[index]
 
 
-def _build_config(project_path: str, template: str | None, domain: str) -> None:
-    """Q&A-render-write the project's config.yaml.
-
-    The wizard's already-chosen ``domain`` constrains the platform question —
-    a mobile user must not be able to pick web-selenium and end up with an
-    engine they never installed.
-
-    write_project_config overwrites unconditionally, so the wizard owns the
-    confirm-before-overwrite: a sample template ships a curated, runnable
-    config and must not lose it to a silent regeneration."""
+def _build_config(project_path: str, template: str | None, domain: str, platform: str) -> None:
+    """Run config Q&A constrained to ``domain``, confirming before overwriting a template's working ``config.yaml``."""
     config_path = os.path.join(project_path, "config.yaml")
     if template is not None and os.path.isfile(config_path):
         onboarding.blank_line()
+        # A config of another driver than the platform chosen above would need an engine this run did not install.
+        fits = project_config.enables_platform(config_path, platform)
         # A device or desktop sample pins one machine's app and server, so its
         # config almost always needs replacing; the browser sample runs as shipped.
-        if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or not Confirm.ask(
+        if template in _CONFIGS_THE_EDITOR_CANNOT_WRITE or (fits and not Confirm.ask(
             f"'{template}' ships its own working config.yaml. Overwrite it "
-            "with your own answers?", default=domain not in ("web", "mainframe")):
+            "with your own answers?", default=domain not in ("web", "mainframe"))):
             _console.print(f"Keeping the template's config at {config_path}.")
             return
-    answers = project_config.prompt_project_config(domain=domain)
+    answers = project_config.prompt_project_config(domain=domain, platform=platform)
     text = project_config.render_project_config(answers)
     written = project_config.write_project_config(project_path, text)
     _console.print(f"Wrote [bold]{written}[/bold]")

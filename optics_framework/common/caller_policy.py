@@ -154,11 +154,6 @@ def _allowed_hosts(env_var: str) -> list[tuple[str, int | None]]:
     return [_parse_allowed_entry(item, env_var) for item in raw.split(",") if item.strip()]
 
 
-def api_allowed_hosts() -> list[tuple[str, int | None]]:
-    """Operator-allowed outbound API hosts from ``OPTICS_API_ALLOWED_HOSTS`` (comma-separated host or host:port)."""
-    return _allowed_hosts(ENV_API_ALLOWED_HOSTS)
-
-
 def _entry_matches(host: str, port: int, pattern: str, allowed_port: int | None) -> bool:
     if allowed_port is not None and allowed_port != port:
         return False

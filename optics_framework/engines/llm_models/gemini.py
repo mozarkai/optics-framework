@@ -56,7 +56,6 @@ class GeminiLLM(LLMInterface):
         # output below 1.0, so pinning 0.0 is an explicit capabilities opt-in.
         self.temperature: Optional[float] = caps.get("temperature")
 
-        # Explicit overrides win over env vars; absent kwargs fall back to SDK env auto-config.
         client_kwargs: Dict[str, Any] = {
             "http_options": genai_types.HttpOptions(timeout=int(request_timeout_s(caps) * 1000)),
             **_vertex_kwargs(caps),

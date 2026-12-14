@@ -94,49 +94,26 @@ class NullResultPrinter(IResultPrinter):
 
     @property
     def test_state(self) -> Dict[str, TestCaseResult]:
-        # This getter returns the internal test state dictionary.
-        # It’s implemented minimally to satisfy the interface.
         return self._test_state
 
     @test_state.setter
     def test_state(self, value: Dict[str, TestCaseResult]) -> None:
-        # This setter assigns the provided value to the internal state.
-        # It’s a no-op beyond storage, as this class doesn’t process or use the state.
         self._test_state = value
 
     def print_tree_log(self, test_case_result: TestCaseResult) -> None:
-        # This method is intentionally empty because:
-        #   - NullResultPrinter is a no-op implementation.
-        #   - It’s meant to silently ignore printing requests, providing a safe default.
-        #   - No logging or output is generated, as per the null object pattern.
-        pass
+        """Print nothing."""
 
     def print_event_log(self, event_data: dict) -> None:
-        # This method does nothing because:
-        #   - It’s part of the no-op behavior.
-        #   - No event logging or output is generated.
-        pass
+        """Print nothing."""
 
     def start_live(self) -> None:
-        # This method does nothing because:
-        #   - It’s part of the no-op behavior.
-        #   - No live updates or processes are started in this null implementation.
-        #   - It exists to fulfill the interface contract without side effects.
-        pass
+        """There is no live display to start."""
 
     def stop_live(self) -> None:
-        # This method is empty because:
-        #   - There’s no live process to stop (start_live does nothing).
-        #   - It ensures compatibility with IResultPrinter without altering state.
-        #   - It’s a deliberate no-op for this null printer.
-        pass
+        """There is no live display to stop."""
 
     def start_run(self, total_test_cases: int) -> None:
-        # This method remains empty because:
-        #   - No initialization or tracking of test runs is needed here.
-        #   - It silently accepts the total_test_cases parameter without action.
-        #   - The null pattern avoids any output or state change.
-        pass
+        """Keep no run progress."""
 
 
 class TerminalWidthProvider:
@@ -158,14 +135,11 @@ class TreeResultPrinter(IResultPrinter):
     }
 
     def __init__(self, terminal_width_provider: TerminalWidthProvider) -> None:
-        if hasattr(self, "_initialized") and self._initialized:
-            return
         self.terminal_width_provider = terminal_width_provider
         self._live: Live | None = None
         self._test_state: Dict[str, TestCaseResult] = {}
         self.progress = Progress()
         self.task_id: TaskID | None = None
-        self.initialized = True
 
     @classmethod
     def get_instance(cls, terminal_width_provider: Optional[TerminalWidthProvider] = None):

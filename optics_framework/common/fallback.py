@@ -31,15 +31,6 @@ def more_to_try() -> bool:
     return _more_to_try.get()
 
 
-def bind_alternatives(param_name: str, values: Sequence[Any] | Callable[[], Sequence[Any]]) -> None:
-    """Record the resolved candidate values (or a lazy resolver) for ``param_name`` during the active attempt."""
-    if _active_ladder.get() is None:
-        return
-    bound = dict(test_context.fallback_alternatives.get() or ())
-    bound[param_name] = values if callable(values) else tuple(values)
-    test_context.fallback_alternatives.set(bound)
-
-
 def alternatives(value: Any, param_name: str = "element") -> tuple[Any, ...]:
     """Candidate values bound to ``param_name`` for the active step, or ``(value,)`` when unbound."""
     bound = test_context.fallback_alternatives.get()
@@ -63,6 +54,21 @@ def stop_advancing() -> None:
 def advances(exc: BaseException) -> bool:
     """True when another value may succeed: the element was not found (E02xx / X0201), and no popup stopped the step."""
     return isinstance(exc, OpticsError) and is_element_not_found(exc.code)
+
+
+def normalize_values(name: str, val: Any) -> list[str]:
+    """Validate a ``str | list[str]`` fallback value and return its ordered candidate strings."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        if not val:
+            raise ValueError(f"Empty list not allowed for parameter '{name}'")
+        if not all(isinstance(x, str) for x in val):
+            raise TypeError(f"Parameter '{name}' must be List[str], got mixed types")
+        return val
+    if isinstance(val, str):
+        return [val]
+    raise TypeError(f"Parameter '{name}' must be str or List[str], got {type(val)}")
 
 
 def check_arity(method: Callable[..., Any], count: int, keyword: str) -> None:
@@ -143,11 +149,12 @@ class _Ladder:
 
 
 @contextmanager
-def _step_context(ladder: _Ladder) -> Iterator[None]:
+def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator[None]:
     more_token = _more_to_try.set(ladder.tried < ladder.limit)
     ladder_token = _active_ladder.set(ladder)
     candidates_token = test_context.fallback_candidates.set(tuple(ladder.candidates))
-    bound_token = test_context.fallback_alternatives.set(None)
+    initial = {"element": tuple(element_pool)} if len(element_pool) > 1 else None
+    bound_token = test_context.fallback_alternatives.set(initial)
     try:
         yield
     finally:
@@ -157,11 +164,13 @@ def _step_context(ladder: _Ladder) -> Iterator[None]:
         _more_to_try.reset(more_token)
 
 
-def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subject: str) -> R:
+def run[R](
+    candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subject: str, *, element_pool: Sequence[Any] = (),
+) -> R:
     """``call`` on each combination until one succeeds; a non-element error is raised as is."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        with _step_context(ladder):
+        with _step_context(ladder, element_pool):
             try:
                 return call(combo)
             except Exception as exc:
@@ -169,11 +178,17 @@ def run[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subj
     raise ladder.exhausted()
 
 
-async def run_async[R](candidates: Sequence[Sequence[Any]], call: Callable[[Combo], Awaitable[R]], subject: str) -> R:
+async def run_async[R](
+    candidates: Sequence[Sequence[Any]],
+    call: Callable[[Combo], Awaitable[R]],
+    subject: str,
+    *,
+    element_pool: Sequence[Any] = (),
+) -> R:
     """``run`` for a coroutine ``call``."""
     ladder = _Ladder(candidates, subject)
     for combo in ladder:
-        with _step_context(ladder):
+        with _step_context(ladder, element_pool):
             try:
                 return await call(combo)
             except Exception as exc:

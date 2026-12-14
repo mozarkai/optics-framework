@@ -215,8 +215,7 @@ class Session:
                 with self.idle.busy(identifier):
                     thing = device.driver.connect() if device.driver else None
                 if thing is not None and got.setdefault(thing, identifier) != identifier:
-                    raise OpticsError(Code.E0501, message=(
-                        f"the server gave it the phone of {got[thing]}; set the udid of its own phone in the entry of each device"))
+                    raise OpticsError(Code.E0501, message=_shared_thing(thing[0], got[thing]))
             except Exception as error:
                 code = error.code if isinstance(error, OpticsError) else Code.E0102
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
@@ -410,3 +409,10 @@ class SessionManager(SessionHandler):
                 self.terminate_session(session_id)
             except Exception as e:
                 internal_logger.warning("Failed to terminate session %s on shutdown: %s", session_id, e)
+
+
+def _shared_thing(driver: str, other: str) -> str:
+    """Why a device that connected to what ``other`` already uses cannot start, and what to set."""
+    if driver == "chrome":
+        return f"it connected to the browser profile of {other}; set its own capabilities.profile in the entry of each device"
+    return f"the server gave it the phone of {other}; set the udid of its own phone in the entry of each device"

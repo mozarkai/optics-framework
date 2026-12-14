@@ -9,14 +9,7 @@ from google.cloud.vision_v1 import ImageAnnotatorClient
 
 
 class GoogleVisionHelper(TextInterface):
-    """
-    Helper class for Optical Character Recognition (OCR) using EasyOCR.
-
-    This class uses EasyOCR to detect text in images and optionally locate
-    specific reference text.
-    """
-
-    runs_locally = False  # each read is a call to a remote service
+    runs_locally = False
 
     def __init__(self, config=None):
         """Use ``capabilities.api_key`` or the service account file in ``capabilities.credentials_path``, else Application Default Credentials."""
@@ -36,13 +29,7 @@ class GoogleVisionHelper(TextInterface):
         return self._client
 
     def detect_text(self,frame: np.ndarray):
-        """
-        Detects text in a given NumPy array using Google Vision API and returns standardized OCR format.
-
-        Returns:
-            Tuple[None, List[Tuple[bbox, text, confidence]]]
-            bbox = List[Tuple[int, int]] with 4 points
-        """
+        """Detect text via Google Vision and return ``(None, results)`` of ``(bbox, text, None)`` tuples, where ``bbox`` is a list of ``(x, y)`` vertices (at least 4)."""
         if frame is None or not isinstance(frame, np.ndarray):
             raise ValueError("Invalid frame provided. Ensure it's a valid NumPy array.")
 

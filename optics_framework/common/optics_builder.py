@@ -205,12 +205,6 @@ class OpticsBuilder:
         return self._instances.get("llm", None)
 
     def build(self, cls: Type[T]) -> T:
-        """
-        Build an instance of the specified class using the stored configurations.
-
-        :param cls: The class to instantiate (e.g., ActionKeyword, AppManagement, Verifier).
-        :return: An instance of the specified class.
-        :raises OpticsError: If required configurations are missing for the specified class.
-        """
+        """Build an instance of the specified class using the stored configurations; raises ``OpticsError`` if required configurations are missing."""
         instance: T = cls(self)  # type: ignore
         return instance

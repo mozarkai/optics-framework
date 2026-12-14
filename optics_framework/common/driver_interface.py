@@ -55,268 +55,94 @@ class DriverInterface(ABC):
         app_activity: str | None = None,
         event_name: str | None = None,
     ) -> Optional[str]:
-        """
-        Launch an application.
-
-        :param event_name: The event triggering the app launch.
-        :type event_name: str
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: The session ID of the launched application, if available.
-        :rtype: Optional[str]
-        """
+        """Launch an application and return its session ID if available."""
         pass
 
-    @abstractmethod
     def launch_other_app(self, app_name: str, event_name: str | None) -> None:
-        """
-        Launch an application.
+        """Launch an application."""
+        self._unsupported("launch_other_app")
 
-        :param event_name: The event triggering the app launch.
-        :type event_name: str
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
-
-    @abstractmethod
     def get_app_version(self) -> str:
-        """
-        Get the version of the application.
-
-        :return: The version of the application.
-        :rtype: str
-        """
-        pass
+        """Get the version of the application."""
+        self._unsupported("get_app_version")
 
     @abstractmethod
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by absolute coordinates.
-        :param coor_x: X coordinate of the press.
-        :param coor_y: Y coordinate of the press.
-        :param repeat: Number of times to repeat the press.
-        :param event_name: The event triggering the press.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Press an element by absolute coordinates."""
         pass
 
-    @abstractmethod
     def press_element(self, element: str, repeat: int, event_name: Optional[str] = None) -> None:
-        """
-        Press an element using Appium.
-        :param element: The element to be pressed.
-        :param event_name: The event triggering the press.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Press an element using Appium."""
+        self._unsupported("press_element")
 
-    @abstractmethod
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int, event_name: Optional[str] = None) -> None:
-        """
-        Press an element by percentage coordinates.
-        :param percentage_x: X coordinate of the press.
-        :param percentage_y: Y coordinate of the press.
-        :param repeat: Number of times to repeat the press.
-        :param event_name: The event triggering the press.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Press an element by percentage coordinates."""
+        self._unsupported("press_percentage_coordinates")
 
     @abstractmethod
     def enter_text(self, text: str, event_name: Optional[str] = None) -> None:
-        """
-        Enter text into an element.
-        :param element: The element to receive the text.
-        :param text: The text to be entered.
-        :param event_name: The event triggering the text entry.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Enter text into an element."""
         pass
 
-    @abstractmethod
     def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
-        """
-        Press a key code.
-        :param keycode: The key code to be pressed.
-        :param event_name: The event triggering the key press.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Press a key code."""
+        self._unsupported("press_keycode")
 
-    @abstractmethod
     def enter_text_element(self, element: str, text: str, event_name: Optional[str] = None) -> None:
-        """
-        Enter text into an element.
-        :param element: The element to receive the text.
-        :param text: The text to be entered.
-        :param event_name: The event triggering the text entry.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Enter text into an element."""
+        self._unsupported("enter_text_element")
 
     @abstractmethod
     def enter_text_using_keyboard(self, text: str, event_name: Optional[str] = None) -> None:
-        """
-        Enter text using the keyboard.
-        :param text: The text to be entered.
-        :param event_name: The event triggering the text entry.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Enter text using the keyboard."""
         pass
 
     @abstractmethod
     def clear_text(self, event_name: Optional[str] = None) -> None:
-        """
-        Clear text from an element.
-        :param element: The element to receive the text.
-        :param event_name: The event triggering the text clearing.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Clear text from an element."""
         pass
 
-    @abstractmethod
     def clear_text_element(self, element: str, event_name: Optional[str] = None) -> None:
-        """
-        Clear text from an element.
-        :param element: The element to receive the text.
-        :param event_name: The event triggering the text clearing.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Clear text from an element."""
+        self._unsupported("clear_text_element")
 
-    @abstractmethod
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        """
-        Swipe in a specified direction.
-        :param x_coor: The starting x coordinate of the swipe.
-        :param y_coor: The starting y coordinate of the swipe.
-        :param direction: The direction of the swipe.
-        :param swipe_length: The length of the swipe in pixels.
-        :param event_name: The event triggering the swipe.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Swipe in a specified direction starting at ``(x_coor, y_coor)`` for ``swipe_length`` pixels."""
+        self._unsupported("swipe")
 
-    @abstractmethod
     def swipe_percentage(self, x_percentage: int, y_percentage: int, direction: str, swipe_length_percentage: int, event_name: Optional[str] = None) -> None:
-        """
-        Swipe in a specified direction by percentage.
-        :param x_percentage: The starting x coordinate of the swipe as a percentage of the screen width (0-100).
-        :param y_percentage: The starting y coordinate of the swipe as a percentage of the screen height (0-100).
-        :param direction: The direction of the swipe.
-        :param swipe_length_percentage: The percentage of the screen to swipe (0-100).
-        :param event_name: The event triggering the swipe.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Swipe in a specified direction by percentage; ``x_percentage``, ``y_percentage`` (start position) and ``swipe_length_percentage`` are 0-100 percentages of the screen width and height."""
+        self._unsupported("swipe_percentage")
 
-    @abstractmethod
     def swipe_element(self, element: str, direction: str, swipe_length: int, event_name: Optional[str] = None) -> None:
-        """
-        Swipe an element in a specified direction.
-        :param element: The element to be swiped.
-        :param direction: The direction of the swipe.
-        :param duration: The duration of the swipe.
-        :param event_name: The event triggering the swipe.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Swipe an element in a specified direction."""
+        self._unsupported("swipe_element")
 
     @abstractmethod
     def scroll(self, direction: str, duration: int, event_name: Optional[str] = None) -> None:
-        """
-        Scroll in a specified direction.
-        :param direction: The direction of the scroll.
-        :param duration: The duration of the scroll.
-        :param event_name: The event triggering the scroll.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
+        """Scroll in a specified direction."""
         pass
 
-    @abstractmethod
     def get_text_element(self, element: str) -> str:
-        """
-        Get the text of an element.
-        :param element: The element to get the text from.
-        :return: The text of the element.
-        :rtype: str
-        """
-        pass
+        """Get the text of an element."""
+        self._unsupported("get_text_element")
 
-    @abstractmethod
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
-        """
-        Forcefully terminates the specified application.
-        :param app_name: The name of the application to terminate.
-        :param event_name: The event triggering the forced termination, if any.
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        :return: None
-        :rtype: None
-        """
-        pass
+        """Forcefully terminates the specified application."""
+        self._unsupported("force_terminate_app")
 
     @abstractmethod
     def terminate(self) -> None:
-        """
-        Terminate the application.
-        :return: None
-        :rtype: None
-        """
+        """Terminate the application."""
         pass
 
-    @abstractmethod
     def get_driver_session_id(self) -> Optional[str]:
-        """
-        Return the underlying Appium session ID if supported by the driver.
+        """Return the underlying Appium session ID if supported by the driver."""
+        self._unsupported("get_driver_session_id")
 
-        For non-Appium drivers, raise NotImplementedError.
-        :return: The Appium session ID if available, otherwise None.
-        :rtype: Optional[str]
-        """
-        pass
-
-    @abstractmethod
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
-        """
-        Execute JavaScript/script in the current context.
-
-        :param script: The JavaScript code or script command to execute.
-        :type script: str
-        :param *args: Optional arguments to pass to the script.
-        :param event_name: The event triggering the script execution, if any.
-        :type event_name: Optional[str]
-        :return: The result of the script execution.
-        :rtype: Any
-        :raises NotImplementedError: If the method is not implemented in a subclass.
-        """
-        pass
+        """Execute JavaScript/script in the current context."""
+        self._unsupported("execute_script")
 
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:

@@ -22,9 +22,7 @@ _STATUS_ID = "#status"
 
 
 class SetupError(Exception):
-    """A user-facing engine-setup error (bad version specifier, version
-    conflict). Raised by `resolve_engines` and surfaced by the CLI as a clean
-    message instead of a Python traceback."""
+    """User-facing engine setup error (bad version specifier or conflict) surfaced without a traceback."""
 
 
 class EngineBackend(BaseModel):
@@ -34,10 +32,10 @@ class EngineBackend(BaseModel):
     engines/`` — action *drivers* (Appium/Selenium/…), OCR engines, and LLM
     engines. "Driver" is reserved for the action-driver subtype; this record is
     the generic install descriptor for any of them."""
-    name: str          # human-friendly display name, e.g. "Google Vision"
-    extra: str         # pyproject extra name, e.g. "google-vision"
-    packages: List[str]  # concrete packages the extra pulls in (shown to the user)
-    aliases: List[str] = []  # extra tokens accepted on the CLI
+    name: str
+    extra: str
+    packages: List[str]
+    aliases: List[str] = []
     platforms: List[str] = []  # the sys.platform values it runs on; empty for all
 
     def runs_here(self) -> bool:
@@ -63,13 +61,7 @@ class InstallRequest(BaseModel):
     version: Optional[str] = None
 
 
-# Engine-backend definitions. The `extra` matches the pyproject extra name, which
-# in turn matches the config.yaml source key, so the word a user installs is the
-# word they enable in config.
-#
-# ACTION_DRIVERS keeps the "driver" label deliberately: these implement
-# DriverInterface and are configured under `driver_sources`. The OCR and LLM
-# groups are engines, not drivers, and are named accordingly.
+# ``extra`` matches both pyproject.toml and config.yaml source keys.
 ACTION_DRIVERS = EngineCategory(
     name="Action Driver",
     engines={
@@ -126,9 +118,7 @@ ALL_ENGINES: Dict[str, EngineBackend] = {
     name: engine for category in _CATEGORIES.values() for name, engine in category.engines.items()
 }
 
-# Convenience bundles — mirror the aggregate extras in pyproject.toml so a token
-# like "all" or "web" resolves to the same set of engines the matching extra
-# installs. Keys are already in normalised (`_norm`) form.
+# Mirrors aggregate extras in pyproject.toml; keys are normalised.
 _BUNDLES: Dict[str, List[EngineBackend]] = {
     "mobile": [ACTION_DRIVERS.engines["Appium"]],
     "web": [ACTION_DRIVERS.engines["Selenium"], ACTION_DRIVERS.engines["Playwright"]],
@@ -143,16 +133,11 @@ def _norm(token: str) -> str:
     return token.strip().lower().replace(" ", "_").replace("-", "_")
 
 
-# First char that starts a PEP 508 version specifier ( ==, >=, ~=, !=, <, > ).
 _SPEC_START = re.compile(r"[=<>!~]")
 
 
 def _split_token(token: str) -> tuple[str, Optional[str]]:
-    """Split a CLI token into its engine name and optional version specifier.
-
-    ``"appium==6.1.2"`` → ``("appium", "==6.1.2")``; ``"easyocr"`` → ``("easyocr",
-    None)``. The specifier is only sliced off here — `_validate_spec` checks it —
-    so any operator form is accepted, not just ``==``."""
+    """Split a CLI token into ``(engine_name, optional_version_spec)`` without validating the spec."""
     match = _SPEC_START.search(token)
     if match is None:
         return token.strip(), None
@@ -160,9 +145,7 @@ def _split_token(token: str) -> tuple[str, Optional[str]]:
 
 
 def _validate_spec(spec: str, token: str) -> None:
-    """Reject a malformed version specifier up front (PEP 440), so the user gets
-    a clear error from optics instead of a pip failure later. ``"=6.1.2"`` (a
-    single ``=``) and other typos raise `SetupError`."""
+    """Validate a PEP 440 specifier up front, raising ``SetupError`` on typos like ``=6.1.2``."""
     try:
         SpecifierSet(spec)
     except InvalidSpecifier as exc:
@@ -173,9 +156,7 @@ def _validate_spec(spec: str, token: str) -> None:
 
 
 def _alias_index() -> Dict[str, EngineBackend]:
-    """Build a lookup from every accepted token (display name, extra, config key,
-    explicit aliases) — all normalised to lowercase/underscore — to its
-    EngineBackend."""
+    """Map every normalized token (name, extra, key, aliases) to its ``EngineBackend``."""
     index: Dict[str, EngineBackend] = {}
     for engine in ALL_ENGINES.values():
         for token in [engine.name, engine.extra, *engine.aliases]:
@@ -184,12 +165,7 @@ def _alias_index() -> Dict[str, EngineBackend]:
 
 
 def _add_request(resolved: List[InstallRequest], engine: EngineBackend, version: Optional[str]) -> None:
-    """Add `engine` to `resolved`, or merge `version` onto its existing entry.
-
-    An explicit version wins over a bare one already recorded for that engine; a
-    bare token folds into an existing entry. Two *different* explicit versions
-    for one engine are a conflict — raise rather than silently pick one, matching
-    how pip rejects `pkg==a pkg==b`."""
+    """Add or merge ``engine``/``version`` into ``resolved``; explicit version wins over bare, conflicts raise ``SetupError``."""
     existing = next((r for r in resolved if r.engine is engine), None)
     if existing is None:
         resolved.append(InstallRequest(engine=engine, version=version))
@@ -210,11 +186,7 @@ def _resolve_token(
     resolved: List[InstallRequest],
     invalid: List[str],
 ) -> None:
-    """Resolve one CLI token, appending to `resolved` or `invalid` in place.
-
-    A bundle token expands to its member engines (bare, no version); a
-    specifier on a bundle token is rejected since one version can't apply to
-    many packages. Anything else resolves through the alias index."""
+    """Resolve one token (bundle or engine alias) into ``resolved``/``invalid``; rejects version specs on bundles."""
     name, spec = _split_token(token)
     norm = _norm(name)
     bundle = _BUNDLES.get(norm)
@@ -235,19 +207,7 @@ def _resolve_token(
 
 
 def resolve_engines(tokens: List[str]) -> tuple[List[InstallRequest], List[str]]:
-    """Resolve user-supplied tokens to InstallRequests. Returns (resolved, invalid).
-
-    Accepts display names ("Appium", "Google Vision"), config/extra keys
-    ("appium", "google-vision", "google_vision"), and convenience bundles
-    ("mobile", "web", "vision", "all") — all case-insensitively. Any token may
-    carry a PEP 508 version specifier ("appium==6.1.2", "easyocr>=1.7,<2.0") to
-    override the extra's default bound; a specifier on a bundle is rejected as
-    invalid since one version can't apply to many packages. Bundles expand to
-    their member engines, deduplicated while preserving first-seen order; when
-    the same engine is named twice, an explicit version wins over a bare one.
-
-    Raises `SetupError` for a malformed version specifier or two conflicting
-    explicit versions of the same engine."""
+    """Resolve engine/bundle tokens (with optional PEP 508 versions) to ``(resolved, invalid)``; raises ``SetupError`` on bad or conflicting versions."""
     index = _alias_index()
     resolved: List[InstallRequest] = []
     invalid: List[str] = []
@@ -328,12 +288,7 @@ class EngineInstallerApp(App):
             self.exit()
 
     def install_engines(self) -> None:
-        """Kick off installation of every checked engine in a worker thread.
-
-        The checkbox UI has no version field, so each selection installs at its
-        extra's default bound. The pip install (and any Playwright browser
-        download) runs off the UI thread so the TUI stays responsive instead of
-        freezing for the duration."""
+        """Install checked engines on a worker thread at their extra's default bound."""
         if not self.selected_engines:
             self.notify("No engines selected!", severity="warning")
             return
@@ -347,11 +302,7 @@ class EngineInstallerApp(App):
 
     @work(thread=True)
     def _install_worker(self, requests: List[InstallRequest]) -> None:
-        """Run the blocking install off the UI thread, then report back on it.
-
-        A 1 Hz ticker thread keeps the status line showing elapsed time — the
-        TUI's alternate screen would otherwise sit silent (pip output can't be
-        printed here) for minutes during big downloads, which reads as a hang."""
+        """Run blocking install off the UI thread with a 1 Hz elapsed-time ticker (alternate screen hides pip output)."""
         names = ", ".join(request.engine.name for request in requests)
         done = threading.Event()
         ticker = threading.Thread(
@@ -458,10 +409,7 @@ def optics_spec(extras: set[str]) -> str:
 
 
 def install_next_steps_text() -> str:
-    """Concrete next steps shown after a successful engine install.
-
-    Shared by the ``optics setup --install`` CLI path (printed) and the TUI's
-    finish handler (folded into its status line) so both say the same thing."""
+    """Next-steps text shared by the CLI and TUI finish handler."""
     return (
         "\nNext steps:\n"
         "  1. optics init myproject            # scaffold a new project\n"
@@ -473,7 +421,6 @@ def install_next_steps_text() -> str:
 
 
 def print_install_next_steps() -> None:
-    """Print the next-steps text for the ``optics setup --install`` CLI path."""
     print(install_next_steps_text())
 
 
@@ -483,19 +430,13 @@ _TAIL_LINES = 15
 
 
 def _run_capture(cmd: List[str]) -> None:
-    """Run cmd capturing all output (TUI path, where printing is swallowed).
-
-    Raises CalledProcessError carrying e.stderr/e.stdout on failure."""
+    """Run ``cmd`` capturing output (TUI path); raises ``CalledProcessError`` on failure."""
     subprocess.run(  # nosec B603
         cmd, capture_output=True, text=True, check=True, shell=False)
 
 
 def _run_streaming(cmd: List[str]) -> None:
-    """Run cmd echoing its merged output to the console live (CLI path), so long
-    installs show pip's progress instead of minutes of silence.
-
-    A short tail stays buffered and rides out on CalledProcessError.output if
-    the command fails. Raises CalledProcessError on non-zero exit."""
+    """Run ``cmd`` streaming output live while buffering the last ``_TAIL_LINES`` lines for errors."""
     tail: Deque[str] = deque(maxlen=_TAIL_LINES)
     process = subprocess.Popen(  # nosec B603
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -530,32 +471,10 @@ def _installed_message(requests: List[InstallRequest], browser: bool) -> str:
 
 
 def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tuple[bool, str]:
-    """Install the selected engine backends by pulling the matching
-    `optics-framework` extras, pinned to the installed version (or the git
-    revision it was installed from) so the CLI is never upgraded out from under
-    the user.
+    """Install engine extras pinned to the running package version/git rev; returns ``(success, message)``.
 
-    A request carrying an explicit ``version`` also adds its primary package as a
-    concrete pinned requirement (e.g. ``appium-python-client==6.1.2``); pip
-    intersects that with the extra's own bound, so an override outside the
-    supported range fails loudly rather than silently downgrading it.
-    ``packages[0]`` is each engine's primary package — the one a version
-    override targets. Extra packages, like pytesseract's pillow, stay on the
-    extra's bound.
-
-    ``stream=True`` (the CLI default) echoes the command's output live so the
-    user sees pip working; ``stream=False`` (the TUI, whose alternate screen
-    swallows prints) captures quietly instead.
-
-    The installing command comes from `plan_install`, not from a hardcoded
-    ``pip``: uv and pipx environments ship no pip, and manager-owned ones would
-    discard the install on their next sync.
-
-    Returns ``(success, message)`` rather than raising, so both the CLI
-    (`optics setup --install`) and the TUI can surface the outcome — the TUI's
-    alternate screen swallows ``print``. On success the message names each
-    engine and package installed and any browser downloaded; on failure it
-    carries an excerpt of the captured output. Callers decide how to display it."""
+    Explicit versions append ``packages[0]<spec>`` so pip intersects them with the extra's bound; commands come from ``plan_install``.
+    """
     if not requests:
         return False, "No engines selected."
 
@@ -587,9 +506,6 @@ def install_extras(requests: List[InstallRequest], *, stream: bool = True) -> tu
             return True, f"{plan.note}\n{success}"
         return True, success
     except subprocess.CalledProcessError as e:
-        # capture_output / _run_streaming route the command's diagnostics to
-        # e.stderr/e.stdout rather than losing them, so fold them into the
-        # message for a debuggable failure.
         detail = (e.stderr or "").strip() or (e.stdout or "").strip()
         message = f"Installation failed: {e}"
         if detail:

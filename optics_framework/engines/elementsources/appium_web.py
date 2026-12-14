@@ -11,7 +11,8 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.strategies import drop_held_frames, view_held
 from optics_framework.common.page_masking import masked_page
-from optics_framework.common.web_frames import FRAME_BOX_JS, FRAME_PREFIX, FRAME_SEPARATOR, FrameView, frame_steps
+from optics_framework.common.web_frames import FRAME_BOX_JS, FrameView, frame_steps
+from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.engines.elementsources.playwright_page_source import (
     _IFRAME_LOCATOR_JS, BOUNDS_JS, SUGGEST_LOCATORS_JS, WebDomInspector,
 )
@@ -66,7 +67,7 @@ _FRAME_LOCATOR = f"return ({_IFRAME_LOCATOR_JS})(arguments[0]);"
 # A framed element's box in its frame's viewport, and the part of it its frame shows, or null.
 _FRAMED_RECT_JS = (
     "const e = arguments[0], r = e.getBoundingClientRect();"
-    f" return [r.left, r.top, r.width, r.height, ({utils.VISIBLE_RECTS_JS.strip()})([e], true)[0]];"
+    f" return [r.left, r.top, r.width, r.height, ({VISIBLE_RECTS_JS})([e], true)[0]];"
 )
 # Moves the page by a pixel and back, so it ends where it was.
 _REFRESH_SCROLL_JS = "const x = scrollX, y = scrollY; scrollTo(x, y > 0 ? y - 1 : y + 1); scrollTo(x, y);"
@@ -100,13 +101,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     REQUIRED_DRIVER_TYPE = "appium"
     SUPPLEMENTS_SCREEN_ELEMENTS = True
-
-    def __init__(self, driver: Any = None):
-        self.driver = driver
-        self._frame = _TOP  # the document being inspected
-
-    def capture(self):
-        raise NotImplementedError("AppiumWeb does not capture screenshots.")
+    _frame: _Frame = _TOP  # the document being inspected
 
     def get_interactive_elements(self, filter_config: list[str] | None = None, compact: bool = False) -> list:
         """The whole web page the app in front shows, in screen coordinates; out-of-view elements are ``offscreen``."""
@@ -295,7 +290,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if box is None and visible:
             return None
         view = parent.view.child(box) if box is not None and parent.view is not None else None
-        prefix = f"{parent.prefix}{FRAME_PREFIX}{locator}{FRAME_SEPARATOR}" if locator and (parent.prefix or not parent.path) else ""
+        prefix = f"{parent.prefix}{utils.FRAME_PREFIX}{locator}{utils.FRAME_SEPARATOR}" if locator and (parent.prefix or not parent.path) else ""
         return _Frame((*parent.path, iframe), view, prefix)
 
     @staticmethod
@@ -416,8 +411,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
 
     @staticmethod
     def _uncover(driver: Any, target: Any) -> bool:
-        """Close the on-screen keyboard when it covers ``target`` at the end of the page, where scrolling cannot;
-        whether it did."""
+        """Close the on-screen keyboard if it covers ``target`` at the end of the page; returns whether it did."""
         if driver.execute_script(_CENTER_IN_VIEWPORT_JS, target):
             return False
         driver.execute_script(_CLOSE_KEYBOARD_JS)

@@ -5,24 +5,8 @@ import cv2
 
 
 class PytesseractHelper(TextInterface):
-    """
-    Helper class for Optical Character Recognition (OCR) using EasyOCR.
-
-    This class uses EasyOCR to detect text in images and optionally locate
-    specific reference text.
-    """
-
     def __init__(self, config=None):
-        """
-        Initializes the Pytesseract OCR reader.
-
-        :param config: Configuration dict containing language and execution_output_path.
-        :type config: dict
-
-        :raises RuntimeError: If Pytesseract fails to initialize.
-        """
         self.pytesseract_config = "--oem 3 --psm 6"
-        # internal_logger.debug(f"Pytesseract initialized with config: {self.pytesseract_config}")
 
     def detect_text(self, image):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -38,7 +22,6 @@ class PytesseractHelper(TextInterface):
                 h = data["height"][i]
                 conf = float(data["conf"][i]) if data["conf"][i] != '-1' else 0.0
 
-                # Build 4-point bounding box
                 top_left = (x, y)
                 top_right = (x + w, y)
                 bottom_right = (x + w, y + h)

@@ -1,17 +1,7 @@
-"""``optics doctor`` — a friendly environment and project health check.
+"""``optics doctor`` — environment and project health check.
 
-Doctor answers two beginner questions: "is my machine ready?" and "is my
-project set up correctly?". Machine checks (Python, engines, adb/Appium,
-browser binaries) are best-effort and report warnings — a fresh machine should
-get a readable to-do list, not a wall of failures. Project checks
-(``validate_project``) are the strict ones: a structurally broken config.yaml
-is reported as a failure and makes ``run_doctor(check=True)`` exit non-zero so
-CI can gate on it.
-
-Project configs are parsed with ``load_project_yaml`` — doctor deliberately
-never constructs ``ConfigHandler``, because its constructor creates an
-``execution_output/`` directory as a side effect and a diagnostic command must
-not mutate the project it is inspecting.
+Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
+never creates ``execution_output/`` as a side effect.
 """
 import importlib
 import json
@@ -42,6 +32,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach
+from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
@@ -65,6 +56,7 @@ _ADB = "adb"
 _ADB_DEVICES = "adb devices"
 _APPIUM_SERVER = "appium server"
 _PLAYWRIGHT_BROWSER = "playwright browser"
+_CHROME_BRIDGE = "chrome bridge"
 _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
@@ -103,16 +95,8 @@ class Check(NamedTuple):
     hint: str = ""
 
 
-# --------------------------------------------------------------------------- #
-# Environment checks                                                           #
-# --------------------------------------------------------------------------- #
-
 def check_core() -> list[Check]:
-    """Python, optics-framework itself, and the install environment.
-
-    The Python row is informational only — it never fails, because the package
-    cannot even be imported below the supported pin, so a failing row would
-    never be seen anyway."""
+    """Check Python, optics-framework, install environment, and updates; Python is informational since unsupported versions cannot import."""
     py = sys.version_info
     rows = [
         Check("python", "ok", f"{py.major}.{py.minor}.{py.micro}",
@@ -156,10 +140,7 @@ def check_engines() -> list[Check]:
 
 
 def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
-    """Android tooling (adb + attached devices) and Appium reachability.
-
-    Everything here is advisory: adb only matters for Android users and an
-    unstarted Appium server is a normal state before the first mobile run."""
+    """Check Android tooling and Appium reachability (all advisory)."""
     rows: list[Check] = []
     adb = shutil.which("adb")
     if adb is None:
@@ -174,7 +155,7 @@ def check_mobile(host: str = "127.0.0.1", port: int = 4723) -> list[Check]:
 
 
 def check_web(playwright_browser: str | None = None) -> list[Check]:
-    return [_playwright_row(playwright_browser), _selenium_row()]
+    return [_playwright_row(playwright_browser), _chrome_bridge_row(), _selenium_row()]
 
 
 def check_desktop(host: str = "127.0.0.1", port: int = 4723, system: str | None = None,
@@ -308,11 +289,7 @@ def _adb_devices_row(adb: str) -> Check:
 
 
 def _parse_adb_devices(stdout: str) -> list[str] | None:
-    """Serials in the ``device`` state from `adb devices` output.
-
-    Returns None when the device-list header is absent. Real adb prints
-    "List of devices attached"; anything else is a daemon banner or an error
-    message, which must not be mistaken for "zero devices attached"."""
+    """Return ``device``-state serials from ``adb devices``, or None if the header is absent (avoids treating banners/errors as zero devices)."""
     serials: list[str] = []
     in_list = False
     for line in stdout.splitlines():
@@ -359,17 +336,14 @@ def _playwright_browser_dirs() -> list[str]:
         return [override]
     home = os.path.expanduser("~")
     return [
-        os.path.join(home, "Library", "Caches", "ms-playwright"),  # macOS
-        os.path.join(home, ".cache", "ms-playwright"),  # Linux
-        os.path.join(home, "AppData", "Local", "ms-playwright"),  # Windows
+        os.path.join(home, "Library", "Caches", "ms-playwright"),
+        os.path.join(home, ".cache", "ms-playwright"),
+        os.path.join(home, "AppData", "Local", "ms-playwright"),
     ]
 
 
 def _playwright_chromium_revision() -> str | None:
-    """Chromium build the installed Playwright expects, from its own manifest.
-
-    Playwright refuses to launch any build but the one it pins, so a leftover
-    download from an earlier version is not a usable browser."""
+    """Return the exact Chromium revision Playwright's manifest pins (Playwright refuses older builds)."""
     try:
         import playwright
         manifest = (Path(playwright.__file__).parent / "driver" / "package"
@@ -399,6 +373,30 @@ def _playwright_chromium_downloaded() -> bool:
     return False
 
 
+def _chrome_bridge_row() -> Check:
+    from optics_framework.engines.drivers.chrome_bridge.install import discover_browsers, native_host_problems
+
+    browsers = discover_browsers()["browsers"]
+    connected = [b for b in browsers if b["status"] == "connected"]
+    if connected:
+        names = ", ".join(_browser_row_name(b) for b in connected)
+        return Check(_CHROME_BRIDGE, "ok", f"{len(connected)} browser(s) connected: {names}")
+    if not browsers:
+        return Check(_CHROME_BRIDGE, "warn", "no Chromium browser detected", "Install Chrome, Brave or Edge, then run: optics chrome setup")
+    problems = native_host_problems()
+    repairs = f"; `optics chrome setup` or the next run repairs: {'; '.join(problems)}" if problems else ""
+    installed = list(dict.fromkeys(b["browser_name"] for b in browsers if b["status"] == "installed"))
+    if installed:
+        return Check(_CHROME_BRIDGE, "ok", f"extension installed in {', '.join(installed)} (browser closed, auto-launch on run){repairs}")
+    detected = ", ".join(dict.fromkeys(b["browser_name"] for b in browsers))
+    return Check(_CHROME_BRIDGE, "warn", f"extension not loaded yet ({detected} detected){repairs}", "optics chrome setup")
+
+
+def _browser_row_name(row: dict[str, Any]) -> str:
+    who = row["label"] or row["profile_name"] or row["email"]
+    return f"{row['browser_name']} ({who})" if who else row["browser_name"]
+
+
 def _selenium_row() -> Check:
     try:
         version("selenium")
@@ -414,15 +412,8 @@ def _selenium_row() -> Check:
                  "Install a browser with a matching driver (e.g. chromedriver).")
 
 
-# --------------------------------------------------------------------------- #
-# Project checks                                                               #
-# --------------------------------------------------------------------------- #
-
 def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
-    """Read ``<folder>/config.yaml`` with load_project_yaml and resolve its
-    environment references and relative paths. Returns
-    ``(data, None)`` or ``(None, failing row)`` — never constructs ConfigHandler,
-    whose constructor would create execution_output/ as a side effect."""
+    """Read and resolve ``<folder>/config.yaml`` without constructing ``ConfigHandler`` (avoids creating ``execution_output/``)."""
     path = os.path.join(folder, "config.yaml")
     recreate = "Re-create the project with `optics quickstart`."
     if not os.path.isfile(path):
@@ -441,8 +432,7 @@ def _load_project_yaml(folder: str) -> tuple[dict | None, Check | None]:
 
 
 def _enabled_entries(section: object) -> dict[str, dict]:
-    """Map of name → entry for every ``enabled: true`` item in a dependency
-    section (a list of single-key mappings)."""
+    """Map name to entry for each ``enabled: true`` item in a dependency section."""
     enabled: dict[str, dict] = {}
     for entry in section or []:
         if isinstance(entry, dict):
@@ -481,13 +471,7 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
 
 
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally.
-
-    Checks, for the project or for each device of its devices block, that
-    exactly one driver is enabled, that it has at least one matching
-    ``<driver>_*`` element source, and that the settings needed to open a
-    session are present. Failing rows are what ``run_doctor(check=True)``
-    turns into a non-zero exit."""
+    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
     stacks, shared = _project(folder)
     rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
     if stacks and all(row.status == "ok" for row in rows):
@@ -571,27 +555,57 @@ def _source_row(driver: str, enabled_sources: set[str]) -> Check:
                  "Enable at least one matching entry under elements_sources.")
 
 
+def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], bool]:
+    if caps.get("app"):
+        problems = _electron_problems(caps["app"], folder)
+        return problems, bool(problems)
+    if not caps.get("browser"):
+        return ["capabilities.browser missing (chromium is the default)"], False
+    return [], False
+
+
+def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
+    match driver:
+        case "appium" | "selenium":
+            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
+        case "playwright":
+            return _playwright_settings_problems(caps, folder)
+        case "chrome":
+            problems = _chrome_problems(caps)
+        case "ble":
+            problems = _ble_problems(caps)
+        case "tn3270":
+            problems = _tn3270_problems(cfg, folder)
+        case _:
+            return [], False
+    return problems, bool(problems)
+
+
 def _settings_row(driver: str, cfg: dict, folder: str) -> Check:
     name = f"config: {driver} settings"
     caps = cfg.get("capabilities") or {}
-    problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
-    if driver in ("appium", "selenium") and not cfg.get("url"):
-        problems, fatal = ["url is missing", *problems], True
-    if driver == "playwright" and caps.get("app"):
-        problems = _electron_problems(caps["app"], folder)
-        fatal = bool(problems)
-    elif driver == "playwright" and not caps.get("browser"):
-        problems.append("capabilities.browser missing (chromium is the default)")
-    if driver == "ble":
-        problems.extend(_ble_problems(caps))
-        fatal = bool(problems)
-    if driver == "tn3270":
-        problems.extend(_tn3270_problems(cfg, folder))
-        fatal = bool(problems)
+    if driver == "playwright" and caps.get("profile"):
+        return Check(name, "fail", PROFILE_MOVED, PROFILE_MIGRATION_HINT)
+    problems, fatal = _driver_settings_problems(driver, cfg, caps, folder)
     if not problems:
         return Check(name, "ok", "required settings present")
     return Check(name, "fail" if fatal else "warn", "; ".join(problems),
                  "Edit config.yaml in this project folder.")
+
+
+def _chrome_problems(caps: Any) -> list[str]:
+    from pydantic import ValidationError
+    from optics_framework.common.models import invalid_fields
+    from optics_framework.engines.drivers.chrome_bridge.connect import ChromeCapabilities
+
+    if not isinstance(caps, dict):
+        return ["capabilities must be a mapping"]
+    try:
+        ChromeCapabilities.model_validate(caps)
+    except ValidationError as exc:
+        return [invalid_fields(exc, caps, "capabilities")]
+    return []
 
 
 def _electron_problems(app: Any, folder: str) -> list[str]:
@@ -800,35 +814,25 @@ def _app_problems(caps: dict, platform: str) -> list[str]:
     return [f"{key} missing in capabilities" for key in ("appPackage", "appActivity") if not _cap(caps, key)]
 
 
-# --------------------------------------------------------------------------- #
-# Report                                                                       #
-# --------------------------------------------------------------------------- #
-
 _NO_CONFIG_HINT = ("Run `optics quickstart` to create a project, "
                    "or pass a project folder")
 
 _DRIVER_ROW_NAMES = {
     "selenium": (_SELENIUM_WEBDRIVER,),
     "playwright": (_PLAYWRIGHT_BROWSER,),
+    "chrome": (_CHROME_BRIDGE,),
     "ble": (_BLE_DONGLE, _BLE_DEVICE),
     "tn3270": (_TN3270_HOST,),
 }
 
 
 def _engine_row_names_by_driver() -> dict[str, str]:
-    """Driver config key → the Engines row that carries its Python client.
-
-    An engine's ``extra`` is also its ``config.yaml`` source key."""
+    """Map driver config keys (engine extras) to their Engines row names."""
     return {engine.extra: engine.name for engine in ALL_ENGINES.values()}
 
 
 def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
-    """Hints of warnings on an ENABLED driver's must-have pieces.
-
-    A warning for something the user never enabled (say, Playwright's browser
-    while they drive Appium) is an optional extra; a warning for their own
-    driver's server/device/browser blocks the first real run and gets called
-    out in the closing message. Order follows the rows, deduplicated."""
+    """Return deduplicated warning hints for an enabled driver's required rows (excluding optional extras)."""
     hints: list[str] = []
     for row in rows:
         if row.name in required and row.status == "warn" and row.hint and row.hint not in hints:
@@ -837,12 +841,7 @@ def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
 
 
 def _required_rows(stack: dict) -> set[str]:
-    """The rows one stack cannot run without.
-
-    An enabled driver's missing Python client blocks as hard as its server:
-    the server can be up and the device attached, and the run still fails on
-    instantiation. An attached adb device is a must-have only when the stack
-    drives Android, and the xa11y driver only when it drives a desktop."""
+    """Return report row names a stack cannot run without (client, server, and target-specific tools)."""
     drivers = set(_drivers(stack))
     engine_rows = _engine_row_names_by_driver()
     required = {engine_rows[driver] for driver in drivers if driver in engine_rows}
@@ -903,8 +902,7 @@ def _split_host_port(url: object) -> tuple[str, int] | None:
 
 
 def _row_text(row: Check, name_width: int, glyphs: _Glyphs) -> Text:
-    """One check as a single line: glyph, padded name, detail — no table
-    borders to break when a narrow terminal wraps a long detail string."""
+    """Render one check as a plain line without table borders so narrow terminals wrap cleanly."""
     glyph = glyphs.status.get(row.status, "•")
     style = _STATUS_STYLE.get(row.status, "")
     return Text.assemble(
@@ -936,16 +934,7 @@ def _print_section(title: str, rows: list[Check], name_width: int, glyphs: _Glyp
 
 def print_report(sections: list[tuple[str, list[Check]]],
                    mandatory_hints: list[str]) -> None:
-    """Print the report as grouped, left-aligned lines (not a bordered
-    table), the counts line and the closing message.
-
-    A four-column table sized wider than the visible terminal/pane wraps its
-    box-drawing characters mid-line and comes out jagged; plain lines instead
-    degrade gracefully — a long detail or hint just wraps as text.
-
-    ``mandatory_hints`` carries the warnings on the ENABLED driver's own
-    requirements; when non-empty the reassurance line is replaced by a
-    targeted call-to-action listing them."""
+    """Print grouped left-aligned lines (not a bordered table, which wraps poorly on narrow terminals) and replace the reassurance line when ``mandatory_hints`` is non-empty."""
     rows = [row for _, section_rows in sections for row in section_rows]
     name_width = min(max((len(row.name) for row in rows), default=0),
                       _MAX_NAME_COLUMN)
@@ -974,9 +963,7 @@ def print_report(sections: list[tuple[str, list[Check]]],
 
 
 class Diagnosis(NamedTuple):
-    """The outcome of a doctor run, so a caller can print it *and* act on it
-    without paying for the checks twice — several shell out to adb or open a
-    socket."""
+    """Outcome of a doctor run, cached so callers can print and act without re-running subprocess/socket probes."""
 
     sections: list[tuple[str, list[Check]]]
     blocking: list[str]
@@ -988,15 +975,7 @@ class Diagnosis(NamedTuple):
 
 
 def diagnose(folder: str | None = None) -> Diagnosis:
-    """Run every check and collect the result without printing anything.
-
-    With ``folder``, the Appium probe targets the enabled appium url of the
-    project, or of each device of its devices block (falling back to
-    127.0.0.1:4723), and ``validate_project`` rows are appended.
-
-    Without ``folder``, the diagnosed folder is the current directory: when it
-    holds no config.yaml a ⚠️ row says so (a warning, never a --check
-    failure)."""
+    """Run all checks without printing; with ``folder`` validates its config and probes its Appium URLs, otherwise warns if cwd has no config.yaml."""
     stacks = _project(folder)[0] if folder else {}
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
     if folder:
@@ -1058,9 +1037,7 @@ def print_diagnosis(diagnosis: Diagnosis) -> None:
 
 
 def run_doctor(folder: str | None = None, check: bool = False) -> int:
-    """Diagnose and print. Returns 0, or 1 under ``check=True`` when a
-    project-config row failed (environment gaps stay warnings — they are
-    installable later and must not fail a fresh machine)."""
+    """Diagnose and print; return 1 under ``check=True`` only on project-config failures (environment gaps stay warnings)."""
     diagnosis = diagnose(folder)
     print_diagnosis(diagnosis)
     return 1 if check and diagnosis.failed else 0
