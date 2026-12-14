@@ -789,6 +789,10 @@ class RunnerArgs(BaseModel):
         return v.strip()
 
 
+def _abort_unreadable(error: OpticsError) -> NoReturn:
+    abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
+
+
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
@@ -860,13 +864,13 @@ class BaseRunner:
         try:
             self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
         except OpticsError as e:
-            abort_with_panel([e.message], e.code.value)
+            _abort_unreadable(e)
 
     def _load_modules(self, module_files):
         try:
             self.modules_data: ModuleData = load_modules(module_files)
         except OpticsError as e:
-            abort_with_panel([e.message, *(["", e.hint] if e.hint else [])], e.code.value)
+            _abort_unreadable(e)
 
     def _load_elements(self, element_files):
         self.elements_data: ElementData = load_elements(element_files)
