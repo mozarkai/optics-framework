@@ -35,7 +35,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .venv
-          key: pytest-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}-rf7.5.1-xdist3.8.0
+          key: pytest-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('poetry.lock', 'pyproject.toml') }}-rf7.5.1-xdist3.8.0-ocr
           restore-keys: |
             pytest-venv-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-
       - name: Install Poetry
@@ -49,7 +49,7 @@ jobs:
           # esptool, which the ble extra's airhand needs to flash a board, publishes no wheel.
           POETRY_INSTALLER_NO_BINARY: esptool
         run: |
-          poetry install --with test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble --extras metrics --extras tn3270
+          poetry install --with test --extras appium --extras selenium --extras playwright --extras google-vision --extras llm --extras mcp --extras ble --extras metrics --extras tn3270 --extras rapidocr --extras apple-vision
           poetry run pip install --only-binary=:all: robotframework==7.5.1 pytest-xdist==3.8.0
       - name: Activate virtualenv
         shell: bash

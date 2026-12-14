@@ -8,6 +8,7 @@ import gzip
 import http.server
 import io
 import itertools
+import importlib
 import json
 import os
 import pathlib
@@ -649,6 +650,34 @@ async def test_mcp_filters_elements_by_types_named_in_one_string():
             assert await tags("buttons, inputs") == sorted(buttons + await tags("inputs"))
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
+
+
+def _ocr_engines():
+    engines = [pytest.param("rapidocr", "rapidocr", id="rapidocr")]
+    if sys.platform == "darwin":
+        engines.append(pytest.param("apple_vision", "Vision", id="apple_vision"))
+    return engines
+
+
+# On the HiDPI profile a device-pixel screenshot is twice the CSS size, so a press lands only while screenshots stay in CSS pixels.
+@pytest.mark.parametrize("device", [None, "Desktop Chrome HiDPI"], ids=["1x", "hidpi"])
+@pytest.mark.parametrize("engine, module", _ocr_engines())
+def test_ocr_finds_and_presses_text_drawn_on_a_canvas(tmp_path, engine, module, device):
+    if os.environ.get("CI"):
+        importlib.import_module(module)
+    else:
+        pytest.importorskip(module)
+    config = _browser_config("chromium", device) + f"text_detection:\n  - {engine}:\n      enabled: true\n"
+    canvas = (FIXTURE / "canvas.html").as_uri()
+    drawn = _project(tmp_path / "drawn", [
+        f"Launch App,{canvas}",
+        "Assert Presence,Order 1042,5",
+        "Press Element,Pay now",
+        "Assert Presence,css=#paid:has-text('Paid'),3",
+    ], config=config)
+    absent = _project(tmp_path / "absent", [f"Launch App,{canvas}", "Assert Presence,Refund,3"], config=config)
+    assert run_project(drawn, use_printer=False) is True
+    assert run_project(absent, use_printer=False) is False
 
 
 async def test_mcp_session_offers_unique_locators_for_the_suite():
