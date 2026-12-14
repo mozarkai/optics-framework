@@ -624,7 +624,7 @@ class FlowControl:
                 return
             if e.code is Code.E0406:
                 raise
-            raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+            raise _cannot_evaluate(cond, e) from e
 
     def _lacks_a_name(self, cond: str) -> bool:
         """Whether a ``${name}`` in ``cond`` has no value yet, so a run cannot resolve the condition."""
