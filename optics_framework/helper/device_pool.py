@@ -33,8 +33,6 @@ from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
 
 _ENDED = (EventStatus.PASS, EventStatus.FAIL, EventStatus.ERROR)
-# The device, not the app: its session could not start (a device that died between test cases), or it ended.
-_DEVICE_GONE = (Code.E0102.value, Code.E0106.value)
 _WRAPPED = (CaseKind.SETUP.value, CaseKind.TEARDOWN.value)
 _MEETING_KEYWORDS = frozenset({"wait_for_devices", "check_across_devices"})
 _STOP_CHECK_S = 0.5
@@ -564,9 +562,7 @@ class _Pool:
 
 
 def _is_device_lost(event: Event) -> bool:
-    """True when a test-case outcome means the driver session died rather than a failed check."""
-    if event.status in (EventStatus.FAIL, EventStatus.ERROR) and event.code in _DEVICE_GONE:
-        return True
+    """True when the runner errs a test case, as it does for a session that ended, and not for its final screen check."""
     return event.status is EventStatus.ERROR and not is_incomplete_error_check_case(event.name)
 
 
