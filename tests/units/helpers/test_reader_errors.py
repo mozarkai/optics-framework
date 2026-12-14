@@ -99,6 +99,17 @@ def test_doctor_reports_a_broken_module_file_as_a_failing_row(cli, tmp_path, mod
     assert shown in shown_text
 
 
+def test_doctor_reports_a_project_file_that_is_not_utf8(tmp_path):
+    folder = _project(tmp_path, "Modules: {}\n")
+    (folder / "modules" / "suite.yaml").write_bytes(b"Modules: {}\n# \xff\n")
+
+    rows = doctor.validate_project(str(folder))
+
+    failed = [row for row in rows if row.name == "project: files" and row.status == "fail"]
+    assert failed
+    assert "suite.yaml" in failed[0].detail
+
+
 def test_doctor_reports_a_yaml_alias_the_loader_refuses(tmp_path):
     folder = _project(tmp_path, "Modules: &x [*x]\n")
 

@@ -1129,12 +1129,11 @@ def _yaml_read_problem(path: str) -> tuple[Check | None, bool]:
     from optics_framework.helper.execute import identify_file_content
 
     try:
-        with open(path, encoding="utf-8"):
-            pass
+        Path(path).read_text(encoding="utf-8")
         return None, "modules" in identify_file_content(path)
     except OpticsError as exc:
         return _file_failure(exc.message, exc.hint), False
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return _file_failure(f"could not read {path}: {exc}", _FIX_PROJECT_FILE), False
 
 
