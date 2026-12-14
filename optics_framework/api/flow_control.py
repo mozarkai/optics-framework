@@ -1120,16 +1120,14 @@ class FlowControl:
         collection = self._get_api_collection(collection_name)
         return collection, self._get_api_definition(collection, api_name, collection_name)
 
-    def _api_extracts(self, identifier: str | None, deferred: frozenset[str] | None) -> list[str]:
+    def _api_extracts(self, identifier: str | None, deferred: frozenset[str]) -> list[str]:
         """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which.
 
-        For a named API, a dry run that knows the ``deferred`` names also reads each ``${name}`` its request sends, as the
-        run does before it sends it; one that does not (``None``) checks only the API.
+        For a named API, a dry run also reads each ``${name}`` its request sends, as the run does before it sends it.
         """
         if identifier is not None:
             collection, api_def = self._api_named(identifier)
-            if deferred is not None:
-                self._check_request_names(collection, api_def, deferred)
+            self._check_request_names(collection, api_def, deferred)
             return api_def.extract_names
         apis = getattr(self.session, "apis", None)
         collections = apis.collections.values() if isinstance(apis, ApiData) else ()
