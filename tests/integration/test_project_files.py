@@ -329,11 +329,35 @@ def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_pat
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nShop,Call\n")
     (tmp_path / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
 
+    _assert_a_dry_run_and_a_run_agree(tmp_path, cli, runner, message)
+
+
+def _assert_a_dry_run_and_a_run_agree(folder, cli, runner, message):
+    """Both commands fail with ``message`` or, with none, both pass."""
     outcomes = []
     for command in ("dry_run", "execute"):
-        result = cli(command, str(tmp_path), "--no-use-printer", "--runner", runner)
-        failures = list(ET.parse(tmp_path / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
+        result = cli(command, str(folder), "--no-use-printer", "--runner", runner)
+        failures = list(ET.parse(folder / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
         outcomes.append((command, result.returncode == 0, any(message in f.get("message", "") for f in failures) if message else failures))
 
-    expected = [(command, False, True) if message else (command, True, []) for command in ("dry_run", "execute")]
-    assert outcomes == expected
+    assert outcomes == [(command, False, True) if message else (command, True, []) for command in ("dry_run", "execute")]
+
+
+@pytest.mark.parametrize(("user", "message"), [
+    pytest.param("${user}", None, id="a_name_only_the_device_gives"),
+    pytest.param("${usr}", "${usr} is not defined in the project's elements", id="a_typo"),
+])
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_dry_run_reads_an_apis_request_with_the_values_of_the_steps_device(tmp_path, cli, chromium, shop, user, message, runner):
+    api_file = SHOP_API.replace("@BASE@", shop)
+    for placeholder, value in (SENT | {"@AUTH@": "${store_id}", "@USER@": user}).items():
+        api_file = api_file.replace(placeholder, value)
+    (tmp_path / "config.yaml").write_text(
+        "elements_sources: []\ndevices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true, capabilities: {headless: true}}\n"
+        "    values: {user: ava}\n")
+    (tmp_path / "api.yaml").write_text(api_file)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nstore_id,7\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nShop,Call,PH1\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,shop.me\n")
+
+    _assert_a_dry_run_and_a_run_agree(tmp_path, cli, runner, message)
