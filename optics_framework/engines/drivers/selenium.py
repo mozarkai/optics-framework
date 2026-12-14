@@ -3,6 +3,7 @@ from contextlib import suppress
 import importlib
 import json
 import re
+import time
 
 from selenium import webdriver
 from selenium.common.exceptions import (
@@ -111,6 +112,8 @@ def _shares_chrome(options: dict) -> bool:
     flags = (str(flag) for name in ("args", "excludeSwitches") for flag in options.get(name) or ())
     profile = any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags)
     return profile or any(options.get(key) for key in ("debuggerAddress", "detach")) or any(key.startswith("android") for key in options)
+
+_ENABLED_POLL_S = 0.25
 
 
 class SeleniumDriver(DriverInterface):
@@ -504,6 +507,7 @@ class SeleniumDriver(DriverInterface):
 
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
+            self._wait_until_enabled(element)
             timestamp = None
             for count in range(repeat):
                 timestamp = self.event_sdk.get_current_time_for_events()
@@ -688,6 +692,14 @@ class SeleniumDriver(DriverInterface):
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()
+
+    def _wait_until_enabled(self, element) -> None:
+        """WebDriver clicks a disabled control without an error and nothing happens, so wait for it as Playwright does."""
+        deadline = time.monotonic() + self.element_timeout_s
+        while not self.is_element_enabled(element):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"The element stayed disabled for {self.element_timeout_s:g}s")
+            time.sleep(_ENABLED_POLL_S)
 
     def is_element_checked(self, element) -> bool:
         aria = element.get_attribute("aria-checked")
