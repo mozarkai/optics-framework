@@ -69,6 +69,11 @@ _FRAMED_RECT_JS = (
     "const e = arguments[0], r = e.getBoundingClientRect();"
     f" return [r.left, r.top, r.width, r.height, ({VISIBLE_RECTS_JS})([e], true)[0]];"
 )
+# The top page's visual viewport as [left, top, right, bottom] in its layout viewport, or null without one.
+_VISUAL_VIEWPORT_JS = (
+    "const v = window.visualViewport;"
+    " return v ? [v.offsetLeft, v.offsetTop, v.offsetLeft + v.width, v.offsetTop + v.height] : null;"
+)
 # Moves the page by a pixel and back, so it ends where it was.
 _REFRESH_SCROLL_JS = "const x = scrollX, y = scrollY; scrollTo(x, y > 0 ? y - 1 : y + 1); scrollTo(x, y);"
 _POINT_IN_VIEWPORT_JS = (
@@ -185,8 +190,9 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         _, query = self._framed_query(element)
         position = index or 0
 
-        def holds(page: Any) -> bool:  # on iOS, the page to read is the first where this lookup finds the element
-            return self._nth(page, element, query, position)[0] is not None
+        def holds(page: Any) -> bool:  # on iOS, the page to read is the first where this lookup finds it displayed
+            target = self._nth(page, element, query, position)[0]
+            return target is not None and target.is_displayed()
 
         with self.driver.web_context(holds) as driver:
             target, frame, counted = self._nth(driver, element, query, position)
@@ -397,7 +403,12 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         """``_uncover`` for a framed element: its frame's own viewport does not shrink for the keyboard."""
         if self._framed_shown(driver, target, path):
             return
-        driver.execute_script(_CLOSE_KEYBOARD_JS)
+        driver.execute_script(_CLOSE_KEYBOARD_JS)  # focus inside the frame
+        driver.switch_to.default_content()
+        try:
+            driver.execute_script(_CLOSE_KEYBOARD_JS)  # focus in the top document, which the frame's blur leaves
+        finally:
+            self._enter(driver, path)
         deadline = time.monotonic() + _SETTLE_TIMEOUT_S
         while time.monotonic() < deadline and not self._framed_shown(driver, target, path):
             time.sleep(_SETTLE_INTERVAL_S)
@@ -482,7 +493,14 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         if not frame.path:
             return bool(driver.execute_script(_IN_VIEWPORT_JS, match))
         *_, part = driver.execute_script(_FRAMED_RECT_JS, match)
-        return frame.view is not None and frame.view.shows(part)
+        if frame.view is None or not frame.view.shows(part):
+            return False
+        driver.switch_to.default_content()
+        try:
+            viewport = driver.execute_script(_VISUAL_VIEWPORT_JS)
+        finally:
+            self._enter(driver, frame.path)
+        return frame.view.within(viewport).shows(part)
 
     @staticmethod
     def _dom_query(element: str) -> tuple[str, str] | None:

@@ -2224,11 +2224,13 @@ class Appium(DriverInterface):
         self, driver: WebDriver, query: tuple[str, str], platform: str, box: list[float],
     ) -> tuple[list[dict[str, int]], list[dict[str, int]]]:
         """The probe's native rects and the web views on the screen."""
-        # Showing the browser again did not list this page, so no probe is there to wait for.
-        if self._page_unlisted and self._in_browser(driver, platform) and not self._web_views(driver, platform):
-            return [], []
         # Chrome on Android can place the page at the offset it had before a scroll; only the shape tells.
         shape = box if platform == "android" else None
+        if self._page_unlisted and self._in_browser(driver, platform):
+            # Showing the browser again did not list this page; one look, without waiting, sees a later page that is listed.
+            rects = self._probe_rects(driver, query, shape, timeout_s=0)
+            self._page_unlisted = not rects
+            return rects, self._web_views(driver, platform)
         rects = self._probe_rects(driver, query, shape)
         shown_again = not rects and self._in_browser(driver, platform)
         if shown_again:
@@ -2258,9 +2260,11 @@ class Appium(DriverInterface):
         return [viewport] if viewport else []
 
     @staticmethod
-    def _probe_rects(driver: WebDriver, query: tuple[str, str], shape: list[float] | None) -> list[dict[str, int]]:
+    def _probe_rects(
+        driver: WebDriver, query: tuple[str, str], shape: list[float] | None, timeout_s: float = _PROBE_TIMEOUT_S,
+    ) -> list[dict[str, int]]:
         """The probe's native rects; with ``shape``, its CSS box, none until the tree gives it that shape."""
-        deadline = time.monotonic() + _PROBE_TIMEOUT_S
+        deadline = time.monotonic() + timeout_s
         # Android lists a new node in its accessibility tree a moment after the page adds it.
         while not (rects := [rect for element in driver.find_elements(*query) if Appium._fits(rect := element.rect, shape)]):
             if time.monotonic() >= deadline:

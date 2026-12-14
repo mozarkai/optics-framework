@@ -4,7 +4,7 @@ A driver adds only how it enters a frame and runs a script on an iframe element.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from optics_framework.common import utils
@@ -69,6 +69,12 @@ class FrameView:
     def holds(self, x: float, y: float) -> bool:
         """Whether the page point ``x``, ``y`` lies in the region the frame shows through."""
         return self.clip[0] <= x <= self.clip[2] and self.clip[1] <= y <= self.clip[3]
+
+    def within(self, bounds: list[float] | None) -> "FrameView":
+        """This view clipped to ``bounds``, a page ``[left, top, right, bottom]``; unchanged for ``None``."""
+        if not bounds:
+            return self
+        return replace(self, clip=(*map(max, self.clip[:2], bounds[:2]), *map(min, self.clip[2:], bounds[2:])))
 
     def child(self, box: dict) -> "FrameView":
         """The view of the frame inside an iframe of this one, from what ``FRAME_BOX_JS`` measured on that iframe."""
