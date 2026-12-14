@@ -1089,8 +1089,7 @@ class TestRunner(Runner):
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
         # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
-        for name in names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
@@ -1099,8 +1098,7 @@ class TestRunner(Runner):
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
-        for name in defined_variables(method, keyword_node.params):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._hold_placeholders(defined_variables(method, keyword_node.params))
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
@@ -1108,10 +1106,13 @@ class TestRunner(Runner):
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
         self._check_params(keyword_node.name, method, written)
-        for name in dry_run_names(method, value):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._hold_placeholders(dry_run_names(method, value))
         if module is not None:
             self._dry_run_steps(module, path)
+
+    def _hold_placeholders(self, names: list[str]) -> None:
+        for name in names:
+            self.elements.store(name, dry_run_placeholder(name))
 
     def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
         """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
