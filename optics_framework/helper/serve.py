@@ -1,5 +1,6 @@
 import functools
 import logging
+import os
 import signal
 import socket
 import sys
@@ -143,13 +144,15 @@ def _serve_workers(options: dict, workers: int) -> None:
 
 
 class _Workers(Multiprocess):
-    """uvicorn's supervisor, which passes a second SIGTERM on to draining workers and forgets the sessions of one that exits."""
+    """uvicorn's supervisor, which passes every stop on to its workers as one process takes it, and forgets the
+    sessions of a worker that exits."""
 
     def __init__(self, config: uvicorn.Config, target: Callable[[Optional[list[socket.socket]]], None],
                  sockets: list[socket.socket], metrics_dir: Optional[str]) -> None:
         super().__init__(config, target, sockets)
         self._metrics_dir = metrics_dir
         self._pids: set[int] = set()
+        self._stop_with = signal.SIGTERM
 
     def keep_subprocess_alive(self) -> None:
         # uvicorn replaces a worker that died or hung; the sessions it last counted must not outlive it
@@ -160,6 +163,21 @@ class _Workers(Multiprocess):
                 server_metrics.worker_exited(self._metrics_dir, pid)
         self._pids = pids
 
+    def handle_int(self) -> None:
+        # uvicorn passes Ctrl-C on as a SIGTERM, which a worker takes as the start of a drain
+        self._stop_with = signal.SIGINT
+        super().handle_int()
+
+    def terminate_all(self) -> None:
+        # Windows has no signal to send one process: uvicorn's Ctrl-Break turns into SIGTERM, and Ctrl-C reaches every
+        # process of the console
+        if self._stop_with == signal.SIGTERM or sys.platform == "win32":
+            super().terminate_all()
+            return
+        for process in self.processes:
+            if process.process.exitcode is None:
+                os.kill(process.pid, signal.SIGINT)
+
     def join_all(self) -> None:
         # The workers drain after the SIGTERM uvicorn passed on, and uvicorn would wait on them without reading another
         # signal. A second SIGTERM, or Ctrl-C, is passed on too, so they stop now, as one process does. On Windows uvicorn
@@ -167,11 +185,11 @@ class _Workers(Multiprocess):
         for process in self.processes:
             while process.process.exitcode is None:
                 process.process.join(0.5)
-                if self._stop_requested():
-                    self.terminate_all()
+                self._pass_stops_on()
 
-    def _stop_requested(self) -> bool:
-        requested = False
+    def _pass_stops_on(self) -> None:
         while self.signal_queue:  # pop, since the signal handler appends between any two steps
-            requested |= self.signal_queue.pop() in (signal.SIGINT, signal.SIGTERM)
-        return requested
+            sig = self.signal_queue.pop()
+            if sig in (signal.SIGINT, signal.SIGTERM):
+                self._stop_with = sig
+                self.terminate_all()
