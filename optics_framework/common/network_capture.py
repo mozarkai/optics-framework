@@ -253,6 +253,10 @@ class NetworkCapture:
             self._sequence += 1
             return RequestStart(scope, self._sequence)
 
+    def request_started_before_action(self, scope: Hashable) -> RequestStart:
+        """The start of a request made before the latest action, which a timeout reports but no wait claims."""
+        return RequestStart(scope, 0)
+
     async def request_finished(
         self,
         start: RequestStart,

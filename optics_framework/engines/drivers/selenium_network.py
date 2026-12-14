@@ -90,8 +90,8 @@ class BidiNetworkSource:
         self._collector: Optional[str] = None
         self._parents: dict[str, Optional[str]] = {}
         self._closed: set[str] = set()
-        # A request's start, or None for one made before the latest action, which no wait can claim.
-        self._started: dict[tuple[Any, int], Optional[RequestStart]] = {}
+        # Each request's start; one made before the latest action has a start that no wait can claim.
+        self._started: dict[tuple[Any, int], RequestStart] = {}
         self._parked: dict[tuple[Any, int], Any] = {}
         # The browser's clock less this machine's, and how far that reading can be off, in ms; None when unread.
         self._clock_offset_ms: Optional[float] = None
@@ -188,7 +188,9 @@ class BidiNetworkSource:
             internal_logger.debug("[Selenium] The browser's clock was not read: %s", e)
             return
         self._clock_offset_ms = browser_ms - (before + after) / 2
-        self._clock_error_ms = (after - before) / 2 + 1
+        # time.time() lags by up to its resolution (15.6 ms on Windows before Python 3.13),
+        # so the offset can be too large by that much.
+        self._clock_error_ms = (after - before) / 2 + 1 + time.get_clock_info("time").resolution * 1000
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
@@ -246,7 +248,7 @@ class BidiNetworkSource:
         self._closed.add(context)
         self.capture.close_scope(context)
         self._parents = {child: parent for child, parent in self._parents.items() if self._top(child) != context}
-        self._started = {key: start for key, start in self._started.items() if start is None or start.scope != context}
+        self._started = {key: start for key, start in self._started.items() if start.scope != context}
 
     def _captured_scope(self, event: Any) -> Optional[str]:
         """The open window whose capture takes ``event``'s request, or None when no capture takes it."""
@@ -273,15 +275,13 @@ class BidiNetworkSource:
         scope = self._captured_scope(event)
         if scope is None:
             return
-        if self._made_before_the_action(event):
-            # A stale request no wait can claim: its response is let go when it comes.
-            self._started[self._key(event)] = None
-            if (completed := self._parked.pop(self._key(event), None)) is not None:
-                self._started.pop(self._key(event))
-                self._drop_response(completed)
-            return
         self.capture.open_scope(scope)
-        start = self.capture.request_started(scope)
+        if self._made_before_the_action(event):
+            # Kept as if its events had come before the action, so that whether a timeout
+            # reports it does not depend on when they came.
+            start = self.capture.request_started_before_action(scope)
+        else:
+            start = self.capture.request_started(scope)
         if (completed := self._parked.pop(self._key(event), None)) is not None:
             self._complete(start, completed)
         else:
@@ -293,11 +293,7 @@ class BidiNetworkSource:
     def _response_completed(self, event: Any) -> None:
         key = self._key(event)
         if key in self._started:
-            start = self._started.pop(key)
-            if start is None:
-                self._drop_response(event)
-            else:
-                self._complete(start, event)
+            self._complete(self._started.pop(key), event)
         elif self._captured_scope(event) is not None:
             # Selenium hands each event to a thread of its own, so this response's start can come after it.
             self._parked[key] = event
