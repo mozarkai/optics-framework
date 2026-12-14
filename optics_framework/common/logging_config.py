@@ -120,17 +120,50 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 _WORD_BOUNDARY = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 
-def is_secret_name(name: str | None) -> bool:
-    if not name:
-        return False
+# Words after a name's last secret word that say its value describes the secret rather than holds it: otp_length,
+# token_expires_in, key_count, auth_time, token_type.
+_DESCRIBING_WORDS = frozenset({
+    "length", "len", "count", "size", "type", "expires", "expiry", "expiration", "ttl", "time", "at", "age",
+})
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_words(name: str) -> tuple[str, ...]:
     # Splits camelCase, acronym runs (APIToken) and letters from digits (password1).
-    split = re.sub(_WORD_BOUNDARY, "_", name)
-    words = [word for word in re.split(r"[^a-z0-9]+", split.lower()) if word]
-    if any(word in SECRET_NAME_WORDS for word in words):
-        return True
+    return tuple(filter(None, re.split(r"[^a-z0-9]+", re.sub(_WORD_BOUNDARY, "_", name).lower())))
+
+
+@functools.lru_cache(maxsize=4096)
+def _last_secret_word(name: str) -> int | None:
+    """The place of the last word of ``name`` that reads as a secret, or None."""
+    words = _name_words(name)
     # A plural names a secret only as the last word: before another word it describes that word (credentials_path).
     *_, before, last = ["", "", *words]
-    return last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS)
+    if last in _SECRET_PLURALS or (last in _QUALIFIED_PLURALS and before in _CREDENTIAL_QUALIFIERS):
+        return len(words) - 1
+    return next((at for at in range(len(words) - 1, -1, -1) if words[at] in SECRET_NAME_WORDS), None)
+
+
+def is_secret_name(name: str | None) -> bool:
+    """Whether ``name`` holds a word that reads as a secret, whatever follows it (``token``, ``token_type``): the
+    cautious test, for a name the test chose (a ``${name}``, an extract) and for masking what a name labels in place. A
+    key of a request or a response, which the test did not choose, makes its value a secret only by
+    ``names_a_secret``."""
+    return bool(name) and _last_secret_word(name) is not None
+
+
+def names_a_secret(name: str | None) -> bool:
+    """Whether a value is a secret by its name alone: ``name`` holds a secret word, and no word after the last one says
+    the value describes the secret (its length, count, type, expiry or time), as in ``otp_length``."""
+    if not name:
+        return False
+    last = _last_secret_word(name)
+    return last is not None and _DESCRIBING_WORDS.isdisjoint(_name_words(name)[last + 1:])
+
+
+def describes_a_secret(name: str | None) -> bool:
+    """Whether ``name`` reads as a secret's but its value only describes one (``token_type``, ``otp_length``)."""
+    return is_secret_name(name) and not names_a_secret(name)
 
 
 def use_secrets(secrets: set[str]) -> None:

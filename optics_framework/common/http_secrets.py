@@ -5,7 +5,7 @@ from urllib.parse import unquote_plus
 
 import requests
 
-from optics_framework.common.logging_config import is_secret_name
+from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
 LEARNED_SECRET_MIN_LENGTH = 8
@@ -22,27 +22,29 @@ def scalar_text(value: Any) -> Optional[str]:
     return None
 
 
-def secret_texts(value: Any, secret: bool = False) -> set[str]:
-    """Each value whose own key reads as a secret, unless it is plain words; a ``Bearer <token>`` also yields the token."""
+def secret_texts(value: Any, key: str | None = None) -> set[str]:
+    """Each value whose own key names a secret, unless it is plain words; a ``Bearer <token>`` under any secret-looking
+    key, and the token. A key that only describes a secret (``token_type``, ``refresh_token_expires_at``) names none."""
     if isinstance(value, dict):
-        return {text for key, item in value.items() for text in secret_texts(item, is_secret_name(str(key)))}
+        return {text for name, item in value.items() for text in secret_texts(item, str(name))}
     if isinstance(value, list):
-        return {text for item in value for text in secret_texts(item, secret)}
+        return {text for item in value for text in secret_texts(item, key)}
     text = scalar_text(value)
-    if not secret or text is None:
+    if text is None or not is_secret_name(key):
         return set()
     scheme, _, credential = text.strip().partition(" ")
-    # After a scheme, a value is a credential however it reads, all letters included.
+    # After a scheme, a value is a credential however it reads, all letters included, and whatever its key says of it.
     if scheme.lower() in AUTH_SCHEMES:
         return {text, credential.strip()} if credential.strip() else set()
-    return set() if PLAIN_WORDS.fullmatch(text.strip()) else {text}
+    return {text} if names_a_secret(key) and not PLAIN_WORDS.fullmatch(text.strip()) else set()
 
 
 def _under_secret_keys(value: Any) -> list[Any]:
-    """What the outermost secret-looking keys in ``value`` hold, at any depth, and each item of a list whose items name
-    secrets, since such an item that names none is one whole."""
+    """What the outermost keys in ``value`` that name a secret hold, at any depth, and each item of a list whose items
+    name secrets, since such an item that names none is one whole. A key that describes a secret (``token_type``,
+    ``key_expires_in``) names none."""
     if isinstance(value, dict):
-        return [found for key, item in value.items() for found in ([item] if is_secret_name(str(key)) else _under_secret_keys(item))]
+        return [found for key, item in value.items() for found in ([item] if names_a_secret(str(key)) else _under_secret_keys(item))]
     if isinstance(value, list):
         return list(value) if any(_under_secret_keys(item) for item in value) else []
     return []
@@ -52,9 +54,10 @@ def named_texts(value: Any) -> set[str]:
     """Every text and number in a value the test stores under a secret name.
 
     Each item of a list, as each match of an extract, is a value of its own. An object that names its secrets gives only
-    what its secret-looking keys hold, so ``{"token": ..., "expires_in": 3600}`` leaves ``3600`` readable; one that names
-    none, such as ``{"value": ...}``, is a secret whole. Inside an object, a list counts as a list of secrets when one of
-    its items names one, and each of its items is then judged the same way.
+    what its keys that name a secret hold, so ``{"token": ..., "expires_in": 3600}`` leaves ``3600`` readable; one that names
+    none, such as ``{"value": ..., "token_type": "Bearer"}``, is a secret whole but for what its keys that describe a
+    secret hold. Inside an object, a list counts as a list of secrets when one of its items names one, and each of its
+    items is then judged the same way.
     """
     if isinstance(value, list):
         return {text for item in value for text in named_texts(item)}
@@ -62,7 +65,7 @@ def named_texts(value: Any) -> set[str]:
     if keyed:
         return {text for item in keyed for text in named_texts(item)}
     if isinstance(value, dict):
-        return {text for item in value.values() for text in named_texts(item)}
+        return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
     text = scalar_text(value)
     return set() if text is None else {text}
 

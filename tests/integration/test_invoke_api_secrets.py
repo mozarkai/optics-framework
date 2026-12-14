@@ -22,6 +22,10 @@ KEYED_TOKEN = "the-keyed-renewal-9"
 # The same two in a list inside the one object an extract matches: each item is still judged on its own.
 LISTED_FALLBACK = "the-listed-fallback-10"
 LISTED_TOKEN = "the-listed-renewal-11"
+# An object whose keys only describe its secret (token_type) names none, so its value is the secret.
+TYPED_TOKEN = "the-typed-renewal-12"
+# After an auth scheme a value is a credential, even under a key that only describes one.
+TYPED_SCHEME = "the-scheme-token-13"
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
@@ -40,7 +44,7 @@ QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
 SECRETS = (
     PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
-    API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN,
+    TYPED_TOKEN, TYPED_SCHEME, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN,
     COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE,
 )
 
@@ -85,6 +89,8 @@ class _Backend(BaseHTTPRequestHandler):
             "items": [{"key": "environment", "value": "production"}], "session": {"token": SESSION_TOKEN, "expires_in": 86400},
             "renewals": [{"value": FALLBACK_TOKEN}, {"token": KEYED_TOKEN, "expires_in": 7200}],
             "bundle": {"renewals": [{"value": LISTED_FALLBACK}, {"token": LISTED_TOKEN, "expires_in": 1800}]},
+            "typed": {"value": TYPED_TOKEN, "token_type": "Bearer"}, "refresh_token_expires_at": "2026-12-03T10:00:00Z",
+            "auth_type": f"Bearer {TYPED_SCHEME}",
         }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
                                                        f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
@@ -118,7 +124,7 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
@@ -185,3 +191,6 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert '"expires_in": 86400' in logs
     assert '"expires_in": 7200' in logs
     assert '"expires_in": 1800' in logs
+    assert '"typed": {"value": "****", "token_type": "Bearer"}' in logs
+    # A key that only describes a secret is not one to guess from.
+    assert '"refresh_token_expires_at": "2026-12-03T10:00:00Z"' in logs
