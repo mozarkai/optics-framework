@@ -1513,13 +1513,17 @@ class Playwright(DriverInterface):
         return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
     @network_action
-    def scroll(self, direction: str, duration: int = 1000, event_name=None):
+    def scroll(self, direction: str = "down", duration: int = 1000, event_name=None):
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
         self.run(self._scroll_async(direction))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
 
     async def _scroll_async(self, direction: str):
-        # One window's worth, as the Selenium driver scrolls; a wheel has no duration.
-        width, height = await self.page.evaluate("() => [window.innerWidth, window.innerHeight]")
-        delta_x, delta_y = self._scroll_delta(direction, width if self._scroll_delta(direction, 1)[0] else height)
+        # One viewport's worth, as the Selenium driver scrolls; a wheel has no duration.
+        vp = await self._viewport()
+        delta_x, delta_y = self._scroll_delta(direction, vp["width"] if self._scroll_delta(direction, 1)[0] else vp["height"])
         await self._scroll_by(delta_y, delta_x)
         await self.page.wait_for_timeout(120)
 
