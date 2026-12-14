@@ -99,8 +99,10 @@ class BidiNetworkSource:
         self._action_ms = float("-inf")
         self.unavailable: Optional[str] = "No Selenium session has started"
 
-    def attach(self, driver: Any) -> None:
-        """Capture the responses of ``driver``'s session, or record why its WebDriver server cannot report them."""
+    def attach(self, driver: Any, refuse_endpoint: Callable[[str], Any] = lambda _url: None) -> None:
+        """Capture the responses of ``driver``'s session, or record why its WebDriver server cannot report them.
+
+        ``refuse_endpoint`` raises for a BiDi URL the session may not connect to; the server chose that URL."""
         if not has_bidi_network():
             self.unavailable = (
                 f"Wait For Response on Selenium needs selenium {'.'.join(map(str, BIDI_NETWORK_SELENIUM))} "
@@ -112,6 +114,7 @@ class BidiNetworkSource:
             client_config = getattr(getattr(driver, "command_executor", None), "client_config", None)
             if client_config is not None:
                 client_config.websocket_interval = _BIDI_POLL_S
+            refuse_endpoint(str(driver.capabilities.get("webSocketUrl") or ""))
             network = driver.network
             created = network.add_data_collector(data_types=["response"], max_encoded_data_size=_KEPT_BODY_BYTES)
             self._network, self._collector = network, created["collector"]

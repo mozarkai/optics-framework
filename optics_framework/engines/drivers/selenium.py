@@ -35,6 +35,7 @@ from optics_framework.common.caller_policy import (
     refuse_local_resource,
     refuse_private_driver_url,
     refuse_private_navigation,
+    refuse_private_websocket,
     remote_webdriver_connection,
 )
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
@@ -256,7 +257,7 @@ class SeleniumDriver(DriverInterface):
             raise
         # Not at the first wait: the response that a press causes comes before the wait that claims it.
         if self.capture_responses:
-            self._network_source.attach(self.driver)
+            self._network_source.attach(self.driver, lambda url: refuse_private_websocket(config, self.NAME, url))
         return self.driver
 
     def _get_browser_name(self, all_caps: dict, browser_name: str | None) -> str:
