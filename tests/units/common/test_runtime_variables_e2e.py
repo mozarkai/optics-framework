@@ -340,6 +340,25 @@ def test_a_dry_run_walks_a_module_named_by_an_elements_value_only_while_that_val
     assert (results["TC"].status, device.calls) == ("PASS", [])
 
 
+FIELD = '//field[@text="${price}"]'
+
+
+@pytest.mark.parametrize("modules, elements, reason", [
+    ({"Set": READ, "M": [("Condition", "True", "Set"), ("Press Element", "${field}")]}, {"field": FIELD}, None),
+    ({"Choose": [("Evaluate", "${row}", "'(//row)[1]'")], "M": [("Condition", "True", "Choose"), ("Press Element", "${row}")]},
+     {"row": "(//row)[${idxx}]"}, None),
+    ({"M": [("Press Element", "${row}")]}, {"row": "(//row)[${idxx}]"}, "Variable '${idxx}' in '(//row)[${idxx}]' is not defined."),
+], ids=["a name inside a value that only a step dry run skips defines", "a value a step dry run skips may replace as a whole",
+        "a name inside a value that no step defines"])
+def test_a_dry_run_reads_the_names_inside_an_elements_value_as_a_run_expands_them(run, modules, elements, reason):
+    dry = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements, dry=True)
+    executed = run(modules, {"TC": ["M"]}, elements=ELEMENTS | elements)
+
+    expected = "PASS" if reason is None else "FAIL"
+    assert (dry["TC"].status, executed["TC"].status) == (expected, expected)
+    assert reason is None or (reason in _reasons(dry, "TC")[0] and reason in _reasons(executed, "TC")[0])
+
+
 @pytest.mark.parametrize(("runner", "prefix"), [
     ("test_runner", ""),
     ("test_runner", "element="),

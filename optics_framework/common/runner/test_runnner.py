@@ -54,8 +54,8 @@ from optics_framework.common.events import (
     Event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, names_only_the_run_knows,
-    refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates, undefined_names,
+    bind_params, defined_variables, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define,
+    names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments, step_candidates, undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -1107,7 +1107,9 @@ class TestRunner(Runner):
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
+        self._check_params(
+            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        )
         if undefined:
             raise undefined[0]
         refuse_store_as_without_value(method, store_as)
@@ -1154,9 +1156,9 @@ class TestRunner(Runner):
             )
         return self._project_names
 
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
+    def _check_params(self, name: str, method: Callable, candidates: List[List[Any]]) -> None:
         """Bind every combination of values a run may try, so a step that cannot run fails in dry_run too."""
-        for combo in fallback.combinations(step_candidates(method, params, self.elements)):
+        for combo in fallback.combinations(candidates):
             bind_params(name, method, *step_arguments(method, combo, self.elements))
 
     async def _dry_run_step(
