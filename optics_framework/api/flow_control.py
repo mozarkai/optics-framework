@@ -2,7 +2,6 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
-import contextlib
 import itertools
 import operator
 import os
@@ -486,8 +485,10 @@ class FlowControl:
         """Parses a single iterable: a JSON list, pipe-separated values, a list, or else one value."""
         if isinstance(iterable, str):
             if iterable.lstrip().startswith("["):
-                with contextlib.suppress(json.JSONDecodeError):
+                try:
                     return json.loads(iterable)
+                except json.JSONDecodeError:
+                    internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
             if '|' in iterable:
                 return [value.strip() for value in iterable.split('|')]
             # Read Data stores a result of one row as its text, so that text is one value, not an error.
