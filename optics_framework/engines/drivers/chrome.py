@@ -35,6 +35,7 @@ from optics_framework.engines.drivers.chrome_bridge.connect import (
 from optics_framework.engines.drivers.chrome_bridge.install import describe
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 _LOCK_TTL_MS = 60_000
 _CLOSE_TIMEOUT_MS = 5_000
@@ -46,31 +47,6 @@ _CDP_KEY = "cdp.key"
 _PAGE_TYPE = "page.type"
 _PAGE_CLIPBOARD = "page.clipboard"
 
-
-_KEY_ALIASES: dict[SpecialKey, str] = {
-    SpecialKey.ENTER: "Enter",
-    SpecialKey.TAB: "Tab",
-    SpecialKey.BACKSPACE: "Backspace",
-    SpecialKey.SPACE: "Space",
-    SpecialKey.ESCAPE: "Escape",
-    SpecialKey.LEFT: "ArrowLeft",
-    SpecialKey.RIGHT: "ArrowRight",
-    SpecialKey.UP: "ArrowUp",
-    SpecialKey.DOWN: "ArrowDown",
-    SpecialKey.INSERT: "Insert",
-    SpecialKey.DELETE: "Delete",
-    SpecialKey.HOME: "Home",
-    SpecialKey.END: "End",
-    SpecialKey.PAGE_UP: "PageUp",
-    SpecialKey.PAGE_DOWN: "PageDown",
-    **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-}
-
-_KEY_SYNONYMS = {
-    "esc": "escape", "return": "enter", "del": "delete", "spacebar": "space",
-    "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
-    "dpadleft": "left", "dpadright": "right", "dpadup": "up", "dpaddown": "down", "moveend": "end", "movehome": "home",
-}
 
 _MODIFIERS = {
     "ctrl": "Control",
@@ -136,26 +112,17 @@ def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
 
 
 def _special_key(key: SpecialKey) -> str:
-    if key not in _KEY_ALIASES:
+    if key not in WEB_KEYS:
         raise OpticsError(Code.E0105, f"'<{key.value}>' is not supported by the Chrome driver.")
-    return _KEY_ALIASES[key]
+    return WEB_KEYS[key]
 
 
 def _key_name(raw: str) -> str:
-    """The key ``raw`` names, with or without ``<...>``: one character as it is, else a key name in any case, with or
-    without ``_`` or an Android ``KEYCODE_`` prefix. An unknown name is refused: the extension would send a key no
-    page sees."""
-    if len(raw) == 1:
-        return raw
-    name = raw.strip().strip("<>")
-    if len(name) == 1:
-        return name
-    folded = name.lower().removeprefix("keycode_").replace("_", "")
-    try:
-        return _special_key(SpecialKey(_KEY_SYNONYMS.get(folded, folded)))
-    except ValueError:
-        names = ", ".join(dict.fromkeys(_KEY_ALIASES.values()))
-        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {names}.") from None
+    """The key ``raw`` names; an unknown name is refused, since the extension would send a key no page sees."""
+    key = written_key(raw)
+    if key is None:
+        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {key_names()}.")
+    return key if isinstance(key, str) else _special_key(key)
 
 
 def _modifier(name: str, keycode: str) -> str:
