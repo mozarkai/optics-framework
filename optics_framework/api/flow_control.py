@@ -611,18 +611,25 @@ class FlowControl:
 
     def _check_condition_syntax(self, cond: str) -> None:
         """Raise what a run raises for ``cond`` before it reads a value: a condition that names no module and does not parse."""
+        if self._is_module_condition(cond):
+            return
         invert = cond.startswith("!")
         actual = cond[1:].strip() if invert else cond
-        if self._is_module_condition(cond) or (self.modules and hasattr(self.modules, "modules") and actual in self.modules.modules):
-            return
         try:
             expression.check_syntax(_aliased_condition(actual)[0])
         except OpticsError as e:
+            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves.
+            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual)):
+                return
             if e.code is Code.E0406:
                 raise
-            # A run takes a negated condition it cannot evaluate as true, so it does not fail (#1290).
-            if not invert:
-                raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+            raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+
+    def _lacks_a_name(self, cond: str) -> bool:
+        """Whether a ``${name}`` in ``cond`` has no value yet, so a run cannot resolve the condition."""
+        elements = getattr(self.session, "elements", None)
+        values = elements if isinstance(elements, ElementData) else ElementData()
+        return any(not values.get_element(ref.name.strip()) for ref in utils.var_refs(cond) if not ref.escaped)
 
     def _missing_target(self, target: str) -> Optional[str]:
         """Why a run fails when it takes the branch of ``target``; ``None`` when ``target`` names a module."""
