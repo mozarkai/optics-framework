@@ -21,7 +21,10 @@ def _engine(language: str | None) -> OcrEngine:
         raise OpticsError(Code.E0501, message=f"windows_ocr: language must be a BCP-47 tag such as 'en-US', got {language!r}.")
     if not OcrEngine.is_language_supported(Language(language)):
         raise OpticsError(Code.E0501, message=f"windows_ocr: Windows cannot read {language!r}.", hint=_LANGUAGE_PACK_HINT)
-    return OcrEngine.try_create_from_language(Language(language))
+    engine = OcrEngine.try_create_from_language(Language(language))
+    if engine is None:
+        raise OpticsError(Code.E0501, message=f"windows_ocr: Windows could not start OCR for {language!r}.", hint=_LANGUAGE_PACK_HINT)
+    return engine
 
 
 def _segments(words: list[tuple[float, float, float, float, str]]) -> list[list[tuple[float, float, float, float, str]]]:
@@ -50,8 +53,11 @@ class WindowsOCRHelper(TextInterface):
 
     def detect_text(self, input_data: np.ndarray):
         height, width = input_data.shape[:2]
+        if not height or not width:
+            raise ValueError("windows_ocr: the frame is empty.")
         scale = min(1.0, OcrEngine.max_image_dimension / max(height, width))
-        frame = cv2.resize(input_data, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA) if scale < 1 else input_data
+        size = (max(1, int(width * scale)), max(1, int(height * scale)))
+        frame = cv2.resize(input_data, size, interpolation=cv2.INTER_AREA) if scale < 1 else input_data
         bgra = np.ascontiguousarray(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGRA if frame.ndim == 2 else cv2.COLOR_BGR2BGRA))
         with SoftwareBitmap.create_copy_from_buffer(bgra, BitmapPixelFormat.BGRA8, bgra.shape[1], bgra.shape[0]) as bitmap:
             try:
