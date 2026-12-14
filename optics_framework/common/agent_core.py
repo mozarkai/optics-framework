@@ -58,7 +58,7 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "execute_main_script",
 }
 # Reads for debugging: they change nothing on the screen, and a second call can return other lines because
-# since_last_call moves a cursor, so they are not idempotent; a replayed suite does not need them.
+# since_last_call moves a cursor, so they are not idempotent; a replayed suite needs one only when it stores its result.
 DIAGNOSTIC_KEYWORDS = frozenset({"get_logs"})
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
 COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
@@ -768,9 +768,9 @@ class Recorder:
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
-        """Record the calls of step ``n``, except diagnostic reads; with ``secret``, the value they write goes into a secret element."""
+        """Record the calls of step ``n``, except diagnostic reads that store nothing; with ``secret``, the value they write goes into a secret element."""
         for call in p.calls:
-            if call.keyword in DIAGNOSTIC_KEYWORDS:
+            if call.keyword in DIAGNOSTIC_KEYWORDS and "store_as" not in call.params:
                 continue
             values: dict[str, str] = {}
             for name, value in call.params.items():

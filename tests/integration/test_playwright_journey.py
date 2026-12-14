@@ -1537,13 +1537,16 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
             await client.call_tool("type_text", {"target": "css=#password", "text": "hunter-two-secret"})
             await client.call_tool("tap", {"target": "Sign in"})
             signing_in = await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"contains": "signing in"}})
+            await client.call_tool("run_keyword", {"keyword": "get_logs", "params": {"level": "error", "store_as": "errors"}})
             resource = json.loads((await client.read_resource(f"optics://session/{session_id}/logs"))[0].text)
             steps = json.loads((await client.read_resource(f"optics://session/{session_id}/steps"))[0].text)
         finally:
             await client.call_tool("terminate_session", {"session_id": session_id})
 
-    recorded = [row.split(",")[1] for row in steps["modules_csv"].splitlines()[1:]]
-    assert "Get Logs" not in recorded
+    rows = steps["modules_csv"].splitlines()[1:]
+    recorded = [row.split(",")[1] for row in rows]
+    get_logs_rows = [row for row in rows if ",Get Logs," in row]
+    assert [("store_as=errors" in row) for row in get_logs_rows] == [True], get_logs_rows
     assert {"Enter Text", "Press Element"} <= set(recorded)
     assert "signing in with ****" in signing_in.content[0].text
     assert "hunter-two-secret" not in signing_in.content[0].text
