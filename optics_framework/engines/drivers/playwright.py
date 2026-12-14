@@ -47,7 +47,7 @@ from optics_framework.common.utils import SpecialKey
 from optics_framework.engines.drivers.electron_app import ElectronApp
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
-from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, WEB_MODIFIERS, key_names, split_chord, written_key
 
 
 _FIELD_SELECTOR = (
@@ -1304,11 +1304,15 @@ class Playwright(DriverInterface):
         return keyboard.type(utils.strip_sensitive_prefix(str(text)))
 
     def _web_key(self, keycode) -> str:
-        """The Playwright name of ``keycode``; a name ``written_key`` does not know is passed on for Playwright to read."""
-        key = written_key(str(keycode))
-        if isinstance(key, str):
-            return key
-        return WEB_KEYS.get(key) or str(keycode).strip().strip("<>")
+        """Normalize web shortcuts while preserving Playwright-specific names such as ControlOrMeta."""
+        written = str(keycode)
+        if written.strip().startswith("<") and written.strip().endswith(">"):
+            written = written.strip()[1:-1]
+        modifiers, raw = split_chord(written)
+        key = written_key(raw)
+        name = key if isinstance(key, str) else WEB_KEYS.get(key) or raw.strip().strip("<>")
+        prefixes = [WEB_MODIFIERS.get(part.lower(), part) for part in modifiers]
+        return "+".join([*prefixes, name])
 
     async def _press_key(self, key: str):
         try:
