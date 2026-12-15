@@ -160,6 +160,10 @@ class _Identifiers:
     def test(self, name: Any) -> str:
         return self._identifier("test", f"test {name}")
 
+    def check(self, name: str) -> str:
+        """A test the generator adds; a project case of the same name keeps its own function."""
+        return self._identifier("check", f"test {name}")
+
     def _identifier(self, kind: str, text: str) -> str:
         if (kind, text) not in self._assigned:
             base = _identifier_base(text)
@@ -573,7 +577,7 @@ class PytestGenerator(TestFrameworkGenerator):
                 )
             )
             if test_case_name == last:
-                code_parts.append(self._generate_screen_check(names.test(ON_SCREEN_ERROR_CASE), _devices_of_steps(test_cases, config)))
+                code_parts.append(self._generate_screen_check(names.check(ON_SCREEN_ERROR_CASE), _devices_of_steps(test_cases, config)))
         return "\n".join(code_parts)
 
     @staticmethod

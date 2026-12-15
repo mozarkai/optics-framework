@@ -446,3 +446,10 @@ def test_a_generated_pytest_suite_runs_a_suite_teardown_written_mid_file_last(tm
     ran_by_optics = cli("execute", str(folder), "--output", "none").returncode
     made, ran, said = _generate_and_run(cli, folder, "pytest")
     assert (ran_by_optics, made, ran, SHOWN in said) == (1, 0, 1, True), said[-3000:]
+
+
+def test_a_case_named_like_the_screen_check_keeps_its_own_generated_test(tmp_path, cli, chromium, screen_server):
+    origin, _ = screen_server
+    folder = _project(tmp_path / "shop", BROWSER, [("Open", "Launch App", origin + "/")], "test_case,test_step\non-screen-error-detection,Open\n")
+    made, ran, said = _generate_and_run(cli, folder, "pytest")
+    assert (made, ran, re.search(r"(\d+) passed", said)[1]) == (0, 0, "2"), said[-3000:]
