@@ -48,7 +48,8 @@ function hidden(el, style, r) {
   if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight || style.opacity === '0') return true;
   if (!r.width || !r.height) return false;
   var part = opticsClipByAncestors(el, style.position, [r.top, r.left, r.bottom, r.right], page);
-  return !part || !opticsShows(part);
+  // What the boxes leave must also be on screen, as opticsVisibleRect has it.
+  return !part || !opticsShows([Math.max(part[0], 0), Math.max(part[1], 0), Math.min(part[2], innerHeight), Math.min(part[3], innerWidth)]);
 }
 function snap(el, unlaid) {
   var style = getComputedStyle(el);

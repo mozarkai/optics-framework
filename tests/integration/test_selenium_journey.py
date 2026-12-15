@@ -332,6 +332,31 @@ def test_a_tv_page_source_shows_only_what_no_ancestor_that_contains_it_clips(ser
     assert {label: label in texts for label in PINNED_SHOWN} == PINNED_SHOWN
 
 
+def test_a_tv_page_source_hides_a_node_whose_clipping_box_keeps_only_what_is_past_the_screens_edge(server_url):
+    """The node starts on screen, but the box that clips it starts at the right edge, so none of it shows."""
+    pytest.importorskip("appium")
+    from urllib.parse import quote
+
+    from selenium import webdriver
+
+    from optics_framework.engines.drivers.tv_page_source import page_source
+    from tests.units.fake_appium import ChromeOnATv
+    page = (
+        '<div style="position: fixed; top: 10px; left: 100vw; width: 150px; height: 40px; overflow: hidden">'
+        '<span style="position: absolute; left: -50px; width: 100px">Past the edge</span></div><p>On screen</p>'
+    )
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    browser = webdriver.Remote(server_url, options=options)
+    try:
+        browser.get("data:text/html," + quote(page))
+        root = ET.fromstring(page_source(ChromeOnATv(browser).execute_script))  # nosec B314 - the page's own snapshot
+    finally:
+        browser.quit()
+
+    assert {" ".join(node.text.split()) for node in root.iter() if node.text and node.text.strip()} == {"On screen"}
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
