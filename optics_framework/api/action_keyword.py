@@ -25,6 +25,7 @@ from optics_framework.common.agent_core import DIRECTIONS, bind, runner_params, 
 from optics_framework.common.ai_self_heal import (
     VALUE_PLACEHOLDER, AISelfHealHandler, HealContext, HealGuide, HealKeywordSpec, HealRecord, KeywordExecResult,
 )
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError, PartlyActed, element_label, is_element_not_found
 from optics_framework.common.popup_guard import STOPS as _POPUP_STOPS, PopupGuard, PopupIO, PopupRun, Verdict
 from optics_framework.common.popup_screen import PopupScreen
@@ -331,7 +332,9 @@ class ActionKeyword:
         # crash the run. A config error (E0501), such as a bad credentials_path, still stops it.
         self.ai_self_heal_enabled = bool(getattr(builder.session_config, "ai_self_heal", False))
         self._llm = None
+        self._decider: Optional[Decider] = None
         if self.ai_self_heal_enabled:
+            self._decider = builder.get_decider()
             try:
                 self._llm = builder.get_llm()
             except Exception as e:  # noqa: BLE001 - degrade to inert
@@ -344,7 +347,7 @@ class ActionKeyword:
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
         self._heals = HealRecord()
-        self._heal_popup_stop: Optional[OpticsError] = None
+        self._heal_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
@@ -395,6 +398,7 @@ class ActionKeyword:
                 keyword_catalog=self._heal_catalog,
                 curate=True,
                 guide=HEAL_GUIDE,
+                decider=self._decider,
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         started = time.time()
@@ -404,7 +408,7 @@ class ActionKeyword:
             )
         if trajectory.collecting():
             trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
-        stop, self._heal_popup_stop = self._heal_popup_stop, None
+        stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
         self._log_heal_outcome(result, func_name, element, intent_args, value)
@@ -496,8 +500,9 @@ class ActionKeyword:
                 self.ai_self_heal_enabled = original_enabled
             return KeywordExecResult(ok=True)
         except OpticsError as exc:
-            if exc.code in _POPUP_STOPS:
-                self._heal_popup_stop = exc
+            # The action ran, or part of it did, or the device is gone: another turn would repeat it or fail the same way.
+            if exc.code in (*_POPUP_STOPS, Code.E0405, Code.E0106) or isinstance(exc, PartlyActed):
+                self._heal_stop = exc
                 raise
             return KeywordExecResult(ok=False, message=str(exc.message))
         except Exception as exc:  # noqa: BLE001 - never crash the heal loop

@@ -44,6 +44,10 @@ CONTENT_NOTE = {
     "secrets": f"Secret values are written as {MASK}.",
 }
 
+# How an image a keyword returns starts: base64 of the PNG or JPEG signature, or a data URL.
+_IMAGE_STARTS = ("iVBORw0KGgo", "/9j/", "data:image/")
+_SCREENSHOT_LEFT_OUT = "<screenshot left out>"
+
 _heals: ContextVar[list[dict[str, Any]] | None] = ContextVar("trajectory_heals", default=None)
 
 
@@ -139,7 +143,10 @@ class Builder:
     def document(
         self, session_id: str, surface: str, *, model_name: str | None = None, secrets: Collection[str] = (),
     ) -> dict[str, Any]:
-        """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret."""
+        """The ATIF document, every text masked with the log masking, ``secrets`` and the values its steps typed as secret.
+
+        A secret given with its ``@:`` mark is masked as the value it marks, since a screen or a result shows it bare.
+        """
         agent: dict[str, Any] = {"name": AGENT_NAME, "version": VERSION, "extra": {"surface": surface}}
         if model_name:
             agent["model_name"] = model_name
@@ -153,7 +160,7 @@ class Builder:
         }
         if self.subagents:
             document["subagent_trajectories"] = self.subagents
-        return masked(document, {*secrets, *self.typed_secrets})
+        return masked(document, {secret.removeprefix(SENSITIVE_PREFIX) for secret in (*secrets, *self.typed_secrets)})
 
 
 def masked(value: Any, secrets: Collection[str] = ()) -> Any:
@@ -209,6 +216,21 @@ def step_calls(step: Step) -> list[tuple[str, Mapping[str, Any]]]:
     return [("check", {"present": list(step.action.present), "absent": list(step.action.absent)})]
 
 
+def result_line(value: Any) -> str:
+    """A keyword's result for an observation, each image in it left out, as Capture Screenshot returns one."""
+    return f"result: {_without_images(value)}"
+
+
+def _without_images(value: Any) -> Any:
+    if isinstance(value, str):
+        return _SCREENSHOT_LEFT_OUT if value.startswith(_IMAGE_STARTS) else value
+    if isinstance(value, Mapping):
+        return {key: _without_images(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_without_images(item) for item in value)
+    return value
+
+
 def step_outcome(step: Step) -> str:
     """What a step did: pass or fail, its verdict, its error and result, then the screen it left."""
     lines = [f"{'ok' if step.ok else 'FAIL'} · verified: {step.verdict.verified}"]
@@ -216,7 +238,7 @@ def step_outcome(step: Step) -> str:
     if step.error is not None:
         lines.append(f"error: {step.error.code + ' ' if step.error.code else ''}{step.error.message}")
     if step.result is not None and step.ok:
-        lines.append(f"result: {step.result}")
+        lines.append(result_line(step.result))
     lines.append(render_rows(step.after) if step.after is not None else "screen: unreadable")
     return "\n".join(lines)
 

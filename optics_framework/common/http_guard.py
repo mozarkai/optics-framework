@@ -303,7 +303,7 @@ class CorsGuard:
             origins = cors_origins()
             self.cors = CORSMiddleware(
                 self.app, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
-                expose_headers=self.expose_headers,
+                expose_headers=["Retry-After", *self.expose_headers],  # the 429 and 503 the guards send
             ) if origins else self.app
         await self.cors(scope, receive, send)
 

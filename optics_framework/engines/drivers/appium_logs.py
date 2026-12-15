@@ -21,10 +21,10 @@ _SYSLOG_LEVELS = {
 }
 # The process id that writes a threadtime or brief logcat line.
 _LOGCAT_PID = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+(\d+)\s|^[VDIWEFA]/[^(]*\(\s*(\d+)\)")
-# ActivityManager writes the lines that start and end an app's processes; another line may quote one, as a page source can.
-_ACTIVITY_MANAGER = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+\d+\s+\d+\s+[VDIWEFA]\s+ActivityManager\s*:|^[VDIWEFA]/ActivityManager\s*[(:]")
-# UiAutomator2's own server logs under the tag "appium", each reply whole: a page source names the app it shows.
-_APPIUM_SERVER = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+\d+\s+\d+\s+[VDIWEFA]\s+appium\s*:|^[VDIWEFA]/appium\s*\(")
+# The tag of a threadtime or brief logcat line. ActivityManager writes the lines that start and end an app's processes,
+# and another line may quote one, as a page source can. UiAutomator2's own server logs under "appium", each reply whole.
+_THREADTIME_TAG = re.compile(r"^\d\d-\d\d\s+[\d:.]+\s+\d+\s+\d+\s+[VDIWEFA]\s+([^\s:]+)\s*:")
+_BRIEF_TAG = re.compile(r"^[VDIWEFA]/([^\s(:]+)\s*[(:]")
 # The level a server that parses its lines itself gives, in Selenium's names.
 _ENTRY_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info", "FINE": "debug", "DEBUG": "debug"}
 
@@ -103,7 +103,7 @@ class AppLogcat:
             line = record["message"]
             found = self._started.search(line)
             started, crashed = (found.group(1), found.group(2)) if found else (None, None)
-            if (started and _ACTIVITY_MANAGER.search(line)) or (crashed and crashed == _writer(line)):
+            if (started and _tag(line) == "ActivityManager") or (crashed and crashed == _writer(line)):
                 pids.add(started or crashed)
                 kept.update(_crash_report(records, index) if crashed else ())
             if _writer(line) in pids:
@@ -114,7 +114,7 @@ class AppLogcat:
         return [record for index, record in enumerate(records) if index in kept]
 
     def _end(self, line: str, pids: set[str]) -> None:
-        if _ACTIVITY_MANAGER.search(line) and (ended := self._ended.search(line)):
+        if _tag(line) == "ActivityManager" and (ended := self._ended.search(line)):
             pids.discard(ended.group(1) or ended.group(2))
 
     def _is_the_apps(self, line: str, pids: set[str]) -> bool:
@@ -124,7 +124,12 @@ class AppLogcat:
         # A line with no process id (logcatFormat raw, tag, time, ...) cannot be told apart.
         if writer is None:
             return True
-        return self._named.search(line) is not None and _APPIUM_SERVER.search(line) is None
+        return self._named.search(line) is not None and _tag(line) != "appium"
+
+
+def _tag(line: str) -> str | None:
+    found = _THREADTIME_TAG.match(line) or _BRIEF_TAG.match(line)
+    return found.group(1) if found else None
 
 
 def _crash_report(records: list[LogRecord], index: int) -> list[int]:

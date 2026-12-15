@@ -183,10 +183,15 @@ def require_store_name(name: str) -> None:
         raise OpticsError(Code.E0403, message="store_as needs a name, e.g. store_as=balance.")
 
 
+def nothing_to_store(name: str) -> OpticsError:
+    """The error of a ``store_as`` on a keyword with no value, raised by a run and by a dry run alike."""
+    return OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+
+
 def store_result(elements: ElementStore, name: str, result: Any) -> str:
     require_store_name(name)
     if result is None:
-        raise OpticsError(Code.E0403, message=f"Cannot store '{name}': the keyword returned no value.")
+        raise nothing_to_store(name)
     value = json.dumps(result) if isinstance(result, (dict, list)) else str(result)
     register_secret(elements.secrets, name, value)
     elements.store(name, value)
@@ -1627,6 +1632,6 @@ def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]
     The order decides which test case runs first and which of two definitions wins, so it
     must not depend on the file system, which lists a folder in its own order.
     """
-    for root, dirs, files in os.walk(folder_path):
+    for root, dirs, files in os.walk(folder_path):  # NOSONAR serve refuses a remote caller's project_path before any walk
         dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
         yield root, dirs, sorted(files)

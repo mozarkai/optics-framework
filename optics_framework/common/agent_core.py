@@ -69,6 +69,7 @@ VALUE_PARAMS = {
     **TYPED_VALUE_PARAMS,
     "assert_text": "expected",
     "set_clipboard_text": "text",
+    "handle_dialogs": "text",
     "speak": "speech",
     "send_tones": "digits",
     "dial": "number",
@@ -550,7 +551,7 @@ def _check_var_slots(calls: Sequence[Call], held: Collection[str] | None = None)
             if name not in allowed and any(held is None or found in held for found in names):
                 raise _invalid(
                     f'{call.keyword} cannot take a ${{name}} in "{name}"; '
-                    "use one only in a locator, or in a value to type, speak, dial, copy or assert"
+                    "use one only in a locator, or in a value to type, speak, dial, copy, answer a prompt with or assert"
                 )
 
 

@@ -133,3 +133,21 @@ def test_tree_masks_with_the_published_scope_and_again_on_stop(manual_tree, chec
     assert "Open the confirmation screen first." in output
     assert marker not in output
     assert late_marker not in output
+
+
+def test_tree_lists_what_a_dry_run_warns_of_on_a_step_that_passed(manual_tree, checkout_case):
+    printer, width, refresh, _ = manual_tree
+    case, module, step = checkout_case
+    width.width = 160
+    printer.test_state = {case.name: case}
+    printer.start_run(1)
+    printer.start_live()
+    step.status = module.status = case.status = "PASS"
+    step.warning = "Module 'Missing' not found in modules. A run that takes this branch fails with E0601."
+    printer.print_tree_log(case, step)
+
+    output = refresh()
+    assert "Warnings" in output
+    assert "Buy a ticket › Checkout on phone › Press Element" in output
+    assert step.warning in output
+    assert "Failures" not in output

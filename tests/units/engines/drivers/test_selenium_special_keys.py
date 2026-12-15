@@ -14,7 +14,7 @@ from optics_framework.engines.drivers.selenium import SeleniumDriver  # noqa: E4
 
 
 def _driver():
-    driver = SeleniumDriver.__new__(SeleniumDriver)
+    driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=MagicMock())
     element = MagicMock()
     driver.driver = SimpleNamespace(switch_to=SimpleNamespace(active_element=element))
     driver.event_sdk = MagicMock()

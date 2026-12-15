@@ -40,10 +40,18 @@ driver_sources:
 ```
 - Get Logs reads Chrome's browser log. Chromedriver leaves out console.log and other INFO lines unless the capabilities set `goog:loggingPrefs: {browser: ALL}`.
 
+### Selenium network responses
+
+Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For Response`
+in Chrome, Edge or Firefox; it needs selenium 4.50 or later. It is off by default, as on Appium, because capture reads
+responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
+server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
+
 ### Playwright failure traces
 
 Set `capabilities.trace_on_failure` to `true` on a Playwright driver to keep traces
-from failing local `optics execute` runs. Tracing is off by default.
+from failing local `optics execute` runs or local Python SDK sessions. Tracing is
+off by default.
 
 ```yaml
 driver_sources:
@@ -59,6 +67,33 @@ directory. A run that opens multiple browser contexts can leave several ZIPs.
 Open one locally with `playwright show-trace path/to/trace.zip`. Successful
 runs discard traces. Archives can contain screenshots, page contents, and
 network data, so review them before sharing or uploading them as CI artifacts.
+
+With the Python SDK (artifacts go under `execution_output_path`, default `execution_output/`), use `with Optics(config) as optics:`.
+An exception leaving the block retains the traces, and `optics.run_artifact_paths`
+lists the saved files after cleanup. A normal exit or an explicit `optics.quit()`
+discards the traces.
+
+### Android Appium failure recordings
+
+Set `capabilities.record_on_failure` to `true` on an Android Appium driver to
+save an MP4 when a local `optics execute` run fails. The option is off by default.
+
+```yaml
+driver_sources:
+  - appium:
+      enabled: true
+      url: http://127.0.0.1:4723
+      capabilities:
+        platformName: Android
+        automationName: UiAutomator2
+        record_on_failure: true
+```
+
+Recording starts when Optics creates a session and captures up to its first
+three minutes. Attached sessions are excluded. A failed run keeps recordings
+in `appium-recordings-*/recording-*.mp4` beneath `execution_output_path`. A
+passing run discards them. Recordings can show sensitive screen content, so
+review them before sharing or publishing them as CI artifacts.
 
 ### chrome
 - What it does: Drives your own Chromium browser (Chrome, Chrome Beta, Chrome for Testing, Chromium, Brave, Edge) with your signed-in profiles and tabs through the bundled Optics Chrome Bridge MV3 extension and local Python native messaging host. No Playwright or Node.js install is required. Run `optics chrome setup` once per browser.
@@ -326,6 +361,20 @@ ocr_while_waiting: true  # on by default; set to false to turn off
 fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
+### decision_models
+- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Before the model sees anything, Optics masks the value of a secret-named variable (4 or more characters), a URL password, a secret-named query value and an `@:` value; any other text, such as a password written in an instruction, reaches it as typed. When the model fails, times out, or the session has used `max_decisions` and the situation is new, `recording_cleanup` keeps every step that passed (a repeated situation still gets its earlier answer); it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
+- `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
+```bash
+decision_models:
+  timeout_s: 10            # per decision
+  max_decisions: 50        # per session, shared by every optics live instruction; a repeated situation reuses its answer
+  max_context_chars: 20000 # the recording is cut to this; the question and the steps to choose from are not
+  features:
+    recording_cleanup:
+      engine: gemini
+      model: gemini-2.5-flash
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash
@@ -362,7 +411,7 @@ devices:
 - Device name: Starts with a letter or a digit. Two names cannot differ only by case or by a `-`.
 - driver_sources: Each device needs its own enabled driver. Do not enable a driver at the top level when the file has a `devices` block.
 - elements_sources, text_detection, image_detection, llm_models, permissions: Optional. A device that does not set one of these uses the top-level setting.
-- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled `appium` driver with the provider's hub `url`.
+- lease: Optional (`provider`, `count` default `1`, `wait_s` default `600`, optional `api` URL). Leases cloud devices (such as `provider: browserstack`) during `optics execute --on`; requires one enabled driver with the provider's hub `url`, of the drivers that provider serves: `appium` for `browserstack`. A provider written to lease browser sessions from a Selenium Grid or browser cloud can also serve `selenium`; the pool then ends the Selenium session a killed device left open.
 - values: Text that only this device reads as `${name}`. Put a number in quotes (`"0123"`), because YAML reads `0123` as the number 83.
 - Own hardware: Two devices cannot use the same phone, dongle, camera, or browser profile. Set a different `udid` (appium), `serial` or `port` (ble), `serial` (usb_screenshot), `camera_index` or `url` (camera_screenshot), or `profile` (chrome; one profile name in two browsers is two profiles when each entry sets its `browser`) for each device. An Appium phone can leave out its `udid`: then its server or device farm picks the phone.
 - $from: `devices: {$from: $RUN_DEVICES}` takes the devices from an environment variable that holds a JSON object of device entries. An entry in the file replaces the one of the same name (ignoring case and `-`). The JSON gives each entry as it is: write full paths in it, not `./` paths. `$from` is resolved only when reading `config.yaml` (`optics execute`, `optics dry_run`, `optics live`, `optics doctor`); `optics generate`, the Python/Robot `Optics` SDK, and `optics serve`/MCP refuse `$from`.

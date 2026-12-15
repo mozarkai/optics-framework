@@ -3,10 +3,12 @@ import base64
 import json
 import pathlib
 import threading
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 from appium import webdriver as appium_webdriver
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -123,6 +125,56 @@ def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
         assert "no API key" in payload["message"]
     assert set(expose_api.session_manager.sessions) == before
     assert len(terminated_drivers) == 1
+
+
+def test_a_session_with_self_heal_on_stops_and_leaves_the_server(client, monkeypatch):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "test-model",
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    session_id = started.json()["session_id"]
+    stopped = client.delete(f"/v1/sessions/{session_id}/stop")
+
+    assert started.status_code == 200
+    assert (stopped.status_code, stopped.json()["status"]) == (200, "terminated")
+    assert expose_api.session_manager.get_session(session_id) is None
+    assert server.commands("quit") == [("quit",)]
+
+
+@pytest.mark.parametrize(("engine", "status"), [("openai", 200), ("gemini", 400)],
+                         ids=["the session's LLM", "an engine the session does not enable"])
+def test_a_served_session_takes_a_decision_model_only_from_its_own_llm(client, monkeypatch, engine, status):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "large-model",
+        "decision_models": {"features": {"recording_cleanup": {"engine": engine, "model": "small-model"}}},
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    if started.status_code == 200:
+        client.delete(f"/v1/sessions/{started.json()['session_id']}/stop")
+
+    assert started.status_code == status, started.text
+    if status == 400:
+        assert started.json()["detail"]["code"] == "E0501"
+        assert "decision_models.features.recording_cleanup.engine" in started.json()["detail"]["message"]
 
 
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
@@ -423,6 +475,23 @@ def test_a_draining_server_refuses_new_sessions_and_keeps_open_ones(monkeypatch,
     assert (resp.status_code, resp.headers["Retry-After"]) == (503, "5")
     assert client.get(f"/v1/sessions/{session.session_id}/variables").status_code == 200
     assert client.get("/livez").json() == {"status": "alive"}
+
+
+def _healthcheck_path(service: str) -> str:
+    compose = yaml.safe_load((pathlib.Path(__file__).parents[3] / "Docker" / "docker-compose.yml").read_text())
+    command = compose["services"][service]["healthcheck"]["test"]
+    return urlsplit(next(part for part in command if part.startswith("http"))).path
+
+
+# Only the images that install this repository's wheel: app and mcp install the release their Dockerfiles pin.
+@pytest.mark.parametrize("service", ["dev"])
+def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, client, service):
+    """The healthcheck runs ``curl -f``, which fails on any status of 400 or more."""
+    path = _healthcheck_path(service)
+    healthy = client.get(path).status_code
+    monkeypatch.setattr(expose_api.server_state, "draining", True)
+
+    assert (healthy, client.get(path).status_code >= 400) == (200, True)
 
 
 def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):

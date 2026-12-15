@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
@@ -25,8 +25,8 @@ from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
 from optics_framework.common import expression, fallback, utils
 from optics_framework.common.runner.step_params import (
-    bind_params, checked_in_dry_run, defines_variables, renamed_params, resolve_scalar_param, runs_module, step_arguments,
-    step_candidates,
+    bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
+    resolves_names, runs_module, step_arguments, step_candidates,
 )
 import time
 
@@ -35,6 +35,7 @@ NO_SESSION_ELEMENT_PRESENT = "Session elements is not an ElementData instance or
 ENV_SOURCE_PREFIX = "ENV:"
 ENV_MAX_LOOP_ITERATIONS = "OPTICS_MAX_LOOP_ITERATIONS"
 DEFAULT_MAX_LOOP_ITERATIONS = 1000
+DEFAULT_API_TIMEOUT_S = 30
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
 _SENSITIVE_API_HEADERS = frozenset({
@@ -58,6 +59,18 @@ def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 def _explicit_content_type(headers: Mapping[str, str]) -> str:
     return next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+
+
+def _request_refs(data: Any) -> Iterator[utils.VarRef]:
+    """Each ``${name}`` in the strings ``FlowControl._resolve_placeholders`` resolves: ``data`` itself, and the values of its dicts and lists."""
+    if isinstance(data, str):
+        yield from utils.var_refs(data)
+    elif isinstance(data, dict):
+        for value in data.values():
+            yield from _request_refs(value)
+    elif isinstance(data, list):
+        for item in data:
+            yield from _request_refs(item)
 
 
 def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
@@ -86,6 +99,20 @@ def _as_number(text: str) -> int | float | None:
         return float(text) if match.group(2) or match.group(3) else int(text)
     except ValueError:
         return None
+
+
+def _aliased_condition(cond: str) -> tuple[str, dict[str, utils.VarRef]]:
+    """``cond`` with each ``${var}`` as a name it does not use, as a run evaluates it, and the variable each such name stands for."""
+    taken = set(re.findall(r"\w+", cond))
+    aliases = (alias for alias in (f"_var_{n}" for n in itertools.count()) if alias not in taken)
+    variables: dict[str, utils.VarRef] = {}
+
+    def replacer(ref: utils.VarRef) -> str:
+        alias = next(aliases)
+        variables[alias] = ref
+        return alias
+
+    return utils.substitute_vars(cond, replacer), variables
 
 
 def _names_in(source: str) -> set[str]:
@@ -175,6 +202,66 @@ def _loop_variables(params: list[str]) -> list[str]:
     return [_variable_name(param) for param in params[1::2]] if len(params) > 2 else []
 
 
+def _every_run_condition(pairs: List[Tuple[Optional[str], Any]]) -> Optional[str]:
+    """The condition every run of ``Condition`` evaluates, stripped: the first one that is not blank.
+
+    A run skips a blank condition and reaches a later one only when those before it are false. ``None`` when every condition
+    is blank, or when the first one that may not be is ``None``, a condition only the run knows.
+    """
+    cond = next((cond for cond, _ in pairs if cond is None or cond.strip()), None)
+    return cond.strip() if cond is not None else None
+
+
+def _unknown_in_expression(ref: utils.VarRef, _expression: str) -> OpticsError:
+    """What ``Evaluate`` raises for a ``${name}`` in its expression that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+
+
+def _unknown_in_query(ref: utils.VarRef, _query: str) -> OpticsError:
+    """What ``Read Data`` raises for a ``${name}`` in its query that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name.strip()}' not found in elements for query resolution.")
+
+
+def _unknown_in_condition(ref: utils.VarRef) -> OpticsError:
+    """What resolving a condition raises for a ``${name}`` in it that has no value."""
+    return OpticsError(Code.E0702, message=f"Variable '{ref.name.strip()}' not found for condition resolution.")
+
+
+def _cannot_evaluate(cond: str, error: BaseException) -> OpticsError:
+    """What ``Condition`` raises for a condition it cannot evaluate."""
+    return OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(error)}")
+
+
+def _expression(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Evaluate`` resolves every ``${name}`` in its expression, even in a branch of it that does not count."""
+    return [written.get("param2")]
+
+
+def _query(_flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Read Data`` resolves its query, unless an ``ENV:`` source gives one value, which it keeps without reading the query."""
+    source = written.get("source")
+    if not isinstance(source, str) or any(not ref.escaped for ref in utils.var_refs(source)) or reads_environment(source):
+        return []
+    return [written.get("query", "")]
+
+
+def _first_condition(flow: Any, written: dict[str, Any]) -> list[Any]:
+    """``Condition`` evaluates its first written condition on every run (``_every_run_condition``).
+
+    A module condition resolves no names, and with ``!`` a run takes a condition it cannot evaluate as true.
+    """
+    pairs, _ = flow._split_condition_args(tuple(written.get("args", ())))  # pylint: disable=protected-access
+    first = _every_run_condition(pairs)
+    if first is None or first.startswith("!") or flow._is_module_condition(first):  # pylint: disable=protected-access
+        return []
+    return [first]
+
+
+def _unknown_in_first_condition(ref: utils.VarRef, cond: str) -> OpticsError:
+    """What every run of ``Condition`` raises for a ``${name}`` in ``cond``, its first condition, that has no value."""
+    return _cannot_evaluate(cond, _unknown_in_condition(ref))
+
+
 def _append_har_entry(path: str, entry: bytes) -> None:
     """Add ``entry`` to the HAR at ``path`` by rewriting only its fixed trailer, so each call costs one entry."""
     if os.path.exists(path):
@@ -233,6 +320,7 @@ class FlowControl:
         self.config_handler: ConfigHandler = self.session.config_handler
         self._loop_depth = 0
         self._loop_iterations = 0
+        self._max_ms_warned: set[str] = set()
 
     def _check_cancelled(self) -> None:
         cancel = getattr(self.session, "cancel_event", None)
@@ -366,8 +454,26 @@ class FlowControl:
                 raise StepFailed.inside(module_name, keyword, e) from e
         return results
 
+    def _loop_variable_names(self, args: Tuple[str, ...] | None, _deferred: frozenset[str]) -> List[str]:
+        """A dry run's check of ``Run Loop``: the variables its args set; ``None``, when they do not bind, checks nothing."""
+        return [] if args is None else self._loop_variables_of(args)
+
+    def _loop_variables_of(self, args: Tuple[str, ...]) -> List[str]:
+        """The variables a ``Run Loop`` with these args sets, none for a count; ``E0403`` when they are neither one count nor variable-iterable pairs."""
+        if len(args) == 1:
+            return []
+        if not args:
+            raise OpticsError(
+                Code.E0403,
+                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
+            )
+        if len(args) % 2 != 0:
+            raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
+        return self._parse_variable_names(args[0::2])
+
     @runs_module("target")
     @defines_variables(_loop_variables)
+    @checked_in_dry_run("args", _loop_variable_names, written=True)
     @raw_params(1, 3, 5, 7, 9, 11, 13, 15)
     def run_loop(self, target: str, *args: str) -> List[Any]:
         """Runs a loop over a target module, either by count or with variables.
@@ -380,16 +486,12 @@ class FlowControl:
         """
         internal_logger.debug(f"[RUN_LOOP] Called with target={target}, args={args}")
         self._ensure_session()
-        if len(args) == 0:
-            raise OpticsError(
-                Code.E0403,
-                message="Run Loop requires a count or at least one variable-iterable pair after the target.",
-            )
+        var_names = self._loop_variables_of(args)
         if len(args) == 1:
             internal_logger.debug(f"[RUN_LOOP] Looping by count: {args[0]}")
             return self._loop_by_count(target, self._resolve_param(args[0]))
         internal_logger.debug(f"[RUN_LOOP] Looping with variables: {args}")
-        return self._loop_with_variables(target, args)
+        return self._loop_with_variables(target, var_names, args)
 
     def _loop_by_count(self, target: str, count_str: str) -> List[Any]:
         """Runs a loop a specified number of times."""
@@ -415,17 +517,13 @@ class FlowControl:
         internal_logger.debug(f"[_LOOP_BY_COUNT] Completed {iterations} iterations for target '{target}'")
         return results
 
-    def _loop_with_variables(self, target: str, args: Tuple[str, ...]) -> List[Any]:
+    def _loop_with_variables(self, target: str, var_names: List[str], args: Tuple[str, ...]) -> List[Any]:
         """Runs a loop with variable-iterable pairs."""
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] target={target}, args={args}")
-        if len(args) % 2 != 0:
-            internal_logger.error(f"[_LOOP_WITH_VARIABLES] Uneven number of arguments for variable-iterable pairs: {args}")
-            raise OpticsError(Code.E0403, message="Expected an even number of arguments for variable-iterable pairs.")
-
         variables = args[0::2]
         iterables = args[1::2]
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] variables={variables}, iterables={iterables}")
-        var_names, parsed_iterables = self._parse_variable_iterable_pairs(variables, iterables)
+        parsed_iterables = self._parse_iterables(variables, iterables)
         min_length = min(len(lst) for lst in parsed_iterables)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] min_length={min_length}, var_names={var_names}")
         runner_elements = self._get_or_create_session_elements()
@@ -446,14 +544,6 @@ class FlowControl:
                 results.append(result)
         internal_logger.debug(f"[_LOOP_WITH_VARIABLES] Completed {min_length} iterations for target '{target}'")
         return results
-
-    def _parse_variable_iterable_pairs(
-        self, variables: Tuple[str, ...], iterables: Tuple[str, ...]
-    ) -> Tuple[List[str], List[List[Any]]]:
-        """Parses variable names and their corresponding iterables."""
-        var_names = self._parse_variable_names(variables)
-        parsed_iterables = self._parse_iterables(variables, iterables)
-        return var_names, parsed_iterables
 
     def _parse_variable_names(self, variables: Tuple[str, ...]) -> List[str]:
         """Extracts and cleans variable names from the input tuple."""
@@ -502,6 +592,57 @@ class FlowControl:
         else:
             raise OpticsError(Code.E0403, message=f"Expected a list, JSON string, or pipe-separated string for iterable of variable '{variable}', got {type(iterable).__name__}.")
 
+    def _dry_run_condition(self, args: List[Optional[str]]) -> None:
+        """Raise what every run of ``Condition`` with ``args`` fails on; warn of each target a run fails on in its branch.
+
+        An arg is ``None`` when only the run knows it. A run always evaluates the first condition that is not blank, and runs the
+        else target when it is the only arg; it runs any other target only when its branch is taken.
+        """
+        if not args:
+            raise OpticsError(Code.E0403, message="No condition-target pairs provided.")
+        pairs, else_target = self._split_condition_args(tuple(args))  # type: ignore[arg-type]
+        if not pairs:
+            if else_target is not None:
+                self._get_validated_module_def(else_target)
+            return
+        first = _every_run_condition(pairs)
+        if first is not None:
+            self._check_condition_syntax(first)
+        for target in [target for _, target in pairs] + [else_target]:
+            if target is not None:
+                self._warn_of_a_missing_target(target)
+
+    def _check_condition_syntax(self, cond: str) -> None:
+        """Raise what a run raises for ``cond`` before it reads a value: a condition that names no module and does not parse."""
+        if self._is_module_condition(cond):
+            return
+        invert = cond.startswith("!")
+        actual = cond[1:].strip() if invert else cond
+        try:
+            expression.check_syntax(_aliased_condition(actual)[0])
+        except OpticsError as e:
+            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves.
+            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual)):
+                return
+            if e.code is Code.E0406:
+                raise
+            raise _cannot_evaluate(cond, e) from e
+
+    def _lacks_a_name(self, cond: str) -> bool:
+        """Whether a ``${name}`` in ``cond`` has no value yet, so a run cannot resolve the condition."""
+        elements = getattr(self.session, "elements", None)
+        values = elements if isinstance(elements, ElementData) else ElementData()
+        return any(not values.get_element(ref.name.strip()) for ref in utils.var_refs(cond) if not ref.escaped)
+
+    def _warn_of_a_missing_target(self, target: str) -> None:
+        """Warn of why a run fails when it takes the branch of ``target``, unless ``target`` names a module."""
+        try:
+            self._get_validated_module_def(target)
+        except OpticsError as e:
+            dry_run_warning(f"{plain(e)} A run that takes this branch fails with {e.code.value}.")
+
+    @checked_args_in_dry_run(_dry_run_condition)
+    @resolves_names(_first_condition, _unknown_in_first_condition)
     @substitutes_own_vars
     def condition(self, *args: str) -> Optional[List[Any]]:
         """Evaluates conditions and executes corresponding targets.
@@ -613,7 +754,7 @@ class FlowControl:
             if invert:
                 internal_logger.debug(f"[_is_condition_true] Condition '{actual_cond}' failed, but inverting result to True.")
                 return True
-            raise OpticsError(Code.E0403, message=f"Cannot evaluate the condition '{cond}': {plain(e)}") from e
+            raise _cannot_evaluate(cond, e) from e
 
     def _module_succeeds(self, module: str) -> bool:
         try:
@@ -627,25 +768,19 @@ class FlowControl:
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0501, message=NO_SESSION_ELEMENT_PRESENT)
-        taken = set(re.findall(r"\w+", cond))
-        aliases = (alias for alias in (f"_var_{n}" for n in itertools.count()) if alias not in taken)
+        resolved, variables = _aliased_condition(cond)
         values: dict[str, Any] = {}
-
-        def replacer(ref: utils.VarRef) -> str:
-            var_name = ref.name.strip()
-            value = runner_elements.get_first(var_name)
+        for alias, ref in variables.items():
+            value = runner_elements.get_first(ref.name.strip())
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found for condition resolution.")
-            alias = next(aliases)
+                raise _unknown_in_condition(ref)
             values[alias] = _Stored(value)
-            return alias
-
-        resolved = utils.substitute_vars(cond, replacer)
         if values.keys() - _names_in(resolved):
             raise OpticsError(Code.E0403, message=f"Condition '{cond}' has a ${{variable}} inside quotes. Write it without the quotes.")
         return resolved, values
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_query, _unknown_in_query)
     @substitutes_own_vars
     @raw_params(0)
     @renamed_params(file_path="source")
@@ -833,7 +968,7 @@ class FlowControl:
             value = runner_elements.get_first(var_name)
             internal_logger.debug(f"[READ_DATA] Resolving variable in query: {var_name} -> {value}")
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{var_name}' not found in elements for query resolution.")
+                raise _unknown_in_query(ref, q)
             if not isinstance(value, str):
                 return str(value)
             text = value.replace("\\", "\\\\").replace("'", "\\'")
@@ -931,6 +1066,7 @@ class FlowControl:
         return said
 
     @defines_variables(_first_param_variable)
+    @resolves_names(_expression, _unknown_in_expression)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -958,7 +1094,7 @@ class FlowControl:
         def replace_var(ref: utils.VarRef) -> str:
             value = runner_elements.get_first(ref.name)
             if value is None:
-                raise OpticsError(Code.E0702, message=f"Variable '{ref.name}' not found in elements.")
+                raise _unknown_in_expression(ref, param2)
             return str(value)
 
         return self._safe_eval(utils.substitute_vars(param2, replace_var))
@@ -1045,13 +1181,51 @@ class FlowControl:
         collection = self._get_api_collection(collection_name)
         return collection, self._get_api_definition(collection, api_name, collection_name)
 
-    def _api_extracts(self, identifier: str | None) -> list[str]:
-        """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which."""
+    def _api_extracts(self, identifier: str | None, deferred: frozenset[str]) -> list[str]:
+        """What an ``Invoke API`` step defines: the extracts of the API it names, or of every API when only the run knows which.
+
+        For a named API, a dry run also reads each ``${name}`` its request sends, as the run does before it sends it.
+        """
         if identifier is not None:
-            return self._api_named(identifier)[1].extract_names
+            collection, api_def = self._api_named(identifier)
+            self._check_request_names(collection, api_def, deferred)
+            self._warn_max_ms_not_below_timeout(identifier, api_def)
+            return api_def.extract_names
         apis = getattr(self.session, "apis", None)
         collections = apis.collections.values() if isinstance(apis, ApiData) else ()
         return [name for collection in collections for api in collection.apis.values() for name in api.extract_names]
+
+    def _check_request_names(self, collection: ApiCollection, api_def: ApiDefinition, deferred: frozenset[str]) -> None:
+        """Fail as the run does on a ``${name}`` the request sends that has no value, unless another step may define it first.
+
+        The run resolves the endpoint, then the collection's and the API's headers, then the body (``_prepare_request_details``).
+        """
+        if self.session is None or not isinstance(self.session.elements, ElementData):
+            return
+        elements = self.session.elements
+        headers = {**collection.global_headers, **api_def.request.headers}
+        for ref in _request_refs([api_def.endpoint, headers, api_def.request.body]):
+            name = ref.name.strip()
+            if ref.escaped or (elements.get_element(name) is None and name in deferred):
+                continue
+            self._resolve_param(f"${{{ref.name}}}")
+
+    def _warn_max_ms_not_below_timeout(self, identifier: str, api_def: ApiDefinition) -> None:
+        """Warn once per API when its ``max_ms`` is not below its request timeout.
+
+        The timeout limits each wait for the server, not the whole response, so a response that stalls that long
+        fails with E0401 before ``max_ms`` is checked; one that keeps sending past it can still fail on ``max_ms``.
+        """
+        max_ms = api_def.expected_result.max_ms if api_def.expected_result is not None else None
+        timeout = api_def.request.timeout or DEFAULT_API_TIMEOUT_S
+        if max_ms is None or max_ms < timeout * 1000 or identifier in self._max_ms_warned:
+            return
+        self._max_ms_warned.add(identifier)
+        source = "request.timeout" if api_def.request.timeout else "default request timeout"
+        dry_run_warning(
+            f"API '{identifier}': expected_result.max_ms of {max_ms} ms is not below its {source} of {timeout} s,"
+            " so a response that stalls that long fails with E0401 before max_ms is checked."
+        )
 
     @checked_in_dry_run("api_identifier", _api_extracts)
     def invoke_api(self, api_identifier: str) -> dict[str, Any]:
@@ -1179,7 +1353,7 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             response = _send_api_request(
-                config_handler.config, method, url, headers, body, 30 if timeout is None else timeout
+                config_handler.config, method, url, headers, body, DEFAULT_API_TIMEOUT_S if timeout is None else timeout
             )
             time_taken = _answer_ms(response)
             self._remember_secrets(self._received_secrets(response), self.LEARNED_SECRET_MIN_LENGTH)
@@ -1402,9 +1576,6 @@ class FlowControl:
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
         response_data = self._parse_response_json(response)
-        if response_data is None:
-            return
-
         self._log_extraction_attempt(api_def.expected_result.extract)
 
         if api_def.expected_result.extract:

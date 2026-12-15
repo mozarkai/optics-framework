@@ -15,6 +15,8 @@ from selenium.common.exceptions import (
     WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
+from selenium.webdriver.chromium.options import ChromiumOptions
+from selenium.webdriver.edge.options import Options as EdgeOptions
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.file_detector import LocalFileDetector, UselessFileDetector
@@ -28,10 +30,12 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
+from optics_framework.common import test_context
 from optics_framework.common.caller_policy import (
     refuse_local_resource,
     refuse_private_driver_url,
     refuse_private_navigation,
+    refuse_private_websocket,
     remote_webdriver_connection,
 )
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
@@ -41,6 +45,8 @@ from optics_framework.common.session_logs import LogRecord, SessionLog, log_reco
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
+from optics_framework.common.network_capture import network_action
+from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -118,7 +124,7 @@ class SeleniumDriver(DriverInterface):
     NAME = "selenium"
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
-    _OPTICS_CAPABILITIES = frozenset({"browserURL", "element_timeout_ms"})
+    _OPTICS_CAPABILITIES = frozenset({"browserURL", "capture_responses", "element_timeout_ms"})
     _SPECIAL_KEYS = {
         SpecialKey.ENTER: Keys.ENTER,
         SpecialKey.TAB: Keys.TAB,
@@ -176,6 +182,10 @@ class SeleniumDriver(DriverInterface):
 
         self.browser_url: str = str(self.capabilities.get("browserURL", "about:blank"))
         self.element_timeout_s: float = int(self.capabilities.get("element_timeout_ms", self.DEFAULT_ELEMENT_TIMEOUT_MS)) / 1000
+        # Off by default, as on Appium: capture costs every action a BiDi round trip.
+        self.capture_responses = self.capabilities.get("capture_responses", False)
+        if not isinstance(self.capture_responses, bool):
+            raise OpticsError(Code.E0501, message="Selenium capability capture_responses must be a boolean")
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
@@ -183,6 +193,12 @@ class SeleniumDriver(DriverInterface):
         self.initialized = True
         self._logs = SessionLog()
         self._isolating_cases = False
+        self._network_source = BidiNetworkSource()
+
+    @property
+    def _network(self) -> BidiNetworkSource:
+        """What network_action tells an action has started."""
+        return self._network_source
 
     def _session_config(self) -> Any:
         return getattr(getattr(self.event_sdk, "config_handler", None), "config", None)
@@ -239,6 +255,9 @@ class SeleniumDriver(DriverInterface):
                 command_executor=command_executor,
                 options=options
             )
+            opened = test_context.driver_session_opened.get()
+            if opened is not None:
+                opened(self.driver.session_id)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -254,6 +273,9 @@ class SeleniumDriver(DriverInterface):
                     Code.E0102, message="Selenium could not start a session; check the server logs for details."
                 ) from None
             raise
+        # Not at the first wait: the response that a press causes comes before the wait that claims it.
+        if self.capture_responses:
+            self._network_source.attach(self.driver, lambda url: refuse_private_websocket(config, self.NAME, url))
         return self.driver
 
     def _get_browser_name(self, all_caps: dict, browser_name: str | None) -> str:
@@ -265,25 +287,28 @@ class SeleniumDriver(DriverInterface):
         return browser_name_val.lower()
 
     def _get_browser_options(self, browser_name_val: str):
-        if browser_name_val == "chrome":
-            options = ChromeOptions()
+        if browser_name_val in ("chrome", "microsoftedge"):
+            options = ChromeOptions() if browser_name_val == "chrome" else EdgeOptions()
             options.add_argument("--disable-blink-features=AutomationControlled")
             options.add_experimental_option("excludeSwitches", ["enable-automation"])
         elif browser_name_val == "firefox":
             options = FirefoxOptions()
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
+        # Wait For Response reads the session's responses over WebDriver BiDi.
+        if self.capture_responses and has_bidi_network():
+            options.enable_bidi = True
         return options
 
     def _set_options_capabilities(self, options: Any, final_caps: dict):
         for key, value in final_caps.items():
-            if isinstance(options, ChromeOptions) and key == options.KEY:
+            if isinstance(options, ChromiumOptions) and key == options.KEY:
                 self._add_chrome_options(options, value)
             else:
                 options.set_capability(key, value)
 
     @staticmethod
-    def _add_chrome_options(options: ChromeOptions, chrome_options: dict):
+    def _add_chrome_options(options: ChromiumOptions, chrome_options: dict):
         # to_capabilities() rebuilds goog:chromeOptions from the options object, so a capability set directly is dropped.
         for arg in chrome_options.get("args", []):
             options.add_argument(arg)
@@ -302,6 +327,10 @@ class SeleniumDriver(DriverInterface):
             return False
         if capability == "set_network" and self._browser_name() != "chrome":
             return False
+        if capability == "wait_for_response":
+            # Before a session starts, only an old Selenium is known to rule it out.
+            return self.capture_responses and has_bidi_network() and (
+                self.driver is None or self._network_source.unavailable is None)
         return super().supports(capability)
 
     def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
@@ -365,12 +394,15 @@ class SeleniumDriver(DriverInterface):
                 self._clear_session_handles()
 
     def _quit_session(self) -> None:
+        # Capture stops before quit() closes the BiDi connection that its body reads use.
+        self._network_source.detach()
         self._restore_network(self.driver)
         if not self._clear_clipboard():
             internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
         self.driver.quit()
 
     def _clear_session_handles(self) -> None:
+        self._network_source.detach()
         self.driver = None
         self._clipboard_origins.clear()
         self._clipboard_used = False
@@ -401,6 +433,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to force terminate app {app_name}: {e}")
             raise RuntimeError(f"Selenium failed to force terminate app: {e}")
 
+    @network_action
     def launch_app(
         self,
         app_identifier: str | None = None,
@@ -429,6 +462,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to launch app at {url}: {e}")
             raise
 
+    @network_action
     def launch_other_app(self, app_name: str, event_name):
         config = self._session_config()
         refuse_local_resource(config, app_name)
@@ -452,9 +486,11 @@ class SeleniumDriver(DriverInterface):
     def window_titles(self) -> list[str]:
         return [title for _, title in self._titled_windows()]
 
+    @network_action
     def switch_window(self, title: str) -> None:
         self.require_webdriver().switch_to.window(self._handle_titled(title))
 
+    @network_action
     def close_window(self, title: str | None = None) -> None:
         driver = self.require_webdriver()
         current = self._current_handle()
@@ -492,6 +528,7 @@ class SeleniumDriver(DriverInterface):
             raise OpticsError(Code.E0201, f"No window is titled '{title}'")
         return handle
 
+    @network_action
     def select_option(self, element, option: str, event_name: str | None = None) -> bool:
         if element.tag_name.lower() != "select":
             return False
@@ -504,6 +541,7 @@ class SeleniumDriver(DriverInterface):
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         return True
 
+    @network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
         field = None if isinstance(element, tuple) else self.require_webdriver().execute_script(
             "const el = arguments[0]; return el.type === 'file' ? el : el.control || null;", element,
@@ -521,6 +559,7 @@ class SeleniumDriver(DriverInterface):
             with driver.file_detector_context(UselessFileDetector):
                 field.send_keys("\n".join(paths))
 
+    @network_action
     def press_element(self, element, repeat: int = 1, event_name: str | None = None) -> None:
         try:
             timestamp = None
@@ -540,6 +579,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to press element: {e}")
             raise
 
+    @network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         """Click at specific screen coordinates using JavaScript (limited support)."""
         try:
@@ -562,6 +602,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to click at coordinates: {e}")
             raise
 
+    @network_action
     def press_percentage_coordinates(self, percentage_x: float, percentage_y: float, repeat: int = 1, event_name: str | None = None) -> None:
         try:
             size = self.driver.get_window_size()
@@ -572,12 +613,14 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to click using percentage coordinates: {e}")
             raise
 
+    @network_action
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, target)
         actions.pointer_action.pointer_down().pause(seconds).pointer_up()
         self._perform(actions, "long press", event_name)
 
+    @network_action
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
         actions = ActionBuilder(self.require_webdriver())
         self._move_to(actions, source)
@@ -608,7 +651,6 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
-
     def _keystrokes(self, text: str | SpecialKey) -> str:
         """The WebDriver keys for a special key, else the text to type."""
         if isinstance(text, SpecialKey):
@@ -621,6 +663,7 @@ class SeleniumDriver(DriverInterface):
             return keys
         return strip_sensitive_prefix(text)
 
+    @network_action
     def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         """Selenium needs a focused element to type into."""
         if self.driver is None:
@@ -642,6 +685,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error("No active element to type into.")
             raise RuntimeError("No active element to type into.")
 
+    @network_action
     def enter_text_element(self, element, text: str | SpecialKey, event_name: str | None = None) -> None:
         if self.driver is None:
             raise RuntimeError(
@@ -660,6 +704,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to enter text into element: {e}")
             raise
 
+    @network_action
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
         keys = self._keystrokes(text)
         try:
@@ -672,6 +717,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to enter input using keyboard: {e}")
             raise RuntimeError(f"Selenium failed to enter input: {e}")
 
+    @network_action
     def clear_text(self, event_name: str | None = None) -> None:
         try:
             active_element = self.driver.switch_to.active_element
@@ -683,6 +729,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to clear active element: {e}")
             raise
 
+    @network_action
     def clear_text_element(self, element, event_name: str | None = None) -> None:
         try:
             if event_name:
@@ -693,6 +740,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.error(f"Failed to clear element: {e}")
             raise
 
+    @network_action
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:
         try:
             if event_name:
@@ -709,6 +757,13 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to scroll {direction}: {e}")
             raise
+
+    def wait_for_response(self, url: str, method: Optional[str], status: Optional[int], timeout_s: float) -> dict[str, Any]:
+        if not self.capture_responses:
+            raise OpticsError(Code.E0105, message="Wait For Response on Selenium needs capture_responses: true in its capabilities.")
+        if self.driver is None:
+            raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
+        return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()
@@ -814,6 +869,7 @@ class SeleniumDriver(DriverInterface):
             internal_logger.warning("Could not empty the clipboard: %s", error)
         return not error
 
+    @network_action
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """Take Chrome offline or back online through chromedriver's network conditions, which hold for the tab in
         use and each tab the session switches to; geckodriver has none, so Firefox refuses."""
@@ -854,6 +910,7 @@ class SeleniumDriver(DriverInterface):
                     driver.switch_to.window(current)
         self._network_conditions = False
 
+    @network_action
     def go_back(self, event_name: Optional[str] = None) -> None:
         if self.driver is None:
             raise RuntimeError(self.SETUP_NOT_INITIALIZED)
@@ -864,6 +921,7 @@ class SeleniumDriver(DriverInterface):
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
 
+    @network_action
     def execute_script(self, script: str, *args, event_name: Optional[str] = None) -> Any:
         driver = self.require_webdriver()
 

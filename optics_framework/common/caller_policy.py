@@ -462,6 +462,13 @@ def post_remote_endpoint(
         return session.post(url, json=payload, timeout=timeout, allow_redirects=False)
 
 
+def refuse_private_websocket(config: Any, name: str, url: str) -> tuple[str, ...]:
+    """Refuse, for a remote caller, a private ws:// or wss:// URL that its driver's server handed back to connect to."""
+    if not _is_remote(config):
+        return ()
+    return _refuse_private_url(url, schemes=_WS_ONLY_SCHEMES, env_var=ENV_DRIVER_ALLOWED_HOSTS, label=f"{name} endpoint")
+
+
 def resolve_remote_cdp_url(
     config: Any, url: str, headers: dict[str, str] | None, timeout_s: float
 ) -> str:

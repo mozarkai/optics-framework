@@ -301,6 +301,28 @@ class NLAgentConfig(BaseModel):
 Sources = List[Dict[str, DependencyConfig]]
 
 
+class DecisionFeatureConfig(BaseModel):
+    """The model one feature asks for its decisions: an enabled ``llm_models`` engine, and a model other than its own."""
+    engine: str
+    model: str = ""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DecisionModelsConfig(BaseModel):
+    """Decision models, chosen per feature; a feature with no entry decides as it does without one."""
+    timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    max_decisions: int = Field(default=50, ge=1)
+    max_context_chars: int = Field(default=20000, ge=1)
+    features: Dict[str, DecisionFeatureConfig] = Field(default_factory=dict)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _enabled_engine(sources: Sources, engine: str) -> bool:
+    return any(name == engine and details.enabled for source in sources for name, details in source.items())
+
+
 def _quoted_text(value: Any) -> str:
     if not isinstance(value, str):
         # YAML reads 0123 as 83 and 12:30 as 750, so a value that is not text may not be what the file shows.
@@ -311,6 +333,8 @@ def _quoted_text(value: Any) -> str:
 LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
 # A pool device leased from an entry is the entry's identifier with this and its number: galaxy-1, galaxy-2.
 LEASED_SEPARATOR = "-"
+# The drivers whose session a provider's WebDriver hub can grant; each provider names those it serves.
+WEBDRIVER_DRIVERS = ("appium", "selenium")
 
 
 def _validate_http_url(url: str, label: str) -> str:
@@ -378,15 +402,16 @@ class DeviceEntry(BaseModel):
         if self.lease is not None:
             enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
             driver = self.leased_driver()
-            if enabled != ["appium"] or driver is None or driver.url is None:
-                raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
-            _validate_http_url(driver.url, "appium.url")
+            if len(enabled) != 1 or driver is None or driver.url is None:
+                raise ValueError(
+                    f"leases its devices, so it needs one enabled {' or '.join(WEBDRIVER_DRIVERS)} driver with the provider's hub URL")
+            _validate_http_url(driver.url, f"{enabled[0]}.url")
         return self
 
-    def leased_driver(self) -> Optional[DependencyConfig]:
-        """The driver a leased device connects with: the provider grants a session on its WebDriver hub."""
+    def leased_driver(self, drivers: tuple[str, ...] = WEBDRIVER_DRIVERS) -> Optional[DependencyConfig]:
+        """The driver a leased device connects with, one of ``drivers``: the provider grants a session on its WebDriver hub."""
         return next((details for source in self.driver_sources for name, details in source.items()
-                     if name == "appium" and details.enabled and details.url), None)
+                     if name in drivers and details.enabled and details.url), None)
 
 
 def _comparable(identifier: str) -> str:
@@ -466,6 +491,7 @@ class Config(BaseModel):
     ocr_while_waiting: bool = True
     fallbacks_while_waiting: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
+    decision_models: DecisionModelsConfig = Field(default_factory=DecisionModelsConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)
     devices: Dict[str, DeviceEntry] = Field(default_factory=dict)
@@ -520,6 +546,21 @@ class Config(BaseModel):
             raise ValueError(
                 f"driver_sources: {enabled[0]} is enabled beside a devices block; give each device its own driver and disable this one"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _decision_engines_are_enabled(self) -> "Config":
+        # A device with its own llm_models decides with those.
+        stacks = {identifier: entry.llm_models if entry.llm_models is not None else self.llm_models
+                  for identifier, entry in self.devices.items()} or {"": self.llm_models}
+        for feature, entry in self.decision_models.features.items():
+            for identifier, sources in stacks.items():
+                if not _enabled_engine(sources, entry.engine):
+                    device = f" of device {identifier}" if identifier else ""
+                    raise ValueError(
+                        f"decision_models.features.{feature}.engine: '{entry.engine}' is not an enabled entry"
+                        f" in the llm_models{device}"
+                    )
         return self
 
     @model_validator(mode="after")
