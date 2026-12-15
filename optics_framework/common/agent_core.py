@@ -35,6 +35,7 @@ from optics_framework.common.screen_snapshot import (
     TargetError,
     Verdict,
     element_name,
+    compared_secret,
     is_secret,
     ladder,
     recordable_present,
@@ -853,11 +854,11 @@ class Focus:
             self.field = None
 
 
-def typed_secret(field: Field, value: str, elements: Collection[str] = (), typed: bool = True) -> bool:
+def typed_secret(field: Field, value: str, elements: Collection[str] = ()) -> bool:
     """True when ``value`` goes into a secret field and is not a ``${name}`` the caller fills from ``elements``."""
     if not value or whole_var_name(value) in elements:
         return False
-    return any(is_secret(field[0], field[1], raw, typed) for raw in field[2])
+    return any(is_secret(field[0], field[1], raw) for raw in field[2])
 
 
 def written_secret(keyword: str, value: str, into: Field | None, elements: Collection[str] = ()) -> bool:
@@ -868,7 +869,11 @@ def written_secret(keyword: str, value: str, into: Field | None, elements: Colle
     """
     if whole_var_name(value) in elements:
         return False
-    return is_secret_value(value) or (into is not None and typed_secret(into, value, typed=keyword in TYPED_VALUE_PARAMS))
+    if is_secret_value(value):
+        return True
+    if into is None:
+        return False
+    return typed_secret(into, value) if keyword in TYPED_VALUE_PARAMS else compared_secret(*into)
 
 
 def mask_typed_secret(value: str) -> None:

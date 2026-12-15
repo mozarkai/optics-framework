@@ -1642,13 +1642,15 @@ def test_optics_live_saves_a_marked_value_only_as_a_secret_and_a_plain_one_as_ty
     from optics_framework.helper.live import ActionStatus, LiveController
 
     (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    # A name with a secret word for a plain message: the element it finds decides, not its name.
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\npassword_status,css=#status\n", encoding="utf-8")
     live = LiveController(str(tmp_path))
     try:
         ran = [live.run_keyword(step).status for step in (
             f"launch_app {(FIXTURE / 'clipboard.html').as_uri()}",
             "set_clipboard_text '@:gift, code 7k2'",
             "press_element Paste",
-            "assert_text css=#status Pasted",
+            "assert_text ${password_status} Pasted",
             "assert_text css=#code '@:gift, code 7k2'",
             "enter_text css=#code @:pa55-word-x",
             "assert_text css=#code pa55-word-x",
@@ -1670,7 +1672,7 @@ def test_optics_live_saves_a_marked_value_only_as_a_secret_and_a_plain_one_as_ty
     assert [step for step in steps if step[0] not in ("module_step", "Launch App")] == [
         ["Set Clipboard Text", "${secret_value}"],
         ["Press Element", "Paste"],
-        ["Assert Text", "css=#status", "Pasted"],
+        ["Assert Text", "${password_status}", "Pasted"],
         ["Assert Text", "css=#code", "${secret_value}"],
         ["Enter Text", "css=#code", "${secret_value_2}"],
         ["Assert Text", "css=#code", "${secret_value_3}"],

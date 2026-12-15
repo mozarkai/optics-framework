@@ -693,28 +693,42 @@ def _locator_key(locator: str) -> str:
     return "".join(locator.strip().removeprefix(_XPATH).removeprefix("css=").replace("'", '"').split())
 
 
-def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "", typed: bool = True) -> bool:
-    """True when a value typed into ``row``, ``raw`` or, with neither, an unknown field must not be recorded.
+def _row_of(snap: Snapshot, raw: str) -> Row | None:
+    """The row ``raw`` locates on ``snap``, by its id or one of its locators."""
+    key = _locator_key(raw)
+    if not key:
+        return None
+    return next((r for r in snap.all_rows if key in {_locator_key(x) for x in (r.rid, *_locator_rungs(r, snap)) if x}), None)
 
-    A value not ``typed`` is compared with that element, so only a secret field itself counts, not a message near one.
-    """
+
+def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
+    """True when a value typed into ``row``, ``raw`` or, with neither, an unknown field must not be recorded."""
     if snap is not None:
         key = _locator_key(raw)
-        if row is None and key:
-            row = next(
-                (r for r in snap.all_rows if key in {_locator_key(x) for x in (r.rid, *_locator_rungs(r, snap)) if x}),
-                None,
-            )
+        if row is None:
+            row = _row_of(snap, raw)
         if row is not None:
             unknown = "input" not in row.act
         else:
             unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS")
         # A value typed into no known input goes into the focused field, so any secret field on the screen counts.
-        if typed and unknown and any(_holds_secret(r) for r in snap.all_rows):
+        if unknown and any(_holds_secret(r) for r in snap.all_rows):
             return True
-    if row is not None and not typed:
-        return _holds_secret(row)
     return (row is not None and row.secret) or "SecureTextField" in raw or _names_secret(raw)
+
+
+def compared_secret(row: Row | None, snap: Snapshot | None, raws: Sequence[str]) -> bool:
+    """True when a value compared with the element ``row`` or ``raws`` names must not be recorded.
+
+    Only a secret field counts, never a message beside one. The first of ``raws`` that locates a
+    row decides; the words of ``raws`` decide only when none does, so a name like ``password_status`` for a message
+    does not hide what the message says.
+    """
+    if row is None and snap is not None:
+        row = next(filter(None, (_row_of(snap, raw) for raw in raws)), None)
+    if row is not None:
+        return _holds_secret(row)
+    return any("SecureTextField" in raw or _names_secret(raw) for raw in raws if raw)
 
 
 def _text_rung(label: str) -> str:
