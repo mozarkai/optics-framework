@@ -23,7 +23,7 @@ driver_sources:
 - udid: Your device's unique identifier (find with adb devices)
 - url: Your Appium server address (usually localhost)
 - appium:skipLogcatCapture (Android) and appium:skipLogCapture (iOS): leave these out to use Get Logs. Set to true, they turn off the device log it reads.
-- capture_responses: Optional boolean (default `false`). Set `capture_responses: true` in Android `capabilities` to enable `Wait For Response` on Chrome and debuggable WebViews. Off by default because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
+- capture_responses: Optional boolean. `true` in Android `capabilities` enables `Wait For Response` on Chrome and debuggable WebViews. `optics execute` and the suites `optics generate` writes turn it on for each Android device whose steps call `Wait For Response`, and `optics live --capture-responses` turns it on for the session; elsewhere, as in the SDK, `optics serve` and MCP, it is off unless you set it. Set `capture_responses: false` to keep it off: a value you set always wins. Off otherwise because arming switches into the web context and talks to ChromeDriver before each action. Requires UiAutomator2 access to ChromeDriver performance logs and CDP, a matching ChromeDriver binary, and `recreateChromeDriverSessions` left at `false`.
 
 ### selenium
 **Web application testing**
@@ -43,9 +43,12 @@ driver_sources:
 ### Selenium network responses
 
 Set `capabilities.capture_responses: true` on a Selenium driver to use `Wait For Response`
-in Chrome, Edge or Firefox; it needs selenium 4.50 or later. It is off by default, as on Appium, because capture reads
+in Chrome, Edge or Firefox; it needs selenium 4.50 or later. As on Appium, `optics execute` and generated suites
+turn it on for a driver whose steps call `Wait For Response`, `optics live --capture-responses` turns it on, and
+a `capture_responses` you set always wins. It is off otherwise because capture reads
 responses over WebDriver BiDi and costs every action one more round trip to the WebDriver
-server. With it off, `Wait For Response` refuses with E0105 and MCP does not offer it.
+server. With it off, `Wait For Response` refuses with E0105, and MCP refuses it with a hint to start a session
+with `capture_responses: true`.
 
 ### Playwright failure traces
 
