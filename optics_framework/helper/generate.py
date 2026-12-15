@@ -25,7 +25,7 @@ from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import categorize_test_cases, device_problems, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -124,7 +124,7 @@ _CONFIG_SECTIONS = {
 # Settings the generated file keeps only when the project sets them: the LLM and what hears and speaks to the device.
 _KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
 _PYTEST_RESERVED = frozenset(
-    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
+    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "request", "CONFIG", "ELEMENTS",
      "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
@@ -212,6 +212,41 @@ TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
 Config = Dict
+
+
+# A module and the device its step names, when config.yaml has a devices block.
+_Step = Tuple[str, Optional[str]]
+
+
+@dataclass(frozen=True)
+class _Case:
+    """One test of the generated file: the steps of a test case and, for an isolated one, those of its setup and teardown."""
+
+    name: str
+    steps: List[_Step]
+    teardown: List[_Step]
+    isolated: bool
+
+    def fresh_devices(self) -> List[Optional[str]]:
+        """What an isolated case starts afresh: each device its steps name, or the only one of the setup, as None."""
+        return list(dict.fromkeys(device for _, device in (*self.steps, *self.teardown))) if self.isolated else []
+
+
+def _cases(test_cases: TestCases, config: Config) -> List[_Case]:
+    """The tests to generate. With case_isolation they are the fresh sessions that optics execute starts: Test Setup and
+    Test Teardown run inside each test, since a fresh session for either alone would lose what it is there to share."""
+    devices = bool(_devices(config))
+    named: Dict[str, List[_Step]] = {
+        name: [(step, getattr(step, "device", None) if devices else None) for step in steps] for name, steps in test_cases.items()}
+    if not config.get("case_isolation"):
+        return [_Case(name, steps, [], False) for name, steps in named.items()]
+    suite_setup, suite_teardown, setup, teardown, tests = categorize_test_cases(named)
+    before, after = setup[1] if setup else [], teardown[1] if teardown else []
+    return [
+        *(_Case(*suite_hook, [], True) for suite_hook in (suite_setup,) if suite_hook),
+        *(_Case(name, [*before, *steps], after, True) for name, steps in tests.items()),
+        *(_Case(*suite_hook, [], True) for suite_hook in (suite_teardown,) if suite_hook),
+    ]
 
 
 class TestFrameworkGenerator(ABC):
@@ -533,14 +568,8 @@ class PytestGenerator(TestFrameworkGenerator):
                 self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
             )
         code_parts.append("# Test functions\n")
-        devices = _devices(config)
-        for test_case_name, steps in test_cases.items():
-            code_parts.append(
-                self._generate_test_function(
-                    names.test(test_case_name),
-                    [(names.module(step), getattr(step, "device", None) if devices else None) for step in steps],
-                )
-            )
+        for case in _cases(test_cases, config):
+            code_parts.append(self._generate_test_function(names, case))
         return "\n".join(code_parts)
 
     def _generate_config(self, elements: Elements, config: Config) -> str:
@@ -615,13 +644,20 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         return "\n".join(lines) + "\n"
 
-    def _generate_test_function(self, func_name: str, calls: list[tuple[str, Optional[str]]]) -> str:
+    def _generate_test_function(self, names: _Identifiers, case: _Case) -> str:
         """One test function; a module of a step that names a device gets the handle of that device."""
-        lines = [f"def {func_name}(optics):"]
-        lines.extend(
-            f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
-            for module_func, device in calls
-        )
+        def target(device: Optional[str]) -> str:
+            return f"optics.device({_python_literal(device)})" if device else "optics"
+
+        def calls(steps: List[_Step], indent: str) -> Iterator[str]:
+            return (f"{indent}{names.module(step)}({target(device)})" for step, device in steps)
+
+        lines = [f"def {names.test(case.name)}(optics{', request' if case.teardown else ''}):"]
+        lines.extend(f"    {target(device)}.start_fresh_session()" for device in case.fresh_devices())
+        if case.teardown:
+            # A finalizer, not finally: pytest reports a failed teardown beside the failed step instead of in its place.
+            lines.extend(["    def teardown():", *calls(case.teardown, " " * 8), "    request.addfinalizer(teardown)"])
+        lines.extend(calls(case.steps, " " * 4))
         return "\n".join(lines) + "\n"
 
 
@@ -642,7 +678,7 @@ class RobotGenerator(TestFrameworkGenerator):
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
-            self._generate_test_cases(test_cases, bool(_devices(config))),
+            self._generate_test_cases(_cases(test_cases, config)),
             self._generate_keywords(modules, keys, session, runtime_names),
         ]
         return "\n".join(code_parts)
@@ -702,21 +738,31 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
         return "\n".join(lines)
 
-    def _generate_test_cases(self, test_cases: TestCases, devices: bool) -> str:
+    def _generate_test_cases(self, cases: List[_Case]) -> str:
         lines = ["*** Test Cases ***"]
-        for test_case_name, steps in test_cases.items():
-            lines.append(_robot_cell(str(test_case_name)))
+        for case in cases:
+            lines.append(_robot_cell(str(case.name)))
+            # Each test sets Optics up again, so the browsers of an isolated case are fresh without Start Fresh Session.
             lines.append("    [Setup]    Setup Optics")
-            in_use = None
-            for step in steps:
-                device = getattr(step, "device", None) if devices else None
-                if device != in_use:
-                    lines.append(f"    Use Device    {_robot_cell(device)}")
-                    in_use = device
-                lines.append(f"    {_robot_cell(str(step))}")
-            lines.append("    [Teardown]    Quit Optics")
+            lines.extend(f"    {'    '.join(call)}" for call in self._calls(case.steps))
+            # Robot runs every keyword of a teardown, Quit Optics after a failed one too, and reports both failures.
+            teardown = [*self._calls(case.teardown), ["Quit Optics"]]
+            and_ = ["AND"] if len(teardown) > 1 else []
+            cells = [cell for call in teardown for cell in (*and_, *call)][len(and_):]
+            lines.append(f"    [Teardown]    {'    '.join((['BuiltIn.Run Keywords'] if and_ else []) + cells)}")
             lines.append("")
         return "\n".join(lines)
+
+    @staticmethod
+    def _calls(steps: List[_Step]) -> Iterator[List[str]]:
+        """The cells of each keyword call: a module, with Use Device before it when the device changes."""
+        in_use = None
+        for step, device in steps:
+            if device != in_use:
+                yield ["Use Device", _robot_cell(device)]
+                in_use = device
+            # Run Keywords reads a bare AND as its separator.
+            yield ["\\AND" if str(step) == "AND" else _robot_cell(str(step))]
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
