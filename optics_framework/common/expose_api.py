@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -36,7 +36,7 @@ from optics_framework.common.image_decode import image_size
 from optics_framework.common import locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common.config_handler import DependencyConfig, config_from, env_names
+from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
 from optics_framework.common.caller_policy import (
     refuse_local_capabilities,
     refuse_private_capabilities,
@@ -526,6 +526,7 @@ class SessionConfig(BaseModel):
     ai_self_heal: Optional[bool] = None
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
+    decision_models: DecisionModelsConfig = Field(default_factory=DecisionModelsConfig)  # each feature's engine is the session's llm_provider
     project_path: Optional[str] = None
     appium_url: Optional[str] = None
     appium_config: Optional[Dict[str, Any]] = None
@@ -923,6 +924,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             **({"speech_match": config.speech_match} if config.speech_match is not None else {}),
             **({"speech_audio_to_llm": config.speech_audio_to_llm} if config.speech_audio_to_llm is not None else {}),
             "ai_self_heal": ai_self_heal,
+            "decision_models": config.decision_models,
             "project_path": config.project_path,
             "log_level": LOG_LEVEL_DEBUG,
             "save_captures": False,  # do not save screenshots or pagesource when using `optics serve`

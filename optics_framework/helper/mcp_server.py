@@ -1523,6 +1523,9 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         ai_self_heal: Annotated[bool | None, Field(description="Omit for the default.")] = None,
         llm_provider: Annotated[str, Field(description="Self-heal LLM engine.")] = "",
         llm_model: Annotated[str, Field(description="Self-heal LLM model.")] = "",
+        decision_models: Annotated[dict[str, Any] | None, Field(description=(
+            'A smaller model for a closed choice: {"features": {"recording_cleanup": {"engine": <llm_provider>, "model": "..."}}}.'
+        ))] = None,
         strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
         fallbacks_while_waiting: Annotated[bool, Field(description="End a locator's wait once a later one shows.")] = True,
@@ -1548,7 +1551,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         }
         fields = {
             "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
-            "llm_model": llm_model or None, "strict_element_match": strict_element_match,
+            "llm_model": llm_model or None, "decision_models": decision_models or {}, "strict_element_match": strict_element_match,
             "ocr_while_waiting": ocr_while_waiting, "fallbacks_while_waiting": fallbacks_while_waiting,
         }
         return await _start_each(own, devices, engines, fields)
