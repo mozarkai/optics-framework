@@ -3,15 +3,26 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 REGRESSION_THRESHOLD_PCT = 10.0
 IMPROVEMENT_THRESHOLD_PCT = -5.0
 
 
+def _resolve_safe_path(raw_path: str | Path) -> Path:
+    """Resolve a file path and verify it stays within the workspace or temp directory."""
+    candidate = Path(raw_path).resolve()
+    allowed_roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
+    if not any(candidate == root or candidate.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(f"Refusing to access path outside allowed directories: {raw_path}")
+    return candidate
+
+
 def load_medians_ms(path: Path) -> dict[str, float]:
     """Return median duration in milliseconds keyed by benchmark name."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    safe_path = _resolve_safe_path(path)
+    payload = json.loads(safe_path.read_text(encoding="utf-8"))
     return {
         item["name"]: float(item["stats"]["median"]) * 1000.0
         for item in payload.get("benchmarks", [])
@@ -64,10 +75,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Usage: benchmark_gate.py <base.json> <pr.json> <output.md>", file=sys.stderr)
         return 2
 
-    base_map = load_medians_ms(Path(args[0]))
-    pr_map = load_medians_ms(Path(args[1]))
+    base_map = load_medians_ms(_resolve_safe_path(args[0]))
+    pr_map = load_medians_ms(_resolve_safe_path(args[1]))
     report, regressed = compare_benchmarks(base_map, pr_map)
-    Path(args[2]).write_text(report, encoding="utf-8")
+    output_path = _resolve_safe_path(args[2])
+    output_path.write_text(report, encoding="utf-8")
     return 1 if regressed else 0
 
 

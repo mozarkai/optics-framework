@@ -80,15 +80,27 @@ jobs:
           build-args: |
             VISION_BACKEND=pytesseract
 
-      - name: Scan image for vulnerabilities (${{ matrix.name }})
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.35.0
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@e6c2c5e321ed9123bda567646e2f96565e34abe1 # v0.2.5
         with:
-          image-ref: optics-framework:${{ matrix.name }}-scan
-          format: sarif
-          output: trivy-${{ matrix.name }}.sarif
-          severity: CRITICAL,HIGH
-          limit-severities-for-sarif: true
-          ignore-unfixed: true
+          github-token: ${{ github.token }}
+
+      - name: Scan image for vulnerabilities and generate SBOM (${{ matrix.name }})
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          trivy image \
+            --format sarif \
+            --output "trivy-${IMAGE_NAME}.sarif" \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 0 \
+            "optics-framework:${IMAGE_NAME}-scan"
+          trivy image \
+            --format cyclonedx \
+            --output "sbom-${IMAGE_NAME}.cdx.json" \
+            --exit-code 0 \
+            "optics-framework:${IMAGE_NAME}-scan"
 
       - name: Upload Trivy SARIF to GitHub Security
         if: hashFiles(format('trivy-{0}.sarif', matrix.name)) != ''
@@ -96,13 +108,6 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.name }}.sarif
           category: trivy-${{ matrix.name }}
-
-      - name: Generate CycloneDX SBOM (${{ matrix.name }})
-        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # 0.35.0
-        with:
-          image-ref: optics-framework:${{ matrix.name }}-scan
-          format: cyclonedx
-          output: sbom-${{ matrix.name }}.cdx.json
 
       - name: Upload SBOM artifact (${{ matrix.name }})
         if: hashFiles(format('sbom-{0}.cdx.json', matrix.name)) != ''
