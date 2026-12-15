@@ -120,6 +120,15 @@ def load_elements(element_files: List[str]) -> ElementData:
     return elements_data
 
 
+def load_error_definitions(error_definition_files: List[str]) -> ErrorDefinitions:
+    """Every error definition the files hold; a later file's definition of the same code wins."""
+    definitions = ErrorDefinitions()
+    for file_path in error_definition_files:
+        for code, meta in CSVDataReader().read_error_definitions(file_path).items():
+            definitions.add_error(code, **meta)
+    return definitions
+
+
 def discover_templates(project_path: str) -> TemplateData:
     template_data = TemplateData()
     image_extensions = {'.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.wav'}
@@ -902,11 +911,7 @@ class BaseRunner:
             self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
 
     def _load_error_definitions(self, error_definition_files):
-        self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
-        for file_path in error_definition_files:
-            raw = self.csv_reader.read_error_definitions(file_path)
-            for code, meta in raw.items():
-                self.error_definitions_data.add_error(code, **meta)
+        self.error_definitions_data: ErrorDefinitions = load_error_definitions(error_definition_files)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""
