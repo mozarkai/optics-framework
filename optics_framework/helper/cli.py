@@ -526,12 +526,20 @@ class LiveCommand(Command):
                 "or no enabled driver for API/flow-only projects) plus elements. Defaults to the current directory."
             ),
         )
+        parser.add_argument(
+            "--capture-responses",
+            action="store_true",
+            help=(
+                "Let Wait For Response read responses on Appium (Android Chrome and WebViews) and Selenium, "
+                "where config.yaml leaves capture_responses out"
+            ),
+        )
         parser.set_defaults(func=self.execute)
 
     def execute(self, args):
         from optics_framework.helper.live import live_main
 
-        live_main(args.project_folder)
+        live_main(args.project_folder, capture_responses=args.capture_responses)
 
 
 class ChromeCommand(Command):
