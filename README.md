@@ -184,9 +184,11 @@ Set `case_isolation: true` at the top level of `config.yaml` to start each test 
 | Driver | Fresh session per case |
 | --- | --- |
 | `playwright` (launched locally, no profile) | A new context and tab. A configured `storage_state` seeds each one. |
-| `selenium` (Chrome) | A new ChromeDriver session with a temporary profile. |
+| `selenium` (Chrome or Edge) | A new WebDriver session with a temporary profile. |
 
-Other drivers, persistent profiles, attached browsers, leased devices and driver fallback refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
+With a fallback driver, the first driver that starts afresh is the one in use, and the drivers after it end their sessions. Other drivers, such as Appium, persistent profiles, attached browsers and leased devices refuse the setting when the run starts. A session that cannot start fails only the case that needs it. In a project with a `devices` block, a case starts fresh sessions only on the devices that its steps and hooks name. Server data, Optics variables and files on the host are not reset.
+
+`optics generate` writes the same boundary into the suite: each generated test starts a fresh session and runs Test Setup, its steps and Test Teardown in it, Test Teardown even when a step fails. A Python script, a Robot suite, `optics serve`, MCP and `optics live` have no test cases of their own, so they call the keyword `Start Fresh Session` where a case starts, then `Launch App`. `optics serve` refuses `case_isolation` in a session's config, since nothing would apply it.
 
 ## One suite, many targets
 
@@ -328,7 +330,7 @@ In CSV and YAML, keywords are in Title Case (`Press Element`). In Python they ar
 |---|---|
 | **Actions** | Press Element · Long Press Element · Press By Percentage · Press By Coordinates · Detect And Press · Select Dropdown Option · Swipe · Swipe By Percentage · Swipe From Element · Swipe Until Element Appears · Scroll · Scroll From Element · Scroll Until Element Appears · Drag Element · Enter Text · Enter Text Direct · Enter Text Using Keyboard · Enter Number · Clear Element Text · Press Keycode · Go Back · Rotate Device · Send App To Background · Set Network · Get Text · Sleep · Execute Script |
 | **Checks** | Assert Presence · Assert Visibility · Assert Text · Assert Equality · Validate Element · Validate Screen · Is Element · Get Interactive Elements · Get Screen Elements · Capture Screenshot · Capture Pagesource |
-| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Force Terminate App · Get App Version · Get Logs |
+| **App** | Launch App · Launch Other App · Start Appium Session · Initialise Setup · Get Driver Session Id · Close And Terminate App · Start Fresh Session · Force Terminate App · Get App Version · Get Logs |
 | **Flow** | Execute Module · Run Loop · Condition · Read Data · Evaluate · Date Evaluate · Invoke API |
 
 `optics list` prints every keyword with the columns it takes, and `optics list press_element` prints the parameters of one in full. The [keyword reference](https://optics-framework.org/docs/reference/keywords/?ref=readme) has an example for each.
