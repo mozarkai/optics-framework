@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 import importlib.util
 import os
 import shutil
@@ -247,6 +248,10 @@ class Session:
             try:
                 driver.start_isolated_case()
             except Exception:
+                # A start that failed half way can leave the session of the case before open, and a later step that
+                # falls back to this driver would use it: end it, so that step starts a new one.
+                with suppress(Exception):
+                    driver.terminate()
                 if number == len(drivers):
                     raise
                 internal_logger.warning("%s could not start a fresh session; trying the next driver", type(driver).__name__)
