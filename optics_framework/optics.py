@@ -396,6 +396,10 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        if self.config.case_isolation:
+            internal_logger.warning(
+                "case_isolation has no effect on a script or a Robot suite: Optics does not know where its test cases "
+                "start. Call Start Fresh Session there.")
         self.run_artifact_paths = []
         devices = list(self.config.devices)
         try:
@@ -725,6 +729,11 @@ class Optics:
     @_forwards("app_management")
     def close_and_terminate_app(self) -> None:
         """Close and terminate an application."""
+
+    @keyword("Start Fresh Session")
+    @_forwards("app_management")
+    def start_fresh_session(self) -> None:
+        """Start the browser again with nothing left from the steps before. Open the page with Launch App afterwards."""
 
     @keyword("Force Terminate App")
     @fallback_params
