@@ -23,6 +23,7 @@ from optics_framework.common.logging_config import is_secret_entry, mask_secret_
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_section_kinds
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
+from optics_framework.common.response_capture import waiting_devices
 from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
@@ -122,7 +123,7 @@ _CONFIG_SECTIONS = {
 # Settings the generated file keeps only when the project sets them: the LLM and what hears and speaks to the device.
 _KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
 _PYTEST_RESERVED = frozenset(
-    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
+    {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "capture_responses_on", "optics", "CONFIG", "ELEMENTS",
      "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
@@ -210,6 +211,27 @@ TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
 Config = Dict
+
+
+def _capture_call(function: str, config: str, test_cases: TestCases, modules: Modules) -> Optional[str]:
+    """The call that turns capture_responses on in ``config`` for the devices whose steps wait for a response, if any do."""
+    waiting = sorted(waiting_devices(((getattr(step, "device", None), str(step)) for steps in test_cases.values() for step in steps), modules))
+    if not waiting:
+        return None
+    return f"{function}({config})" if waiting == [""] else f"{function}({config}, {_python_literal(waiting)})"
+
+
+_ROBOT_CONFIG = "optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))"
+
+
+def _robot_config_line(test_cases: TestCases, modules: Modules) -> str:
+    """Setup Optics' first line: the config as the suite reads it when it runs, with capture_responses turned on for the
+    devices whose steps wait for a response, which Appium on Android and Selenium read only with it."""
+    capture = _capture_call("optics_framework.common.response_capture.capture_responses_on", _ROBOT_CONFIG, test_cases, modules)
+    if capture is None:
+        return f"    ${{config}}=    BuiltIn.Evaluate    {_ROBOT_CONFIG}    modules=json,optics_framework.common.config_handler"
+    return (f"    ${{config}}=    BuiltIn.Evaluate    {capture}"
+            "    modules=json,optics_framework.common.config_handler,optics_framework.common.response_capture")
 
 
 class TestFrameworkGenerator(ABC):
@@ -489,6 +511,7 @@ from optics_framework.optics import Optics
 from optics_framework.common.config_handler import resolve_config_file
 from optics_framework.common.utils import load_config
 """
+_PYTEST_CAPTURE_IMPORT = "from optics_framework.common.response_capture import capture_responses_on\n"
 _PYTEST_SETUP = """@pytest.fixture(scope='module')
 def optics():
     optics = Optics()
@@ -517,9 +540,10 @@ class PytestGenerator(TestFrameworkGenerator):
         runtime_names = _runtime_names(modules)
         self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
+        capture = _capture_call("capture_responses_on", "CONFIG", test_cases, modules)
         code_parts = [
-            _PYTEST_HEADER,
-            self._generate_config(elements, config),
+            _PYTEST_HEADER + (_PYTEST_CAPTURE_IMPORT if capture else ""),
+            self._generate_config(elements, config, capture),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
             _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
@@ -541,7 +565,7 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         return "\n".join(code_parts)
 
-    def _generate_config(self, elements: Elements, config: Config) -> str:
+    def _generate_config(self, elements: Elements, config: Config, capture: Optional[str] = None) -> str:
         sections = _written_sections(elements, self._sanitize_config(config))
         return "\n".join(
             [
@@ -558,6 +582,8 @@ class PytestGenerator(TestFrameworkGenerator):
                 "}\n",
                 "# Expand ${ENV_VAR} references in project config before merging TEST_SESSION_ENV_VARIABLES",
                 "CONFIG = load_config(resolve_config_file(CONFIG))",
+                *(["# The suite waits for responses, which Appium on Android and Selenium read only with capture_responses: true.",
+                   f"CONFIG = {capture}"] if capture else []),
                 "",
             ]
         )
@@ -641,7 +667,7 @@ class RobotGenerator(TestFrameworkGenerator):
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
             self._generate_test_cases(test_cases, bool(_devices(config))),
-            self._generate_keywords(modules, keys, session, runtime_names),
+            self._generate_keywords(modules, keys, session, runtime_names, test_cases),
         ]
         return "\n".join(code_parts)
 
@@ -765,12 +791,12 @@ class RobotGenerator(TestFrameworkGenerator):
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
-        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str],
+        self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str], test_cases: TestCases,
     ) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
-            "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
+            _robot_config_line(test_cases, modules),
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._session_setup() if session else []),

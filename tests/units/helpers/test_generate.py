@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -567,3 +568,75 @@ elements_sources:
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):
     assert _mask_url_secrets(raw_url) == expected
+
+
+WAITING_MODULES = """\
+module_name,module_step,param_1,param_2
+Login Module,Launch App,,
+Login Module,Wait For Response,/api/login,
+Verify Module,Validate Element,${login_button},
+"""
+
+
+def _waiting_project(folder: Path, config: str, cases: str = CSV_TEST_CASES) -> None:
+    """A project whose Login Module waits for a response and whose Verify Module does not."""
+    for name, text in [("test_cases.csv", cases), ("modules.csv", WAITING_MODULES), ("elements.csv", CSV_ELEMENTS), ("config.yaml", config)]:
+        _write(folder, name, text)
+
+
+def _appium(capabilities: str) -> str:
+    return f"driver_sources:\n  - appium:\n      enabled: true\n      url: http://127.0.0.1:4723\n      capabilities: {capabilities}\n"
+
+
+FIND_ELEMENT = "elements_sources:\n  - appium_find_element:\n      enabled: true\n"
+
+
+def _run_config(folder: Path) -> dict:
+    """The CONFIG the generated pytest file sets Optics up with, as it reads it when it runs; no driver connects."""
+    prefix = _generated_output(folder, "pytest").split("@pytest.fixture", 1)[0]
+    namespace = {"__file__": str(folder / "generated" / "Tests" / f"test_{folder.name}.py")}
+    exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
+    return namespace["CONFIG"]
+
+
+class TestResponseCapture:
+    @pytest.mark.parametrize(("capabilities", "env", "captured"), [
+        ("{platformName: Android}", "", True),
+        ("{platformName: Android, capture_responses: false}", "", False),
+        ("{platformName: iOS}", "", None),
+        ('{$from: "${PHONE_CAPS}"}', '{"platformName": "Android"}', True),
+        ('{$from: "${PHONE_CAPS}"}', '{"platformName": "Android", "capture_responses": false}', False),
+    ], ids=["Android", "Android with capture_responses: false", "iOS", "Android from $from",
+            "Android with capture_responses: false from $from"])
+    def test_a_generated_suite_that_waits_for_a_response_turns_capture_on_where_the_driver_can_read_it(
+        self, tmp_path, monkeypatch, capabilities, env, captured,
+    ):
+        monkeypatch.setenv("PHONE_CAPS", env)
+        _waiting_project(tmp_path, _appium(capabilities) + FIND_ELEMENT)
+        generate_test_file(str(tmp_path), framework="pytest")
+
+        assert _run_config(tmp_path)["driver_sources"][0]["appium"]["capabilities"].get("capture_responses") is captured
+
+    def test_a_generated_suite_turns_capture_on_only_for_the_devices_whose_steps_wait_for_a_response(self, tmp_path):
+        devices = "".join(f"  {name}:\n" + textwrap.indent(_appium(f"{{platformName: Android, udid: {name}}}"), "    ")
+                          for name in ("PH1", "PH2"))
+        cases = "test_case,test_step,device\nLogin Test,Login Module,PH1\nLogin Test,Verify Module,PH2\n"
+        _waiting_project(tmp_path, FIND_ELEMENT + "devices:\n" + devices, cases)
+        generate_test_file(str(tmp_path), framework="pytest")
+
+        devices = _run_config(tmp_path)["devices"]
+        assert {name: devices[name]["driver_sources"][0]["appium"]["capabilities"].get("capture_responses")
+                for name in devices} == {"PH1": True, "PH2": None}
+
+    def test_a_generated_robot_suite_turns_capture_on_once_it_has_resolved_its_config(self, tmp_path):
+        _waiting_project(tmp_path, _appium("{platformName: Android}") + FIND_ELEMENT)
+        generate_test_file(str(tmp_path), framework="robot")
+
+        assert ("BuiltIn.Evaluate    optics_framework.common.response_capture.capture_responses_on("
+                "optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON)))") in _generated_output(tmp_path, "robot")
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_a_generated_suite_that_waits_for_no_response_leaves_capture_alone(self, csv_project, framework):
+        generate_test_file(str(csv_project), framework=framework)
+
+        assert "capture_responses" not in _generated_output(csv_project, framework)
