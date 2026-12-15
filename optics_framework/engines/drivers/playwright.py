@@ -128,6 +128,10 @@ class RemoteBrowser:
         return message
 
 
+def _log_time(record: LogRecord) -> str:
+    return record["timestamp"]
+
+
 class Playwright(DriverInterface):
     DEPENDENCY_TYPE = "driver_sources"
     NAME = "playwright"
@@ -176,7 +180,6 @@ class Playwright(DriverInterface):
       Recorded.__opticsRecorded = true;
       window.EventSource = Recorded;
     })();"""
-    _CAN_GO_BACK_SCRIPT = "() => window.navigation && 'canGoBack' in navigation ? navigation.canGoBack : history.length > 1"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
         if (document.readyState === 'loading' || !document.body) return null;
@@ -263,7 +266,7 @@ class Playwright(DriverInterface):
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
-        self._logs = SessionLog()
+        self._logs, self._main_logs = SessionLog(), SessionLog()
         self._network_guard: BrowserNetworkGuard | None = None
         self._blocked_navigation: str | None = None
 
@@ -363,7 +366,7 @@ class Playwright(DriverInterface):
                 self.page = None
                 await asyncio.wait_for(self._context.close(), self._action_timeout_s() / 2)
             self._reset_context_state()
-            self._logs = SessionLog()
+            self._logs, self._main_logs = SessionLog(), SessionLog()
             await self._open_new_context(self._local_user_agent)
             await self._configure_context()
         except BaseException:
@@ -412,7 +415,7 @@ class Playwright(DriverInterface):
 
     async def _start_browser(self):
         # A new browser starts a new log: Launch App after Close And Terminate App reuses this driver.
-        self._logs = SessionLog()
+        self._logs, self._main_logs = SessionLog(), SessionLog()
         unknown = sorted(set(self.config.get("capabilities") or {}) - self._CAPABILITIES)
         if unknown:
             internal_logger.warning("[Playwright] Ignoring capabilities it does not use: %s", ", ".join(unknown))
@@ -981,8 +984,12 @@ class Playwright(DriverInterface):
     def dialog_message(self) -> Optional[str]:
         return self._dialog_message
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
-        return self._logs.read(since_last_call)
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is the session's own unless it adopted a browser, which unscoped_logs reports instead.
+        if electron := self._electron:
+            self._main_logs.drain(electron.read_main_logs)
+        # Main-process lines keep a buffer of their own, so a noisy main process cannot evict renderer errors.
+        return sorted([*self._logs.read(since_last_call), *self._main_logs.read(since_last_call)], key=_log_time)
 
     @network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
@@ -1513,11 +1520,19 @@ class Playwright(DriverInterface):
         return {"down": (0, pixels), "right": (pixels, 0), "left": (-pixels, 0)}.get(direction, (0, -pixels))
 
     @network_action
-    def scroll(self, direction: str = "down", pixels: int = 120, event_name=None):
-        delta_x, delta_y = self._scroll_delta(direction, pixels)
-        for _ in range(2):
-            self.run(self._scroll_by(delta_y, delta_x))
-            self.run(self.page.wait_for_timeout(120))
+    def scroll(self, direction: str = "down", duration: int = 1000, event_name=None):
+        if not self.page:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        self.run(self._scroll_async(direction))
+        if event_name and self.event_sdk:
+            self.event_sdk.capture_event(event_name)
+
+    async def _scroll_async(self, direction: str):
+        # One viewport's worth, as the Selenium driver scrolls; a wheel has no duration.
+        vp = await self._viewport()
+        delta_x, delta_y = self._scroll_delta(direction, vp["width"] if self._scroll_delta(direction, 1)[0] else vp["height"])
+        await self._scroll_by(delta_y, delta_x)
+        await self.page.wait_for_timeout(120)
 
     @network_action
     def go_back(self, event_name=None):
@@ -1531,14 +1546,27 @@ class Playwright(DriverInterface):
     async def _go_back_async(self):
         if not self.page:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        if await self.page.opener() is not None and not await self.page.evaluate(self._CAN_GO_BACK_SCRIPT):
-            # Back in a tab another page opened closes it, as a mobile browser does.
-            await self.page.close()
-            return
-        await self.page.go_back(
-            timeout=self._navigation_timeout_ms(),
-            wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
-        )
+        page = self.page
+        opened = await page.opener() is not None
+        # Playwright reports every navigation of the main frame, one within the document included (a pushState
+        # entry at the same URL), whatever the page's origin or its own scripts.
+        moved = False
+
+        def on_navigated(frame: Frame) -> None:
+            nonlocal moved
+            moved = moved or frame == page.main_frame
+
+        page.on("framenavigated", on_navigated)
+        try:
+            await page.go_back(
+                timeout=self._navigation_timeout_ms(),
+                wait_until=self._setting("navigation_wait_until", "domcontentloaded"),
+            )
+        finally:
+            page.remove_listener("framenavigated", on_navigated)
+        if opened and not moved:
+            # Back in a tab another page opened, at its first page, closes it, as a mobile browser does.
+            await page.close()
 
     def vary_screen(self, change: ScreenChange, size: Optional[tuple[int, int]] = None) -> Callable[[], None]:
         if not self.page:
@@ -1682,6 +1710,11 @@ class Playwright(DriverInterface):
         if self._setting("app", None) or self.config.get("url"):
             return True
         return not self._setting("headless", False)
+
+    def unscoped_logs(self) -> Optional[str]:
+        if self.config.get("url") and self._setting("context", "new") == "existing":
+            return "context: existing reads the console of every tab of the browser it adopted"
+        return None
 
     def get_clipboard_text(self) -> str:
         return self.run(self._clipboard_async(write=False))
@@ -1890,7 +1923,8 @@ class Playwright(DriverInterface):
             if electron is not None:
                 # Closing the CDP connection leaves the app running.
                 try:
-                    await asyncio.to_thread(electron.stop)
+                    main_logs = self._main_logs
+                    await asyncio.to_thread(electron.stop, lambda: main_logs.drain(electron.read_main_logs))
                 except Exception as e:
                     internal_logger.warning("[Playwright] Error stopping the Electron app: %s", e)
             # Also on cancellation: stopping Playwright ends its driver and any connection a stuck close left open.

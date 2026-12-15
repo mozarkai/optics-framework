@@ -29,8 +29,7 @@ from optics_framework.common.logging_config import (
     holding_logs_for_secret, internal_logger, mask_secrets, reconfigure_logging, redact_secret_values, use_secrets,
 )
 from optics_framework.common import session_owners
-from optics_framework.common.http_guard import add_http_guards, current_caller
-from optics_framework.common.rate_limit import validate as validate_rate_limits
+from optics_framework.common.http_guard import add_http_guards, check_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
@@ -64,8 +63,8 @@ _launches: set[asyncio.Future] = set()  # app launches still running, which shut
 @asynccontextmanager
 async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
+    check_http_guards()  # here, not at import: every optics command imports this module
     session_owners.max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
-    validate_rate_limits()
     session_manager.limit = max_sessions()
     try:
         yield
@@ -1677,7 +1676,9 @@ async def _gather_workspace_data(
                 src = _read_source_safe(verifier) if include_source else None
                 return shot, elems, src
 
-        screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
+        # A keyword reads the same element sources, whose tree is that of their last read, so it waits for the snapshot.
+        async with session.keyword_lock:
+            screenshot_np, elements, page_source = await asyncio.to_thread(session.on_device, _capture_snapshot)
         screenshot = (
             await asyncio.to_thread(encode_numpy_to_base64, screenshot_np)
             if screenshot_np is not None else ""
@@ -1773,20 +1774,26 @@ async def workspace_generator(
             # Wait before retrying to avoid tight error loops
             await asyncio.sleep(interval_seconds)
 
+_SESSION_END_POLL_S = 0.5
+
+
 async def event_generator(session: Session):
-    """
-    Generator for streaming execution events and heartbeats for a session.
-    Yields events as SSE data.
-    """
+    """Stream a session's execution events, and a heartbeat when it has none, until the session ends."""
     HEARTBEAT_INTERVAL = 15  # seconds
-    while True:
+    loop = asyncio.get_running_loop()
+    last_sent = loop.time()
+    # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
+    while session_manager.get_session(session.session_id) is not None or not session.event_queue.empty():
         try:
             try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=HEARTBEAT_INTERVAL)
+                event = await asyncio.wait_for(session.event_queue.get(), timeout=_SESSION_END_POLL_S)
                 internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
                 yield {KEY_DATA: json.dumps(event)}
+                last_sent = loop.time()
             except asyncio.TimeoutError:
-                # Send heartbeat if no event in interval
+                if loop.time() - last_sent < HEARTBEAT_INTERVAL:
+                    continue
+                last_sent = loop.time()
                 internal_logger.debug(f"Heartbeat for session {session.session_id}")
                 yield {KEY_DATA: json.dumps(ExecutionEvent(
                     execution_id=EXECUTION_ID_HEARTBEAT,

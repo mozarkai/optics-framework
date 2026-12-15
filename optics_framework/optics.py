@@ -19,9 +19,9 @@ import os
 from pathlib import Path
 import yaml
 from optics_framework.common.utils import walk_project
-from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, use_secrets
+from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
-from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
     ConfigHandler,
     config_from,
@@ -34,7 +34,7 @@ from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
-from optics_framework.api.keywords import Keywords, build_keywords
+from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -70,11 +70,11 @@ except ImportError:
         _ = name
         return decorator
 
-    def library(scope: Optional[str] = None) -> Callable[[T], T]:
+    def library(scope: Optional[str] = None, listener: Any = None) -> Callable[[T], T]:
         def decorator(cls: T) -> T:
             return cls
 
-        _ = scope
+        _ = scope, listener
         return decorator
 
 
@@ -138,6 +138,11 @@ def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
     return decorate
 
 
+def _is_runner_keyword(method_name: str) -> bool:
+    """Whether a CSV/YAML step can name this method: a public method of a keyword class, never an SDK-only one."""
+    return not method_name.startswith("_") and any(callable(getattr(source, method_name, None)) for source in KEYWORD_SOURCES)
+
+
 class _Target(NamedTuple):
     """What a keyword acts on: one device of a devices block, or the one session of a config without one (``device`` None)."""
     device: Optional[str]
@@ -166,7 +171,31 @@ class _OnDevice:
         return call
 
 
-@library(scope="GLOBAL")
+class _MaskSecretsInRobot:
+    """Masks the secrets Optics knows in Robot's own records (output.xml, log.html, report.html), as its logs are.
+
+    Robot writes a variable's value when a step assigns it and, at TRACE level, every argument and return value: each
+    is a log message, masked here. So are each test's message and the status of Optics' own keywords. The status of
+    another library's keyword, such as BuiltIn's Fatal Error, is not: Robot writes it to output.xml as the keyword ends,
+    and a listener that changed it would turn a fatal or continuable failure into a plain one."""
+
+    ROBOT_LISTENER_API_VERSION = 3
+
+    def log_message(self, message: Any) -> None:
+        message.message = mask_secrets(message.message)
+
+    def end_library_keyword(self, _data: Any, implementation: Any, result: Any) -> None:
+        # Robot rebuilds a failure whose message a listener changed from that message alone, dropping a fatal or
+        # continuable flag, so only Optics' own keywords, whose failures carry neither, are masked here; their masked
+        # message reaches the keywords and the test above them as it is.
+        if getattr(implementation.owner, "code", None) is Optics:
+            result.message = mask_secrets(result.message)
+
+    def end_test(self, _data: Any, result: Any) -> None:
+        result.message = mask_secrets(result.message)
+
+
+@library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
     A lightweight interface to interact with the Optics Framework.
@@ -185,6 +214,8 @@ class Optics:
         self.session_id = None
         self._targets: Dict[Optional[str], _Target] = {}
         self._device: Optional[str] = None
+        self._artifact_finalizers: list[Callable[[bool], list[Path]]] = []
+        self.run_artifact_paths: list[Path] = []
         if config is not None:
             self.setup(config)
 
@@ -254,7 +285,7 @@ class Optics:
         """The keywords after this one act on ``identifier``, a device of the config's devices block."""
         self._device = self._known_device(identifier)
 
-    def _parse_config_string(self, config_string: str) -> Dict[str, Any]:
+    def _parse_config_string(self, config_string: str, source: str | None = None) -> Dict[str, Any]:
         """
         Parse a JSON or YAML configuration string.
         """
@@ -263,8 +294,10 @@ class Optics:
             if config_string.startswith(("{", "[")):
                 return json.loads(config_string)
             else:
-                return parse_yaml(config_string, "the config string")
+                return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
+            if isinstance(e, OpticsError):
+                raise
             raise OpticsError(
                 Code.E0503,
                 message=f"Invalid configuration format: {e}",
@@ -363,6 +396,7 @@ class Optics:
                 "Optics config is not set. Call setup() with a valid config before creating a session."
             )
         self.quit()
+        self.run_artifact_paths = []
         devices = list(self.config.devices)
         try:
             self.session_id = self.session_manager.create_session(
@@ -389,6 +423,7 @@ class Optics:
                 identifier: _Target(identifier, own, build_keywords(own), session.idle)
                 for identifier, own in owners
             }
+            session.start_run_artifacts_sync(self._artifact_finalizers)
         except BaseException:
             self.quit()
             raise
@@ -399,20 +434,28 @@ class Optics:
         Configure the Optics Framework from a JSON or YAML configuration file.
 
         :param config_file_path: Path to the configuration file (JSON or YAML).
-        :raises ValueError: If the file cannot be read or parsed.
+        :raises ValueError: If the file cannot be read.
+        :raises ConfigFileError: A coded Optics error (also a ValueError) from loading the configuration.
         :raises FileNotFoundError: If the configuration file doesn't exist.
         """
         try:
             with open(config_file_path, "r", encoding="utf-8") as file:
                 config_content = file.read()
 
-            config = self._parse_config_string(config_content)
+            config = self._parse_config_string(config_content, source=str(config_file_path))
             self.setup(config=resolve_config_file(config, str(Path(config_file_path).absolute().parent)))
 
         except FileNotFoundError as exc:
             raise FileNotFoundError(
                 f"Configuration file not found: {config_file_path}"
             ) from exc
+        except OpticsError as e:
+            message = e.message
+            if not message.startswith((f"{config_file_path}:", f"{config_file_path} ")):
+                message = f"{config_file_path}: {message}"
+            raise ConfigFileError(
+                e.code, message=message, details=e.details, meta=e.meta, hint=e.own_hint,
+            ) from e.__cause__
         except Exception as e:
             raise ValueError(
                 f"Failed to read configuration file {config_file_path}: {e}"
@@ -460,6 +503,19 @@ class Optics:
             return value
         utils.store_result(self._shared_store(), name, value)
         return value
+
+    @keyword("Run And Store")
+    def run_and_store(self, keyword_name: str, /, *args: Any, store_as: str, **kwargs: Any) -> None:
+        """Run a keyword and keep its result under ``store_as``: Store Element with the call, for a Robot suite.
+
+        The keyword's log lines are held back until the result is registered as a secret, and nothing is returned, so
+        Robot never logs the stored value as a ``${var}=`` assignment does.
+        """
+        method_name = "_".join(keyword_name.lower().split())
+        method = getattr(self, method_name, None) if _is_runner_keyword(method_name) else None
+        if method is None:
+            raise OpticsError(Code.E0402, message=f"'{keyword_name}' is not a keyword this SDK runs.")
+        self.store_element(store_as, lambda: method(*args, **kwargs))
 
     @keyword("Get Element Value")
     def get_element_value(self, name: str) -> Any:
@@ -1448,11 +1504,17 @@ class Optics:
     ) -> str:
         """Evaluate a date expression and store the result in session elements."""
 
+    def _finish_run_artifacts(self, failed: bool) -> None:
+        if self._artifact_finalizers:
+            finalizers, self._artifact_finalizers = self._artifact_finalizers, []
+            self.run_artifact_paths = Session.finish_run_artifacts_sync(finalizers, failed)
+
     @keyword("Quit")
     def quit(self) -> None:
         """Clean up session resources and terminate the session."""
         if self.session_id:
             try:
+                self._finish_run_artifacts(failed=False)
                 self.session_manager.terminate_session(self.session_id)
                 self.session_id = None
                 self._targets = {}
@@ -1472,8 +1534,11 @@ class Optics:
         exc_value: Optional[Exception],
         traceback: Optional[object],
     ) -> None:
-        """Clean up on context exit."""
-        self.quit()
+        """Retain opted-in artifacts on failure and clean up the session."""
+        try:
+            self._finish_run_artifacts(failed=exc_type is not None)
+        finally:
+            self.quit()
 
 
 class OpticsDevice(Optics):

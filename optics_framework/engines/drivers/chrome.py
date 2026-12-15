@@ -790,7 +790,8 @@ class Chrome(DriverInterface):
         except OpticsError as exc:
             internal_logger.warning("[Chrome] Could not empty the clipboard: %s", exc.summary)
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is from a tab this session drives; a remote caller never gets this driver (_LOCAL_ONLY_DRIVER_ERRORS).
         tab = self._tabs.get(self._tab_id) if self._tab_id is not None else None
         if tab is not None:
             res = self._rpc("page.logs", {"sinceSeq": tab.log_seq})

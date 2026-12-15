@@ -10,7 +10,11 @@ from optics_framework.common.elementsource_interface import ElementSourceInterfa
 from optics_framework.common import utils
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium import largest_part
+from optics_framework.engines.drivers.appium_tv import element_ref
+from optics_framework.engines.drivers.web_visibility import VISIBLE_RECTS_JS
 from optics_framework.common.page_masking import masked_appium_source
+
+_SHOWN_ON_TV_JS = f"return ({VISIBLE_RECTS_JS})([arguments[0]], true)[0] !== null;"
 
 
 class AppiumFindElement(ElementSourceInterface):
@@ -44,6 +48,10 @@ class AppiumFindElement(ElementSourceInterface):
     def _web_page(self) -> bool:
         """Whether the session's own context is a web page (a TV app, an iOS browser or web view), so the DOM is what it finds in."""
         return bool(getattr(self.driver, "is_web_page", lambda: False)())
+
+    def _web_ui(self) -> bool:
+        """Whether the app is a TV web app (Tizen, webOS), whose page answers what it shows as the web drivers' does."""
+        return bool(getattr(self.driver, "is_web_ui", lambda: False)())
 
     def _query(self, element: str, element_type: str) -> tuple[str, str]:
         """How the driver looks ``element`` up; on a web page the DOM holds the text."""
@@ -179,11 +187,11 @@ class AppiumFindElement(ElementSourceInterface):
         """True only if ``element`` locates, is displayed, and intersects screen bounds (``find_element`` ignores visibility)."""
         try:
             located = self.locate(element)
-            return bool(
-                located is not None
-                and located.is_displayed()
-                and self._is_within_screen_bounds(located)
-            )
+            if located is None:
+                return False
+            if self._web_ui():
+                return bool(self._require_driver().execute_script(_SHOWN_ON_TV_JS, element_ref(located)))
+            return bool(located.is_displayed() and self._is_within_screen_bounds(located))
         except (OpticsError, WebDriverException) as e:
             raise_if_session_dead(e)
             return False

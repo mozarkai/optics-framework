@@ -31,6 +31,8 @@ class KeywordResult(BaseModel):
     status: str
     reason: str
     hint: str = ""
+    # What a dry run found on a step that passed, which fails a run only when the run reaches it.
+    warning: str = ""
     # What store_as kept, masked, so reports show the value per step.
     stored: dict[str, str] = Field(default_factory=dict)
 
@@ -234,6 +236,21 @@ class TreeResultPrinter(IResultPrinter):
                 text.append(f"\n{hint}", style="yellow")
         return Panel(text, title="Failures", border_style="red")
 
+    def _warning_panel(self) -> Optional[Panel]:
+        warnings = [
+            (f"{case.name} › {module.label} › {keyword.resolved_name}", keyword.warning)
+            for case in self._display_cases.values() for module in case.modules for keyword in module.keywords if keyword.warning
+        ]
+        if not warnings:
+            return None
+        text = Text()
+        for i, (where, warning) in enumerate(warnings):
+            if i:
+                text.append("\n\n")
+            text.append(mask_secrets(where, self._display_secrets), style="bold")
+            text.append(f"\n{mask_secrets(warning, self._display_secrets)}", style="yellow")
+        return Panel(text, title="Warnings", border_style="yellow")
+
     def _render_tree(self, width: int) -> Group:
         tree = Tree("Test Suite", style="bold white")
         for tc_result in self._display_cases.values():
@@ -259,9 +276,7 @@ class TreeResultPrinter(IResultPrinter):
         summary_panel = Panel(
             summary_text, style="green" if failed == 0 else "red")
         renderables = [self.progress, tree, summary_panel]
-        failure_panel = self._failure_panel()
-        if failure_panel is not None:
-            renderables.append(failure_panel)
+        renderables.extend(panel for panel in (self._warning_panel(), self._failure_panel()) if panel is not None)
         return Group(*renderables)
 
     def _copy_case(self, source: TestCaseResult) -> None:

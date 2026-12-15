@@ -8,6 +8,7 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional
 from lxml import etree  # type: ignore
 from urllib.parse import urlsplit, urlunsplit
@@ -52,6 +53,7 @@ from optics_framework.common.utils import (
 )
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
+from optics_framework.engines.drivers.appium_failure_recording import AndroidFailureRecording
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
 from optics_framework.engines.drivers.appium_network import (
     AppiumNetwork, TRANSPORT_TIMEOUTS, can_keep_chromedriver, command_deadline, enable_performance_log,
@@ -286,6 +288,32 @@ class _HttpStatusErrorHandler(MobileErrorHandler):
         raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
+class SessionAttachmentWebDriver(webdriver.Remote):
+    def __init__(
+        self,
+        command_executor: str | AppiumConnection,
+        options: Any,
+        target_session_id: str,
+        client_config: Optional[AppiumClientConfig] = None,
+    ) -> None:
+        self._target_session_id = target_session_id
+        super().__init__(
+            command_executor=command_executor,
+            options=options,
+            client_config=client_config,
+        )
+
+    def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if command == Appium.COMMAND_NEW_SESSION:
+            return {
+                Appium.RESPONSE_VALUE: {
+                    Appium.CAP_SESSION_ID: self._target_session_id,
+                    Appium.RESPONSE_CAPABILITIES: {},
+                },
+            }
+        return super().execute(command, params)
+
+
 def _names_no_session(response: dict[str, Any]) -> bool:
     """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
     try:
@@ -445,7 +473,14 @@ class Appium(DriverInterface):
 
         self.appium_server_url: str = str(config.get(self.CONFIG_URL, self.DEFAULT_APPIUM_URL))
 
-        self.capabilities: Dict[str, Any] = promote_appium_options(config.get(self.CONFIG_CAPABILITIES, {}))
+        capabilities = promote_appium_options(dict(config.get(self.CONFIG_CAPABILITIES) or {}))
+        self._record_on_failure = capabilities.pop("record_on_failure", False)
+        capabilities.pop("appium:record_on_failure", None)
+        if not isinstance(self._record_on_failure, bool):
+            raise OpticsError(Code.E0501, message="capabilities.record_on_failure must be true or false.")
+        self._failure_recording: AndroidFailureRecording | None = None
+
+        self.capabilities: Dict[str, Any] = capabilities
         self._capture_responses = self.capabilities.get("capture_responses", False)
         if not isinstance(self._capture_responses, bool):
             raise OpticsError(Code.E0501, message="Appium capability capture_responses must be a boolean")
@@ -562,6 +597,8 @@ class Appium(DriverInterface):
         self._restore_network(self.driver)
         try:
             internal_logger.info("Cleaning up existing driver before starting new session")
+            if self._failure_recording is not None:
+                self._failure_recording.stop()
             self.driver.quit()
         except Exception as cleanup_error:
             internal_logger.warning(f"Failed to clean up existing driver: {cleanup_error}")
@@ -650,6 +687,8 @@ class Appium(DriverInterface):
             if self._active_platform() == ANDROID and _starts_in_web(options.to_capabilities()):
                 # Web lookups enter the web per call, so a browser or autoWebview session goes back to native.
                 self.driver.switch_to.context(self.NATIVE_CONTEXT)
+            if self._failure_recording is not None and self._active_platform() == ANDROID:
+                self._failure_recording.start(self.driver)
             return new_session_id
         except OpticsError:
             self.driver = None
@@ -941,31 +980,6 @@ class Appium(DriverInterface):
             capture_responses=self._capture_responses,
         )
 
-        class SessionAttachmentWebDriver(webdriver.Remote):
-            def __init__(
-                self,
-                command_executor: str | AppiumConnection,
-                options: Any,
-                target_session_id: str,
-                client_config: Optional[AppiumClientConfig] = None,
-            ) -> None:
-                self._target_session_id = target_session_id
-                super().__init__(
-                    command_executor=command_executor,
-                    options=options,
-                    client_config=client_config,
-                )
-
-            def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-                if command == Appium.COMMAND_NEW_SESSION:
-                    return {
-                        Appium.RESPONSE_VALUE: {
-                            Appium.CAP_SESSION_ID: self._target_session_id,
-                            Appium.RESPONSE_CAPABILITIES: {},
-                        },
-                    }
-                return super().execute(command, params)
-
         try:
             options = self._get_options_for_attach()
             attached_driver = SessionAttachmentWebDriver(
@@ -1051,6 +1065,8 @@ class Appium(DriverInterface):
                 self.event_sdk.capture_event(event_name)
             try:
                 self._restore_network(self.driver)
+                if self._failure_recording is not None:
+                    self._failure_recording.stop()
                 self.driver.quit()
             except Exception as e:
                 internal_logger.warning(f"Failed to end Appium session {current_session_id}: {e}")
@@ -2517,16 +2533,16 @@ class Appium(DriverInterface):
         return tv_page_source.page_source(driver.execute_script) if self.is_web_ui() else driver.page_source
 
     @supported_on(*MOBILE)
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
         """Read Android logcat or iOS syslog/crashlog, buffering lines here because Appium returns only new lines per read."""
         driver = self._require_driver()
         platform = self._active_platform()
         if platform not in LOG_TYPES:
             raise OpticsError(Code.E0105, message="Get Logs needs a session whose platformName is Android or iOS.")
-        self._logs.drain(lambda: self._device_logs(driver, platform))
+        self._logs.drain(lambda: self._device_logs(driver, platform, own_only))
         return self._logs.read(since_last_call)
 
-    def _device_logs(self, driver: WebDriver, platform: str) -> list[LogRecord]:
+    def _device_logs(self, driver: WebDriver, platform: str, own_only: bool) -> list[LogRecord]:
         """Every log type the platform has that the server can read; E0105 when it can read none of them."""
         records: list[LogRecord] = []
         refused: list[str] = []
@@ -2537,7 +2553,7 @@ class Appium(DriverInterface):
                 raise_if_session_dead(e)
                 refused.append(f"{kind}: {e.msg}")
                 continue
-            records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()]))
+            records.extend(self._app_lines(kind, [appium_record(kind, entry) for entry in entries or ()], own_only))
         if len(refused) == len(LOG_TYPES[platform]):
             raise OpticsError(Code.E0105, message=(
                 f"The Appium server keeps no device log for this session ({'; '.join(refused)}). "
@@ -2547,12 +2563,36 @@ class Appium(DriverInterface):
             internal_logger.debug(f"[Get Logs] Skipped a log type the server could not read: {reason}")
         return records
 
-    def _app_lines(self, kind: str, records: list[LogRecord]) -> list[LogRecord]:
+    def _app_lines(self, kind: str, records: list[LogRecord], own_only: bool) -> list[LogRecord]:
         """Logcat cut to the lines of the app the session names; the whole device's when it names none."""
         app = self._own_app() if kind == "logcat" else None
         if not app:
             return records
-        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records)
+        return self._app_logcat.setdefault(app, AppLogcat(app)).lines(records, own_only)
+
+    def unscoped_logs(self) -> Optional[str]:
+        platform = self._active_platform()
+        if platform == self.PLATFORM_IOS:
+            return "the iOS system and crash logs hold every app on the device"
+        if platform == self.PLATFORM_ANDROID and not self._own_app():
+            return "the session names no app (appium:appPackage), so logcat holds every app on the device"
+        return None
+
+    def start_run_artifacts(self, output_dir: str) -> Callable[[bool], list[Path]] | None:
+        if not self._record_on_failure or self._active_platform() != ANDROID:
+            return None
+        recording = self._failure_recording = AndroidFailureRecording(output_dir)
+        if self.driver is not None and not isinstance(self.driver, SessionAttachmentWebDriver):
+            recording.start(self.driver)
+
+        def finish(failed: bool) -> list[Path]:
+            try:
+                return recording.finish(failed)
+            finally:
+                if self._failure_recording is recording:
+                    self._failure_recording = None
+
+        return finish
 
     def _network_owner(self, driver: WebDriver) -> tuple[str, str, str]:
         """The device at the session's Appium server. A session that reports no ``deviceUDID`` owns only what it saved

@@ -52,11 +52,12 @@ def _project(path, driver, capabilities, cases, modules, server=None):
 
 
 def _run_and_fail(path, runner):
+    project = str(path)
     if runner == "pytest":
         with pytest.raises(OpticsError, match="Pytest execution failed"):
-            run_project(str(path), runner=runner, use_printer=False)
+            run_project(project, runner=runner, use_printer=False)
     else:
-        assert run_project(str(path), runner=runner, use_printer=False) is False
+        assert run_project(project, runner=runner, use_printer=False) is False
 
 
 def _cases(path):

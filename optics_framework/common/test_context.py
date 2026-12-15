@@ -19,6 +19,8 @@ case_start_guard: ContextVar[Callable[[], AbstractContextManager[None]]] = Conte
     "case_start_guard", default=nullcontext,
 )
 repeat_recorder: ContextVar[Any] = ContextVar("repeat_recorder", default=None)
+# What a dry run's checks found on the step in progress that fails only a run that reaches it; None outside a dry-run step.
+dry_run_warnings: ContextVar[list[str] | None] = ContextVar("dry_run_warnings", default=None)
 
 
 def observe_nested_step(module: str, index: int, keyword: str):

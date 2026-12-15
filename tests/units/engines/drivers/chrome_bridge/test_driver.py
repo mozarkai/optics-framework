@@ -14,6 +14,7 @@ from optics_framework.engines.drivers.chrome import Chrome
 from optics_framework.engines.drivers.chrome_bridge.client import BridgeError
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
 from optics_framework.helper.execute import run_project
+from optics_framework.optics import Optics
 
 from .conftest import EXTENSION_ENTRY, REAL_POPEN, FakeError, FakeExtensionHost, kill_pid, seed_profiles, wait_until
 
@@ -258,3 +259,25 @@ def test_locator_spellings_map_to_extension_queries(locator, query):
 
 def test_zero_size_element_has_no_box():
     assert ChromeElement.from_bridge({"ref": "r1", "rect": {"x": 5, "y": 5, "width": 0, "height": 20}}).bbox() is None
+
+
+def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "page.logs":
+            entries = [] if params.get("sinceSeq") is None else [{"source": "console", "level": "error", "message": "checkout failed"}]
+            return {"entries": entries, "nextSeq": 1}
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        optics = Optics()
+        optics.setup(config={
+            "driver_sources": [{"chrome": {"enabled": True, "capabilities": ATTACH}}],
+            "elements_sources": [{"chrome_screen": {"enabled": True}}],
+            "execution_output_path": str(tmp_path),
+        })
+        try:
+            optics.launch_app()
+            logs = optics.get_logs(level="all")
+        finally:
+            optics.quit()
+    assert [(r["level"], r["message"]) for r in logs] == [("error", "checkout failed")]
