@@ -170,6 +170,7 @@ class _Pool:
                         self.notes[name].append(phone)
                 self._leftovers()
                 self.report.close()
+                report_failed = report_write_failed(self.report)
                 flaky = self.trace.publish(self.report.testsuites) if self.trace is not None else []
                 elapsed = time.monotonic() - started
                 page = write_report(PoolRun(
@@ -186,7 +187,7 @@ class _Pool:
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
-        return not report_write_failed(self.report) and bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+        return not report_failed and bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
 
     def _abort_workers(self) -> None:
         """Close every worker's pipes on a pool exception and release every leased session so nothing leaks or hangs."""

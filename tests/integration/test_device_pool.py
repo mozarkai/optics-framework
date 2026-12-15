@@ -778,10 +778,13 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
 
 
-def test_passing_pool_fails_when_the_combined_report_cannot_be_written(tmp_path, cli):
+@pytest.mark.parametrize("block_html", [False, True])
+def test_passing_pool_fails_when_the_combined_report_cannot_be_written(tmp_path, cli, block_html):
     folder = _project(tmp_path, _devices("PH1", "PH2"), [("Passing case", "Pause")])
     report = folder / "execution_output" / "junit_output.xml"
     report.mkdir(parents=True)
+    if block_html:
+        (report.parent / "report.html").mkdir()
 
     result = cli("execute", str(folder), "--on", "PH*", "--output", "none")
 
