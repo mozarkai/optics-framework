@@ -233,25 +233,42 @@ class Session:
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
 
-    def _case_driver(self) -> DriverInterface:
-        instances = self.driver.instances if self.driver else ()
-        if len(instances) != 1:
-            raise OpticsError(Code.E0501, "case_isolation requires exactly one driver per device.")
-        return instances[0]
+    def _case_drivers(self) -> list[DriverInterface]:
+        drivers = self.driver.instances if self.driver else []
+        if not drivers:
+            raise OpticsError(Code.E0501, "A fresh session needs a driver, and this device has none.")
+        return drivers
+
+    def _start_fresh(self) -> None:
+        """Start the first driver that can, and end the session that each driver after it holds, so a step that falls
+        back to one finds nothing of the case before."""
+        drivers = self._case_drivers()
+        for number, driver in enumerate(drivers, 1):
+            try:
+                driver.start_isolated_case()
+            except Exception:
+                if number == len(drivers):
+                    raise
+                internal_logger.warning("%s could not start a fresh session; trying the next driver", type(driver).__name__)
+                continue
+            for spare in drivers[number:]:
+                spare.terminate()
+            return
 
     def validate_case_isolation(self) -> None:
         for part in self.devices.values() if self.devices else (self,):
             try:
-                part._case_driver().validate_case_isolation()
+                for driver in part._case_drivers():
+                    driver.validate_case_isolation()
             except OpticsError as error:
                 prefix = f"Device {part.device}: " if part.device else ""
                 raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
 
-    def start_isolated_case(self, devices: set[str] | None) -> None:
+    def start_isolated_case(self, devices: set[str] | None = None) -> None:
         parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
         for part in parts:
             try:
-                part.on_device(part._case_driver().start_isolated_case)
+                part.on_device(part._start_fresh)
             except Exception as error:
                 device = f" on device {part.device}" if part.device else ""
                 raise OpticsError(
