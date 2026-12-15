@@ -309,6 +309,29 @@ def test_appium_web_pages_show_only_what_no_ancestor_that_contains_it_clips(serv
     assert dict(zip(PINNED_SHOWN, shown)) == PINNED_SHOWN
 
 
+def test_a_tv_page_source_shows_only_what_no_ancestor_that_contains_it_clips(server_url):
+    """A TV's element list and its text lookups read its page source, which hides what Assert Visibility on the same
+    TV hides: a hidden node keeps no text. Chrome stands in for a TV's web app as webOS 4 runs it."""
+    pytest.importorskip("appium")
+    from selenium import webdriver
+
+    from optics_framework.engines.drivers.tv_page_source import page_source
+    from tests.units.fake_appium import ChromeOnATv
+
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    # Tall enough for all of pinned.html, so that the faded rows test opacity and not the window's edge.
+    options.add_argument("--window-size=1280,1024")
+    browser = webdriver.Remote(server_url, options=options)
+    try:
+        browser.get((FIXTURE / "pinned.html").as_uri())
+        root = ET.fromstring(page_source(ChromeOnATv(browser).execute_script))  # nosec B314 - the page's own snapshot
+    finally:
+        browser.quit()
+    texts = {" ".join(node.text.split()) for node in root.iter() if node.text and node.text.strip()}
+    assert {label: label in texts for label in PINNED_SHOWN} == PINNED_SHOWN
+
+
 def test_a_journey_reads_what_the_page_copied_and_pastes_what_it_set(tmp_path, server_url):
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{(FIXTURE / 'clipboard.html').as_uri()}",
