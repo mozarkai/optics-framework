@@ -31,6 +31,7 @@ from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES, _humanize_keyw
 from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
+from optics_framework.common.response_capture import CAPTURE_RESPONSES, reads_responses_when_asked
 from optics_framework.common.strategies import LocatorStrategy
 from optics_framework.common.agent_core import (
     ADVICE,
@@ -170,7 +171,10 @@ _KEYWORD_PAGES = {"ActionKeyword": "actions", "AppManagement": "app", "Verifier"
 _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
-_CAPTURE_HINT = "Start a new session with capabilities.capture_responses: true to wait for Android Chrome and WebView responses."
+_CAPTURE_HINTS = {
+    "appium": "Start a new session with capabilities.capture_responses: true to wait for Android Chrome and WebView responses.",
+    "selenium": "Start a new session with capabilities.capture_responses: true to wait for the browser's responses.",
+}
 _DRIVER_HINT = (
     'The driver is appium, playwright, chrome, selenium, ble or tn3270. A desktop app uses driver="appium" with '
     'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
@@ -1259,12 +1263,10 @@ class _Device(BaseModel):
         return config, _setup_lines(self.driver, capabilities)
 
     def hints(self) -> dict[str, str]:
-        """What turns on a keyword these capabilities leave off: wait_for_response on Android Appium."""
-        caps = promote_appium_options(self.capabilities)
-        platform = str(caps.get("platformName") or caps.get("appium:platformName") or "").strip().lower()
-        if self.driver != "appium" or platform != "android" or caps.get("capture_responses") is True:
+        """What turns on a keyword these capabilities leave off: wait_for_response on Selenium and Android Appium."""
+        if self.capabilities.get(CAPTURE_RESPONSES) is True or not reads_responses_when_asked(self.driver, self.capabilities):
             return {}
-        return {"wait_for_response": _CAPTURE_HINT}
+        return {"wait_for_response": _CAPTURE_HINTS[self.driver]}
 
 
 _DEVICES_NOTE = "Pass session_id on every call. A value kept with store_as on one device is ${name} on each of them."
@@ -1531,6 +1533,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         capabilities: Annotated[dict[str, Any], Field(
             description=(
                 "Driver capabilities. appium: capture_responses (true lets wait_for_response read Android Chrome and WebView responses). "
+                "selenium: capture_responses (true lets wait_for_response read the browser's responses). "
                 "chrome: profile (a row's selector from optics://browser-profiles), browser (a row's browser) "
                 "and tab (auto, new, active). "
                 "ble: platform, frame {width, height}, serial, host."
