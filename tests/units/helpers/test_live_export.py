@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, Call, Focus, Prepared, Step
 from optics_framework.common.error import Code, OpticsError
@@ -36,6 +37,7 @@ def _controller(tmp_path, keyword_map, elements=None):
     ctrl = LiveController.__new__(LiveController)
     ctrl.keyword_map = keyword_map
     ctrl._action_keyword = None
+    ctrl._heals = HealRecord()
     ctrl.recorded, ctrl.saved = [], True
     ctrl.trace = trajectory.Builder()
     ctrl._focus = Focus()

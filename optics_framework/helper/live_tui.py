@@ -33,6 +33,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from optics_framework.common import locator_health
 from optics_framework.common.error import OpticsError
 from optics_framework.helper.live import (
     LiveController, ActionResult, NLStep, NLSummary,
@@ -321,6 +322,8 @@ class LiveTUI:
             msg_style = {ActionStatus.FAIL: "class:fail", ActionStatus.WARN: "class:warn"}.get(result.status, _META)
             out.append((msg_style, f"  {result.message}"))
         out.append(("", "\n"))
+        for rescue in result.rescued:
+            out.append(("class:warn", f"{detail_lead}{locator_health.describe(rescue)}\n"))
         if result.status == ActionStatus.PASS:
             rows = format_log_rows(result.keyword, result.value, _LOG_CHARS) or []
             out += [(_META, f"{detail_lead}{row}\n") for row in rows]
@@ -762,6 +765,7 @@ class LiveTUI:
                 pending.params = result.params
                 pending.elapsed = result.elapsed
                 pending.strategy = result.strategy
+                pending.rescued = result.rescued
                 pending.message = result.message
                 pending.value = result.value
             except Exception as exc:  # noqa: BLE001 - never crash the UI
