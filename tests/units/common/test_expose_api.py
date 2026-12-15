@@ -151,6 +151,32 @@ def test_a_session_with_self_heal_on_stops_and_leaves_the_server(client, monkeyp
     assert server.commands("quit") == [("quit",)]
 
 
+@pytest.mark.parametrize(("engine", "status"), [("openai", 200), ("gemini", 400)],
+                         ids=["the session's LLM", "an engine the session does not enable"])
+def test_a_served_session_takes_a_decision_model_only_from_its_own_llm(client, monkeypatch, engine, status):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "large-model",
+        "decision_models": {"features": {"recording_cleanup": {"engine": engine, "model": "small-model"}}},
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    if started.status_code == 200:
+        client.delete(f"/v1/sessions/{started.json()['session_id']}/stop")
+
+    assert started.status_code == status, started.text
+    if status == 400:
+        assert started.json()["detail"]["code"] == "E0501"
+        assert "decision_models.features.recording_cleanup.engine" in started.json()["detail"]["message"]
+
+
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
                          ids=["its app does not come to the front", "its request is cancelled while its driver opens"])
 def test_a_session_that_does_not_start_ends_its_driver(monkeypatch, cancelled, error):
