@@ -79,7 +79,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
-from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
+from optics_framework.common.error import NoWebContent, OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
@@ -2289,8 +2289,7 @@ class Appium(DriverInterface):
             driver.switch_to.context(fallback)
             self._ios_web_context = fallback
             return
-        raise OpticsError(
-            Code.E0201,
+        raise NoWebContent(
             message="No visible web content in the app in front. An app's WKWebView is automatable only when the app "
                     "sets isInspectable; on a real device, also turn on Web Inspector and Remote Automation in "
                     "Settings > Apps > Safari > Advanced.",
@@ -2329,8 +2328,7 @@ class Appium(DriverInterface):
         if owned:
             app_webviews = sum(_is_app_webview_page(page) for webview in owned for page in webview["pages"])
             return _context_name(owned[0]), owned[0]["pages"][0].get("url"), app_webviews
-        raise OpticsError(
-            Code.E0201,
+        raise NoWebContent(
             message=f"No web content found in the foreground app '{package}'. An app's "
                     "WebView is automatable only when the app enables WebView debugging.",
         )

@@ -437,6 +437,13 @@ class ElementNotFound(OpticsError):
         return ElementNotFound.describe(tuple(locator for e in errors for locator in e.locators))
 
 
+class NoWebContent(OpticsError):
+    """The app in front shows no web page that can be read: none at all, or one whose debugging is off."""
+
+    def __init__(self, message: str):
+        super().__init__(Code.E0201, message=message)
+
+
 class NotActed(OpticsError):
     """An action that was refused before anything went to the device, so the step can run again and repeat nothing."""
 
