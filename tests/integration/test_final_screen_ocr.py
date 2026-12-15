@@ -453,3 +453,12 @@ def test_a_case_named_like_the_screen_check_keeps_its_own_generated_test(tmp_pat
     folder = _project(tmp_path / "shop", BROWSER, [("Open", "Launch App", origin + "/")], "test_case,test_step\non-screen-error-detection,Open\n")
     made, ran, said = _generate_and_run(cli, folder, "pytest")
     assert (made, ran, re.search(r"(\d+) passed", said)[1]) == (0, 0, "2"), said[-3000:]
+
+
+def test_a_module_named_like_the_registering_keyword_leaves_the_generated_robot_setup_alone(tmp_path, cli, chromium, screen_server):
+    pytest.importorskip("robot")
+    origin, _ = screen_server
+    folder = _project(tmp_path / "shop", BROWSER, [("Add Error Definitions", "Launch App", origin + "/expired")],
+                      "test_case,test_step\nCheckout,Add Error Definitions\n")
+    made, ran, said = _generate_and_run(cli, folder, "robot")
+    assert (made, ran, SHOWN in said, "expected 0 arguments" in said) == (0, 1, True, False), said[-3000:]

@@ -891,7 +891,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "            Add Element    ${name}    ${value}",
             "        END",
             "    END",
-            *(["    Add Error Definitions    ${session_data}[error_definitions]"] if "error_definitions" in session else []),
+            *(["    optics_framework.optics.Optics.Add Error Definitions    ${session_data}[error_definitions]"] if "error_definitions" in session else []),
         ]
 
 
