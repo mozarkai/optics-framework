@@ -66,9 +66,12 @@ def _cases(path):
 
 
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
-@pytest.mark.parametrize("driver", ["playwright", "selenium"])
+@pytest.mark.parametrize("driver", ["playwright", "playwright-cdp", "selenium"])
 def test_case_browser_is_fresh_and_hooks_share_it(tmp_path, request, checkout, runner, driver):
-    if driver == "playwright":
+    if driver == "playwright-cdp":
+        server = request.getfixturevalue("remote_headless_chromium")
+        driver = "playwright"
+    elif driver == "playwright":
         api = pytest.importorskip("playwright.sync_api")
         with api.sync_playwright() as pw:
             try:
@@ -77,6 +80,8 @@ def test_case_browser_is_fresh_and_hooks_share_it(tmp_path, request, checkout, r
                 if os.environ.get("CI"):
                     raise
                 pytest.skip(f"Chrome channel unavailable: {error}")
+        server = None
+    if driver == "playwright":
         origin = checkout.rsplit("/", 1)[0]
         capabilities = {
             "channel": "chrome", "headless": True,
@@ -84,7 +89,6 @@ def test_case_browser_is_fresh_and_hooks_share_it(tmp_path, request, checkout, r
                 {"name": "login", "value": "demo-seed"},
             ]}]},
         }
-        server = None
         seed_check = [
             ("Open", "Execute Script", "return localStorage.getItem('login')", "store_as=login"),
             ("Open", "Assert Equality", "${login}", "demo-seed"),
@@ -224,3 +228,13 @@ def test_unavailable_browser_only_fails_the_case_that_uses_it(tmp_path, server_u
     error = cases["Test Setup (Use backup)"].find("error")
     assert error.get("device") == "Backup"
     assert "on device Backup" in error.get("message", "")
+
+
+def test_isolation_refuses_to_replace_an_existing_remote_context(tmp_path, remote_headless_chromium, checkout):
+    _project(tmp_path, "playwright", {"context": "existing"}, [("Checkout", "Open")],
+             [("Open", "Launch App", checkout)], remote_headless_chromium)
+
+    _run_and_fail(tmp_path, "test_runner")
+
+    assert _cases(tmp_path)["Checkout"].get("status") == "ERROR"
+    assert "context: existing" in (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
