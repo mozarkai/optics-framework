@@ -97,8 +97,7 @@ jobs:
         run: |
           MARKER="<!-- optics-benchmark-gate -->"
           BODY=$(printf "%s\n%s" "$MARKER" "$(cat bench-summary.md)")
-          EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
-            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1)
+          EXISTING_ID=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" --jq "[.[] | select(.body | contains(\"${MARKER}\")) | .id]" | jq -s 'add[0] // empty')
           if [ -n "$EXISTING_ID" ]; then
             gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
           else
@@ -107,4 +106,6 @@ jobs:
 
       - name: Fail job on benchmark regression
         if: github.event_name == 'pull_request' && steps.gate.outputs.exit_code != '' && steps.gate.outputs.exit_code != '0'
-        run: exit "${{ steps.gate.outputs.exit_code }}"
+        env:
+          GATE_EXIT_CODE: ${{ steps.gate.outputs.exit_code }}
+        run: exit "$GATE_EXIT_CODE"
