@@ -385,6 +385,7 @@ MISSING = "Module 'Missing' not found in modules."
     ([("Condition", "${outer}")], None, None),
     ([("Condition", "!${missing}.real", "Small")], None, None),
     ([("Condition", "!${x}.real", "Small")], "Expression '_var_0.real' refused: Attribute is not allowed", None),
+    ([("Condition", "!'${x}'.real", "Small")], None, None),
     ([("Condition", "${pick}", "store_as=pick")], MISSING, None),
     ([("Evaluate", "${count}", "2"), ("Condition", "${count} >", "Small")], "Cannot evaluate the condition '${count} >'", None),
 ], ids=["no params", "a first condition that names no module and does not parse", "a first condition the evaluator refuses",
@@ -394,6 +395,7 @@ MISSING = "Module 'Missing' not found in modules."
         "a lone element target that names a module", "a target only another branch defines",
         "a lone target only another branch defines", "a lone target an element names through another",
         "a negated refused condition whose name a run lacks", "a negated refused condition whose names resolve",
+        "a negated refused condition with a quoted name",
         "a lone target the step stores over", "a first condition with a name an earlier step defines that does not parse"])
 def test_a_dry_run_fails_a_condition_only_where_every_run_fails(run, device, capsys, tmp_path, steps, failure, warning):
     project = ({**BRANCHES, "M": steps}, {"TC": ["M"]})
