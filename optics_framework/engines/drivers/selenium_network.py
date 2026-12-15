@@ -2,7 +2,9 @@
 
 import asyncio
 import base64
+import ctypes
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -30,6 +32,25 @@ _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 _PARKED_LIMIT = 200
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
 _BIDI_POLL_S = 0.005
+
+
+if sys.platform == "win32" and time.get_clock_info("time").resolution > 0.001:
+    # Before Python 3.13, time.time() on Windows moves in 15.6 ms ticks; 3.13 reads this clock instead.
+    _FILETIME_EPOCH_MS = 11_644_473_600_000  # from 1601-01-01, where FILETIME counts, to 1970-01-01
+
+    def _wall_ms() -> float:
+        filetime = ctypes.c_uint64()
+        ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(filetime))
+        return filetime.value / 10_000 - _FILETIME_EPOCH_MS
+
+    def _wall_resolution_ms() -> float:
+        return 0.0001
+else:
+    def _wall_ms() -> float:
+        return time.time() * 1000
+
+    def _wall_resolution_ms() -> float:
+        return time.get_clock_info("time").resolution * 1000
 
 
 def _version(version: str) -> tuple[int, ...]:
@@ -159,7 +180,7 @@ class BidiNetworkSource:
         events before its reply to a BiDi command, and the event loop handles them in turn.
         """
         if self._clock_offset_ms is not None:
-            self._action_ms = time.time() * 1000 + self._clock_offset_ms
+            self._action_ms = _wall_ms() + self._clock_offset_ms
         contexts, loop = self._contexts, self._loop
         if contexts is not None and loop is not None:
             try:
@@ -181,16 +202,15 @@ class BidiNetworkSource:
         """How far the browser's clock is from this machine's, which a remote browser's can be."""
         self._clock_offset_ms, self._action_ms = None, float("-inf")
         try:
-            before = time.time() * 1000
+            before = _wall_ms()
             browser_ms = float(driver.execute_script("return Date.now()"))
-            after = time.time() * 1000
+            after = _wall_ms()
         except Exception as e:  # without the clock, only the order events arrive in decides
             internal_logger.debug("[Selenium] The browser's clock was not read: %s", e)
             return
         self._clock_offset_ms = browser_ms - (before + after) / 2
-        # time.time() lags by up to its resolution (15.6 ms on Windows before Python 3.13),
-        # so the offset can be too large by that much.
-        self._clock_error_ms = (after - before) / 2 + 1 + time.get_clock_info("time").resolution * 1000
+        # A reading lags by up to its clock's resolution, so the offset can be too large by that much.
+        self._clock_error_ms = (after - before) / 2 + 1 + _wall_resolution_ms()
 
     def _start_loop(self) -> None:
         self.capture = NetworkCapture()
