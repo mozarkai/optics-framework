@@ -479,6 +479,11 @@ def _value(calls: Sequence[Call], table: Mapping[str, str]) -> str:
     return next((v for v in values if isinstance(v, str) and v), "")
 
 
+def _written(calls: Sequence[Call]) -> tuple[str, str]:
+    """The call that writes a value, with that value; both empty when none does."""
+    return next(((c.keyword, value) for c in calls if (value := _value([c], VALUE_PARAMS))), ("", ""))
+
+
 def _is_locator(item: str) -> bool:
     return utils.is_terminal_locator(item) or utils.determine_element_type(item.strip()) in _LOCATOR_TYPES
 
@@ -830,9 +835,12 @@ class Focus:
     def __init__(self) -> None:
         self.field: Field | None = None
 
-    def into(self, named: Field | None, screen: Callable[[], Snapshot | None]) -> Field:
-        """The field a step's value goes into, the focused one judged on ``screen``; unknown stands for every field."""
-        if named:
+    def into(self, keyword: str, named: Field | None, screen: Callable[[], Snapshot | None]) -> Field | None:
+        """The field a step's value goes into, the focused one judged on ``screen``; unknown stands for every field.
+
+        None when the value goes into no field, as with the clipboard, a prompt answer, Speak or tones.
+        """
+        if named or keyword not in TYPED_VALUE_PARAMS:
             return named
         row, _, raws = self.field or (None, None, ("",))
         return row, screen(), raws
@@ -845,11 +853,22 @@ class Focus:
             self.field = None
 
 
-def typed_secret(field: Field, value: str, elements: Collection[str] = ()) -> bool:
+def typed_secret(field: Field, value: str, elements: Collection[str] = (), typed: bool = True) -> bool:
     """True when ``value`` goes into a secret field and is not a ``${name}`` the caller fills from ``elements``."""
     if not value or whole_var_name(value) in elements:
         return False
-    return any(is_secret(field[0], field[1], raw) for raw in field[2])
+    return any(is_secret(field[0], field[1], raw, typed) for raw in field[2])
+
+
+def written_secret(keyword: str, value: str, into: Field | None, elements: Collection[str] = ()) -> bool:
+    """Whether the ``value`` that ``keyword`` writes is a secret to record as an element.
+
+    It is when it is marked ``@:``, already registered as a secret, or goes ``into`` a secret field. A ``${name}`` of
+    ``elements`` stays a reference.
+    """
+    if whole_var_name(value) in elements:
+        return False
+    return is_secret_value(value) or (into is not None and typed_secret(into, value, typed=keyword in TYPED_VALUE_PARAMS))
 
 
 def mask_typed_secret(value: str) -> None:
@@ -857,8 +876,10 @@ def mask_typed_secret(value: str) -> None:
     register_config_secret("secret", value)
 
 
-def secret_hint(field: Field) -> str:
+def secret_hint(field: Field | None) -> str:
     """The word of ``field`` that names it as secret, used to name the element that holds its value."""
+    if field is None:
+        return ""
     row = field[0]
     words = (row.name, row.label, row.rid.rsplit("/", 1)[-1], row.hint) if row is not None else ()
     names = (raw for raw in field[2] if not _is_locator(raw))
@@ -1051,8 +1072,9 @@ class AgentSession:
         named = None
         if p.tried:
             named = (p.row, before, ("",) if p.row else p.tried)
-        into = self._focus.into(named, lambda: before)
-        secret = self._mask_if_secret(p, into)
+        keyword, written = _written(p.calls)
+        into = self._focus.into(keyword, named, lambda: before)
+        secret = self._mask_if_secret(keyword, written, into)
         with trajectory.collecting_heals() as heals:
             result, strategy, error, resolved = await self._run_calls(p)
         typed = _value(resolved, TYPED_VALUE_PARAMS) if resolved else _value(p.calls, TYPED_VALUE_PARAMS)
@@ -1101,32 +1123,22 @@ class AgentSession:
     def _known_element_names(self) -> set[str]:
         return {*(self.elements or ()), *self.recorder.elements, *self.recorder.existing}
 
-    def _mask_if_secret(self, p: Prepared, into: Field) -> bool:
-        """Whether the value ``p`` writes is a new secret to record; if so, mask it.
+    def _mask_if_secret(self, keyword: str, written: str, into: Field | None) -> bool:
+        """Whether the value ``keyword`` writes is a new secret to record; if so, mask it.
 
         A whole ``${name}`` that already names an element keeps that reference in the
         recording. Its resolved payload is still masked in logs when secret.
-        A value that goes into no field (the clipboard, Speak, tones) is secret only when marked ``@:`` or already registered.
-        Typed text and assert_text still use the focused/target field for secrecy.
         """
-        typed = _value(p.calls, TYPED_VALUE_PARAMS)
-        written = typed or _value(p.calls, VALUE_PARAMS)
         if not written:
             return False
         known = self._known_element_names()
-        fieldless = not typed and not p.tried
         name = whole_var_name(written)
         if name and name in known:
             payload = (self._element_values(name) or [written])[0]
-            if name in self.recorder.secrets or is_secret_value(payload) or (
-                not fieldless and typed_secret(into, payload, known)
-            ):
+            if name in self.recorder.secrets or written_secret(keyword, payload, into, known):
                 mask_typed_secret(utils.strip_sensitive_prefix(payload))
             return False
-        if fieldless:
-            secret = is_secret_value(written)
-        else:
-            secret = typed_secret(into, written, known) or is_secret_value(written)
+        secret = written_secret(keyword, written, into, known)
         if secret:
             mask_typed_secret(utils.strip_sensitive_prefix(written))
         return secret

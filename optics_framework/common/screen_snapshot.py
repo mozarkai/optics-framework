@@ -693,8 +693,11 @@ def _locator_key(locator: str) -> str:
     return "".join(locator.strip().removeprefix(_XPATH).removeprefix("css=").replace("'", '"').split())
 
 
-def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
-    """True when a value typed into ``row``, ``raw`` or, with neither, an unknown field must not be recorded."""
+def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "", typed: bool = True) -> bool:
+    """True when a value typed into ``row``, ``raw`` or, with neither, an unknown field must not be recorded.
+
+    A value not ``typed`` is compared with that element, so only a secret field itself counts, not a message near one.
+    """
     if snap is not None:
         key = _locator_key(raw)
         if row is None and key:
@@ -707,8 +710,10 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
         else:
             unknown = not key or utils.determine_element_type(raw) in ("XPath", "CSS")
         # A value typed into no known input goes into the focused field, so any secret field on the screen counts.
-        if unknown and any(_holds_secret(r) for r in snap.all_rows):
+        if typed and unknown and any(_holds_secret(r) for r in snap.all_rows):
             return True
+    if row is not None and not typed:
+        return _holds_secret(row)
     return (row is not None and row.secret) or "SecureTextField" in raw or _names_secret(raw)
 
 
