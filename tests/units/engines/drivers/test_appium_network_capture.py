@@ -416,7 +416,8 @@ def test_remote_caller_hides_driver_error_and_keeps_ssrf_guard_with_deadline(mon
     assert executor._client_config.timeout == 30
 
 
-def test_execute_runner_captures_and_stores_android_response(monkeypatch, tmp_path):
+def _checkout_project(monkeypatch, tmp_path, capture: str) -> str:
+    """A project whose module places an order and waits for its response; ``capture`` is a capabilities line."""
     monkeypatch.setenv("OPTICS_SKIP_PREFLIGHT", "1")
     fake = FakeChromeDriver()
     server = fake.build_server()
@@ -441,7 +442,7 @@ def test_execute_runner_captures_and_stores_android_response(monkeypatch, tmp_pa
         "        platformName: Android\n"
         "        appium:automationName: UiAutomator2\n"
         "        appium:appPackage: org.optics.checkout\n"
-        "        capture_responses: true\n"
+        f"{capture}"
         "elements_sources:\n"
         "  - appium_find_element: {enabled: true}\n",
         encoding="utf-8",
@@ -454,8 +455,24 @@ def test_execute_runner_captures_and_stores_android_response(monkeypatch, tmp_pa
         "PlaceOrder,Wait For Response,/api/orders,POST,200,path=$.id,condition=$ == 'ord-42',store_as=order\n",
         encoding="utf-8",
     )
+    return str(tmp_path)
 
-    assert run_project(str(tmp_path), use_printer=False) is True
+
+def test_execute_runner_captures_and_stores_android_response(monkeypatch, tmp_path):
+    assert run_project(_checkout_project(monkeypatch, tmp_path, "        capture_responses: true\n"), use_printer=False) is True
     case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase")
     assert case is not None
     assert case.get("status") == "PASS"
+
+
+@pytest.mark.parametrize(("capture", "passed"), [
+    ("", True),
+    ("        capture_responses: false\n", False),
+], ids=["a config that leaves capture_responses out", "a config that turns it off"])
+def test_a_suite_that_waits_for_a_response_reads_it_unless_its_config_turns_capture_off(monkeypatch, tmp_path, capture, passed):
+    assert run_project(_checkout_project(monkeypatch, tmp_path, capture), use_printer=False) is passed
+    case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase")
+    assert case is not None
+    failure = case.find(".//failure")
+    assert (case.get("status"), failure is not None and "Set capture_responses: true" in failure.get("message", "")) == (
+        ("PASS", False) if passed else ("FAIL", True))

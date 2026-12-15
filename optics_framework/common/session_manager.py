@@ -17,6 +17,7 @@ from optics_framework.common.factories import AudioSourceFactory, DeviceFactory,
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.idle_devices import IdleDevices
 from optics_framework.common.models import TestCaseNode, ElementData, ApiData, ModuleData, TemplateData, ErrorDefinitions
+from optics_framework.common.response_capture import waiting_devices, with_response_capture
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.events import get_event_manager_registry
 from optics_framework.common.logging_config import internal_logger
@@ -91,6 +92,21 @@ def _device_session(group: "Session", identifier: str, config: Config, shared: t
         raise OpticsError(error.code, message=f"Device {identifier} did not start", cause=error) from error
     device.group, device.device = group, identifier
     return device
+
+
+def _steps(test_cases: Optional[TestCaseNode]) -> Iterator[tuple[Optional[str], str]]:
+    """Each step of the run with the device it runs on: a test case's module, and each keyword of that module."""
+    case = test_cases
+    while case is not None:
+        module = case.modules_head
+        while module is not None:
+            yield module.device, module.name
+            keyword = module.keywords_head
+            while keyword is not None:
+                yield module.device, keyword.name
+                keyword = keyword.next
+            module = module.next
+        case = case.next
 
 
 def _terminate_drivers(session: "Session") -> None:
@@ -409,6 +425,8 @@ class SessionManager(SessionHandler):
             self._opening += 1
             ended = self._ended
         session_id = str(uuid.uuid4())
+        # Wait For Response reads responses on Appium and Selenium only when the session asks for them as it starts.
+        config = with_response_capture(config, waiting_devices(_steps(test_cases), modules.modules if modules else {}))
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
         # The session that holds a run's devices drives none itself, so it records none.
