@@ -211,17 +211,18 @@ def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> 
     """``text`` with each known secret, URL password, secret-named query value and ``@:`` value written as ``mask``."""
     known = {*(_active_secrets.get() or ()), *filter(None, extra)}
     ordered = sorted({*known, *_process_order}, key=len, reverse=True) if known else _process_order
-    # Report fields such as a stored response can already be JSON strings.
+    # Report fields such as a stored response can already be JSON strings, and a logged list or dict holds each
+    # text as Python writes it.
     if "\\" in text:
-        escaped = {
-            json.dumps(secret, ensure_ascii=ascii_only)[1:-1]
-            for secret in ordered
-            for ascii_only in (True, False)
-        }.difference(ordered)
-        for secret in sorted(escaped, key=len, reverse=True):
+        forms = {
+            *ordered,
+            *(json.dumps(secret, ensure_ascii=ascii_only)[1:-1] for secret in ordered for ascii_only in (True, False)),
+            *(repr(secret)[1:-1] for secret in ordered),
+        }
+        text = _masked_spans(text, [(at, at + len(form)) for form in forms if form for at in _occurrences(text, form)], mask)
+    else:
+        for secret in ordered:
             text = text.replace(secret, mask)
-    for secret in ordered:
-        text = text.replace(secret, mask)
     text = _URL_PASSWORD.sub(lambda found: f"{found.group(1)}{mask}@", text)
     text = _QUERY_PARAM.sub(lambda param: _masked_query_value(param, mask), text)
     # A marked value logged before its keyword registers it, or in a process that never does.
@@ -242,12 +243,17 @@ def mask_log_secrets(text: str, cut: bool = False) -> str:
     end = max((_cut_prefix(text, form) for form in forms), default=0) if cut else 0
     if end:
         spans.append((len(text) - end, len(text)))
+    return mask_secrets(_masked_spans(text, spans, "****"))
+
+
+def _masked_spans(text: str, spans: list[tuple[int, int]], mask: str) -> str:
+    """``text`` with each span written as ``mask``, overlapping spans merged first, so no match cuts into another."""
     masked, at = [], 0
     for start, stop in sorted(spans):
         if start > at or not masked:
-            masked += [text[at:start], "****"]
+            masked += [text[at:start], mask]
         at = max(at, stop)
-    return mask_secrets("".join([*masked, text[at:]]))
+    return "".join([*masked, text[at:]])
 
 
 def _written_forms(secret: str) -> set[str]:
