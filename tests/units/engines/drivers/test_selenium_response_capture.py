@@ -146,12 +146,11 @@ def test_the_browsers_stamp_decides_whether_a_late_request_counts(session, stamp
 
 
 def test_a_request_the_action_made_counts_on_a_clock_that_ticks_every_15_ms(monkeypatch):
-    """time.time() on Windows before Python 3.13 reads the system clock as of its last 15.625 ms tick."""
+    """A wall clock that reads the time as of its last 15.625 ms tick, as time.time() does on Windows before 3.13."""
     tick_s = 0.015625
     now_s = [1000 * tick_s - 0.0001]  # the clock is read just before a tick, so the reading lags by almost one
-    monkeypatch.setattr(selenium_network, "time", SimpleNamespace(
-        time=lambda: now_s[0] // tick_s * tick_s, get_clock_info=lambda name: SimpleNamespace(resolution=tick_s),
-    ))
+    monkeypatch.setattr(selenium_network, "_wall_ms", lambda: now_s[0] // tick_s * tick_s * 1000)
+    monkeypatch.setattr(selenium_network, "_wall_resolution_ms", lambda: tick_s * 1000)
     driver = SimpleNamespace(
         network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
         capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=lambda script: now_s[0] * 1000,
