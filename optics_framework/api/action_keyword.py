@@ -347,7 +347,7 @@ class ActionKeyword:
         # Breadcrumbs of recently-succeeded keywords, fed to the LLM as context on heal.
         self._recent_steps: "collections.deque[Tuple[str, list]]" = collections.deque(maxlen=10)
         self._heals = HealRecord()
-        self._heal_popup_stop: Optional[OpticsError] = None
+        self._heal_stop: Optional[OpticsError] = None
         self._heal_dispatch: Dict[str, Callable] = {
             "press_element": self.press_element,
             "long_press_element": self.long_press_element,
@@ -408,7 +408,7 @@ class ActionKeyword:
             )
         if trajectory.collecting():
             trajectory.report_heal(trajectory.heal_document(ctx.target(), result.ok, result.message, result.turns, started))
-        stop, self._heal_popup_stop = self._heal_popup_stop, None
+        stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
         self._log_heal_outcome(result, func_name, element, intent_args, value)
@@ -500,8 +500,9 @@ class ActionKeyword:
                 self.ai_self_heal_enabled = original_enabled
             return KeywordExecResult(ok=True)
         except OpticsError as exc:
-            if exc.code in _POPUP_STOPS:
-                self._heal_popup_stop = exc
+            # The action ran, or part of it did, or the device is gone: another turn would repeat it or fail the same way.
+            if exc.code in (*_POPUP_STOPS, Code.E0405, Code.E0106) or isinstance(exc, PartlyActed):
+                self._heal_stop = exc
                 raise
             return KeywordExecResult(ok=False, message=str(exc.message))
         except Exception as exc:  # noqa: BLE001 - never crash the heal loop
