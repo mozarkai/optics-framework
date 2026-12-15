@@ -28,7 +28,7 @@ from starlette.routing import Match, Route
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES
-from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
+from optics_framework.common import expose_api, keyword_outcome, locator_service, sound_match, trajectory, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
@@ -1145,8 +1145,8 @@ async def _locators(session_id: str, ref: str) -> dict[str, Any]:
         if session is None:
             raise Fail("session_lost", f"Session {sid} is no longer open.")
         x1, y1, x2, y2 = box
-        body = locator_routes.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
-        return await locator_routes.check_locked(session, body, expose_api._sharing(session))
+        body = locator_service.LocatorCheck(at=((x1 + x2) / 2, (y1 + y2) / 2))
+        return await locator_service.check_locked(session, body, expose_api._sharing(session))
 
     result = await _guarded(session_id, report)
     if isinstance(result, ToolResult):
