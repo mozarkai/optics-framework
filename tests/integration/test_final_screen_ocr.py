@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from optics_framework.common import expose_api
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import live_tui
 from optics_framework.helper.live import ActionStatus, LiveController
 from tests.integration.test_devices_sdk import PHONES, RATE_US, RIDE
@@ -406,3 +407,22 @@ def test_a_secret_in_an_error_text_is_masked_in_the_reply(client, screen_server)
     reply = _step(client, started, "Assert No Screen Errors")
     assert (reply.json()["detail"]["code"], "ERR_SESSION | critical | **** | Sign in again" in reply.text, "Session expired" in reply.text) == (
         "E0401", True, False), reply.text
+
+
+def test_the_sdk_masks_the_secrets_of_the_session_it_checks_not_of_the_one_used_last(chromium, screen_server):
+    from optics_framework.optics import Optics
+
+    origin, _ = screen_server
+    checked, other = Optics(BROWSER), Optics(BROWSER)
+    try:
+        checked.add_error_definitions(DEFINITIONS)
+        checked.store_element("password", "Session expired")
+        checked.launch_app(origin + "/expired")
+        other.store_element("password", "another-secret-value")
+        other.launch_app(origin + "/")
+        with pytest.raises(OpticsError) as caught:
+            checked.assert_no_screen_errors()
+    finally:
+        checked.quit()
+        other.quit()
+    assert (caught.value.code, "Session expired" in caught.value.message, "****" in caught.value.message) == (Code.E0401, False, True)
