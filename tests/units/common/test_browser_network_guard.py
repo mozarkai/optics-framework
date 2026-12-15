@@ -57,6 +57,7 @@ async def test_the_browser_guard_stops_after_the_browser_resets_a_tunnel_it_half
             stopping = asyncio.create_task(guard.stop())
             finished, _ = await asyncio.wait({stopping}, timeout=STOP_S)
             assert stopping in finished, f"the guard was still stopping {STOP_S:g}s after the browser reset its tunnel"
+            stopping.result()  # a stop that raised fails the test too
         finally:
             if stopping is not None:
                 stopping.cancel()
