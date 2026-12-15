@@ -682,11 +682,13 @@ class FlowControl:
             return
         invert = cond.startswith("!")
         actual = cond[1:].strip() if invert else cond
+        resolved, variables = _aliased_condition(actual)
         try:
-            expression.check_syntax(_aliased_condition(actual)[0])
+            expression.check_syntax(resolved)
         except OpticsError as e:
-            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves.
-            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual)):
+            # A run takes a negated condition it cannot evaluate as true (#1290); it refuses a part only once every name resolves
+            # and none sits inside quotes (_resolve_condition).
+            if invert and (e.code is not Code.E0406 or self._lacks_a_name(actual) or variables.keys() - _names_in(resolved)):
                 return
             if e.code is Code.E0406:
                 raise
