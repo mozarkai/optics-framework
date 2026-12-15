@@ -689,9 +689,11 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
         return True
 
-    def scroll(self, direction: str, duration: int = 300, event_name: str | None = None) -> None:
-        dx, dy = _scroll_delta(direction, max(100, int(duration or 300)))
-        self._page_rpc("page.scroll", {"dx": dx, "dy": dy})
+    def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:  # noqa: ARG002
+        unit_x, unit_y = _scroll_delta(direction, 1)
+        size = self.get_window_size()
+        distance = size["width"] if unit_x else size["height"]
+        self._page_rpc("page.scroll", {"dx": unit_x * distance, "dy": unit_y * distance})
         self._capture_event(event_name)
 
     def _wheel(self, x: int, y: int, direction: str, length: int, tab_id: int | None = None) -> None:

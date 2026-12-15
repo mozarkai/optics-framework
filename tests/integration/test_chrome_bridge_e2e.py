@@ -877,6 +877,23 @@ def test_swipe_scrolls_without_selecting(bridge, chrome):
     assert bridge.value(token, "getSelection().toString()") == ""
 
 
+def test_scroll_moves_one_viewport_per_call(bridge, chrome):
+    driver, token = chrome("scroll.html")
+    bridge.value(token, "(() => { const d = document.createElement('div'); d.style.width = '5000px'; d.style.height = '1px'; document.body.appendChild(d); })()")
+    height = int(bridge.value(token, "innerHeight"))
+    width = int(bridge.value(token, "innerWidth"))
+
+    driver.scroll("down", 1000)
+    assert round(bridge.value(token, "scrollY")) == height
+    driver.scroll("up", 1000)
+    assert round(bridge.value(token, "scrollY")) == 0
+
+    driver.scroll("right", 1000)
+    assert round(bridge.value(token, "scrollX")) == width
+    driver.scroll("left", 1000)
+    assert round(bridge.value(token, "scrollX")) == 0
+
+
 def test_swipe_element_scrolls_the_page(bridge, chrome):
     driver, token = chrome("form.html")
     driver.swipe_element("css=#go", "down", 300)

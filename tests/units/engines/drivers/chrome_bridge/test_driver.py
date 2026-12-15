@@ -281,3 +281,73 @@ def test_get_logs_reads_the_console_of_the_tab_it_drives(broker, tmp_path):
         finally:
             optics.quit()
     assert [(r["level"], r["message"]) for r in logs] == [("error", "checkout failed")]
+
+
+@pytest.mark.parametrize(
+    ("direction", "duration", "expected_delta"),
+    [
+        ("down", 1000, {"dx": 0, "dy": 800}),
+        ("up", 1000, {"dx": 0, "dy": -800}),
+        ("right", 1000, {"dx": 1280, "dy": 0}),
+        ("left", 1000, {"dx": -1280, "dy": 0}),
+        ("down", 250, {"dx": 0, "dy": 800}),
+    ],
+    ids=["down-1000ms", "up-1000ms", "right-1000ms", "left-1000ms", "down-250ms"],
+)
+def test_scroll_moves_one_viewport_ignoring_duration(broker, direction, duration, expected_delta):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "bridge.info" and params.get("viewport"):
+            return {"viewport": {"width": 1280, "height": 800}}
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        driver.scroll(direction, duration)
+        driver.terminate()
+
+    scroll_calls = [
+        {"dx": m["params"]["dx"], "dy": m["params"]["dy"]}
+        for m in host.received
+        if m["method"] == "page.scroll"
+    ]
+    assert scroll_calls == [expected_delta]
+
+
+def test_scroll_via_optics_keyword_uses_viewport_height(broker, tmp_path):
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "bridge.info" and params.get("viewport"):
+            return {"viewport": {"width": 1280, "height": 800}}
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        optics = Optics()
+        optics.setup(config={
+            "driver_sources": [{"chrome": {"enabled": True, "capabilities": ATTACH}}],
+            "elements_sources": [{"chrome_screen": {"enabled": True}}],
+            "execution_output_path": str(tmp_path),
+        })
+        try:
+            optics.launch_app()
+            optics.scroll("down")
+        finally:
+            optics.quit()
+
+    scroll_calls = [
+        {"dx": m["params"]["dx"], "dy": m["params"]["dy"]}
+        for m in host.received
+        if m["method"] == "page.scroll"
+    ]
+    assert scroll_calls == [{"dx": 0, "dy": 800}]
+
+
+def test_scroll_refuses_unknown_direction_before_querying_viewport(broker):
+    with FakeExtensionHost(label="Work", handler=tab_handler) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        with pytest.raises(OpticsError) as refused:
+            driver.scroll("diagonal", 1000)
+        driver.terminate()
+
+    assert refused.value.code == Code.E0403
+    assert [m for m in host.received if m["method"] == "page.scroll"] == []
