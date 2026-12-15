@@ -370,6 +370,15 @@ def dry_run_warning(text: str) -> None:
         warnings.append(text)
 
 
+def dry_run_warning_once(text: str) -> None:
+    """``dry_run_warning``, once per dry run: not when a step that passed reported ``text``, nor twice on the step in progress.
+
+    A step that fails reports none of its warnings, so the next step that reaches the same check notes ``text`` again.
+    """
+    if text not in (test_context.dry_run_reported.get() or ()) and text not in (test_context.dry_run_warnings.get() or ()):
+        dry_run_warning(text)
+
+
 def dry_run_placeholder(name: str) -> str:
     """What a dry run stores for a name only the run gives a value."""
     return f"<{name}>"
