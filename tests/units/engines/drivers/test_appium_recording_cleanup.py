@@ -88,8 +88,8 @@ def test_failed_run_keeps_numbered_recordings_and_a_passing_run_discards_them(tm
 
 
 def test_non_boolean_record_on_failure_is_a_configuration_error(monkeypatch):
+    server = AppiumServer()
+    capabilities = {"platformName": "Android", "appium:automationName": "UiAutomator2", "record_on_failure": "yes"}
     with pytest.raises(OpticsError) as caught:
-        appium_driver(monkeypatch, AppiumServer(), {
-            "platformName": "Android", "appium:automationName": "UiAutomator2", "record_on_failure": "yes",
-        })
+        appium_driver(monkeypatch, server, capabilities)
     assert caught.value.code == Code.E0501
