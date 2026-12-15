@@ -994,6 +994,8 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
             full = json.loads(screen[0].text)["elements"]
             assert len(full) == len(compact)
             assert {el.get("loc") for el in full} == {el.get("loc") for el in compact}
+            promo_code = next(el for el in full if el.get("loc") == locators["Promo code"])
+            assert promo_code["locators"] == [locators["Promo code"], promo_code["xpath"]]
 
             for element, text in ((locators["Email"], "ava@example.com"), ("Password", "secret")):
                 await client.call_tool(

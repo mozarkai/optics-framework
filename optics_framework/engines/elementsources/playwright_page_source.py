@@ -525,6 +525,8 @@ class WebDomInspector:
         entry = {"text": text, "bounds": bounds, "xpath": xpath, "extra": extra}
         if locator:
             entry["loc"] = locator
+            # Inspectors record a row by its list; the xpath can name an id the page generates on each load.
+            entry["locators"] = list(dict.fromkeys(filter(None, (locator, xpath))))
         if rect.get("offscreen"):
             entry["offscreen"] = True
         return entry
