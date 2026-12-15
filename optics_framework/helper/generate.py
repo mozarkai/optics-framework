@@ -742,9 +742,11 @@ class RobotGenerator(TestFrameworkGenerator):
         lines = ["*** Test Cases ***"]
         for case in cases:
             lines.append(_robot_cell(str(case.name)))
-            # Each test sets Optics up again, so the browsers of an isolated case are fresh without Start Fresh Session.
             lines.append("    [Setup]    Setup Optics")
-            lines.extend(f"    {'    '.join(call)}" for call in self._calls(case.steps))
+            # Setup Optics opens new browsers, but only Start Fresh Session refuses a driver or a profile that keeps what a
+            # case leaves, such as an app's data on a phone. Qualified, as Run And Store is: a module could take the name.
+            fresh: List[_Step] = [("optics_framework.optics.Optics.Start Fresh Session", device) for device in case.fresh_devices()]
+            lines.extend(f"    {'    '.join(call)}" for call in self._calls([*fresh, *case.steps]))
             # Robot runs every keyword of a teardown, Quit Optics after a failed one too, and reports both failures.
             teardown = [*self._calls(case.teardown), ["Quit Optics"]]
             and_ = ["AND"] if len(teardown) > 1 else []
