@@ -61,7 +61,7 @@ from optics_framework.common.runner.step_params import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
 from optics_framework.common.strategies import StrategyManager
-from optics_framework.common import fallback, keyword_outcome, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
@@ -253,6 +253,9 @@ class Runner:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
             heal = self.heals.pop()
+        if heal and (outcome := keyword_outcome.current()) is not None:
+            # A healed step passed on the heal's steps, not on a value of its own.
+            outcome.locators.clear()
         return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
 
     def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:
@@ -380,6 +383,7 @@ class TestRunner(Runner):
         self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
+        self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -546,6 +550,7 @@ class TestRunner(Runner):
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
         warning: Optional[str] = None,
+        rescued: dict[str, str] | None = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -568,6 +573,7 @@ class TestRunner(Runner):
                    else self._step_extra(self.session_id)),
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
+                **(rescued or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
                 **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
@@ -703,6 +709,7 @@ class TestRunner(Runner):
             return None if isinstance(exc, fallback.FallbackExhausted) else False
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
+        self.locator_health.add(outcome.locators, self._device)
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -715,6 +722,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
+            rescued=locator_health.step_extra(outcome.locators),
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -1261,7 +1269,7 @@ class TestRunner(Runner):
                 await self._capture_end_of_run_artifacts()
         finally:
             self._write_failed_steps_elements()
-            self._log_popup_summary()
+            self._log_summaries()
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
@@ -1272,8 +1280,8 @@ class TestRunner(Runner):
         if self.popup_run.stop:
             guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
 
-    def _log_popup_summary(self) -> None:
-        for line in self.popup_run.summary_lines():
+    def _log_summaries(self) -> None:
+        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
             execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:
@@ -1473,7 +1481,7 @@ def runner():
                             self._active_future.cancel()
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            self._log_popup_summary()
+            self._log_summaries()
         if self._stop is not None:
             raise self._stop
 
