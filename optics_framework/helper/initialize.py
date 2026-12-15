@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess # nosec
 import pathlib
+import posixpath
 import sys
 
 from optics_framework.helper.environment import shell_join
@@ -172,7 +173,7 @@ file_log: true
 """
 
 
-def resolve_dotdot(project_path: str) -> str:
+def resolve_parent_dotdot(project_path: str) -> str:
     """``project_path`` with its parent folder resolved as the OS does when it holds a ``..``, else unchanged.
 
     ``os.makedirs("a/../a")`` fails on its ``..`` once ``a`` is gone, so a ``--force`` removal would
@@ -185,8 +186,11 @@ def resolve_dotdot(project_path: str) -> str:
 
 
 def _last_part(path: str) -> str:
-    """The last part of ``path`` as written, so a trailing ``..`` or ``.`` is seen (``Path.name`` drops ``.``)."""
-    return path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
+    """The last part of ``path`` as written, so a trailing ``..`` or ``.`` is seen (``os.path.basename`` drops both
+    on a path with a trailing separator, and ``Path.name`` drops a bare ``.`` everywhere). Normalises ``\\`` to
+    ``/`` first, so a Windows-style path is read the same on every host OS, then reads the last part with
+    ``os.path.basename`` under ``posixpath`` rules (stable across hosts, unlike ``os.path`` itself)."""
+    return posixpath.basename(path.rstrip("/\\").replace("\\", "/"))
 
 
 def _contains_cwd(project_path: str) -> bool:
@@ -309,7 +313,7 @@ def create_project(args, *, show_next_steps: bool = True,
     """
     project_name = args.name
     base_path = args.path if args.path else os.getcwd()
-    project_path = resolve_dotdot(os.path.join(base_path, project_name))
+    project_path = resolve_parent_dotdot(os.path.join(base_path, project_name))
 
     template, cancelled = _resolve_template(args, pick_template)
     if cancelled:

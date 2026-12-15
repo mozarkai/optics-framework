@@ -68,7 +68,7 @@ def run_quickstart() -> None:
         "Project name", default=_DEFAULT_NAME).strip() or _DEFAULT_NAME
     onboarding.blank_line()
     base_path = Prompt.ask("Where should the project live?", default=os.getcwd())
-    project_path = initialize.resolve_dotdot(os.path.join(base_path, name))
+    project_path = initialize.resolve_parent_dotdot(os.path.join(base_path, name))
     while os.path.exists(project_path):
         onboarding.blank_line()
         # Every re-prompt offers a free name as its default, so hitting Enter
@@ -83,7 +83,7 @@ def run_quickstart() -> None:
         except EOFError:
             _console.print("Aborted; the existing project was left untouched.")
             raise SystemExit(1)
-        project_path = initialize.resolve_dotdot(os.path.join(base_path, name))
+        project_path = initialize.resolve_parent_dotdot(os.path.join(base_path, name))
 
     # Suppress create_project's picker and next-steps block; quickstart owns both.
     initialize.create_project(types.SimpleNamespace(

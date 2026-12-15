@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from optics_framework.common.config_handler import Config, load_project_yaml, resolve_config_file
-from optics_framework.helper.initialize import create_project, resolve_dotdot
+from optics_framework.helper.initialize import create_project, resolve_parent_dotdot
 
 
 def _args(name, **kw):
@@ -39,14 +39,14 @@ class TestResolveDotdot:
 
         create_project(_args("stray/../new", path=str(tmp_path)), pick_template=False)
 
-        assert os.path.samefile(resolve_dotdot(typed), tmp_path / "new")
+        assert os.path.samefile(resolve_parent_dotdot(typed), tmp_path / "new")
         assert (tmp_path / "new" / "config.yaml").is_file()
         assert not (tmp_path / "stray").exists()
 
     def test_a_path_without_dots_is_returned_as_typed(self, tmp_path):
         typed = os.path.join(str(tmp_path), "plain", "name")
 
-        assert resolve_dotdot(typed) == typed
+        assert resolve_parent_dotdot(typed) == typed
 
 
 class TestForce:
