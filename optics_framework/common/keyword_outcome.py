@@ -159,10 +159,20 @@ def apart() -> Iterator[None]:
 
 @contextmanager
 def capture() -> Iterator[Outcome]:
-    """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
+    """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along.
+
+    Inside another ``capture``, such as ``optics live``'s capture of each try of a step, whether a lookup found its
+    element, whether AI self-heal stepped in and the values that passed are added to the outer outcome too, where the
+    step's ladder reads them.
+    """
+    outer = _outcome.get()
     outcome = Outcome()
     token = _outcome.set(outcome)
     try:
         yield outcome
     finally:
         _outcome.reset(token)
+        if outer is not None:
+            outer.found = outer.found or outcome.found
+            outer.healed = outer.healed or outcome.healed
+            outer.locators += outcome.locators

@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
 
-from optics_framework.common import fallback, keyword_outcome, test_context, trajectory, utils
+from optics_framework.common import fallback, keyword_outcome, locator_health, test_context, trajectory, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -146,6 +146,8 @@ class ActionResult:
     status: ActionStatus = ActionStatus.PASS
     elapsed: float = 0.0
     strategy: Optional[str] = None
+    # Each element that passed on a later value, with the values that missed first (``locator_health.rescued``).
+    rescued: List[Dict[str, Any]] = field(default_factory=list)
     message: Optional[str] = None
     error: BaseException | None = None
     value: Any = None
@@ -704,9 +706,11 @@ class LiveController:
         kept: set[str] = set()
         keeping = test_context.step_stores.set(kept)
         try:
-            value, strategy = fallback.run(
-                param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'"
-            )
+            # The ladder records here the value that passed; each try's own capture adds whether it found its element.
+            with keyword_outcome.capture() as outcome:
+                value, strategy = fallback.run(
+                    param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'"
+                )
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001
             # A keyword can store its value and then fail the step through an error it only logged.
@@ -730,6 +734,7 @@ class LiveController:
             elapsed=time.time() - start,
             strategy=strategy,
             message=self._start_notes(func_name),
+            rescued=locator_health.rescued(outcome.locators),
             value=value,
             stored={name: held.get(name) for name in kept},
         )
