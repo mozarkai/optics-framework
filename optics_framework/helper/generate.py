@@ -199,6 +199,11 @@ def _robot_cell(value: str) -> str:
     return cell
 
 
+def _and_escaped(cell: str) -> str:
+    """A cell that BuiltIn.Run Keywords reads as itself: it takes a bare AND as its separator, elsewhere \\AND is AND too."""
+    return "\\AND" if cell == "AND" else cell
+
+
 def _robot_codepoint(char: str) -> str:
     code = ord(char)
     if code < 0x100:
@@ -761,10 +766,9 @@ class RobotGenerator(TestFrameworkGenerator):
         in_use = None
         for step, device in steps:
             if device != in_use:
-                yield ["Use Device", _robot_cell(device)]
+                yield ["Use Device", _and_escaped(_robot_cell(device))]
                 in_use = device
-            # Run Keywords reads a bare AND as its separator.
-            yield ["\\AND" if str(step) == "AND" else _robot_cell(str(step))]
+            yield [_and_escaped(_robot_cell(str(step)))]
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
