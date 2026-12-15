@@ -1425,11 +1425,12 @@ class LiveController:
         A value typed into a secret field is masked everywhere whatever its length, since only longer ones reach the
         log masking, and the screen the keyword left is read once it ran. A value ``hidden`` is masked in this step
         only: the keyword never ran on a screen it could read, so no one can tell whether that value is secret. A
-        marked ``@:`` value is masked whole in this step, since the log masking stops at a space and skips a short
-        one. A keyword that never ran has no tool call.
+        marked ``@:`` value is masked whole everywhere in the trajectory, as a secret field's value is, since the log
+        masking stops at a space and skips a short one. A keyword that never ran has no tool call.
         """
         mask = secret or hidden
         marked = [value for value in map(_marked_value, params) if value]
+        self.trace.typed_secrets.update(marked)
         if mask or marked:
             params = [_mask_marked(_mask_typed(param, mask) if mask else param) for param in params]
             raw = " ".join([keyword, *params])
@@ -1440,7 +1441,7 @@ class LiveController:
         if not ok and result.message:
             lines.append(f"error: {result.message}")
         if ok and result.value is not None:
-            lines.append(f"result: {result.value}")
+            lines.append(trajectory.result_line(result.value))
         for value in sorted(filter(None, (mask, *marked)), key=len, reverse=True):
             lines = [line.replace(value, trajectory.MASK) for line in lines]
         if ran:
