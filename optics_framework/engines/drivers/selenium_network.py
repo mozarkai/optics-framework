@@ -356,8 +356,10 @@ class BidiNetworkSource:
             self._drop_response(event)
 
     def _complete(self, start: RequestStart, event: Any) -> None:
-        # A frame's first request can come before the frame's context_created, and so start in the frame's own scope.
-        if (window := self._top(_field(event, "context"))) is not None and window != start.scope:
+        # A frame's first request can come before the frame's context_created, and so start in the frame's own
+        # scope; by its response the frame may be known, and its window takes the response. A start already in
+        # a window stays there, even when its frame has gone since.
+        if (window := self._top(start.scope)) is not None and window != start.scope:
             start = replace(start, scope=window)
         request, response = _field(event, "request") or {}, _field(event, "response") or {}
         redirected = response.get("status") in _REDIRECT_STATUSES
