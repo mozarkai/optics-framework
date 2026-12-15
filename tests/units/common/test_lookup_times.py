@@ -4,7 +4,7 @@ import io
 import pytest
 from rich.console import Console
 
-from optics_framework.common import keyword_outcome
+from optics_framework.common import keyword_outcome, trajectory
 from optics_framework.common.agent_core import Focus
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
@@ -55,6 +55,7 @@ def _controller(keyword_map, session):
     ctrl._focus = Focus()
     ctrl._elements_loaded = True
     ctrl.session = session
+    ctrl.trace = trajectory.Builder()
     return ctrl
 
 
