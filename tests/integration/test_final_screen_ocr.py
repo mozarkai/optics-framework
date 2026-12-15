@@ -273,7 +273,8 @@ def test_new_error_definitions_reach_a_running_session_and_bad_ones_leave_the_ol
     unset = _step(client, started, "Assert No Screen Errors")
     assert (unset.status_code, "no error definitions" in unset.text) == (400, True)
     assert replaced(DEFINITIONS) == (200, 500, True)
-    for bad in ({"OTHER": {"match_text": "Other"}}, {"OTHER": {"match_string": " "}}, {"OTHER": {"match_string": "Other", "level": "high"}}, {" ": {"match_string": "Other"}}):
+    for bad in ({"OTHER": {"match_text": "Other"}}, {"OTHER": {"match_string": " "}}, {"OTHER": {"match_string": "Other", "level": "high"}}, {" ": {"match_string": "Other"}},
+                {" OTHER ": {"match_string": "Payment failed"}, "OTHER": {"match_string": "Other"}}):
         assert replaced(bad) == (400, 500, True), bad
     assert replaced({"OTHER": {"match_string": "Payment failed"}}) == (200, 200, False)
     refused = client.post("/v1/sessions/start", json={**BROWSER, "error_definitions": {"OTHER": {"match_text": "Other"}}})

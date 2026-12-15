@@ -391,10 +391,14 @@ def parse_error_definitions(raw: Any) -> ErrorDefinitions:
     except ValidationError as e:
         raise OpticsError(Code.E0501, message=invalid_fields(e, raw, "error_definitions")) from e
     definitions = ErrorDefinitions()
-    for code, definition in parsed.items():
-        if not code.strip():
+    for written, definition in parsed.items():
+        code = written.strip()
+        if not code:
             raise OpticsError(Code.E0501, message="error_definitions: a definition needs a code")
-        definitions.add_error(code.strip(), **definition.model_dump())
+        if code in definitions.get_all():
+            # Stored under one code, the second would replace the first, whose text would then never be looked for.
+            raise OpticsError(Code.E0501, message=f"error_definitions: two definitions have the code {code!r}")
+        definitions.add_error(code, **definition.model_dump())
     return definitions
 
 
