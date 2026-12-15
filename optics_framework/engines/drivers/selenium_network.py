@@ -212,7 +212,7 @@ class BidiNetworkSource:
 
     def _run(self, call: Callable[..., Any], *args: Any) -> None:
         """Make ``call`` on the event loop and wait for it."""
-        async def run() -> None:
+        async def run() -> None:  # NOSONAR run_coroutine_threadsafe takes a coroutine
             call(*args)
 
         if self._loop is not None:
@@ -321,7 +321,7 @@ class BidiNetworkSource:
             read = True
             return await asyncio.get_running_loop().run_in_executor(None, self._body, request_id)
 
-        async def describe() -> RawResponse:
+        async def describe() -> RawResponse:  # NOSONAR NetworkCapture.request_finished awaits it under its lock
             return RawResponse(
                 str(response.get("url", "")), str(request.get("method", "")), int(response.get("status", 0)),
                 _headers(response), read_body, redirected,

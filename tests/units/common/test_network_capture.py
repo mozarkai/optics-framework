@@ -21,11 +21,11 @@ async def test_an_event_does_not_wait_behind_a_slow_body_read():
 
     finishing = asyncio.create_task(capture.request_finished(start, describe))
     await asyncio.sleep(0)
-    arriving = asyncio.create_task(capture.event_received("page", "https://x/api/events", "message", '{"n":1}', "1"))
+    capture.event_received("page", "https://x/api/events", "message", '{"n":1}', "1")
     try:
         claimed = await capture.wait("page", "/api/events", EVENT, None, 2)
     finally:
         wait_over.set()
-        await asyncio.gather(finishing, arriving)
+        await finishing
 
     assert (claimed["event"], claimed["data"]) == ("message", {"n": 1})
