@@ -404,14 +404,16 @@ LOGIN_MAX_MS = (
     "API 'shop.login': expected_result.max_ms of 5000 ms is not below its request.timeout of 5 s,"
     " so a response that stalls that long fails with E0401 before max_ms is checked."
 )
+TWO_DEVICES = "elements_sources: []\ndevices:\n" + "".join(
+    f"  {device}:\n    driver_sources:\n      - playwright: {{enabled: true, capabilities: {{headless: true}}}}\n" for device in ("PH1", "PH2"))
 
 
-def _dry_run_warnings(project, cli, steps, cases=None, failed=()):
+def _dry_run_warnings(project, cli, steps, cases=None, failed=(), config=CONFIG):
     """Each warning ``optics dry_run --output plain`` prints, and each one its JUnit report holds, with ``file_log`` on.
 
     ``cases`` replaces the project's test cases; ``failed`` names the ones the dry run fails.
     """
-    (project / "config.yaml").write_text(CONFIG + "file_log: true\n")
+    (project / "config.yaml").write_text(config + "file_log: true\n")
     (project / "api.yaml").write_text(TIMED_API_FILE)
     (project / "elements.csv").write_text(ELEMENTS)
     (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
@@ -445,6 +447,11 @@ def test_a_max_ms_warning_a_failing_step_drops_is_given_by_a_later_step(project,
     steps = ("Sign In,Invoke API,shop.login", "Sign In,Press Element,${Nope}", "Press Seven,Execute Module,Sign In", "Call,Invoke API,shop.login")
     cases = "test_case,test_step\nAdd,Press Seven\nShop,Call\n"
     assert _dry_run_warnings(project, cli, steps, cases, failed=["Add"]) == ([LOGIN_MAX_MS], [LOGIN_MAX_MS])
+
+
+def test_a_max_ms_warning_is_given_once_however_many_devices_invoke_the_api(project, cli):
+    cases = "test_case,test_step,device\nShop,Call,PH1\nShop,Call,PH2\n"
+    assert _dry_run_warnings(project, cli, ("Call,Invoke API,shop.login",), cases, config=TWO_DEVICES) == ([LOGIN_MAX_MS], [LOGIN_MAX_MS])
 
 
 def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, cli):
