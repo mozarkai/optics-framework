@@ -691,9 +691,18 @@ class Chrome(DriverInterface):
 
     def scroll(self, direction: str, duration: int = 1000, event_name: str | None = None) -> None:  # noqa: ARG002
         unit_x, unit_y = _scroll_delta(direction, 1)
-        size = self.get_window_size()
-        distance = size["width"] if unit_x else size["height"]
-        self._page_rpc("page.scroll", {"dx": unit_x * distance, "dy": unit_y * distance})
+        while True:
+            tab_id = self._bound_tab()
+            size = self.get_window_size()
+            if self._tab_id != tab_id:
+                continue
+            distance = size["width"] if unit_x else size["height"]
+            try:
+                self._tab_rpc(tab_id, "page.scroll", {"dx": unit_x * distance, "dy": unit_y * distance})
+                break
+            except OpticsError as exc:
+                if exc.code != Code.E0201 or self._tab_id == tab_id:
+                    raise
         self._capture_event(event_name)
 
     def _wheel(self, x: int, y: int, direction: str, length: int, tab_id: int | None = None) -> None:

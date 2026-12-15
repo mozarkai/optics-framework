@@ -351,3 +351,30 @@ def test_scroll_refuses_unknown_direction_before_querying_viewport(broker):
 
     assert refused.value.code == Code.E0403
     assert [m for m in host.received if m["method"] == "page.scroll"] == []
+
+
+def test_scroll_recomputes_viewport_when_popup_closes_before_scroll(broker):
+    viewports = {7: {"width": 1280, "height": 800}, 20: {"width": 400, "height": 400}}
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        tab_id = params.get("tabId")
+        if method == "page.navigate":
+            return {"loaded": True, "committed": True, "notices": [{"kind": "popup", "tabId": 20, "openerTabId": 7}]}
+        if method == "bridge.info" and params.get("viewport"):
+            return {"viewport": viewports[int(tab_id)]}
+        if method == "page.scroll" and tab_id == 20:
+            raise FakeError("no_tab", "popup closed", tabId=20)
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app("https://mail.test/")
+        driver.scroll("down", 1000)
+        driver.terminate()
+
+    scroll_calls = [
+        (m["params"].get("tabId"), m["params"]["dx"], m["params"]["dy"])
+        for m in host.received
+        if m["method"] == "page.scroll"
+    ]
+    assert scroll_calls == [(20, 0, 400), (7, 0, 800)]
