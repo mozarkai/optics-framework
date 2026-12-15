@@ -247,6 +247,18 @@ def test_a_frames_request_counts_for_its_window_when_the_frame_is_announced_afte
     assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
 
 
+def test_a_frames_request_still_counts_for_its_window_when_the_frame_goes_before_its_response(session):
+    source, driver = session
+    driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})
+    source.capture.action_started()
+    driver.network.handlers["before_request_sent"](_sent("r1", context="frame"))
+    # Each callback has a thread of its own, so the frame's removal can be handled before its response.
+    driver.browsing_context.handlers["context_destroyed"]({"context": "frame", "parent": "window"})
+    driver.network.handlers["response_completed"](_completed("r1", context="frame"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+
+
 def test_a_page_load_is_not_captured_and_its_body_is_let_go(session):
     source, driver = session
     source.capture.action_started()
