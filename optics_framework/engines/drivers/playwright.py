@@ -903,9 +903,9 @@ class Playwright(DriverInterface):
                 download_started = await self._navigate_to(app_name)
 
             if download_started and previous_page is not None and not previous_page.is_closed():
+                self.page = previous_page
                 await new_page.close()
-                if not previous_page.is_closed():
-                    self.page = previous_page
+                if self.page is previous_page and not previous_page.is_closed():
                     await previous_page.bring_to_front()
 
             if event_name and self.event_sdk:

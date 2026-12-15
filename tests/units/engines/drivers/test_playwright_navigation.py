@@ -72,3 +72,40 @@ def test_download_launch_keeps_the_fallback_when_the_previous_tab_closes(monkeyp
 
     assert driver.page is fallback
     assert fallback.fronted is True
+
+
+def test_download_launch_selects_the_previous_page_before_closing_the_temporary_tab(monkeypatch):
+    class Page:
+        def __init__(self):
+            self.fronted = False
+
+        def is_closed(self):
+            return False
+
+        async def bring_to_front(self):
+            self.fronted = True
+
+    previous = Page()
+    seen = []
+
+    class NewPage(Page):
+        async def close(self):
+            seen.append(driver.page)
+
+    class Context:
+        async def new_page(self):
+            return NewPage()
+
+    async def direct_download(_url):
+        return True
+
+    driver = Playwright({})
+    driver._context = Context()
+    driver.page = previous
+    monkeypatch.setattr(driver, "_navigate_to", direct_download)
+
+    driver.launch_other_app("http://127.0.0.1/report.zip")
+
+    assert seen == [previous]
+    assert driver.page is previous
+    assert previous.fronted is True
