@@ -350,6 +350,7 @@ def test_online_brings_back_a_tab_that_went_offline_before_the_session_switched_
     project = _project(tmp_path, server_url, [
         f"Launch Other App,{fixture_site}/network_state.html",
         "Press Element,Open in a new tab",
+        "Assert Text,css=#tabs,Second tab open",
         "Set Network,offline",
         "Assert Text,css=#state,You're offline",
         "Switch Window,Order in a second tab",
