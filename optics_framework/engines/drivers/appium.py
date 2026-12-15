@@ -288,32 +288,6 @@ class _HttpStatusErrorHandler(MobileErrorHandler):
         raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
-class SessionAttachmentWebDriver(webdriver.Remote):
-    def __init__(
-        self,
-        command_executor: str | AppiumConnection,
-        options: Any,
-        target_session_id: str,
-        client_config: Optional[AppiumClientConfig] = None,
-    ) -> None:
-        self._target_session_id = target_session_id
-        super().__init__(
-            command_executor=command_executor,
-            options=options,
-            client_config=client_config,
-        )
-
-    def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if command == Appium.COMMAND_NEW_SESSION:
-            return {
-                Appium.RESPONSE_VALUE: {
-                    Appium.CAP_SESSION_ID: self._target_session_id,
-                    Appium.RESPONSE_CAPABILITIES: {},
-                },
-            }
-        return super().execute(command, params)
-
-
 def _names_no_session(response: dict[str, Any]) -> bool:
     """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
     try:
@@ -461,6 +435,7 @@ class Appium(DriverInterface):
     def __init__(self, config: Optional[Dict[str, Any]] = None, event_sdk: Optional[EventSDK] = None) -> None:
         self.driver: Optional[WebDriver] = None
         self._held_session = False
+        self._attached = False
         if event_sdk is None:
             internal_logger.debug("No EventSDK instance provided to Appium driver.")
             raise OpticsError(Code.E0101, message="Appium driver requires an EventSDK instance.")
@@ -677,6 +652,7 @@ class Appium(DriverInterface):
                 raise OpticsError(Code.E0102, message="Failed to create Appium WebDriver instance")
             self._session_server_url = self.appium_server_url
             self._held_session = True
+            self._attached = False
             self.driver.error_handler = _HttpStatusErrorHandler()
             new_session_id = self.driver.session_id
             internal_logger.info(f"NEW Appium session created with session_id: {new_session_id}")
@@ -980,6 +956,31 @@ class Appium(DriverInterface):
             capture_responses=self._capture_responses,
         )
 
+        class SessionAttachmentWebDriver(webdriver.Remote):
+            def __init__(
+                self,
+                command_executor: str | AppiumConnection,
+                options: Any,
+                target_session_id: str,
+                client_config: Optional[AppiumClientConfig] = None,
+            ) -> None:
+                self._target_session_id = target_session_id
+                super().__init__(
+                    command_executor=command_executor,
+                    options=options,
+                    client_config=client_config,
+                )
+
+            def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                if command == Appium.COMMAND_NEW_SESSION:
+                    return {
+                        Appium.RESPONSE_VALUE: {
+                            Appium.CAP_SESSION_ID: self._target_session_id,
+                            Appium.RESPONSE_CAPABILITIES: {},
+                        },
+                    }
+                return super().execute(command, params)
+
         try:
             options = self._get_options_for_attach()
             attached_driver = SessionAttachmentWebDriver(
@@ -995,6 +996,7 @@ class Appium(DriverInterface):
             self.driver = attached_driver
             self._session_server_url = executor
             self._held_session = True
+            self._attached = True
             self.ui_helper = UIHelper(self)
             if event_name:
                 self.event_sdk.capture_event(event_name)
@@ -1053,6 +1055,7 @@ class Appium(DriverInterface):
 
     def terminate(self, event_name: Optional[str] = None) -> None:
         self._held_session = False
+        self._attached = False
         if self._network is not None:
             self._network = AppiumNetwork()
         if self.driver:
@@ -2582,7 +2585,7 @@ class Appium(DriverInterface):
         if not self._record_on_failure or self._active_platform() != ANDROID:
             return None
         recording = self._failure_recording = AndroidFailureRecording(output_dir)
-        if self.driver is not None and not isinstance(self.driver, SessionAttachmentWebDriver):
+        if self.driver is not None and not self._attached:
             recording.start(self.driver)
 
         def finish(failed: bool) -> list[Path]:
