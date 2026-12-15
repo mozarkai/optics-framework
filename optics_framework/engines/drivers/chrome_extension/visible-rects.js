@@ -36,7 +36,7 @@ function opticsPage() {
 // shadow root it is in.
 function opticsAround(node, page) {
   if (page.topLayer && node.nodeType === Node.ELEMENT_NODE && node.matches(page.topLayer)) return null;
-  return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  return node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null; // NOSONAR ES5: webOS 4 has no optional chaining
 }
 
 // box and the result are [top, left, bottom, right]; null when an ancestor hides the node.
@@ -94,6 +94,6 @@ function opticsVisibleRects(els, onScreen) {
   return els.map(function (el) { return opticsVisibleRect(el, onScreen, page); });
 }
 
-if (typeof chrome !== 'undefined' && chrome && chrome.runtime && chrome.runtime.id) {
+if (typeof chrome !== 'undefined' && chrome && chrome.runtime && chrome.runtime.id) { // NOSONAR ES5: webOS 4 has no optional chaining
   window.__opticsVisibleRects = opticsVisibleRects;
 }

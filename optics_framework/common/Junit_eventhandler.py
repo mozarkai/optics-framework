@@ -448,7 +448,7 @@ class JUnitEventHandler(EventSubscriber):
     def _move_detection_last(self) -> None:
         """Put the on-screen error test cases after the test cases, which may still have been queued when they were added."""
         for suite in self.session_suites.values():
-            for testcase in list(suite.findall("testcase")):
+            for testcase in suite.findall("testcase"):
                 name = testcase.get("name", "")
                 if name == ON_SCREEN_ERROR_CASE or is_incomplete_error_check_case(name):
                     suite.remove(testcase)

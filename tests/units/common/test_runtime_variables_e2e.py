@@ -244,7 +244,8 @@ def test_a_dry_run_refuses_store_as_on_a_keyword_that_returns_nothing_as_a_run_d
     dry = run(modules, {"TC": ["M"]}, dry=True)
     real = run(modules, {"TC": ["M"]})
 
-    assert (dry["TC"].status, real["TC"].status) == (("FAIL", "FAIL") if stored else ("PASS", "PASS"))
+    expected = "FAIL" if stored else "PASS"
+    assert (dry["TC"].status, real["TC"].status) == (expected, expected)
     if stored:
         assert f"Cannot store '{stored}': the keyword returned no value." in _reasons(dry, "TC")[0]
         # The same reason, a nested step's path included ("Wait › Sleep: ...").

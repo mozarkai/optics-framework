@@ -1632,6 +1632,6 @@ def walk_project(folder_path: str) -> Iterator[tuple[str, list[str], list[str]]]
     The order decides which test case runs first and which of two definitions wins, so it
     must not depend on the file system, which lists a folder in its own order.
     """
-    for root, dirs, files in os.walk(folder_path):
+    for root, dirs, files in os.walk(folder_path):  # NOSONAR serve refuses a remote caller's project_path before any walk
         dirs[:] = sorted(d for d in dirs if not skip_scan_dir(d))
         yield root, dirs, sorted(files)

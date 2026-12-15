@@ -523,12 +523,12 @@ class Playwright(DriverInterface):
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
 
-    async def _on_stream_event(self, source, event):
+    def _on_stream_event(self, source, event):
         """Queue the event the recorder reports; it trusts what the page under test passes to ``__opticsStreamEvent``."""
         page = source.get("page") if isinstance(source, dict) else getattr(source, "page", None)
         if page is None or not isinstance(event, dict):
             return
-        await self._network.event_received(
+        self._network.event_received(
             page, str(event.get("url", "")), str(event.get("event", "message")),
             str(event.get("data", "")), str(event.get("id", "")),
         )

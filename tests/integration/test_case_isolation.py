@@ -90,7 +90,7 @@ def test_case_browser_is_fresh_and_hooks_share_it(tmp_path, request, checkout, r
             ("Open", "Assert Equality", "${login}", "demo-seed"),
         ]
     else:
-        server = request.getfixturevalue("server_url")
+        server = request.getfixturevalue("server_url")  # NOSONAR only the selenium rows start a WebDriver server
         capabilities = {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}
         seed_check = []
     _project(tmp_path, driver, capabilities, [
