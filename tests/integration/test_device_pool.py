@@ -776,3 +776,16 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
     result = cli("execute", str(folder), "--on", "PH1", "PH2", "--repeat", "2", "--output", "plain")
     assert result.returncode == 1
     assert "--repeat splits attempts across devices" in (result.stdout + result.stderr)
+
+
+def test_passing_pool_fails_when_the_combined_report_cannot_be_written(tmp_path, cli):
+    folder = _project(tmp_path, _devices("PH1", "PH2"), [("Passing case", "Pause")])
+    report = folder / "execution_output" / "junit_output.xml"
+    report.mkdir(parents=True)
+
+    result = cli("execute", str(folder), "--on", "PH*", "--output", "none")
+
+    assert result.returncode == 1
+    assert "Failed to write JUnit report:" in result.stderr
+    assert "junit_output.xml" in result.stderr
+    assert report.is_dir()

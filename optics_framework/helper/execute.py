@@ -32,7 +32,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
+from optics_framework.common.Junit_eventhandler import JUnitEventHandler, get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -798,6 +798,13 @@ def _abort_unreadable(error: OpticsError) -> NoReturn:
     abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
 
 
+def report_write_failed(handler: JUnitEventHandler | None) -> bool:
+    if handler is None or not handler.write_failed:
+        return False
+    print(f"Failed to write JUnit report: {handler.output_path}", file=sys.stderr)
+    return True
+
+
 class BaseRunner:
     """Base class for running test cases from CSV and YAML files using ExecutionEngine."""
 
@@ -806,6 +813,7 @@ class BaseRunner:
     repeat_recorder: RepeatRecorder | None = None
 
     def __init__(self, args: RunnerArgs):
+        self.report_failed = False
         self.folder_path = args.folder_path
         self.runner = args.runner
         self.repeat = args.repeat
@@ -1101,10 +1109,13 @@ class BaseRunner:
             )
 
     def cleanup(self):
+        # Termination closes the report and removes it from the registry.
+        handler = get_junit_handler_registry().get_handler(self.session_id)
         try:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
             internal_logger.error(f"Failed to terminate session {self.session_id}: {e}")
+        self.report_failed = report_write_failed(handler)
 
 
 class ExecuteRunner(BaseRunner):
@@ -1210,7 +1221,7 @@ def _run_project(runner_instance: ExecuteRunner, folder_path: str) -> bool:
         runner_instance.cleanup()
         return False
     results = run_until_stopped(runner_instance.execute())
-    return not _has_failed_results(results)
+    return not (runner_instance.report_failed or _has_failed_results(results))
 
 
 # Ctrl-Break is SIGBREAK, on Windows only: the second stop of a GitHub Actions cancel there, as SIGTERM is elsewhere.
@@ -1274,7 +1285,9 @@ def dryrun_main(
 
 def dry_run_project(args: RunnerArgs) -> bool:
     """Dry-run the project as ``args`` select it; True when every check passed."""
-    return not _has_failed_results(run_until_stopped(DryRunRunner(args).execute()))
+    runner = DryRunRunner(args)
+    results = run_until_stopped(runner.execute())
+    return not (runner.report_failed or _has_failed_results(results))
 
 
 def dry_run_note(output: OutputMode) -> None:

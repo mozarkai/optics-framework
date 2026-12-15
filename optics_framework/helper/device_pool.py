@@ -27,7 +27,7 @@ from optics_framework.common.runner.repeat_trace import RepeatTrace
 from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import (
-    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
+    BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, report_write_failed, stops,
 )
 from optics_framework.helper.lease_broker import Broker
 from optics_framework.helper.pool_report import PoolRun, write_report
@@ -186,7 +186,7 @@ class _Pool:
         if self.stopping:
             raise KeyboardInterrupt if self.stopping == signal.SIGINT else SystemExit(128 + self.stopping)
         statuses = [case.get("status") for case in self.report.testsuites.iter("testcase")]
-        return bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
+        return not report_write_failed(self.report) and bool(statuses) and all(status == EventStatus.PASS.value for status in statuses)
 
     def _abort_workers(self) -> None:
         """Close every worker's pipes on a pool exception and release every leased session so nothing leaks or hangs."""
