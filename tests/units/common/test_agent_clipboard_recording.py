@@ -21,6 +21,11 @@ _MESSAGE_ROWS = [
     {"text": text, "act": [], "bounds": [0, top, 10, top + 10], "extra": {"class": "p", "id": rid}, "loc": f"css=#{rid}"}
     for top, rid, text in ((20, "message", "Check your details"), (40, "password-error", "Too short"))
 ]
+# A disabled password field: no actions, but the page still holds its value.
+_DISABLED_PASSWORD_ROW = {
+    "text": "Account number", "act": [], "bounds": [0, 60, 10, 70], "value": "4821",
+    "extra": {"class": "input", "id": "f1", "password": True}, "loc": "css=#f1",
+}
 
 
 def set_clipboard_text(text: str, event_name: str | None = None) -> None:
@@ -124,10 +129,11 @@ def test_a_plain_clipboard_value_stays_public_when_a_password_field_has_focus():
     ("Password", "hunter2", True),
     ("css=#message", "Check your details", False),
     ("css=#password-error", "Too short", False),
+    ("css=#f1", "4821", True),
 ])
 def test_assert_text_records_its_expected_value_as_a_secret_only_on_a_password_field(element, expected, secret):
     async def read(png=None):
-        return [_PASSWORD_ROW, *_MESSAGE_ROWS]
+        return [_PASSWORD_ROW, *_MESSAGE_ROWS, _DISABLED_PASSWORD_ROW]
 
     async def run(keyword, params):
         return None, None

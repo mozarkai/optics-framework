@@ -200,13 +200,16 @@ def _holds_value(act: tuple[str, ...], cls: str, label: str) -> bool:
     return "input" in act or ("toggle" in act and (cls == "ToggleButton" or fold(label) in ("on", "off")))
 
 
+_FILLED = "(filled)"
+
+
 def _state(el: dict, secret: bool) -> str:
     """What a control holds, as a row shows it: a tick, a value, or only ``(filled)`` for a secret."""
     if isinstance(el.get("checked"), bool):
         return "(checked)" if el["checked"] else "(unchecked)"
     value = str(el.get("value") or "")
     if el.get("filled") or (secret and value):
-        return "(filled)"
+        return _FILLED
     return f'= "{clean_label(value, keep_lines=True)}"' if value else ""
 
 
@@ -720,14 +723,14 @@ def is_secret(row: Row | None, snap: Snapshot | None, raw: str = "") -> bool:
 def compared_secret(row: Row | None, snap: Snapshot | None, raws: Sequence[str]) -> bool:
     """True when a value compared with the element ``row`` or ``raws`` names must not be recorded.
 
-    Only a secret field counts, never a message beside one. The first of ``raws`` that locates a
+    Only a secret field counts, disabled ones included, never a message beside one. The first of ``raws`` that locates a
     row decides; the words of ``raws`` decide only when none does, so a name like ``password_status`` for a message
     does not hide what the message says.
     """
     if row is None and snap is not None:
         row = next(filter(None, (_row_of(snap, raw) for raw in raws)), None)
     if row is not None:
-        return _holds_secret(row)
+        return _holds_secret(row) or (row.secret and row.state == _FILLED)
     return any("SecureTextField" in raw or _names_secret(raw) for raw in raws if raw)
 
 
