@@ -1823,7 +1823,7 @@ async def test_mcp_reads_the_session_logs_without_the_typed_password():
     ],
 )
 def test_live_verified_goal_is_saved_and_checked_on_replay(tmp_path, label, goal, recorded, missing):
-    from optics_framework.common.base_factory import InstanceFallback
+    from optics_framework.common.instance_fallback import InstanceFallback
     from optics_framework.common.llm_interface import LLMInterface
     from optics_framework.helper.live import LiveController, NLRunStatus
 
