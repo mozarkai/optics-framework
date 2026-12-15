@@ -142,9 +142,14 @@ class AppiumNetwork:
         self._active: tuple[str, str, str] | None = None
         # An EventSource's URL by request id. A stream outlives actions, so a new action keeps it.
         self._streams: dict[str, str] = {}
-        self._backlog: deque[dict[str, Any]] = deque()
+        # Each logged record with the scope that drained it.
+        self._backlog: deque[tuple[tuple[str, str, str], dict[str, Any]]] = deque()
 
     def action_started(self) -> None:
+        # The backlog belongs to the last action, but a stream it opened outlives it.
+        for scope, record in self._backlog:
+            if (parsed := _parse_event(scope, record)) is not None:
+                self._follow_stream(*parsed)
         self._active = None
         self._responses.clear()
         self._backlog.clear()
@@ -189,9 +194,9 @@ class AppiumNetwork:
 
     def _drain(self, driver: WebDriver, scope: tuple[str, str, str], deadline: float) -> None:
         try:
-            self._backlog.extend(_performance_log(driver))
+            self._backlog.extend((scope, record) for record in _performance_log(driver))
             while self._backlog and monotonic() < deadline:
-                self._event(driver, scope, self._backlog[0])
+                self._event(driver, scope, self._backlog[0][1])
                 self._backlog.popleft()
         except TRANSPORT_TIMEOUTS as error:
             raise_if_session_dead(error)

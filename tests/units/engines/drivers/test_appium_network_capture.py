@@ -386,6 +386,33 @@ def test_timeout_during_body_read_raises_e0401_and_preserves_backlog(monkeypatch
     assert recovered["body"] == {"recovered": True}
 
 
+def test_a_stream_opened_behind_a_timed_out_body_read_keeps_its_later_events(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # A body read times out, and the same batch logs the page opening its stream after that response.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(
+        *_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0),
+        ("Network.requestWillBeSent", {
+            "requestId": "sse-1", "type": "EventSource", "timestamp": 101.5, "request": {"url": stream, "method": "GET"},
+        }),
+    )
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # The next action drops what is left of that batch, but not the stream it opened.
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-1", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
