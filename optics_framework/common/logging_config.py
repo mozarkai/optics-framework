@@ -257,9 +257,17 @@ def _masked_spans(text: str, spans: list[tuple[int, int]], mask: str) -> str:
 
 
 def _written_forms(secret: str) -> set[str]:
-    """``secret`` as typed, and as a JSON string holds it, with and without its non-ASCII and ``<`` escaped."""
+    """``secret`` as typed, and as a JSON string holds it, with and without its non-ASCII and ``<`` escaped.
+
+    A log that keeps each line of output as a record of its own never holds a multi-line secret whole, so each of
+    its lines that is long enough to be a secret is a form too.
+    """
     escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
-    return {secret, escaped, json.dumps(secret)[1:-1], escaped.replace("<", "\\u003C")}
+    forms = {secret, escaped, json.dumps(secret)[1:-1], escaped.replace("<", "\\u003C")}
+    lines = secret.splitlines()
+    if len(lines) > 1:
+        forms |= {form for line in lines if len(line.strip()) >= MIN_SECRET_LENGTH for form in _written_forms(line)}
+    return forms
 
 
 def _occurrences(text: str, form: str):
