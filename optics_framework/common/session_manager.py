@@ -240,7 +240,7 @@ class Session:
             raise OpticsError(Code.E0501, "A fresh session needs a driver, and this device has none.")
         return drivers
 
-    def _start_fresh(self) -> None:
+    def _start_first_driver(self) -> None:
         """Start the first driver that can, and end the session that each driver after it holds, so a step that falls
         back to one finds nothing of the case before."""
         drivers = self._case_drivers()
@@ -269,17 +269,22 @@ class Session:
                 prefix = f"Device {part.device}: " if part.device else ""
                 raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
 
-    def start_isolated_case(self, devices: set[str] | None = None) -> None:
+    def start_fresh(self) -> None:
+        """Start this session's browser afresh, for a caller that already holds its device, as the step around a keyword
+        does: ``on_device`` takes a lock that the same thread cannot take twice."""
+        try:
+            self._start_first_driver()
+        except Exception as error:
+            device = f" on device {self.device}" if self.device else ""
+            raise OpticsError(
+                Code.E0102, f"Could not start a fresh session for the case{device}",
+                cause=error, meta={"device": self.device} if self.device else None,
+            ) from error
+
+    def start_isolated_case(self, devices: set[str] | None) -> None:
         parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
         for part in parts:
-            try:
-                part.on_device(part._start_fresh)
-            except Exception as error:
-                device = f" on device {part.device}" if part.device else ""
-                raise OpticsError(
-                    Code.E0102, f"Could not start a fresh session for the case{device}",
-                    cause=error, meta={"device": part.device} if part.device else None,
-                ) from error
+            part.on_device(part.start_fresh)
 
     def _artifact_drivers(self) -> Iterator[tuple["Session", DriverInterface, str]]:
         for part in self.devices.values() if self.devices else (self,):

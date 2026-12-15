@@ -134,7 +134,7 @@ class AppManagement:
         """
         for driver in self.driver.instances:
             driver.validate_case_isolation()
-        self._session.start_isolated_case()
+        self._session.start_fresh()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """
