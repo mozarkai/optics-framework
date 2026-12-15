@@ -170,6 +170,7 @@ _KEYWORD_PAGES = {"ActionKeyword": "actions", "AppManagement": "app", "Verifier"
 _OWN_HINT_KINDS = frozenset({"other", "unsupported"})
 _FEEDBACK_KINDS = frozenset({"unsupported", "silent_failure", "loop", "other", "session_lost"})
 _FEEDBACK_HINT = " If Optics got this wrong, tell its maintainers with send_feedback."
+_CAPTURE_HINT = "Start a new session with capabilities.capture_responses: true to wait for Android Chrome and WebView responses."
 _DRIVER_HINT = (
     'The driver is appium, playwright, chrome, selenium, ble or tn3270. A desktop app uses driver="appium" with '
     'capabilities {"platformName": "Mac"} (or "Windows", "Linux") and the app name in app.'
@@ -334,6 +335,7 @@ class _Slot:
     shot: Callable[[], Awaitable[bytes]]
     owner: str = ""
     unsupported: frozenset[str] = frozenset()
+    hints: Mapping[str, str] = field(default_factory=dict)
     group: str = ""
     sounds: tuple[str, ...] = ()
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -904,7 +906,7 @@ def _screen_text(step: Step, screen: str) -> list[str]:
 async def _act(action: Action, screen: str, session_id: str) -> Any:
     async def work(_sid: str, slot: _Slot) -> Any:
         if action.keyword in slot.unsupported:
-            raise Fail("unsupported", f"{action.keyword} is not supported in this session.")
+            raise Fail("unsupported", f"{action.keyword} is not supported in this session.", hint=slot.hints.get(action.keyword))
         try:
             step = await slot.session.act(action)
         except Fail as fail:
@@ -1256,6 +1258,14 @@ class _Device(BaseModel):
         config = _session_config(self.driver, self.url, capabilities, self.elements_sources, audio_sources=self.audio_sources, **{**fields, **own})
         return config, _setup_lines(self.driver, capabilities)
 
+    def hints(self) -> dict[str, str]:
+        """What turns on a keyword these capabilities leave off: wait_for_response on Android Appium."""
+        caps = promote_appium_options(self.capabilities)
+        platform = str(caps.get("platformName") or caps.get("appium:platformName") or "").strip().lower()
+        if self.driver != "appium" or platform != "android" or caps.get("capture_responses") is True:
+            return {}
+        return {"wait_for_response": _CAPTURE_HINT}
+
 
 _DEVICES_NOTE = "Pass session_id on every call. A value kept with store_as on one device is ${name} on each of them."
 
@@ -1325,8 +1335,10 @@ async def _opened(devices: Mapping[str, _Device], response: expose_api.SessionRe
     """A slot for each session the start call made, then the first screen of each."""
     started = response.devices or {"": response}
     try:
-        for device in started.values():
-            _STATES[device.session_id] = await _new_slot(device.session_id)
+        for name, device in started.items():
+            slot = await _new_slot(device.session_id)
+            slot.hints = devices[name].hints()
+            _STATES[device.session_id] = slot
     except BaseException:
         # A session without a slot cannot be reached, yet it holds a browser or device until the server stops.
         for device in started.values():
@@ -1518,7 +1530,8 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         url: Annotated[str, Field(description="Driver server URL.")] = "",
         capabilities: Annotated[dict[str, Any], Field(
             description=(
-                "Driver capabilities. chrome: profile (a row's selector from optics://browser-profiles), browser (a row's browser) "
+                "Driver capabilities. appium: capture_responses (true lets wait_for_response read Android Chrome and WebView responses). "
+                "chrome: profile (a row's selector from optics://browser-profiles), browser (a row's browser) "
                 "and tab (auto, new, active). "
                 "ble: platform, frame {width, height}, serial, host."
             ),
