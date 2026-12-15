@@ -288,6 +288,32 @@ class _HttpStatusErrorHandler(MobileErrorHandler):
         raise WebDriverException(msg=f"The server answered HTTP {status}: {str(response.get('value'))[:300]}")
 
 
+class SessionAttachmentWebDriver(webdriver.Remote):
+    def __init__(
+        self,
+        command_executor: str | AppiumConnection,
+        options: Any,
+        target_session_id: str,
+        client_config: Optional[AppiumClientConfig] = None,
+    ) -> None:
+        self._target_session_id = target_session_id
+        super().__init__(
+            command_executor=command_executor,
+            options=options,
+            client_config=client_config,
+        )
+
+    def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if command == Appium.COMMAND_NEW_SESSION:
+            return {
+                Appium.RESPONSE_VALUE: {
+                    Appium.CAP_SESSION_ID: self._target_session_id,
+                    Appium.RESPONSE_CAPABILITIES: {},
+                },
+            }
+        return super().execute(command, params)
+
+
 def _names_no_session(response: dict[str, Any]) -> bool:
     """A JSON Wire reply is for the session it names, so NoSuchDriver (6) or an unnamed error without sessionId has no session."""
     try:
@@ -953,31 +979,6 @@ class Appium(DriverInterface):
             addresses=addresses,
             capture_responses=self._capture_responses,
         )
-
-        class SessionAttachmentWebDriver(webdriver.Remote):
-            def __init__(
-                self,
-                command_executor: str | AppiumConnection,
-                options: Any,
-                target_session_id: str,
-                client_config: Optional[AppiumClientConfig] = None,
-            ) -> None:
-                self._target_session_id = target_session_id
-                super().__init__(
-                    command_executor=command_executor,
-                    options=options,
-                    client_config=client_config,
-                )
-
-            def execute(self, command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-                if command == Appium.COMMAND_NEW_SESSION:
-                    return {
-                        Appium.RESPONSE_VALUE: {
-                            Appium.CAP_SESSION_ID: self._target_session_id,
-                            Appium.RESPONSE_CAPABILITIES: {},
-                        },
-                    }
-                return super().execute(command, params)
 
         try:
             options = self._get_options_for_attach()
