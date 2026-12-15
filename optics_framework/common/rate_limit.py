@@ -58,9 +58,11 @@ def parse_limit(name: str) -> Limit | None:
     if not text:
         return None
     match = _LIMIT.fullmatch(text)
-    if match is None:
+    # IGNORECASE folds Unicode, so a unit such as "ſ" (long s) matches "s" without being a key of _UNIT_S.
+    unit_s = _UNIT_S.get(match.group("unit").lower()) if match else None
+    if match is None or unit_s is None:
         raise OpticsError(Code.E0501, f"{name} must be N/unit such as 120/min, not {text!r}")
-    return Limit(int(match.group("count")), float(_UNIT_S[match.group("unit").lower()]))
+    return Limit(int(match.group("count")), float(unit_s))
 
 
 def validate() -> None:

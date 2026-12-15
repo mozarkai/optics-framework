@@ -115,7 +115,7 @@ def test_a_malformed_token_list_stops_the_http_transport_at_start(monkeypatch):
 
 
 @pytest.mark.parametrize(("origin", "allowed", "exposed"), [
-    ("https://tester.example", "https://tester.example", "mcp-session-id"),
+    ("https://tester.example", "https://tester.example", "Retry-After, mcp-session-id"),
     ("https://evil.example", None, None),
 ], ids=["listed_origin_is_allowed", "other_origin_is_not"])
 def test_the_http_transport_answers_only_the_listed_cors_origins(monkeypatch, origin, allowed, exposed):
