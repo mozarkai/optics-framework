@@ -382,6 +382,8 @@ class TestRunner(Runner):
         self.heals = heals
         self.locator_health = locator_health.LocatorHealth()
         self._project_names: Counter[str] | None = None
+        # What the dry-run steps that passed warned of, over the whole run.
+        self._dry_run_reported: set[str] = set()
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
                 "Initialized test_state: %s with %d modules",
@@ -1235,10 +1237,14 @@ class TestRunner(Runner):
         """Dry-run the step, and return what its checks warn of, masked."""
         warnings: list[str] = []
         collecting = test_context.dry_run_warnings.set(warnings)
+        reported = test_context.dry_run_reported.set(self._dry_run_reported)
         try:
             self._dry_run_keyword(keyword_node, keyword_result)
         finally:
+            test_context.dry_run_reported.reset(reported)
             test_context.dry_run_warnings.reset(collecting)
+        # Only a step that passes reports what its checks warned of.
+        self._dry_run_reported.update(warnings)
         return mask_secrets(" ".join(warnings))
 
     async def execute_test_case(self, test_case: str) -> TestCaseResult:
