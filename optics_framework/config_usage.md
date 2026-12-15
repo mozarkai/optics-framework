@@ -362,13 +362,13 @@ fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
 ### decision_models
-- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Secret values are masked before the model sees anything. When the model fails, times out, or the run has used `max_decisions`, the feature works as it does without this block. Off when the block is absent.
+- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Secret values are masked before the model sees anything. When the model fails, times out, or the run has used `max_decisions`, `recording_cleanup` keeps every step that passed; it does not ask the main LLM. Without this block, the main LLM cleans up the recording.
 - `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
 ```bash
 decision_models:
   timeout_s: 10            # per decision
   max_decisions: 50        # per run; a repeated situation reuses its answer
-  max_context_chars: 20000 # what the model reads is cut to this
+  max_context_chars: 20000 # the recording is cut to this; the question and the steps to choose from are not
   features:
     recording_cleanup:
       engine: gemini
