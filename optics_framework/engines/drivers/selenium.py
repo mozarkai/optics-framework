@@ -112,8 +112,12 @@ def _remote_command_executor(browser_name: str, server_url: str, addresses: tupl
     return remote_webdriver_connection(conn_cls, server_url, addresses, **kwargs)
 
 
-def _shares_chrome(options: dict) -> bool:
-    """Whether Chrome options attach to a browser, name a profile, or drop ChromeDriver's temporary ``--user-data-dir``."""
+# The options capability of each browser whose WebDriver server gives every session a temporary profile.
+_TEMPORARY_PROFILE_BROWSERS = {"chrome": ChromeOptions.KEY, "microsoftedge": EdgeOptions.KEY}
+
+
+def _shares_profile(options: dict) -> bool:
+    """Whether Chromium options attach to a browser, name a profile, or drop the driver's temporary ``--user-data-dir``."""
     flags = (str(flag) for name in ("args", "excludeSwitches") for flag in options.get(name) or ())
     profile = any(flag.strip().lstrip("-").partition("=")[0] in {"user-data-dir", "profile-directory"} for flag in flags)
     return profile or any(options.get(key) for key in ("debuggerAddress", "detach")) or any(key.startswith("android") for key in options)
@@ -220,8 +224,8 @@ class SeleniumDriver(DriverInterface):
 
         all_caps = {key: value for key, value in self.capabilities.items() if key not in self._OPTICS_CAPABILITIES}
         browser_name_val = self._get_browser_name(all_caps, browser_name)
-        if self._isolating_cases and browser_name_val != "chrome":
-            raise OpticsError(Code.E0501, "Selenium case_isolation requires Chrome.")
+        if self._isolating_cases:
+            self._refuse_kept_profile(browser_name_val)
         options = self._get_browser_options(browser_name_val)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
@@ -336,12 +340,17 @@ class SeleniumDriver(DriverInterface):
         return None
 
     def validate_case_isolation(self) -> None:
-        options = self.capabilities.get(ChromeOptions.KEY) or {}
-        if self._browser_name() != "chrome" or not isinstance(options, dict) or _shares_chrome(options):
+        # The next session opens the browser the capabilities name, whichever one Launch App started this one with.
+        self._refuse_kept_profile(str(self.capabilities.get("browserName", "")).lower())
+
+    def _refuse_kept_profile(self, browser: str) -> None:
+        key = _TEMPORARY_PROFILE_BROWSERS.get(browser)
+        options = self.capabilities.get(key) or {} if key else None
+        if not isinstance(options, dict) or _shares_profile(options):
             raise OpticsError(
                 Code.E0501,
-                "Selenium case_isolation needs desktop Chrome that ChromeDriver starts with a temporary profile: "
-                "remove profile flags, debuggerAddress, detach and android options.",
+                "A fresh Selenium session needs desktop Chrome or Edge that its WebDriver server starts with a temporary "
+                "profile: remove profile flags, debuggerAddress, detach and android options.",
             )
 
     def start_isolated_case(self) -> None:
