@@ -361,6 +361,20 @@ ocr_while_waiting: true  # on by default; set to false to turn off
 fallbacks_while_waiting: true  # on by default; set to false to turn off
 ```
 
+### decision_models
+- What it does: Gives a feature that makes a closed choice its own model, such as a small, fast one. `recording_cleanup` keeps the steps that a self-heal or an `optics live` instruction needs. Each feature's `engine` must be an enabled `llm_models` entry; `model` replaces that entry's model for this feature only. Secret values are masked before the model sees anything. When the model fails, times out, or the run has used `max_decisions`, the feature works as it does without this block. Off when the block is absent.
+- `optics serve` and MCP: send the same block in the session start request. The engine is the session's `llm_provider`.
+```bash
+decision_models:
+  timeout_s: 10            # per decision
+  max_decisions: 50        # per run; a repeated situation reuses its answer
+  max_context_chars: 20000 # what the model reads is cut to this
+  features:
+    recording_cleanup:
+      engine: gemini
+      model: gemini-2.5-flash
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash
