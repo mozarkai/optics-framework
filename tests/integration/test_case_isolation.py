@@ -7,6 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
+import stat
 from pathlib import Path
 import urllib.request
 from threading import Thread
@@ -34,9 +35,22 @@ def edge_server(tmp_path_factory):
     if not found.get("driver_path"):
         pytest.skip("Selenium Manager --offline found no msedgedriver")
     options = {**WEBDRIVER_BROWSERS["edge"]["ms:edgeOptions"], **({"binary": found["browser_path"]} if found.get("browser_path") else {})}
+    if _sandbox_helper_is_broken(found.get("browser_path")):
+        options["args"] = [*options["args"], "--no-sandbox"]  # the cases open this repository's own pages only
     _edge_starts(found["driver_path"], options, tmp_path_factory.mktemp("edge") / "msedgedriver.log")
     with _webdriver_server("edge") as url:
         yield url, {**WEBDRIVER_BROWSERS["edge"], "ms:edgeOptions": options}
+
+
+def _sandbox_helper_is_broken(browser):
+    """Whether Edge on Linux has a sandbox helper that is not set-uid root: Edge then exits at once instead of running without it.
+
+    GitHub's Ubuntu images are like that: they run ``chmod -R 777 /opt`` after the install."""
+    helper = Path(browser).with_name("msedge-sandbox") if browser else None
+    if helper is None or not helper.exists():
+        return False
+    found = helper.stat()
+    return found.st_uid != 0 or not found.st_mode & stat.S_ISUID
 
 
 def _edge_starts(driver_path, options, log):
