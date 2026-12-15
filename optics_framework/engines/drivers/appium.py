@@ -2302,6 +2302,10 @@ class Appium(DriverInterface):
         if known is None:
             return False
         context, app_webviews = known
+        if not driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[ANDROID]):
+            # No page on the screen: entering would make Appium restart chromedriver with no page to attach to,
+            # and a failed restart leaves it broken for the rest of the session.
+            return False
         try:
             driver.switch_to.context(context)
             handles = driver.window_handles
@@ -2401,6 +2405,7 @@ class Appium(DriverInterface):
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
             AppiumBy.ANDROID_UIAUTOMATOR, f'new UiSelector().description("{label}");new UiSelector().text("{label}")'
         )
+        page_closed = False
         try:
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
@@ -2409,10 +2414,16 @@ class Appium(DriverInterface):
                     # A modal with a transform moves the probe inside it, so take the viewport's own box.
                     box = viewport[:4]
                     rects = web_views = self._unlisted_viewport(driver, *viewport[2:])
+                # Its WebView closed mid-read: going back in would restart chromedriver with no page, which then stays broken.
+                page_closed = platform == ANDROID and not web_views
             finally:
-                driver.switch_to.context(context)
+                if not page_closed:
+                    driver.switch_to.context(context)
         finally:
-            driver.execute_script(_PROBE_REMOVE_JS, label)
+            if not page_closed:
+                driver.execute_script(_PROBE_REMOVE_JS, label)
+        if page_closed:
+            raise OpticsError(Code.E0201, message="The web page left the screen while it was being read.")
         left, top, width, height = box
         if len(rects) != 1 or not width or not height:
             raise OpticsError(
