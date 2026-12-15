@@ -8,7 +8,7 @@ import uuid
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
@@ -259,21 +259,24 @@ class Session:
                     cause=error, meta={"device": part.device} if part.device else None,
                 ) from error
 
-    def _start_driver_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+    def _artifact_drivers(self) -> Iterator[tuple["Session", DriverInterface, str]]:
         for part in self.devices.values() if self.devices else (self,):
             output_dir = part.config.execution_output_path
             if part.config.remote_caller or not output_dir or part.driver is None:
                 continue
             for driver in part.driver.instances:
-                if not isinstance(driver, DriverInterface):
-                    continue
-                try:
-                    finish = part.on_device(driver.start_run_artifacts, output_dir)
-                except Exception as exc:
-                    internal_logger.warning("Could not start run artifacts: %s", exc)
-                    continue
-                if finish is not None:
-                    finalizers.append(finish)
+                if isinstance(driver, DriverInterface):
+                    yield part, driver, output_dir
+
+    def _start_driver_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
+        for part, driver, output_dir in self._artifact_drivers():
+            try:
+                finish = part.on_device(driver.start_run_artifacts, output_dir)
+            except Exception as exc:
+                internal_logger.warning("Could not start run artifacts: %s", exc)
+                continue
+            if finish is not None:
+                finalizers.append(finish)
 
     async def start_run_artifacts(self, finalizers: list[Callable[[bool], list[Path]]]) -> None:
         await asyncio.to_thread(self._start_driver_artifacts, finalizers)
