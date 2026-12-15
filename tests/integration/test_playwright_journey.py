@@ -1638,6 +1638,51 @@ def test_optics_live_saves_and_exports_a_marked_prompt_answer_only_as_a_secret(t
     assert ran == [ActionStatus.PASS] * 3
 
 
+def test_optics_live_saves_a_marked_value_only_as_a_secret_and_a_plain_one_as_typed(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        ran = [live.run_keyword(step).status for step in (
+            f"launch_app {(FIXTURE / 'clipboard.html').as_uri()}",
+            "set_clipboard_text '@:gift, code 7k2'",
+            "press_element Paste",
+            "assert_text css=#status Pasted",
+            "assert_text css=#code '@:gift, code 7k2'",
+            "enter_text css=#code @:pa55-word-x",
+            "assert_text css=#code pa55-word-x",
+            f"launch_app {(FIXTURE / 'controlled_form.html').as_uri()}",
+            "enter_text css=#email ann@example.com",
+            "assert_text css=h1 'Create account'",
+            "set_clipboard_text WELCOME2026",
+        )]
+        saved = live.save("Invite", "Steps")
+        exported = pathlib.Path(live.export()).read_text(encoding="utf-8")
+        log = pathlib.Path(live.live_log_path).read_text(encoding="utf-8")
+    finally:
+        live.teardown()
+    with open(saved.modules_path, encoding="utf-8", newline="") as file:
+        steps = [[cell for cell in row[1:] if cell] for row in csv.reader(file)]
+    elements = pathlib.Path(saved.elements_path).read_text(encoding="utf-8")
+
+    assert ran == [ActionStatus.PASS] * 11
+    assert [step for step in steps if step[0] not in ("module_step", "Launch App")] == [
+        ["Set Clipboard Text", "${secret_value}"],
+        ["Press Element", "Paste"],
+        ["Assert Text", "css=#status", "Pasted"],
+        ["Assert Text", "css=#code", "${secret_value}"],
+        ["Enter Text", "css=#code", "${secret_value_2}"],
+        ["Assert Text", "css=#code", "${secret_value_3}"],
+        ["Enter Text", "css=#email", "ann@example.com"],
+        ["Assert Text", "css=h1", "Create account"],
+        ["Set Clipboard Text", "WELCOME2026"],
+    ]
+    assert elements.count("<redacted>") == 3
+    for text in (str(steps), elements, exported, log):
+        assert not [secret for secret in ("gift", "7k2", "pa55-word-x") if secret in text]
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_get_logs_reads_the_console_of_each_page_and_frame(tmp_path, engine):
     from datetime import datetime

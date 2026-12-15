@@ -140,6 +140,61 @@ def test_a_suite_uses_the_phone_as_a_headset_does(monkeypatch, tmp_path, hands_f
     assert (passed, failed_steps(tmp_path), sent) == (not failed, failed, calls)
 
 
+MARKED_FIRST = "enter_text_using_keyboard @:"
+
+
+@pytest.mark.parametrize("steps, secret, saved, calls", [
+    pytest.param(["speak '@:orchid seven lantern'"], "orchid seven lantern", "Speak,${secret_value},", [], id="speak",
+                 marks=pytest.mark.skipif(not shutil.which("say"), reason="needs the macOS voice")),
+    pytest.param([f"{MARKED_FIRST}9731#", "send_tones 9731#"], "9731#", "Send Tones,${secret_value_2},", [("call", "tones", "9731#")],
+                 id="send_tones"),
+    pytest.param([f"{MARKED_FIRST}9731#", "dial 9731#"], "9731#", "Dial,${secret_value_2},", [("call", "dial", "9731#")], id="dial"),
+    pytest.param([f"{MARKED_FIRST}chime.wav", "assert_sound chime.wav store_as=score"], "chime.wav",
+                 "Assert Sound,${secret_value_2},store_as=score", [], id="assert_sound"),
+])
+def test_optics_live_saves_a_secret_it_says_dials_or_listens_for_only_as_an_element_and_the_case_replays(
+    monkeypatch, tmp_path, steps, secret, saved, calls,
+):
+    """The suite's first case reads the secret from the environment, as the saved steps then need."""
+    from optics_framework.helper.live import LiveController
+
+    monkeypatch.setattr(_dongle, "REPLY_WAIT_S", 0.3)
+    monkeypatch.setenv("SPOKEN_CODE", secret)
+    fake = FakeDongle(hfp_state="audio")
+    folder = project(tmp_path, fake.port, "".join(
+        f"Listen,Read Data,${{{name}}},ENV:SPOKEN_CODE,raw\n" for name in ("secret_value", "secret_value_2")))
+
+    def device() -> None:
+        """The phone plays the chime after each text typed on it."""
+        answered = 0
+        while fake.plugged:
+            if sum(command[0] == "text" for command in fake.commands) > answered:
+                answered += 1
+                play(fake, chime())
+            time.sleep(0.02)
+
+    threading.Thread(target=device, daemon=True).start()
+    try:
+        live = LiveController(folder)
+        try:
+            ran = [live.run_keyword(step).status.value for step in steps]
+            live.save("Call the bank", "Recorded")
+            live.export()
+        finally:
+            live.teardown()
+        recorded = len(fake.commands)
+        passed = run_project(folder, use_printer=False)
+        sent = [command for command in fake.commands[recorded:] if command[0] == "call"]
+    finally:
+        fake.unplug()
+    left = {path.name: path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.*") if path.suffix in {".csv", ".json", ".log", ".xml"}}
+
+    assert ran == ["PASS"] * len(steps)
+    assert [name for name, text in left.items() if any(word in text for word in secret.split())] == []
+    assert f"Recorded,{saved}" in left["modules.csv"]
+    assert (passed, sent) == (True, calls)
+
+
 TALK = (
     "Listen,Start Assistant,,,\n"
     "Listen,Speak,What is my balance?,,\n"

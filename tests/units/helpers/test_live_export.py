@@ -170,17 +170,27 @@ def test_a_secret_a_failed_keyword_typed_is_masked_on_the_screen_it_left(tmp_pat
     assert secret not in document
 
 
+def _enter_text(typed):
+    return lambda element, text, event_name=None: typed.append(text)
+
+
+def _assert_text(typed):
+    return lambda element, expected, timeout="10", event_name=None: typed.append(expected)
+
+
+# A value compared with a field, like one typed into it, is secret when the field is: unread, the field could be one.
+@pytest.mark.parametrize("keyword", [_enter_text, _assert_text], ids=["enter_text", "assert_text"])
 @pytest.mark.parametrize("unexpandable", ["", " ${undefined}"])
 def test_a_keyword_on_a_screen_that_cannot_be_read_is_exported_without_what_it_would_type(
-    tmp_path, monkeypatch, unexpandable,
+    tmp_path, monkeypatch, unexpandable, keyword,
 ):
     def unreadable(_keywords, png=None):
         raise OpticsError(Code.E0305, message="the camera does not see the screen")
     monkeypatch.setattr(live, "read_screen", unreadable)
     typed = []
-    ctrl = _controller(tmp_path, {"enter_text": lambda element, text, event_name=None: typed.append(text)})
+    ctrl = _controller(tmp_path, {keyword.__name__[1:]: keyword(typed)})
 
-    result = ctrl.run_keyword(f"enter_text //name zq9{unexpandable}")
+    result = ctrl.run_keyword(f"{keyword.__name__[1:]} //name zq9{unexpandable}")
     document = _exported(ctrl)
 
     assert (result.status, typed) == (live.ActionStatus.FAIL, [])
