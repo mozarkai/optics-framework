@@ -378,6 +378,7 @@ def test_a_generated_suite_gives_the_last_screen_the_verdict_of_the_run(tmp_path
     origin, _ = screen_server
     folder = _project(tmp_path / "shop", config, [
         *((f"Open{number}", "Launch App", origin + page) for number, page in enumerate(pages)), ("Close", "Close And Terminate App", ""),
+    ("Wait", "Sleep", "0"),
     ], f"test_case,test_step{',device' if 'devices' in config else ''}\n" + "\n".join(cases) + "\n")
     ran_by_optics = cli("execute", str(folder), "--output", "none").returncode
     made = cli("generate", str(folder), "--framework", framework)
@@ -426,3 +427,22 @@ def test_the_sdk_masks_the_secrets_of_the_session_it_checks_not_of_the_one_used_
         checked.quit()
         other.quit()
     assert (caught.value.code, "Session expired" in caught.value.message, "****" in caught.value.message) == (Code.E0401, False, True)
+
+
+def _generate_and_run(cli, folder, framework):
+    made = cli("generate", str(folder), "--framework", framework)
+    suite = next((folder / "generated" / "Tests").glob("test_*.*"))
+    ran = subprocess.run([sys.executable, "-m", *GENERATED[framework], suite.name], cwd=suite.parent, capture_output=True, text=True,
+                         env={**os.environ, "COLUMNS": "400"}, timeout=180)
+    return made.returncode, ran.returncode, ran.stdout + ran.stderr
+
+
+def test_a_generated_pytest_suite_runs_a_suite_teardown_written_mid_file_last(tmp_path, cli, chromium, screen_server):
+    origin, _ = screen_server
+    # The teardown leaves the error page and the case after it changes nothing: optics execute reads the error before the teardown.
+    folder = _project(tmp_path / "shop", BROWSER, [("Open", "Launch App", origin + "/expired"), ("Leave", "Launch App", origin + "/"),
+                                                    ("Wait", "Sleep", "0")],
+                      "test_case,test_step\nCheckout,Open\nSuite Teardown,Leave\nLater,Wait\n")
+    ran_by_optics = cli("execute", str(folder), "--output", "none").returncode
+    made, ran, said = _generate_and_run(cli, folder, "pytest")
+    assert (ran_by_optics, made, ran, SHOWN in said) == (1, 0, 1, True), said[-3000:]

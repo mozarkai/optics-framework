@@ -479,6 +479,14 @@ def _last_case_before_suite_teardown(test_cases: TestCases) -> Optional[str]:
     return names[-1] if names else None
 
 
+def _in_run_order(test_cases: TestCases) -> TestCases:
+    """The test cases in the order optics execute runs them: the suite setup first and the suite teardown last."""
+    first = [name for name in test_cases if case_kind(str(name)) is CaseKind.SUITE_SETUP]
+    last = [name for name in test_cases if case_kind(str(name)) is CaseKind.SUITE_TEARDOWN]
+    middle = [name for name in test_cases if name not in first and name not in last]
+    return {name: test_cases[name] for name in (*first, *middle, *last)}
+
+
 def _devices_of_steps(test_cases: TestCases, config: Config) -> List[str]:
     """The devices that the steps name, in the order of config.yaml: a run reads the final screen of each."""
     named = {getattr(step, "device", None) for steps in test_cases.values() for step in steps}
@@ -1260,6 +1268,7 @@ def generate_test_file(
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
     of_other_devices = _device_values(config) - frozenset(elements)
     test_cases, config = _for_devices(test_cases, config, on)
+    test_cases = _in_run_order(test_cases)
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
