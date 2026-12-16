@@ -1,12 +1,13 @@
 from uuid import uuid4
 from enum import Enum
 from collections.abc import Iterator, MutableMapping
-from typing import Optional, Dict, List, Callable, Any, Literal
+from typing import Annotated, Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
 from optics_framework.common.logging_config import register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.api_schema import checked_schema
 
 # State Enum
 class State(str, Enum):
@@ -201,6 +202,7 @@ class ElementData(BaseModel):
 
 class RequestDefinition(BaseModel):
     method: str
+    # Text, as a header is: an API file's are read as written (data_reader.load_api_yaml), so 1.10 stays 1.10.
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = Field(default=None, gt=0)
@@ -210,7 +212,7 @@ class ExpectedResultDefinition(BaseModel):
     expected_status: Optional[int] = None
     # Strict, so `"800"` and `true` are refused instead of read as numbers.
     max_ms: Optional[int] = Field(default=None, gt=0, strict=True)
-    json_schema: Optional[Dict[str, Any]] = None
+    json_schema: Optional[Annotated[Dict[str, Any], AfterValidator(checked_schema)]] = None
     jsonpath_assertions: Optional[List[Dict[str, Any]]] = None
     extract: Optional[Dict[str, str]] = None
 
@@ -390,3 +392,12 @@ def merge_popup_rules(existing: List[PopupRule], new: List[PopupRule]) -> List[P
     replaced = {rule.name: rule for rule in new}
     kept = [replaced.pop(rule.name, rule) for rule in existing]
     return kept + list(replaced.values())
+
+
+def parse_api_data(content: Any, source: str, hint: Optional[str] = None) -> ApiData:
+    """API definitions from ``content``; an invalid one raises E0501 naming ``source`` and the field."""
+    try:
+        return ApiData.model_validate(content)
+    except ValidationError as e:
+        # Not chained: pydantic's error repeats every field's value, headers included.
+        raise OpticsError(Code.E0501, message=f"{source}: {invalid_fields(e, content)}", hint=hint) from None

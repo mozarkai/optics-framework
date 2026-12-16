@@ -1,4 +1,6 @@
 """The one evaluator for expressions that arrive as data: Evaluate, Condition, JSONPath assertions and Read Data filters."""
+from __future__ import annotations
+
 import ast
 import itertools
 import operator
@@ -8,11 +10,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-import pandas as pd
 from jsonpath_ng import parse as jsonpath_parse
 
 from optics_framework.common import utils
 from optics_framework.common.error import Code, OpticsError, plain
+from optics_framework.common.utils import LazyModule
+
+# The CLI imports this module for every command, and only Read Data filters ask for pandas.
+pd = LazyModule("pandas")
 
 MAX_CHARS = 100_000
 MAX_NODES = 2_000
@@ -312,10 +317,15 @@ def check_syntax(expression: str) -> None:
     _Evaluator(expression, {}, {})._parse()
 
 
+def jsonpath_matches(data: Any, path: str) -> list[Any]:
+    """Every value JSONPath ``path`` matches in ``data``, in document order."""
+    return [match.value for match in jsonpath_parse(path).find(data)]
+
+
 def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:
     """Whether JSONPath ``path`` matches in ``data``, with the first value it matches: the one a ``check_condition`` reads."""
-    matches = jsonpath_parse(path).find(data)
-    return (True, matches[0].value) if matches else (False, None)
+    matches = jsonpath_matches(data, path)
+    return (True, matches[0]) if matches else (False, None)
 
 
 def validate_condition(condition: str) -> None:

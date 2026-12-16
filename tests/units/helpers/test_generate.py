@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper.generate import (
     _mask_url_secrets,
     generate_test_file,
@@ -110,6 +112,35 @@ class TestGenerateTestFile:
         _write(csv_project, "elements.csv", CSV_ELEMENTS + "length,30\n")
         generate_test_file(str(csv_project), framework=framework)
         assert step in _generated_output(csv_project, framework)
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("files", [
+        {"test_cases.yaml": YAML_TEST_CASES, "modules.yaml": YAML_MODULES, "elements.yaml": YAML_ELEMENTS},
+        {"test_cases.yaml": YAML_TEST_CASES.replace("Test Cases:", "test_cases:"),
+         "modules.yaml": YAML_MODULES.replace("Modules:", "modules:"),
+         "elements.yaml": YAML_ELEMENTS.replace("Elements:", "elements:")},
+        {"project.yaml": YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
+        {"config.yaml": CONFIG_YAML + YAML_TEST_CASES + YAML_MODULES + YAML_ELEMENTS},
+        {"test_cases.yaml": YAML_TEST_CASES + "  - a note, not a test case\n", "modules.yaml": YAML_MODULES,
+         "elements.yaml": YAML_ELEMENTS},
+    ], ids=["as_documented", "lowercase_keys", "one_file_with_every_section", "sections_in_config_yaml",
+            "a_stray_item_in_the_test_cases_list"])
+    def test_pipeline_from_yaml(self, tmp_path, framework, files):
+        for name, content in {"config.yaml": CONFIG_YAML, **files}.items():
+            _write(tmp_path, name, content)
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework)
+        assert "Verify Module" in code or "verify_module" in code
+        assert "loginBtn" in code
+
+    def test_a_yaml_list_of_names_is_not_an_elements_file(self, tmp_path):
+        files = {"test_cases.yaml": YAML_TEST_CASES, "modules.yaml": YAML_MODULES, "config.yaml": CONFIG_YAML,
+                 "elements.yaml": "elements:\n  - username_field\n  - login_button\n"}
+        for name, content in files.items():
+            _write(tmp_path, name, content)
+        folder = str(tmp_path)
+        with pytest.raises(ValueError, match="missing elements file"):
+            generate_test_file(folder, framework="pytest")
 
 
     @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
@@ -218,6 +249,11 @@ driver_sources:
           Authorization: "Bearer raw-bearer-token"
           X-Hub-Key: "${HUB_KEY}"
         api_key_env: HUB_API_KEY
+text_detection:
+  - googlevision:
+      enabled: true
+      capabilities:
+        credentials_path: /keys/service-account.json
 elements_sources:
   - appium_find_element:
       enabled: true
@@ -233,6 +269,7 @@ elements_sources:
         assert "${HUB_TOKEN}" in code
         assert "${HUB_KEY}" in code
         assert "HUB_API_KEY" in code
+        assert "/keys/service-account.json" in code
         assert "resolve_config_file" in code
         assert "Redacted secret value(s)" in caplog.text
 
@@ -295,6 +332,55 @@ elements_sources:
         namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
         exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
         assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
+
+    @pytest.mark.parametrize("value, expected", [
+        ('{"udid": "phone-one", "udid": "phone-two"}', "TEST_SESSION_ENV_VARIABLES: 'udid' is written twice"),
+        ('{"udid": "phone-one",}', "TEST_SESSION_ENV_VARIABLES is not JSON: "),
+        ("udid=phone-one", "TEST_SESSION_ENV_VARIABLES is not JSON: "),
+        ('["phone-one"]', "TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON list"),
+        ('{"build": ' + "1" * 4301 + "}", "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads"),
+        ('{"build": ' + "[" * 20_000, "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads"),
+    ], ids=["key twice", "trailing comma", "not JSON", "not an object", "number too long", "nested too deep"])
+    def test_generated_pytest_refuses_unusable_session_env_variables(self, tmp_path, monkeypatch, value, expected):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(tmp_path, "config.yaml", "driver_sources:\n  - appium:\n      enabled: true\n")
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", value)
+        generate_test_file(str(tmp_path), framework="pytest")
+        prefix = _generated_output(tmp_path, "pytest").split("@pytest.fixture", 1)[0]
+        namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
+        setup = compile(prefix, "<generated>", "exec")
+        with pytest.raises(OpticsError) as refused:
+            exec(setup, namespace)  # nosec B102
+        assert refused.value.code == Code.E0501
+        assert expected in refused.value.message
+        assert "phone-" not in refused.value.message
+
+    def test_a_url_of_unclosed_references_generates_in_one_read(self, tmp_path):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        url = "https://hub.example.com/?token=raw-token" + "${a:-" * 8000
+        _write(
+            tmp_path,
+            "config.yaml",
+            f"""\
+driver_sources:
+  - appium:
+      enabled: true
+      url: "{url}"
+elements_sources:
+  - appium_find_element:
+      enabled: true
+""",
+        )
+        started = time.perf_counter()
+        generate_test_file(str(tmp_path), framework="pytest")
+        assert time.perf_counter() - started < 2
+        code = _generated_output(tmp_path, "pytest")
+        assert "https://hub.example.com/?token=****" in code
+        assert "raw-token" not in code
 
     def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
@@ -374,26 +460,30 @@ elements_sources:
             assert marker in code
         assert "Redacted secret" in caplog.text
 
-    def test_refuses_env_fallback_in_from_key(self, tmp_path):
+    @pytest.mark.parametrize(("from_value", "error"), [
+        pytest.param('${CAPS_ENV:-{"secret":"raw"}}', "Unsupported env fallback", id="an env fallback"),
+        pytest.param('{"secret": "raw", "secret": "raw2"}', "a key is written twice", id="a key written twice"),
+    ])
+    def test_refuses_a_from_json_map_it_cannot_redact(self, tmp_path, from_value, error):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
         _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
         _write(
             tmp_path,
             "config.yaml",
-            """\
+            f"""\
 driver_sources:
   - appium:
       enabled: true
       capabilities:
-        $from: '${CAPS_ENV:-{"secret":"raw"}}'
+        $from: '{from_value}'
 elements_sources:
   - appium_find_element:
       enabled: true
 """,
         )
         project = str(tmp_path)
-        with pytest.raises(ValueError, match="Unsupported env fallback"):
+        with pytest.raises(ValueError, match=error):
             generate_test_file(project, framework="pytest")
 
 
@@ -446,6 +536,33 @@ elements_sources:
             "https://hub.example.com/?token=${12345}&api_key=${unfinished;page=1",
             "https://hub.example.com/?token=****&api_key=****;page=1",
         ),
+        (
+            "https://app.example.com/cb#access_token=raw-token&state=${STATE}&expires_in=3600",
+            "https://app.example.com/cb#access_token=****&state=${STATE}&expires_in=3600",
+        ),
+        ("https://h/#tab=1?token=raw-token", "https://h/#tab=1?token=****"),
+        ("${BASE:-https://h/#tab=1}?token=raw-token", "${BASE:-https://h/#tab=1}?token=****"),
+        ("https://h/#x=${A:-?token=raw-token}", "https://h/#x=${A:-?token=****}"),
+        ("https://h/?q=1#f=${A:-x&password=raw-pass}", "https://h/?q=1#f=${A:-x&password=****}"),
+        ("${U:-https://h/#cb=${P:-z?api_key=raw-key}}", "${U:-https://h/#cb=${P:-z?api_key=****}}"),
+        ("https://h/?password=p?ss=word&page=1", "https://h/?password=****&page=1"),
+        # A parameter after the } that closes a default is read on its own; a ${ that opens no default closes nothing.
+        ("${U:-https://h/?token=raw-token}?password=raw-pass", "${U:-https://h/?token=****}?password=****"),
+        ("https://h/?x=${oops&token=raw}token", "https://h/?x=${oops&token=****"),
+        # A user's default may hold ?, # and /, and stands for the user when its variable is unset.
+        ("https://${U:-a?token=raw-token}:raw-pass@h/", "https://${U:-a?token=****}:****@h/"),
+        ("https://${U:-a/b}:raw-pass@h/", "https://${U:-a/b}:****@h/"),
+        ("https://${AUTH:-user:raw-pass}@h/", "https://${AUTH:-user:****}@h/"),
+        ("https://${CREDS:-user:raw-pass@h?page=1}", "https://${CREDS:-user:****@h?page=1}"),
+        ("https://${GH:-raw-token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
+        # Each default that holds part of such a user is masked, not only the one with the @.
+        ("https://${A:-raw-tok1}${B:-raw-tok2@github.com}", "https://${A:-****}${B:-****@github.com}"),
+        # A default is used as written, so a $ in a password or a token it holds is part of the secret.
+        ("https://${AUTH:-admin:$ecretPass1}@h/", "https://${AUTH:-admin:****}@h/"),
+        ("${U:-https://h/?token=$ecretTok&page=1}", "${U:-https://h/?token=****&page=1}"),
+        ("https://${GH:-raw$token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
+        # A ; ends a value only where another parameter starts.
+        ("https://h/?token=alpha;omega&page=1", "https://h/?token=****&page=1"),
     ],
 )
 def test_mask_url_secrets_spec_table(raw_url, expected):

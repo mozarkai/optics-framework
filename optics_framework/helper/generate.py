@@ -1,4 +1,5 @@
 import ast
+import bisect
 import re
 import os
 import inspect
@@ -7,23 +8,22 @@ import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
-from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import (
-    BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
+    BASE_KEY, EnvReferences, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
-from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.logging_config import is_secret_entry, mask_secret_url_params
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_section_kinds
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
-from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
@@ -110,8 +110,6 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     return name, value
 
 _OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
-
-TestCaseKey = "Test Cases"
 
 _CONFIG_SECTIONS = {
     "driver_sources": [],
@@ -861,17 +859,18 @@ class FileWriter:
         logger.info(f"Copied input_templates folder to: {destination}")
 
 
-def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
-    """Detect file type and content type (test_cases, modules, elements, config)."""
+def detect_file_type(file_path: str) -> List[Tuple[str, str]]:
+    """The file's format and each content type it holds (test_cases, modules, elements, config); a YAML may hold several."""
     if not os.path.exists(file_path):
-        return None
+        return []
 
     extension = os.path.splitext(file_path)[1].lower()
     if extension == ".csv":
-        return _detect_csv_type(file_path)
+        found = _detect_csv_type(file_path)
+        return [found] if found else []
     if extension in [".yaml", ".yml"]:
-        return _detect_yaml_type(file_path)
-    return None
+        return _detect_yaml_types(file_path)
+    return []
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
@@ -889,20 +888,14 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
+def _detect_yaml_types(file_path: str) -> List[Tuple[str, str]]:
     try:
-        data = load_project_yaml(file_path) or {}
-        if os.path.basename(file_path).lower() == "config.yaml":
-            return "yaml", "config"
-        if TestCaseKey in data:
-            return "yaml", "test_cases"
-        if "Modules" in data:
-            return "yaml", "modules"
-        if "Elements" in data:
-            return "yaml", "elements"
+        config = [("yaml", "config")] if os.path.basename(file_path).lower() == "config.yaml" else []
+        sections = yaml_section_kinds(load_project_yaml(file_path))
+        return config + [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
-    return None
+    return []
 
 
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
@@ -910,11 +903,8 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+            for file_format, content_type in detect_file_type(file_path):
+                yield file_path, file_format, content_type
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
@@ -1026,15 +1016,15 @@ def _for_devices(test_cases: TestCases, config: Config, on: List[str] | None) ->
     return test_cases, config
 
 
-# Complete ${ENV} / ${ENV:-default} bodies; malformed ${...} falls back to matching literal '${'.
-_URL_ENV_USER_BODY = r"[A-Za-z_]\w*(?::-[^}/\s'\"?#\r\n]*)?\}"
-_URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
-_URL_PASSWORD = re.compile(
-    rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
-)
-_QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
-)
+# A user's ${NAME:-default} may stand for a whole user:pass@host/path, so only whitespace or a quote ends it.
+_USERINFO_DEFAULT_STOPS = r"\s'\""
+_QUERY_DEFAULT_STOPS = r"\r\n"
+_USERINFO_TEXT = re.compile(r"[^/\s:@'\"?#$]*")
+_PASSWORD_TEXT = re.compile(r"[^/\s'\"?#]+")
+_QUERY_VALUE_MARK = re.compile(r"[$&;\s'\"<>#{}]")
+# What opens a default, what closes one, and what is neither: ``$$`` and a whole ``${NAME}``.
+_DEFAULT_MARK = re.compile(r"\$\$|\$\{[A-Za-z_]\w*(?::-|\})|\}")
+_NEXT_PARAMETER = re.compile(r";[^=&;?#\s'\"<>]+=")
 
 
 def _is_pure_env_ref(value: str) -> bool:
@@ -1047,48 +1037,189 @@ def _redact_secret_value(value: str) -> str:
     return mask_env_defaults(value) if env_names(value) else "****"
 
 
-def _has_open_env_ref(prefix_text: str) -> bool:
-    """True when ``prefix_text`` leaves an unclosed ``${...`` env reference open."""
-    open_refs = 0
-    for marker in re.findall(r"\$\$|\$\{|\}", prefix_text):
-        if marker == "${":
-            open_refs += 1
-        elif marker == "}" and open_refs:
-            open_refs -= 1
-    return open_refs > 0
+def _skip_reference(text: str, pos: int, references: EnvReferences) -> str:
+    """What a value takes at the ``$`` at ``pos``: a whole reference, else ``${`` or ``$`` as text."""
+    reference = references.at(pos)
+    if reference:
+        return reference.written
+    return "${" if text.startswith("${", pos) else "$"
 
 
-def _split_trailing_env_braces(prefix_text: str, value: str) -> tuple[str, str]:
-    """Keep trailing ``}`` characters that close an outer ``${VAR:-...}`` wrapper out of a matched secret."""
-    if not _has_open_env_ref(prefix_text):
-        return value, ""
-    depth = 0
-    for pos, ch in enumerate(value):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            if depth == 0:
-                return value[:pos], value[pos:]
-            depth -= 1
-    return value, ""
+class _Userinfos:
+    """Where each URL userinfo in one text stops: at its ``:`` before a password, its ``@`` or any other end. A
+    ``${NAME:-default}`` in the user is one piece. Scans that reach a ``$`` another scan passed take its answer, so a
+    text of ``${A:-://}`` read from each of its schemes is still read once."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._references = EnvReferences(text, _USERINFO_DEFAULT_STOPS)
+        self._stops: dict[int, int] = {}
+
+    def __iter__(self) -> Iterator[tuple[int, int | None, int]]:
+        """Each userinfo's start, its ``:`` (``None`` without a password) and its ``@``."""
+        text = self._text
+        pos = 0
+        while (scheme := text.find("://", pos)) >= 0:
+            pos = scheme + 1
+            user = scheme + 3
+            stop = self._stop(user)
+            if text.startswith("@", stop) and stop > user:
+                yield user, None, stop
+                pos = stop
+            elif text.startswith(":", stop):
+                password = _PASSWORD_TEXT.match(text, stop + 1)
+                at = text.rfind("@", stop + 2, password.end()) if password else -1
+                if at > stop:
+                    yield user, stop, at
+                    pos = at
+
+    def _stop(self, pos: int) -> int:
+        text = self._text
+        passed: list[int] = []
+        while True:
+            pos = _USERINFO_TEXT.match(text, pos).end()
+            if not text.startswith("$", pos):
+                break
+            if pos in self._stops:
+                pos = self._stops[pos]
+                break
+            passed.append(pos)
+            pos += len(_skip_reference(text, pos, self._references))
+        self._stops.update(dict.fromkeys(passed, pos))
+        return pos
+
+
+def _with_defaults(text: str) -> tuple[str, list[int], list[int]]:
+    """``text`` with each ``${NAME:-default}`` replaced by its default, where in ``text`` each character is, and
+    where each default starts and ends, in turn."""
+    view: list[str] = []
+    where: list[int] = []
+    bounds: list[int] = []
+    pos = 0
+    for reference in EnvReferences(text):
+        if reference.default is not None:
+            default = reference.end - 1 - len(reference.default)
+            view += (text[pos:reference.start], reference.default)
+            where += [*range(pos, reference.start), *range(default, reference.end - 1)]
+            bounds += (default, reference.end - 1)
+            pos = reference.end
+    view.append(text[pos:])
+    where += range(pos, len(text))
+    return "".join(view), where, bounds
+
+
+def _runs(indices: list[int]) -> Iterator[tuple[int, int]]:
+    """``indices``, ascending, as the ranges of consecutive ones."""
+    start = previous = indices[0]
+    for index in indices[1:]:
+        if index != previous + 1:
+            yield start, previous + 1
+            start = index
+        previous = index
+    yield start, previous + 1
+
+
+def _mask_spans(text: str, spans: Iterable[tuple[int, int]], literal: Callable[[int], bool] = lambda _start: False) -> str:
+    """``text`` with each span masked, keeping its environment references; a span that ``literal`` accepts by its start
+    is masked whole."""
+    parts: list[str] = []
+    done = 0
+    for start, end in spans:
+        parts += (text[done:start], "****" if literal(start) else _redact_secret_value(text[start:end]))
+        done = end
+    return "".join(parts) + text[done:]
+
+
+def _mask_url_passwords(text: str) -> str:
+    """``text`` with each URL's userinfo password masked, read as written and with each ``${NAME:-default}`` in place
+    of its reference, as the URL is when ``NAME`` is unset: ``https://${AUTH:-user:pass}@host`` has a password. A user
+    that only a default holds with its ``@``, as in ``https://${GH:-token@github.com}``, is masked too, since a token
+    is often written there; ``https://${USER:-me}@host`` keeps it. A password or user inside a default is masked whole:
+    ``expand_env`` uses a default as written, so a ``$`` in it is part of the secret."""
+    text = _mask_spans(text, [(colon + 1, at) for _user, colon, at in _Userinfos(text) if colon is not None])
+    view, where, bounds = _with_defaults(text)
+
+    def in_default(index: int) -> bool:
+        return bisect.bisect_right(bounds, index) % 2 == 1
+
+    spans: list[tuple[int, int]] = []
+    for user, colon, at in _Userinfos(view):
+        if colon is not None:
+            spans += _runs(where[colon + 1:at])
+        elif in_default(where[at]) and not in_default(where[user - 1]):
+            *before, (start, end) = _runs(where[user:at + 1])
+            spans += [(run_start, run_end) for run_start, run_end in before if in_default(run_start)]
+            if end - 1 > start:
+                spans.append((start, end - 1))
+    return _mask_spans(text, spans, in_default)
+
+
+class _QueryValueEnd:
+    """Where a secret parameter's value ends in generated code, for the calls ``mask_secret_url_params`` makes on one
+    text, left to right. A value runs to ``&``, ``#``, whitespace, a quote, ``<>`` or a ``;`` that starts another
+    ``name=`` (``;page=1`` stays, ``alpha;omega`` is one value) and takes whole ``${NAME:-default}`` references,
+    whatever their default holds. A parameter inside a ``${NAME:-`` default also ends at the ``}`` that closes it, so
+    the ``}`` stays and a parameter after it is read on its own."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._references = EnvReferences(text, _QUERY_DEFAULT_STOPS)
+        self._counted = self._open = 0
+        # Whether the value the last call read starts inside a ${NAME:- default.
+        self.in_default = False
+
+    def __call__(self, start: int) -> int:
+        text = self._text
+        in_default = self.in_default = self._opens_before(start)
+        depth = 0
+        pos = start
+        while mark := _QUERY_VALUE_MARK.search(text, pos):
+            pos, char = mark.start(), mark.group()
+            if char == "$":
+                taken = _skip_reference(text, pos, self._references)
+                depth += taken.count("{") - taken.count("}")
+                pos += len(taken)
+                continue
+            if char == "}" and in_default and not depth:
+                return pos
+            if char == ";" and not _NEXT_PARAMETER.match(text, pos):
+                pos += 1
+                continue
+            if char not in "{}":
+                return pos
+            depth = depth + 1 if char == "{" else max(depth - 1, 0)
+            pos += 1
+        return len(text)
+
+    def _opens_before(self, start: int) -> bool:
+        """Whether more ``${NAME:-`` than ``}`` come before ``start``, counting from where the last call stopped."""
+        for mark in _DEFAULT_MARK.finditer(self._text, self._counted, start):
+            if mark.group().endswith(":-"):
+                self._open += 1
+            elif mark.group() == "}" and self._open:
+                self._open -= 1
+        self._counted = start
+        return self._open > 0
 
 
 def _mask_url_secrets(text: str) -> str:
-    """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references."""
-    def mask_val(val: str) -> str:
-        return val if _is_pure_env_ref(val) else _redact_secret_value(val)
+    """Redact literal URL passwords and secret query parameters while keeping pure ``${ENV_VAR}`` references. A value
+    inside a ``${NAME:-default}`` is masked whole, since ``expand_env`` uses a default as written and a ``$`` in it is
+    part of the secret, unless it is one whole ``${NAME}``, which holds only a name."""
+    text = _mask_url_passwords(text)
+    value_end = _QueryValueEnd(text)
 
-    def mask_query(match: re.Match[str]) -> str:
-        if not is_secret_name(unquote(match.group(2))):
-            return match.group(0)
-        secret, suffix = _split_trailing_env_braces(text[: match.start()], match.group(3))
-        return f"{match.group(1)}{mask_val(secret)}{suffix}"
+    def mask(value: str) -> str:
+        if value_end.in_default and not _one_braced_reference(value):
+            return "****"
+        return _redact_secret_value(value)
 
-    text = _URL_PASSWORD.sub(
-        lambda m: f"{m.group(1)}{mask_val(m.group(0)[len(m.group(1)):-1])}@",
-        text,
-    )
-    return _QUERY_PARAM.sub(mask_query, text)
+    return mask_secret_url_params(text, value_end, mask)
+
+
+def _one_braced_reference(value: str) -> bool:
+    reference = EnvReferences(value).at(0)
+    return reference is not None and value.startswith("${") and reference.default is None and reference.end == len(value)
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:
@@ -1096,9 +1227,12 @@ def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> 
     if _is_pure_env_ref(value):
         return value
     try:
-        parsed = json.loads(value)
+        # Written back with json.dumps once redacted, which would drop a repeated key the run would refuse.
+        parsed = parse_json(value, f"Cannot generate: $from in '{path}'", show_key=False)
     except (TypeError, json.JSONDecodeError):
         parsed = None
+    except OpticsError as error:
+        raise ValueError(error.message) from error
     if isinstance(parsed, dict):
         before = len(redacted)
         sanitized = _redact_config_value(parsed, name, path, redacted)

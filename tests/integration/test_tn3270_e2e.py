@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import socket
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -10,11 +13,11 @@ import pytest
 
 from optics_framework.common import screen_snapshot, utils
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
-from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
-from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport
+from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, Tn3270SessionLost, TnzTransport
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
@@ -533,3 +536,126 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert tls_pinned.is_connected() is True
         finally:
             tls_pinned.close()
+
+
+def test_a_line_of_an_unformatted_screen_is_read_only_while_its_field_takes_text() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            tnz_client = driver._transport._tnz  # type: ignore[union-attr]
+            tnz_client.plane_fa[:] = b"\x00" * tnz_client.buffer_size
+            tnz_client.plane_dc[:] = b"\x40" * tnz_client.buffer_size
+            tnz_client.plane_dc[0:5] = "HELLO".encode("cp037")
+            driver._bump()
+
+            line = screen_src.locate("//line[@row='1']")
+            assert (line.protected, line.text) == (True, "HELLO")
+            for write in (lambda: driver.enter_text_element(line, "NOPE"), lambda: driver.clear_text_element(line)):
+                with pytest.raises(OpticsError) as refused:
+                    write()
+                assert refused.value.code == Code.E0405
+            assert screen_src.locate("//line[@row='1']").text == "HELLO"
+
+            driver.enter_text_element(screen_src.locate("//field[@id='line1']"), "WORLD")
+            assert screen_src.locate("//line[@row='1']").text.startswith("WORLD")
+        finally:
+            driver.terminate()
+
+
+@pytest.mark.parametrize("write", [
+    pytest.param(lambda driver, field: driver.enter_text_element(field, "HELLO"), id="enter_text_element"),
+    pytest.param(lambda driver, field: (driver.press_element(field), driver.enter_text("HELLO")), id="enter_text"),
+])
+def test_typing_on_a_screen_with_no_fields_keeps_it_without_fields(write) -> None:
+    """tnz sets the MDT bit at plane_fa[-1] when the cursor has no field, which turns the last cell into one."""
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            driver.press_keycode("CLEAR")
+            assert 'formatted="false"' in screen_src.get_page_source()[0]
+
+            write(driver, screen_src.locate("//field[@id='line1']"))
+
+            planes = driver._transport.read_planes()  # type: ignore[union-attr]
+            assert not any(planes.plane_fa)
+            assert screen_src.locate("//line[@row='1']").text.startswith("HELLO")
+        finally:
+            driver.terminate()
+
+
+def _moved_down_a_row(fa: bytes, cols: int) -> bytes:
+    return fa[-cols:] + fa[:-cols]
+
+
+@pytest.mark.parametrize("replacement", [
+    pytest.param(_moved_down_a_row, id="the field moved"),
+    pytest.param(lambda fa, cols: b"\xe0" + bytes(len(fa) - 1), id="a protected broadcast"),
+    pytest.param(lambda fa, cols: bytes(len(fa)), id="a screen with no fields"),
+])
+def test_a_write_waits_out_a_locked_keyboard_and_refuses_the_screen_the_host_sent_instead(replacement) -> None:
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            password = screen_src.locate("label=PASSWORD")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            fa = replacement(bytes(client.plane_fa), client.maxcol)
+
+            def host_answers() -> None:
+                client.plane_fa[:] = fa
+                client.pwait = False
+
+            client.pwait = True
+            answer = threading.Timer(0.2, host_answers)
+            answer.start()
+            try:
+                with pytest.raises(NotActed):
+                    driver.enter_text_element(password, "SYS1")
+            finally:
+                answer.join()
+            assert "SYS1".encode("cp037") not in bytes(client.plane_dc)
+        finally:
+            driver.terminate()
+
+
+def test_a_write_lands_once_the_keyboard_unlocks_on_the_same_screen() -> None:
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            user = screen_src.locate("label=USERID")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            client.pwait = True
+            answer = threading.Timer(0.2, lambda: setattr(client, "pwait", False))
+            answer.start()
+            driver.enter_text_element(user, "ALICE")
+            answer.join()
+            assert driver.get_text_element(screen_src.locate("label=USERID")).startswith("ALICE")
+        finally:
+            driver.terminate()
+
+
+def test_closing_the_transport_ends_a_connect_to_a_host_that_never_answers() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        transport = TnzTransport(ConnectionSpec(host="127.0.0.1", port=listener.getsockname()[1], connect_timeout_s=30))
+        failed: list[BaseException] = []
+
+        def connect() -> None:
+            try:
+                transport.connect()
+            except BaseException as exc:  # noqa: BLE001 - the test reads what the connect ended with
+                failed.append(exc)
+
+        connecting = threading.Thread(target=connect, daemon=True)
+        connecting.start()
+        host, _ = listener.accept()  # the host takes the connection and never sends a screen
+        with host:
+            started = time.monotonic()
+            transport.close()
+            closed_in = time.monotonic() - started
+            connecting.join(timeout=5)
+    assert closed_in < 2
+    assert not connecting.is_alive()
+    assert [type(exc) for exc in failed] == [Tn3270SessionLost]

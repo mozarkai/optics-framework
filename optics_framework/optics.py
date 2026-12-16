@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
+from optics_framework.common.utils import parse_json, walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import Code, ConfigFileError, OpticsError
@@ -26,15 +26,16 @@ from optics_framework.common.config_handler import (
     ConfigHandler,
     config_from,
     is_devices_block,
-    load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
 from optics_framework.api.keywords import KEYWORD_SOURCES, Keywords, build_keywords
+from optics_framework.common.runner.data_reader import api_data_from
 from optics_framework.common import utils
 from optics_framework.common.models import (
     TemplateData,
@@ -305,7 +306,7 @@ class Optics:
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
                 return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
@@ -543,6 +544,7 @@ class Optics:
         """Replace the API definitions of the session, and of each of its devices."""
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise ValueError(INVALID_SETUP)
+        source = "api_data"
         if isinstance(api_data, str):
             if not os.path.isabs(api_data):
                 project_path = getattr(self.config, "project_path", None)
@@ -551,15 +553,15 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
-            api_data_content = data.get("api", data)
+            source = api_data
         elif isinstance(api_data, dict):
-            api_data_content = api_data.get("api", api_data)
+            data = api_data
         else:
             raise ValueError("api_data must be a file path or a dictionary")
-        apis = ApiData(**api_data_content)
+        apis = api_data_from(data, source)
         for session in self._sessions():
             session.apis = apis
 
