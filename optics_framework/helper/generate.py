@@ -1147,7 +1147,8 @@ def _mask_url_passwords(text: str) -> str:
         if colon is not None:
             spans += _runs(where[colon + 1:at])
         elif in_default(where[at]) and not in_default(where[user - 1]):
-            *_, (start, end) = _runs(where[user:at + 1])
+            *before, (start, end) = _runs(where[user:at + 1])
+            spans += [(run_start, run_end) for run_start, run_end in before if in_default(run_start)]
             if end - 1 > start:
                 spans.append((start, end - 1))
     return _mask_spans(text, spans, in_default)

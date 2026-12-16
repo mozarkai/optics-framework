@@ -555,6 +555,8 @@ elements_sources:
         ("https://${AUTH:-user:raw-pass}@h/", "https://${AUTH:-user:****}@h/"),
         ("https://${CREDS:-user:raw-pass@h?page=1}", "https://${CREDS:-user:****@h?page=1}"),
         ("https://${GH:-raw-token@github.com/org/repo.git}", "https://${GH:-****@github.com/org/repo.git}"),
+        # Each default that holds part of such a user is masked, not only the one with the @.
+        ("https://${A:-raw-tok1}${B:-raw-tok2@github.com}", "https://${A:-****}${B:-****@github.com}"),
         # A default is used as written, so a $ in a password or a token it holds is part of the secret.
         ("https://${AUTH:-admin:$ecretPass1}@h/", "https://${AUTH:-admin:****}@h/"),
         ("${U:-https://h/?token=$ecretTok&page=1}", "${U:-https://h/?token=****&page=1}"),
