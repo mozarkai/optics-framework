@@ -140,9 +140,14 @@ BROWSE = [("Press Element", ["Home"])]
     (("Run Loop", ["Checkout", "2"]), True),
     (("Execute Module", ["Checkout"]), True),
     (("Execute Module", ["module_name=Checkout"]), True),
+    (("Execute Module", ["module_name=Browse", "module_name=Checkout"]), True),
+    (("Condition", ["  !Checkout ", "Browse"]), True),
+    (("Condition", ["${paid} == 0", "  Checkout "]), True),
     (("Condition", ["${paid} == 0", "Browse"]), None),
 ], ids=["a Condition target", "a Condition's else target", "a module a Condition runs as its condition",
         "a Run Loop target", "an Execute Module module", "an Execute Module module named as module_name=",
+        "the last module_name= of an Execute Module, as the runner binds it", "a Condition's module condition with spaces around it",
+        "a Condition target with spaces around it",
         "a Condition whose modules wait for none"])
 def test_a_module_that_a_flow_control_step_runs_waits_for_what_that_module_waits_for(tmp_path, step, captured):
     modules = {"Checkout": CHECKOUT, "Browse": BROWSE, "Order": [("Launch App", []), step]}

@@ -39,9 +39,11 @@ def _modules_a_step_runs(keyword: str, params: Sequence[Any]) -> list[str]:
     if keyword in _MODULE_PARAMS:
         named = [text.split("=", 1) for text in texts if is_keyword_param(text)]
         given = [value for name, value in named if name.strip() == _MODULE_PARAMS[keyword]]
-        return [text.strip(" ") for text in (given or texts)[:1]]
+        # As the runner binds them: the last value the step names for the param, else its first value.
+        return [text.strip(" ") for text in (given[-1:] or texts[:1])]
     if keyword != "condition":
         return []
+    texts = [text.strip(" ") for text in texts]
     paired = len(texts) - len(texts) % 2
     conditions = [text[1:].strip() if text.startswith("!") else text for text in texts[0:paired:2]]
     return conditions + texts[1:paired:2] + texts[paired:]
