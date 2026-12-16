@@ -321,6 +321,8 @@ class ActionKeyword:
         self._event_sdk = builder.event_sdk
         self._config = session_config
         self.capture_output_dir = session_config.capture_dir
+        self.capture_policy = session_config.capture_policy
+        self._held_frame: Optional[tuple[Any, str]] = None
         self._cancel_event = getattr(getattr(builder, "session", None), "cancel_event", None)
         self._popups = PopupRun()
         self._module_runner: Optional[Callable[[str], Any]] = None
@@ -530,6 +532,47 @@ class ActionKeyword:
         if screenshot_np is not None and self.capture_output_dir is not None:
             utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
 
+    def _save_evidence(self, screenshot_np: Any, name: str) -> None:
+        """Write a step's frame now under ``always``, or hold it for a failing step under ``on_failure``."""
+        if screenshot_np is None or self.capture_output_dir is None:
+            return
+        if self.capture_policy == "always":
+            utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
+            return
+        self._held_frame = (screenshot_np, name)
+
+    def _run_with_evidence(self, name: str, act: Callable[[], Any]) -> Any:
+        """Run a keyword that looks nothing up: ``always`` writes its frame first, ``on_failure`` only when it raises."""
+        if self.capture_policy == "off":
+            return act()
+        if self.capture_policy == "always":
+            self._save_screenshot_if_available(self._capture_screenshot_safe(), name)
+            return act()
+        try:
+            return act()
+        except Exception:
+            self._save_screenshot_if_available(self._capture_screenshot_safe(), name)
+            raise
+
+    def _frame_for_heal(self, screenshot_np: Any) -> Any:
+        """The frame a heal starts from: the one this step took, or a fresh one when the policy took none."""
+        if screenshot_np is not None:
+            return screenshot_np
+        return self._fresh_screenshot()
+
+    def _flush_held_frame(self, name: str) -> None:
+        """Write the frame held for a step that failed, capturing one now if the step never took a frame."""
+        if self.capture_output_dir is None or self.capture_policy != "on_failure":
+            return
+        if self._held_frame is None:
+            frame = self._capture_screenshot_safe()
+            if frame is None:
+                return
+            self._held_frame = (frame, f"pre_{name}")
+        frame, held_name = self._held_frame
+        self._held_frame = None
+        utils.save_screenshot(frame, held_name, output_dir=self.capture_output_dir)
+
     def _locate_and_act(
         self,
         element: Any,
@@ -585,7 +628,9 @@ class ActionKeyword:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
         while True:
-            screenshot_np = self._capture_screenshot_safe()
+            # A frame is needed for the evidence of every step, or when this step fails. The lookup itself asks the
+            # driver for the page, and only a vision strategy reads pixels, which it captures for itself.
+            screenshot_np = self._capture_screenshot_safe() if self.capture_policy == "always" else None
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
@@ -617,9 +662,9 @@ class ActionKeyword:
         return owner is None or (len(instances) == 1 and instances[0] is owner)
 
     def _save_look(self, screenshot_np: Any, func_name: str, area: Tuple[float, float, float, float], is_aoi_used: bool) -> None:
-        if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None:
+        if is_aoi_used and screenshot_np is not None and self.capture_output_dir is not None and self.capture_policy == "always":
             _maybe_save_aoi_screenshot(screenshot_np, *area, self.capture_output_dir, func_name)
-        self._save_screenshot_if_available(screenshot_np, f"pre_{func_name}")
+        self._save_evidence(screenshot_np, f"pre_{func_name}")
 
     def _look_again(self, miss: OpticsError, element: Any, deadline: float) -> bool:
         """Wait for a new frame when only the camera can find ``element``, it saw nothing and time is left."""
@@ -713,7 +758,7 @@ class ActionKeyword:
                 locate_error = e
                 break
             result_count += 1
-            _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+            self._save_annotated_evidence(result, screenshot_np, func_name)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
                 act_ran = act_ran or not isinstance(error, NotActed)
@@ -729,11 +774,27 @@ class ActionKeyword:
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
+            if heal and self._ai_self_heal(element, func_name, intent_args, self._frame_for_heal(screenshot_np), value):
                 return None
+            self._flush_held_frame(func_name)
             raise _not_located(element, locate_error)
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
-        return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
+        return self._after_failed_acts_with_evidence(last_exception, unsupported, element, func_name, healed)
+
+    def _save_annotated_evidence(self, result: Any, screenshot_np: Any, func_name: str) -> None:
+        """Write the annotated frame that shows what was found, which only ``always`` keeps for a step that passes."""
+        if self.capture_policy == "always":
+            _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+
+    def _after_failed_acts_with_evidence(
+        self, last_exception: Any, unsupported: Any, element: Any, func_name: str, healed: Any
+    ) -> Any:
+        """Run the failure path, keeping the frame a failing step held before the error leaves the step."""
+        try:
+            return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
+        except Exception:
+            self._flush_held_frame(func_name)
+            raise
 
     def _heal_after_popup_check(
         self, act_ran: bool, element: Any, func_name: str, intent_args: tuple, screenshot_np: Any, value: str | None,
@@ -744,7 +805,7 @@ class ActionKeyword:
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
-        seed = self._fresh_screenshot() if dismissed else screenshot_np
+        seed = self._fresh_screenshot() if dismissed else self._frame_for_heal(screenshot_np)
         return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value)
 
     @staticmethod
@@ -1030,8 +1091,9 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_percentage")
-        self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
+        self._run_with_evidence(
+            "press_by_percentage", lambda: self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
+        )
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
         """
@@ -1043,9 +1105,8 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
-        self.driver.press_coordinates(x, y, event_name=event_name)
+        self._run_with_evidence("press_by_coordinates", lambda: self.driver.press_coordinates(x, y, event_name=event_name))
 
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
@@ -1285,9 +1346,8 @@ class ActionKeyword:
         """
         direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe(x, y, direction, length, event_name=event_name)
+        self._run_with_evidence("swipe", lambda: self.driver.swipe(x, y, direction, length, event_name=event_name))
 
     def swipe_by_percentage(self, percent_x: str, percent_y: str, direction: str = 'right', swipe_length: str = "50", event_name: Optional[str] = None) -> None:
         """
@@ -1305,9 +1365,10 @@ class ActionKeyword:
         direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
+        self._run_with_evidence(
+            "swipe_percentage", lambda: self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
+        )
 
     def swipe_seekbar_to_right_android(self, element: str, event_name: Optional[str] = None) -> None:
         """
@@ -1321,9 +1382,10 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
-        self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        self._run_with_evidence(
+            "swipe_seekbar_to_right_android", lambda: self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        )
 
     def swipe_until_element_appears(self, element: str, direction: str, timeout: str, event_name: Optional[str] = None) -> None:
         """

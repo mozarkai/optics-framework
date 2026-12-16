@@ -53,12 +53,15 @@ class Verifier:
         self.element_source: InstanceFallback = builder.get_element_source()
         self.image_detection: Optional[InstanceFallback] = builder.get_image_detection()
         self.text_detection: Optional[InstanceFallback] = builder.get_text_detection()
+        self.capture_policy = builder.session_config.capture_policy
         self.strategy_manager = StrategyManager(
             self.element_source, self.text_detection, self.image_detection,
-            annotate_assertions=builder.session_config.save_captures,
+            annotate_assertions=self.capture_policy != "off",
         )
         self.event_sdk: EventSDK = builder.event_sdk
         self.capture_output_dir = builder.session_config.capture_dir
+        self._held_assert_frame: Optional[tuple[Any, str]] = None
+        self._assert_lookup = "element"
         self.session = builder.session
         self._popup_step: Callable[..., Any] = lambda keyword, element, look, begin=True: look()
 
@@ -337,15 +340,64 @@ class Verifier:
         elements_list = utils.split_locators(elements)
 
         grouped_elements = self._group_elements_by_type(elements_list)
-        result_parts, timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
+        result_parts, timestamps = self._element_groups_with_evidence(grouped_elements, timeout, rule, method_name)
 
         if not result_parts:
             internal_logger.warning("No valid elements provided for assertion.")
+            self._settle_assert_frame(False)
             return False
 
         result = self._evaluate_rule(result_parts, rule)
+        self._settle_assert_frame(result)
         self._handle_result(result, timestamps, event_name, fail, rule, method_name)
         return result
+
+    def _element_groups_with_evidence(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> tuple:
+        """Look for the groups, keeping the frame of an assertion that fails instead of losing it to the raise."""
+        try:
+            return self._process_element_groups(grouped_elements, timeout, rule, method_name)
+        except Exception:
+            self._settle_assert_frame(False)
+            raise
+
+    def _keep_assert_frame(self, status: bool, frame: Any, found_by: Any) -> None:
+        """Write an assertion's annotated frame under ``always``, or hold it for a failing assertion under ``on_failure``."""
+        if frame is None or self.capture_output_dir is None:
+            return
+        lookup = "image" if _is_vision(found_by) else "element"
+        if self.capture_policy == "always":
+            utils.save_screenshot(frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
+        elif not status:
+            self._held_assert_frame = (frame, f"assert_elements_{lookup}_detection_result")
+
+    def _settle_assert_frame(self, passed: bool) -> None:
+        """Write the frame a failed assertion held, and drop the one a passing assertion held."""
+        if not passed:
+            self._write_held_assert_frame()
+        self._held_assert_frame = None
+
+    def _write_held_assert_frame(self) -> None:
+        """Write the frame the failed assertion held, taking one now when the lookup drew none."""
+        if self.capture_output_dir is None:
+            return
+        if self._held_assert_frame is None:
+            if self.capture_policy != "on_failure":
+                return
+            frame = self._capture_assert_frame()
+            if frame is None:
+                return
+            self._held_assert_frame = (frame, f"assert_elements_{self._assert_lookup}_detection_result")
+        frame, name = self._held_assert_frame
+        self._held_assert_frame = None
+        utils.save_screenshot(frame, name, self.capture_output_dir)
+
+    def _capture_assert_frame(self) -> Optional[Any]:
+        """The screen as it is now, for the evidence of an assertion that failed."""
+        try:
+            return self.strategy_manager.capture_screenshot()
+        except Exception as e:
+            internal_logger.warning(f"Failed to capture a screenshot for a failed assertion: {e}")
+            return None
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
         """Group elements by their type (Text, XPath, Image, Class).
@@ -386,13 +438,12 @@ class Verifier:
         return result_parts, timestamps
 
     def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str, timestamps: list) -> bool:
+        self._assert_lookup = "image" if element_type == "Image" else "element"
         status, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
             elements, element_type, max(0.0, deadline - time.monotonic()), rule)
         if timestamp:
             timestamps.append(timestamp)
-        if annotated_frame is not None and self.capture_output_dir is not None:
-            lookup = "image" if _is_vision(found_by) else "element"
-            utils.save_screenshot(annotated_frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
+        self._keep_assert_frame(status, annotated_frame, found_by)
         return status
 
     def _evaluate_rule(self, result_parts: list, rule: str) -> bool:
