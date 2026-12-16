@@ -1,6 +1,5 @@
 import time
 from collections.abc import Sequence
-from contextlib import nullcontext
 from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
@@ -114,12 +113,9 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def _present(
-        self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False, absent: bool = False
-    ) -> bool:
+    def _present(self, element: str, seconds: float, begin: bool = True, reraise_miss: bool = False) -> bool:
         def look() -> bool:
-            with utils.absence_check() if absent else nullcontext():
-                return self._assert_common(element, seconds, "any", None, method_name="assert_presence")
+            return self._assert_common(element, seconds, "any", None, method_name="assert_presence")
         try:
             return self._popup_step("is_element", element, look, begin=begin)
         except OpticsError as e:
@@ -151,7 +147,7 @@ class Verifier:
     def _any_present(self, locators: Sequence[str]) -> Optional[str]:
         """The first locator still on the screen, or None when none is."""
         for locator in locators:
-            if self._present(locator, 0, begin=False, absent=True):
+            if self._present(locator, 0, begin=False):
                 return locator
         return None
 
