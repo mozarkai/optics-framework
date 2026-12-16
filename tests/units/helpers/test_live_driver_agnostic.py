@@ -44,7 +44,22 @@ popup_rules:
         assert "popup_rules['Rate Us'].action.type" in error
         assert "'swipe'" in error
 
-    def test_optics_live_names_the_device_whose_stack_it_cannot_drive(self, capsys):
+    def test_optics_live_stops_on_a_module_in_two_files_with_its_code_and_hint(self, capsys, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "400")
+        d = _project(_PLAYWRIGHT)
+        for name, value in (("a.csv", 1), ("b.csv", 2)):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                fh.write(f"module_name,module_step,param_1,param_2\nCheck,Evaluate,which,{value}\n")
+        with pytest.raises(SystemExit) as exc:
+            live_mod.live_main(d)
+        assert exc.value.code == 1
+        error = capsys.readouterr().err
+        assert "Cannot start: E0503" in error
+        assert "Module 'Check' is defined in a.csv and b.csv." in error
+        assert "Rename one, or move its steps into the other." in error
+
+    def test_optics_live_names_the_device_whose_stack_it_cannot_drive(self, capsys, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "400")
         d = _project("""
 elements_sources:
   - playwright_find_element: {enabled: true}
