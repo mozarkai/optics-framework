@@ -77,3 +77,30 @@ def test_a_capture_dir_exists_for_every_policy_but_off():
     assert capture_dir("always") == "/tmp/out"
     assert capture_dir("on_failure") == "/tmp/out"
     assert capture_dir("off") is None
+
+
+def test_a_passing_assertion_saves_no_image_when_captures_are_kept_for_failures(tmp_path):
+    keywords = phone_keywords(Phone([Node("Submit", (10, 20))]), tmp_path, save_captures="on_failure")
+
+    assert keywords.verifier.assert_presence("Submit", "0") is True
+
+    assert _images(tmp_path) == []
+
+
+def test_a_failing_assertion_saves_the_frame_it_held(tmp_path):
+    keywords = phone_keywords(Phone([Node("Submit", (10, 20))]), tmp_path, save_captures="on_failure")
+
+    with pytest.raises(ElementNotFound):
+        keywords.verifier.assert_presence("Not on the screen", "0")
+
+    assert [name for name in _images(tmp_path) if "assert_elements_" in name]
+
+
+def test_off_reads_no_screen_for_an_assertion(tmp_path):
+    phone = Phone([Node("Submit", (10, 20))])
+    keywords = phone_keywords(phone, tmp_path, save_captures="off")
+
+    keywords.verifier.assert_presence("Submit", "0")
+
+    assert phone.captures == 0
+    assert _images(tmp_path) == []
