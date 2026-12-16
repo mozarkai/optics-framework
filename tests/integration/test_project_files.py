@@ -37,7 +37,7 @@ def project(tmp_path):
 
 @pytest.mark.parametrize(("name", "content", "problem"), [
     ("elements.csv", "Element_Name,Element_Locator\nSeven,//button[@id='Seven']\n", "Element_ID"),
-    ("api.yaml", "api:\n", "Invalid API data structure"),
+    ("api.yaml", "api:\n", "API definitions must be a mapping"),
 ], ids=["elements_without_a_locator_column", "api_key_with_no_definitions"])
 def test_a_project_file_that_is_not_what_it_names_stops_the_run(project, dry_run, name, content, problem):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
