@@ -27,6 +27,7 @@ except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
     _SeleniumClientConfig = None  # type: ignore[assignment, misc]
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.virtual_authenticator import VirtualAuthenticatorOptions
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -128,6 +129,8 @@ class SeleniumDriver(DriverInterface):
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
+    _WEBAUTHN_BROWSERS = frozenset({"chrome", "microsoftedge", "firefox"})
+    _BIDI_NETWORK_CAPABILITIES = frozenset({"wait_for_response", "mock_response", "clear_mocks"})
     # Chrome's real headless switches only; --headless-fake / --headless=false must not pass as headless.
     _HEADLESS_ARGS = frozenset({"--headless", "--headless=new", "--headless=old"})
     _CLIPBOARD_CLEAR_LOAD_S = 10
@@ -172,6 +175,7 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_used = False
         self._clipboard_site: Optional[str] = None
         self._network_conditions = False
+        self._virtual_authenticator = False
         self.initialized = True
         self._logs = SessionLog()
         self._isolating_cases = False
@@ -309,7 +313,9 @@ class SeleniumDriver(DriverInterface):
             return False
         if capability == "set_network" and self._browser_name() != "chrome":
             return False
-        if capability == "wait_for_response":
+        if capability == "use_virtual_authenticator":
+            return self._browser_name() in self._WEBAUTHN_BROWSERS
+        if capability in self._BIDI_NETWORK_CAPABILITIES:
             # Before a session starts, only an old Selenium is known to rule it out.
             return self.capture_responses and has_bidi_network() and (
                 self.driver is None or self._network_source.unavailable is None)
@@ -379,6 +385,9 @@ class SeleniumDriver(DriverInterface):
         # Capture stops before quit() closes the BiDi connection that its body reads use.
         self._network_source.detach()
         self._restore_network(self.driver)
+        if self._virtual_authenticator:
+            with suppress(Exception):
+                self.driver.remove_virtual_authenticator()
         if not self._clear_clipboard():
             internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
         self.driver.quit()
@@ -390,6 +399,7 @@ class SeleniumDriver(DriverInterface):
         self._clipboard_used = False
         self._clipboard_site = None
         self._network_conditions = False
+        self._virtual_authenticator = False
 
     def _restore_network(self, driver: webdriver.Remote) -> None:
         """Bring Chrome back online before the session empties the clipboard, which may need to load a page.
@@ -742,6 +752,50 @@ class SeleniumDriver(DriverInterface):
         if self.driver is None:
             raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
         return self._network_source.wait(self.driver.current_window_handle, url, method, status, timeout_s)
+
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        if not self.capture_responses:
+            raise OpticsError(Code.E0105, message="Mock Response on Selenium needs capture_responses: true in its capabilities.")
+        if self.driver is None:
+            raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
+        self._verify_remote_page()
+        self._network_source.set_mock(url, status, body, content_type)
+
+    def clear_mocks(self) -> None:
+        if not self.capture_responses:
+            raise OpticsError(Code.E0105, message="Clear Mocks on Selenium needs capture_responses: true in its capabilities.")
+        if self.driver is None:
+            raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
+        self._network_source.clear_mocks()
+
+    def use_virtual_authenticator(self) -> None:
+        browser = self._browser_name()
+        if browser not in self._WEBAUTHN_BROWSERS:
+            raise OpticsError(
+                Code.E0105,
+                f"Use Virtual Authenticator is not supported in {browser or 'this browser'}; use chrome, microsoftedge, or firefox.",
+            )
+        if self.driver is None:
+            raise OpticsError(Code.E0102, self.SETUP_NOT_INITIALIZED)
+        driver = self.require_webdriver()
+        if self._virtual_authenticator:
+            return
+        options = VirtualAuthenticatorOptions(
+            protocol=VirtualAuthenticatorOptions.Protocol.CTAP2,
+            transport=VirtualAuthenticatorOptions.Transport.INTERNAL,
+            has_resident_key=True,
+            has_user_verification=True,
+            is_user_consenting=True,
+            is_user_verified=True,
+        )
+        try:
+            driver.add_virtual_authenticator(options)
+        except WebDriverException as e:
+            raise_if_session_dead(e)
+            msg = (e.msg or str(e)).lower()
+            code = Code.E0105 if ("unknown command" in msg or "unsupported" in msg) else Code.E0401
+            raise OpticsError(code, f"Use Virtual Authenticator could not enable WebAuthn: {e.msg or e}", cause=e) from e
+        self._virtual_authenticator = True
 
     def is_element_enabled(self, element) -> bool:
         return element.get_attribute("aria-disabled") != "true" and element.is_enabled()

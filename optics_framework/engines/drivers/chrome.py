@@ -22,6 +22,7 @@ from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.utils import SpecialKey
+from optics_framework.engines.drivers.cdp_responses import PASSKEY_OPTIONS
 from optics_framework.engines.drivers.chrome_bridge.client import (
     BridgeClient,
     BridgeError,
@@ -69,8 +70,7 @@ _SCROLL_DIRECTIONS: dict[str, tuple[int, int]] = {
     "left": (-1, 0),
 }
 
-_PASSKEY = {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
-            "isUserVerified": True, "automaticPresenceSimulation": True}
+_PASSKEY = PASSKEY_OPTIONS
 _SCROLL_ONE_SCREEN = """const at = [scrollX, scrollY], end = document.documentElement.scrollHeight - innerHeight;
 scrollBy({top: scrollY > 0 && scrollY >= end ? -innerHeight : innerHeight, behavior: 'instant'}); return at;"""
 

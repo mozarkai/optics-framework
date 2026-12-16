@@ -692,9 +692,25 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
+    network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+def test_virtual_authenticator_creates_and_uses_passkey(tmp_path, browser_server, fixture_site):
+    url, capabilities = browser_server
+    sdk = Optics()
+    config = _sources(capabilities)
+    config["driver_sources"][0]["selenium"]["url"] = url
+    sdk.setup(config=config, execution_output_path_param=str(tmp_path))
+    try:
+        network_checks.check_virtual_authenticator_creates_and_uses_passkey(sdk, f"{fixture_site}/index.html")
+    finally:
+        sdk.quit()
 
 
 def test_sdk_wait_before_launch_reports_missing_page(tmp_path):

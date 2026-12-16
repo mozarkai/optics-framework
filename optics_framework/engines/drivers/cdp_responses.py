@@ -14,6 +14,14 @@ from optics_framework.common.network_capture import NetworkCapture, RawResponse,
 
 CAPTURE_TYPES = frozenset({"Fetch", "XHR"})
 _MAX_PENDING = 200
+PASSKEY_OPTIONS: dict[str, Any] = {
+    "protocol": "ctap2",
+    "transport": "internal",
+    "hasResidentKey": True,
+    "hasUserVerification": True,
+    "isUserVerified": True,
+    "automaticPresenceSimulation": True,
+}
 
 ReadBody = Callable[[str], bytes | None]
 

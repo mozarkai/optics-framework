@@ -1670,9 +1670,11 @@ class ActionKeyword:
         or the end of the session; on Playwright with case isolation, until the end of the case. A later mock of
         the same ``url`` replaces it, and the newest mock that fits a request answers it. Supported on Playwright
         sessions (matching the initial request URL; responses returned by a service worker, including cached
-        responses, are not mocked, and a service worker's own network requests are mocked only on Chromium) and
-        the chrome driver, where a request still reaches the server from a frame of another site, through a
-        service worker, and from a popup before the run moves to it. Other drivers raise E0105.
+        responses, are not mocked, and a service worker's own network requests are mocked only on Chromium),
+        Selenium sessions with ``capabilities.capture_responses: true`` and selenium 4.50 or later (Chrome, Edge,
+        and Firefox via WebDriver BiDi), and the chrome driver, where a request still reaches the server from a
+        frame of another site, through a service worker, and from a popup before the run moves to it. Other
+        drivers raise E0105.
 
         :param url: The requests to answer, written as the ``url`` of Wait For Response.
         :param status: The status of the response.
@@ -1699,7 +1701,8 @@ class ActionKeyword:
 
         From this step on, the session's tabs register a passkey and sign in with it, and no system dialog
         opens. A passkey stays in the tab that made it and ends with the session. Supported on the chrome
-        driver; other drivers raise E0105.
+        driver, Playwright Chromium sessions, and Selenium Chrome, Edge, and Firefox sessions; other drivers
+        raise E0105.
         """
         self.driver.use_virtual_authenticator()
 
