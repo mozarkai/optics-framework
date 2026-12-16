@@ -1264,7 +1264,6 @@ class TestRunner(Runner):
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
-        self.result_printer.stop_live()
 
     def _record_guard(self, guard: SetupGuard, kind: CaseKind, passed: bool) -> None:
         guard.record(kind, passed, self._last_failure_reason)
@@ -1294,7 +1293,6 @@ class TestRunner(Runner):
         if planned:
             _plan_report(self.session_id, self.test_cases)
         self.result_printer.start_run(len(self.result_printer.test_state))
-        self.result_printer.start_live()
 
     async def dry_run_all(self) -> None:
         self._start_run()
@@ -1302,7 +1300,6 @@ class TestRunner(Runner):
         while current:
             await self.dry_run_test_case(current.name)
             current = current.next
-        self.result_printer.stop_live()
 
 
 def _fail(reason: str) -> NoReturn:
