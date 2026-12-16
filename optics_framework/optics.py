@@ -12,6 +12,7 @@ from typing import (
     get_type_hints,
     overload,
     ParamSpec,
+    Sequence,
 )
 from functools import wraps
 import inspect
@@ -56,6 +57,9 @@ R = TypeVar("R")
 Self = TypeVar("Self")
 
 fallback_str = str | List[str]
+# Rows with the header row first: one value of a param that takes it, never values to try in turn.
+table = List[Sequence[Any]]
+fallback_table = fallback_str | table
 
 try:
     from robot.api.deco import keyword, library  # type: ignore
@@ -83,13 +87,16 @@ except ImportError:
 INVALID_SETUP = "Setup not complete. Call setup() first."
 
 
-def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
-    type_hints = get_type_hints(func)
-    return [
-        k
-        for k, v in type_hints.items()
-        if v == fallback_str or v == Optional[fallback_str]
-    ]
+def _extract_fallback_keys(func: Callable[..., Any]) -> dict[str, Any]:
+    return {
+        k: v
+        for k, v in get_type_hints(func).items()
+        if v in (fallback_str, Optional[fallback_str], fallback_table)
+    }
+
+
+def _is_table(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(row, (list, tuple)) for row in value)
 
 
 @overload
@@ -104,6 +111,7 @@ def fallback_params(func: Optional[T] = None, *, own_vars: tuple[str, ...] = ())
     if func is None:
         return lambda f: fallback_params(f, own_vars=own_vars)
     fallback_keys = _extract_fallback_keys(func)
+    table_keys = {k for k, hint in fallback_keys.items() if hint == fallback_table}
 
     @wraps(func)
     def wrapper(self, *args, **kwargs):
@@ -114,11 +122,13 @@ def fallback_params(func: Optional[T] = None, *, own_vars: tuple[str, ...] = ())
         bound = inspect.signature(func).bind(self, *args, **kwargs)
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
-        fallback_lists = {
-            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]), inline=k not in own_vars)
-            for k in fallback_keys
-            if call_args.get(k) is not None
-        }
+
+        def values_for(k: str, value: Any) -> List[Any]:
+            if k in table_keys and _is_table(value):
+                return [value]
+            return utils.with_known_values(target.session.elements, fallback.normalize_values(k, value), inline=k not in own_vars)
+
+        fallback_lists = {k: values_for(k, call_args[k]) for k in fallback_keys if call_args.get(k) is not None}
         keys = list(fallback_lists)
         return fallback.run(
             [fallback_lists[k] for k in keys],
@@ -1494,7 +1504,7 @@ class Optics:
     @fallback_params(own_vars=("query",))
     @_forwards("flow_control")
     def read_data(
-        self, input_element: str, source: fallback_str, query: fallback_str = ""
+        self, input_element: str, source: fallback_table, query: fallback_str = ""
     ) -> Any:
         """Read data from a specified source; ``input_element`` names where it is stored, so a held ``${name}`` stays as written."""
 

@@ -94,13 +94,18 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
     assert optics.get_element_value("txnType")[0] == "GEN"
 
 
+PEOPLE = [["name", "city"], ["Bob Smith", "Paris"], ["Ann", "Rome"]]
+
+
 @pytest.mark.parametrize(("source", "query"), [
     ("${people}", "name == ${who};select=city"),
     ("${dir}/people.csv", "name == 'Bob Smith';select=city"),
-], ids=["the keyword resolves the query", "the SDK expands the source path"])
+    (PEOPLE, "name == ${who};select=city"),
+    ([tuple(row) for row in PEOPLE], "name == ${who};select=city"),
+], ids=["the keyword resolves the query", "the SDK expands the source path", "a table goes as one source", "a table of tuples goes as one source"])
 def test_read_data_through_the_facade_as_the_keyword_reads_it(optics, tmp_path, source, query):
     people = tmp_path / "people.csv"
-    people.write_text("name,city\nBob Smith,Paris\nAnn,Rome\n", encoding="utf-8")
+    people.write_text("".join(",".join(row) + "\n" for row in PEOPLE), encoding="utf-8")
     optics.add_element("people", str(people))
     optics.add_element("dir", str(tmp_path))
     optics.add_element("who", "Bob Smith")
