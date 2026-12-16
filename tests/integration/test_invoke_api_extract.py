@@ -272,7 +272,7 @@ def test_a_response_that_breaks_its_definition_fails_its_step_with_a_code(tmp_pa
                  10.0, id="a $ref to nothing beside a property dependency"),
     pytest.param({"properties": {"code": {"pattern": "a{4294967296}"}}}, "cannot be checked: the repetition number is too large", 10.0,
                  id="a pattern too large to compile"),
-    pytest.param(_nested_not(300), "nests too deep to check", 10.0, id="a schema nested too deep"),
+    pytest.param(_nested_not(150), "nests too deep to check", 10.0, id="a schema nested too deep"),
     pytest.param({"type": "object"}, "took more than 0 s to check", 0.0, id="a check past its deadline"),
 ])
 def test_an_invalid_json_schema_stops_the_run_before_any_call(tmp_path, backend, capsys, monkeypatch, schema, reason, check_seconds):

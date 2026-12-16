@@ -32,10 +32,7 @@ def split_store_as_params(params: Any) -> Tuple[Any, Optional[str]]:
 
 def readable_signature(method: Callable) -> Optional[inspect.Signature]:
     """The keyword's signature, or None when Python cannot read it (``str``, ``max``); such a keyword takes any params."""
-    try:
-        return inspect.signature(method)
-    except (TypeError, ValueError):
-        return None
+    return utils.cached_signature(method)
 
 
 def bind_params(name: str, method: Callable, positional: List[Any], keywords: Dict[str, Any]) -> None:

@@ -274,7 +274,8 @@ async def queue_event(event: Event, event_manager) -> None:
     recorder = test_context.repeat_recorder.get()
     if recorder is not None:
         recorder.event(event)
-    internal_logger.debug(f"Queueing event: {event.model_dump()}")
+    if internal_logger.isEnabledFor(logging.DEBUG):
+        internal_logger.debug(f"Queueing event: {event.model_dump()}")
     await event_manager.publish_event(event)
 
 
@@ -1391,21 +1392,21 @@ class PytestRunner(TestRunner):
     async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         if cases is not None:
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
-        result = await self._run_pytest(list(self._cases), dry_run=False)
+        exit_code = await self._run_pytest(list(self._cases), dry_run=False)
         reported_failure = (
             test_context.repeat_recorder.get() is not None
             and any(case.status not in ("PASS", "NOT_RUN") for case in self.result_printer.test_state.values())
         )
-        if not result and not reported_failure:
+        failed_only = exit_code == pytest.ExitCode.TESTS_FAILED and reported_failure
+        if exit_code != pytest.ExitCode.OK and not failed_only:
             raise RuntimeError(_PYTEST_FAILED)
 
     async def dry_run_all(self) -> None:
-        result = await self._run_pytest(list(self._cases), dry_run=True)
-        if not result:
+        if await self._run_pytest(list(self._cases), dry_run=True) != pytest.ExitCode.OK:
             raise RuntimeError(_PYTEST_FAILED)
 
-    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
-        """Run a test suite using pytest, generating test files and handling results; returns True if all tests passed, False otherwise."""
+    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> int:
+        """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
         self._guard = SetupGuard()
         self._stop = None
         use_secrets(self.elements.secrets)
@@ -1493,4 +1494,4 @@ def runner():
             ),
             self.event_manager,
         )
-        return result == 0
+        return int(result)

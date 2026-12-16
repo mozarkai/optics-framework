@@ -1,10 +1,10 @@
 from datetime import datetime
 import difflib
 import hashlib
+import importlib
 from fuzzywuzzy import fuzz
 import re
 import os
-import cv2
 import json
 import base64
 import threading
@@ -21,6 +21,7 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
+from functools import lru_cache
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -28,6 +29,23 @@ from optics_framework.common.logging_config import (
 from optics_framework.common.error import OpticsError, Code
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
+
+
+class LazyModule:
+    """A module imported on first attribute access, so a command that never uses it does not pay for the import."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._module: Any = None
+
+    def __getattr__(self, attribute: str) -> Any:
+        if self._module is None:
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attribute)
+
+
+# OpenCV costs more than a tenth of a second to import, and the CLI imports this module for every command.
+cv2 = LazyModule("cv2")
 TEXT_ONLY_PREFIX = "text_only:"
 XPATH_PREFIX = "xpath="
 ID_PREFIX = "id:"
@@ -86,6 +104,43 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+_RECEIVER = object()
+
+
+def _stops_unwrap(function: Any) -> bool:
+    return hasattr(function, "__signature__") or isinstance(function, types.MethodType)
+
+
+@lru_cache(maxsize=1024)
+def _function_signature(function: types.FunctionType, bound: bool) -> Optional[inspect.Signature]:
+    return _read_signature(types.MethodType(function, _RECEIVER) if bound else function)
+
+
+def _read_signature(method: Callable) -> Optional[inspect.Signature]:
+    try:
+        return inspect.signature(method)
+    except (TypeError, ValueError):
+        return None
+
+
+def cached_signature(method: Callable) -> Optional[inspect.Signature]:
+    """``inspect.signature(method)``, remembered per plain function and whether it is bound.
+
+    One step asks for the same keyword's signature several times, and each read walks every wrapper.
+    The cache key is never the bound method or its wrapper: they hold the instance, so the cache would keep
+    a whole session alive. Builtins, partials and other callables are read uncached.
+    """
+    try:
+        target = inspect.unwrap(method, stop=_stops_unwrap)
+    except ValueError:
+        return None
+    if isinstance(target, types.MethodType) and isinstance(target.__func__, types.FunctionType):
+        return _function_signature(target.__func__, True)
+    if isinstance(target, types.FunctionType):
+        return _function_signature(target, False)
+    return _read_signature(method)
+
+
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]
@@ -99,7 +154,8 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    names = list(inspect.signature(method).parameters) if raw else []
+    signature = cached_signature(method) if raw else None
+    names = list(signature.parameters) if signature else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0
     for param in params:
@@ -1014,6 +1070,32 @@ def save_interactable_elements(elements, output_dir):
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
+
+def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
+    """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
+
+    ``json.loads`` would keep the last value of a repeated key and drop the others unseen. ``show_key`` names the
+    repeated key in the error; leave it off for text whose keys may hold expanded values. ``options`` go to it."""
+    repeated: list[str] = []
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj and not repeated:
+                repeated.append(key)
+            obj[key] = value
+        return obj
+    # Raised once the whole text parses, so text that only starts like JSON still fails as not JSON.
+    parsed = json.loads(text, object_pairs_hook=once, **options)
+    if repeated:
+        key = f"'{repeated[0]}'" if show_key else "a key"
+        raise OpticsError(code, message=(
+            f"{name}: {key} is written twice in one object; only the last would be read. "
+            "Rename one, or merge them into one entry."
+        ))
+    return parsed
+
+
 def load_config(default_config: dict) -> dict:
     """Load config from environment variable and override the default config."""
     env_config = os.environ.get("TEST_SESSION_ENV_VARIABLES")
@@ -1021,16 +1103,30 @@ def load_config(default_config: dict) -> dict:
         return default_config
 
     try:
-        # Expect proper JSON in the env var
-        incoming = json.loads(env_config)
-        if not isinstance(incoming, dict):
-            internal_logger.info("Failed to load config from env: top-level JSON must be an object")
-            return default_config
-        merged = {**default_config, **incoming}
-        return merged
-    except Exception as e:
-        internal_logger.info(f"Failed to load config from env: {e}")
-        return default_config
+        incoming = parse_json(env_config, "TEST_SESSION_ENV_VARIABLES")
+    except json.JSONDecodeError as e:
+        # The decoder's msg and position only: CI often puts credentials in this variable.
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not JSON: {e.msg} at line {e.lineno} column {e.colno}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        )) from None
+    except ValueError:
+        # Only an integer past Python's digit limit gets here; its text holds no part of the value.
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads. "
+            "Write it as a JSON string, or unset the variable to run on the generated config."
+        )) from None
+    except RecursionError:
+        raise OpticsError(Code.E0501, message=(
+            "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads. "
+            "Flatten it, or unset the variable to run on the generated config."
+        )) from None
+    if not isinstance(incoming, dict):
+        raise OpticsError(Code.E0501, message=(
+            f"TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON {type(incoming).__name__}. "
+            "Set it to a JSON object of config fields, or unset it to run on the generated config."
+        ))
+    return {**default_config, **incoming}
 
 def parse_special_key(text: str) -> Optional[SpecialKey]:
     """Check if the input text represents a single special key in <key> format."""

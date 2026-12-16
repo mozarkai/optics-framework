@@ -12,18 +12,17 @@ from typing import Dict, List, Tuple, Optional, Any, Iterator
 import logging
 import pandas as pd
 import json
-from urllib.parse import unquote
 
 from optics_framework.common import safe_fs
 from optics_framework.common.utils import VarRef, raw_param_indices, substitute_vars, var_refs, whole_var_name
 from optics_framework.common.config_handler import (
     BASE_KEY, env_names, is_devices_block, load_project_yaml, mask_env_defaults, sources_of_device,
 )
-from optics_framework.common.logging_config import is_secret_entry, is_secret_name
-from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
+from optics_framework.common.logging_config import is_secret_entry, mask_secret_url_params
+from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header, yaml_section_kinds
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
-from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
@@ -110,8 +109,6 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     return name, value
 
 _OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
-
-TestCaseKey = "Test Cases"
 
 _CONFIG_SECTIONS = {
     "driver_sources": [],
@@ -861,17 +858,18 @@ class FileWriter:
         logger.info(f"Copied input_templates folder to: {destination}")
 
 
-def detect_file_type(file_path: str) -> Optional[Tuple[str, str]]:
-    """Detect file type and content type (test_cases, modules, elements, config)."""
+def detect_file_type(file_path: str) -> List[Tuple[str, str]]:
+    """The file's format and each content type it holds (test_cases, modules, elements, config); a YAML may hold several."""
     if not os.path.exists(file_path):
-        return None
+        return []
 
     extension = os.path.splitext(file_path)[1].lower()
     if extension == ".csv":
-        return _detect_csv_type(file_path)
+        found = _detect_csv_type(file_path)
+        return [found] if found else []
     if extension in [".yaml", ".yml"]:
-        return _detect_yaml_type(file_path)
-    return None
+        return _detect_yaml_types(file_path)
+    return []
 
 
 def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
@@ -889,20 +887,14 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
+def _detect_yaml_types(file_path: str) -> List[Tuple[str, str]]:
     try:
-        data = load_project_yaml(file_path) or {}
-        if os.path.basename(file_path).lower() == "config.yaml":
-            return "yaml", "config"
-        if TestCaseKey in data:
-            return "yaml", "test_cases"
-        if "Modules" in data:
-            return "yaml", "modules"
-        if "Elements" in data:
-            return "yaml", "elements"
+        config = [("yaml", "config")] if os.path.basename(file_path).lower() == "config.yaml" else []
+        sections = yaml_section_kinds(load_project_yaml(file_path))
+        return config + [("yaml", kind) for kind in ("test_cases", "modules", "elements") if kind in sections]
     except Exception as e:
         logger.exception(f"Error reading YAML {file_path}: {e}")
-    return None
+    return []
 
 
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
@@ -910,11 +902,8 @@ def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
     for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
-            result = detect_file_type(file_path)
-            if not result:
-                continue
-            file_format, content_type = result
-            yield file_path, file_format, content_type
+            for file_format, content_type in detect_file_type(file_path):
+                yield file_path, file_format, content_type
 
 
 def find_all_files(folder_path: str) -> dict[str, list[str]]:
@@ -948,7 +937,10 @@ def read_mixed_data(files: list[str], data_type: str) -> dict:
     conflict_sources = {}
 
     for file_path in files:
-        data = _read_project_file(file_path, data_type)
+        try:
+            data = _read_project_file(file_path, data_type)
+        except OpticsError as error:
+            raise ValueError(f"Cannot generate: {error.message}") from error
         for key, value in data.items():
             if key in merged_data:
                 existing_source = conflict_sources[key]
@@ -1029,8 +1021,8 @@ _URL_ENV_QUERY_BODY = r"[A-Za-z_]\w*(?::-[^}\r\n]*)?\}"
 _URL_PASSWORD = re.compile(
     rf"(://(?:\$\{{(?:{_URL_ENV_USER_BODY}|(?!{_URL_ENV_USER_BODY}))|\$\$|\$(?![{{$])|[^/\s:@'\"?#$\r\n])*:)[^/\s'\"?#]+@"
 )
-_QUERY_PARAM = re.compile(
-    rf"([?&;]([^=&;?\s'\"<>]+)=)((?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+)"
+_PARAM_VALUE = re.compile(
+    rf"(?:\$\{{(?:{_URL_ENV_QUERY_BODY}|(?!{_URL_ENV_QUERY_BODY}))|\$\$|\$(?![{{$])|[^&;\s'\"<>#$])+"
 )
 
 
@@ -1075,17 +1067,15 @@ def _mask_url_secrets(text: str) -> str:
     def mask_val(val: str) -> str:
         return val if _is_pure_env_ref(val) else _redact_secret_value(val)
 
-    def mask_query(match: re.Match[str]) -> str:
-        if not is_secret_name(unquote(match.group(2))):
-            return match.group(0)
-        secret, suffix = _split_trailing_env_braces(text[: match.start()], match.group(3))
-        return f"{match.group(1)}{mask_val(secret)}{suffix}"
+    def mask_query(value: re.Match[str]) -> str:
+        secret, suffix = _split_trailing_env_braces(value.string[: value.start()], value.group())
+        return f"{mask_val(secret)}{suffix}"
 
     text = _URL_PASSWORD.sub(
         lambda m: f"{m.group(1)}{mask_val(m.group(0)[len(m.group(1)):-1])}@",
         text,
     )
-    return _QUERY_PARAM.sub(mask_query, text)
+    return mask_secret_url_params(text, _PARAM_VALUE, mask_query)
 
 
 def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> str:
@@ -1093,9 +1083,12 @@ def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> 
     if _is_pure_env_ref(value):
         return value
     try:
-        parsed = json.loads(value)
+        # Written back with json.dumps once redacted, which would drop a repeated key the run would refuse.
+        parsed = parse_json(value, f"Cannot generate: $from in '{path}'", show_key=False)
     except (TypeError, json.JSONDecodeError):
         parsed = None
+    except OpticsError as error:
+        raise ValueError(error.message) from error
     if isinstance(parsed, dict):
         before = len(redacted)
         sanitized = _redact_config_value(parsed, name, path, redacted)
