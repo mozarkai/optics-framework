@@ -530,6 +530,15 @@ class ActionKeyword:
         if screenshot_np is not None and self.capture_output_dir is not None:
             utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
 
+    def _locate_budget_s(self) -> float | None:
+        """The drivers' element timeout: one step's whole locate effort, not per strategy or value."""
+        for instance in getattr(self.driver, "instances", ()) or (self.driver,):
+            timeout = getattr(instance, "element_timeout_s", None)
+            value = timeout() if callable(timeout) else timeout
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                return float(value)
+        return None
+
     def _locate_and_act(
         self,
         element: Any,
@@ -568,37 +577,50 @@ class ActionKeyword:
         def attempt() -> Any:
             with one_capture_per_source():
                 # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
-                results, screenshot_np = self._look(
+                results, screenshot_np, step_deadline = self._look(
                     element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
                     later=() if is_aoi_used else fallback.later_values(element),
                 )
-                return self._act_until_success(
-                    results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
-                )
+                # The act phase pulls later strategies from the same ladder under the same deadline;
+                # a popup dismissal retries attempt() wholesale, with a fresh locate budget.
+                with poll_wait.within_deadline(step_deadline):
+                    return self._act_until_success(
+                        results, act, element, func_name, intent_args, screenshot_np, allow_covered=allow_covered, value=value
+                    )
 
         return self._popup_step(func_name, element, attempt)
 
     def _look(
         self, element: Any, func_name: str, area: Tuple[float, float, float, float], index: int, is_aoi_used: bool,
         wait_s: float = LOCATE_WAIT_S, later: tuple[Any, ...] = (),
-    ) -> Tuple[Any, Any]:
-        """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
+    ) -> Tuple[Any, Any, float | None]:
+        """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out.
+
+        Returns the results, the screenshot, and the locate deadline in force (an outer step
+        deadline, else the drivers' element timeout from the first lookup, else None): the
+        budget bounds looking, so it starts after the first capture, not before it.
+        """
         deadline = time.monotonic() + wait_s
+        step_deadline = poll_wait.current_deadline()
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
-            results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
-            try:
-                return itertools.chain([next(results)], results), screenshot_np
-            except OpticsError as miss:
-                if not self._look_again(miss, element, deadline):
-                    return _missed(miss), screenshot_np
+            if step_deadline is None and (budget := self._locate_budget_s()) is not None:
+                step_deadline = time.monotonic() + budget
+            effective = deadline if step_deadline is None else min(deadline, step_deadline)
+            with poll_wait.within_deadline(step_deadline):
+                results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
+                try:
+                    return itertools.chain([next(results)], results), screenshot_np, step_deadline
+                except OpticsError as miss:
+                    if not self._look_again(miss, element, effective):
+                        return _missed(miss), screenshot_np, step_deadline
 
     def _located(self, element: Any, func_name: str, index: int, wait_s: float = LOCATE_WAIT_S) -> Tuple[Any, Any]:
         """The located value of ``element``, the first result that nothing covers, and the driver of the source that
         found it, for a keyword that acts on it together with another element. A miss asks the popup guard first, as
         the ladder does, and fails naming it."""
-        results, _ = self._look(element, func_name, _NO_AOI, index, False, wait_s)
+        results, _, _deadline = self._look(element, func_name, _NO_AOI, index, False, wait_s)
         try:
             for result in results:
                 if not _is_covered(result.value, False):
@@ -821,9 +843,12 @@ class ActionKeyword:
                 self.driver.press_element(located, 1)
 
         try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
+            # Recovery work, not part of the interrupted step's budget: a spent outer deadline
+            # would starve this locate to its first strategy's single look.
+            with poll_wait.within_deadline(None):
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
         except OpticsError as e:
             internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
@@ -1475,7 +1500,7 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(
+                results, screenshot_np, step_deadline = self._look(
                     element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
                 )
                 if read_again(frames):
@@ -1494,7 +1519,8 @@ class ActionKeyword:
                     internal_logger.info(f"Dragging '{element}' onto '{target}'")
                     self.driver.drag(located, drop, event_name=event_name)
 
-                self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
+                with poll_wait.within_deadline(step_deadline):
+                    self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
 
         self._popup_step("drag_element", element, attempt)
 

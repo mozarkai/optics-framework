@@ -1,6 +1,7 @@
 """Fallback level 1: run a keyword over the combinations of its parameters' alternative values."""
 import inspect
 import math
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -149,10 +150,11 @@ class _Ladder:
     them all again with their whole waits, as it did before: a value that only appears late still gets its wait. A try
     whose act sent input is not tried again, so no input is repeated."""
 
-    def __init__(self, candidates: Sequence[Sequence[Any]], subject: str) -> None:
+    def __init__(self, candidates: Sequence[Sequence[Any]], subject: str, deadline: float | None = None) -> None:
         if any(not values for values in candidates):
             raise OpticsError(Code.E0403, message=f"A parameter of {subject} has no value to try")
         self.subject = subject
+        self.deadline = deadline
         self.total = math.prod(len(values) for values in candidates)
         self.limit = min(self.total, MAX_ATTEMPTS)
         self.tried = 0
@@ -164,15 +166,25 @@ class _Ladder:
         self._failures: deque[tuple[Combo, OpticsError]] = deque(maxlen=KEPT_FAILURES)
 
     def __iter__(self) -> Iterator[Combo]:
+        yielded = False
         for combo in combinations(self.candidates):
+            if yielded and self._past_deadline():
+                return
+            yielded = True
             self.tried += 1
             self.attempt = poll_wait.Try()
             yield combo
         again, self._again = self._again, []
         for place, combo in enumerate(again):
+            if self._past_deadline():
+                return
             self._left = len(again) - place - 1
             self.attempt = poll_wait.Try(whole=True)
             yield combo
+
+    def _past_deadline(self) -> bool:
+        """Whether the shared step budget is spent; the first combination always runs."""
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
     def has_more(self) -> bool:
         """Whether a try follows the running one."""
@@ -182,12 +194,13 @@ class _Ladder:
         """Record an element-not-found failure; re-raise any other, which no other value can fix."""
         if self.stopped or not advances(exc):
             raise exc
+        internal_logger.debug("Keyword fallback: tried %s, error: %s", combo, exc)
+        # Recorded even when deferred: if the deadline then cancels the whole re-try, exhaustion
+        # still reports this failure instead of an empty list.
+        self._failures.append((combo, exc))
         if (self.attempt.cut or self._again) and not self.attempt.sent:
             internal_logger.debug("Keyword fallback: %s failed after a wait was cut short; it is tried again at the end", combo)
             self._again.append(combo)
-            return
-        internal_logger.debug("Keyword fallback: tried %s, error: %s", combo, exc)
-        self._failures.append((combo, exc))
 
     def exhausted(self) -> FallbackExhausted:
         varying = [i for i, values in enumerate(self.candidates) if len(values) > 1]
@@ -203,7 +216,7 @@ def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator
     initial = {"element": tuple(element_pool)} if len(element_pool) > 1 else None
     bound_token = test_context.fallback_alternatives.set(initial)
     try:
-        with poll_wait.trying(ladder.attempt):
+        with poll_wait.trying(ladder.attempt), poll_wait.within_deadline(ladder.deadline):
             yield
     finally:
         test_context.fallback_alternatives.reset(bound_token)
@@ -215,9 +228,14 @@ def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator
 
 def run[R](
     candidates: Sequence[Sequence[Any]], call: Callable[[Combo], R], subject: str, *, element_pool: Sequence[Any] = (),
+    budget_s: float | None = None,
 ) -> R:
-    """``call`` on each combination until one succeeds; a non-element error is raised as is."""
-    ladder = _Ladder(candidates, subject)
+    """``call`` on each combination until one succeeds; a non-element error is raised as is.
+
+    ``budget_s`` bounds the whole step: combinations stop starting once it is spent (the first
+    always runs), and polls inside a combination stop at the same deadline.
+    """
+    ladder = _Ladder(candidates, subject, deadline=time.monotonic() + budget_s if budget_s else None)
     for combo in ladder:
         with _step_context(ladder, element_pool):
             try:
@@ -233,9 +251,10 @@ async def run_async[R](
     subject: str,
     *,
     element_pool: Sequence[Any] = (),
+    budget_s: float | None = None,
 ) -> R:
     """``run`` for a coroutine ``call``."""
-    ladder = _Ladder(candidates, subject)
+    ladder = _Ladder(candidates, subject, deadline=time.monotonic() + budget_s if budget_s else None)
     for combo in ladder:
         with _step_context(ladder, element_pool):
             try:

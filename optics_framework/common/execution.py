@@ -14,7 +14,7 @@ from optics_framework.common.runner.event_stream import (
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common import fallback
-from optics_framework.common.runner.step_params import declared_signature, new_names
+from optics_framework.common.runner.step_params import declared_signature, new_names, timeout_budget
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
@@ -236,7 +236,9 @@ async def run_keyword_method(
             }
         return value
 
-    return await fallback.run_async(candidates, attempt, f"keyword '{keyword}'", element_pool=element_pool)
+    return await fallback.run_async(
+        candidates, attempt, f"keyword '{keyword}'", element_pool=element_pool, budget_s=timeout_budget(method, candidates)
+    )
 
 
 class RunnerFactory:

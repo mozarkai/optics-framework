@@ -58,7 +58,7 @@ from optics_framework.common.runner.data_reader import (
     csv_rows,
     test_steps,
 )
-from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
+from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates, timeout_budget
 from optics_framework.common.utils import escape_csv_value, walk_project
 from optics_framework.common.nl_agent import (
     NaturalLanguageAgent,
@@ -687,7 +687,8 @@ class LiveController:
         keeping = test_context.step_stores.set(kept)
         try:
             value, strategy = fallback.run(
-                param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'"
+                param_candidates, partial(self._run_single_combo, method, store_as=store_as), f"'{func_name}'",
+                budget_s=timeout_budget(method, param_candidates),
             )
         # Surfaced to the user, never crashes the controller.
         except Exception as exc:  # noqa: BLE001

@@ -15,6 +15,7 @@ _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 _round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
 _elsewhere: ContextVar[Callable[[], bool] | None] = ContextVar("poll_elsewhere", default=None)
 _try: ContextVar["Try | None"] = ContextVar("poll_try", default=None)
+_deadline: ContextVar[float | None] = ContextVar("poll_deadline", default=None)
 
 
 class Try:
@@ -45,6 +46,25 @@ def _holding[T](var: ContextVar[T], value: T) -> Iterator[None]:
 def during(waiter: Waiter) -> AbstractContextManager[None]:
     """Inside, the web lookups of this context pause through ``waiter``."""
     return _holding(_waiter, waiter)
+
+
+def current_deadline() -> float | None:
+    """The monotonic deadline polls in this context stop at (an earlier outer one wins), or None."""
+    return _deadline.get()
+
+
+@contextmanager
+def within_deadline(deadline: float | None) -> Iterator[None]:
+    """Inside, every poll stops at ``deadline`` (monotonic); ``None`` clears an outer deadline.
+
+    Clearing is for nested work with its own budget (a popup rule's module step, a recovery
+    tap): the outer step's spent budget must not starve it to one look.
+    """
+    token = _deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
 
 
 def trying(attempt: Try) -> AbstractContextManager[None]:
@@ -101,7 +121,9 @@ class Looks:
     look, so this element still wins when it appeared meanwhile."""
 
     def __init__(self, interval: float, deadline: float):
-        self._interval, self._deadline, self._last = interval, deadline, False
+        outer = _deadline.get()
+        self._interval, self._last = interval, False
+        self._deadline = deadline if outer is None else min(deadline, outer)
 
     def over(self) -> bool:
         """After a look that missed: True when the lookup should return nothing."""

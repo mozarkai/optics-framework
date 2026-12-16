@@ -4,7 +4,7 @@ import inspect
 import re
 from collections import Counter
 from collections.abc import Iterable
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from optics_framework.common import test_context, utils
 from optics_framework.common.error import Code, OpticsError, undefined_element
@@ -308,6 +308,45 @@ def declared_signature(method: Callable[..., Any]) -> Optional[inspect.Signature
     if declared is None:
         return readable_signature(method)
     return declared.replace(parameters=list(declared.parameters.values())[1:]) if inspect.ismethod(method) else declared
+
+
+def timeout_budget(method: Callable[..., Any], candidates: Sequence[Sequence[Any]]) -> Optional[float]:
+    """The step's own ``timeout`` param (asserts), to share across its fallback combinations.
+
+    Candidates hold one value list per parameter, so the timeout's first candidate is the budget;
+    when the step writes no timeout, its declared default is. Written values can arrive as strings
+    (live/serve params), so numeric text parses; anything else keeps the keyword's own validation.
+    """
+    signature = declared_signature(method)
+    if signature is None:
+        return None
+    params = [
+        p for p in signature.parameters.values()
+        if p.name != "self" and p.kind != inspect.Parameter.KEYWORD_ONLY
+    ]
+    timeouts = [candidates[i][0] for i, p in enumerate(params) if p.name == "timeout" and i < len(candidates) and candidates[i]]
+    parameter = next((p for p in params if p.name == "timeout"), None)
+    if timeouts:
+        return _budget_value(timeouts[0])
+    return _budget_value(parameter.default) if parameter is not None else None
+
+
+def _budget_value(value: Any) -> Optional[float]:
+    """A written or default timeout as seconds, or None when it carries no usable budget."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value > 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lower().startswith("timeout="):  # a named cell written in a positional column
+            text = text.split("=", 1)[1].strip()
+        try:
+            parsed = float(text)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
+    return None
 
 
 def public_params(method: Callable[..., Any]) -> list[inspect.Parameter]:
