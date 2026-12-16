@@ -219,8 +219,15 @@ async def run_keyword_method(
     async def attempt(combo: fallback.Combo) -> Any:
         try:
             async with session.keyword_lock:
+                worker = asyncio.ensure_future(asyncio.to_thread(session.on_device, method, *combo))
                 try:
-                    value = await asyncio.to_thread(session.on_device, method, *combo)
+                    value = await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # The thread cannot be cancelled: hold the lock until it finishes, so its
+                    # heal is popped from this attempt's record instead of landing in the
+                    # next request's after the records are refreshed under request_lock.
+                    await asyncio.wait({worker})
+                    raise
                 finally:
                     heal_info = heals.pop()
         except Exception as e:
