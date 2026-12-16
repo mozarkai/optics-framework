@@ -202,7 +202,9 @@ class TestGenerateTestFile:
         assert refused.returncode != 0
         assert "TEST_SESSION_ENV_VARIABLES: 'udid' is written twice" in refused.stdout + refused.stderr
 
-        # The suite passes only on the driver the variable gives, and the CI token in it reaches no output.
+        # The suite passes only on the driver the variable gives, and the CI token in it reaches no output, even at
+        # Robot's TRACE level, which logs each keyword's arguments.
+        monkeypatch.setenv("ROBOT_OPTIONS", "--loglevel TRACE")
         monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", json.dumps({
             "driver_sources": [{"playwright": {"enabled": True}}], "elements_sources": [], "ci_token": "tok-3f9a1c",
         }))
