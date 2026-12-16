@@ -112,6 +112,13 @@ class TestValidateProject:
         status, detail = expected
         assert (row.status, row.detail) == (status, detail)
 
+    @pytest.mark.parametrize("driver", ["appium", "selenium"])
+    def test_a_settings_row_names_capabilities_that_are_not_a_mapping(self, tmp_path, driver):
+        raw = APPIUM_CONFIG.format(caps="").replace("capabilities: {}", "capabilities: [chrome]").replace("appium", driver)
+        rows = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=raw))}
+        row = rows[f"config: {driver} settings"]
+        assert (row.status, "capabilities must be a mapping" in row.detail) == ("fail", True)
+
     @pytest.mark.parametrize(("caps", "status", "detail"), [
         (", capture_responses: 'true'", "fail", "capture_responses must be true or false: the session does not start"),
         (", capture_responses: true", "ok", "required settings present"),

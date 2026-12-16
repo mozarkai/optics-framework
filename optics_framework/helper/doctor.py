@@ -596,7 +596,10 @@ def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], b
 def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
     match driver:
         case "appium" | "selenium":
-            problems, fatal = _appium_problems(caps) if driver == "appium" else _capture_flag_problems(caps)
+            if not isinstance(caps, dict):
+                problems, fatal = ["capabilities must be a mapping of names to values: the session does not start"], True
+            else:
+                problems, fatal = _appium_problems(caps) if driver == "appium" else _capture_flag_problems(caps)
             return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
         case "playwright":
             return _playwright_settings_problems(caps, folder)
