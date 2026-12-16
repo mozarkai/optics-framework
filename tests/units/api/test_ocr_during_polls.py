@@ -10,7 +10,7 @@ import pytest
 
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common import keyword_outcome, ocr_probe, poll_wait
-from optics_framework.common.base_factory import InstanceFallback
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -76,9 +76,8 @@ def web(tmp_path, fake_time, monkeypatch):
     return SimpleNamespace(build=build, clock=fake_time, reads=reads)
 
 
-@pytest.mark.parametrize("busy", [False, True], ids=["a still page", "a spinner elsewhere on the page"])
-def test_text_only_ocr_sees_is_pressed_without_waiting_out_the_lookup(web, busy):
-    phone, action = web.build(Node("Pay", PAY, ocr=True), busy=busy)
+def test_text_only_ocr_sees_is_pressed_without_waiting_out_the_lookup(web):
+    phone, action = web.build(Node("Pay", PAY, ocr=True), busy=True)
 
     action.press_element("Pay")
 

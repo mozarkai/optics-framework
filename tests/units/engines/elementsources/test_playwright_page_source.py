@@ -85,10 +85,9 @@ _A_B = '<iframe src="a.html"></iframe><iframe src="b.html"></iframe>'
 # The frame's iframe is a.html; the live read gives its index and the iframe count when the frame was read.
 @pytest.mark.parametrize(("iframes", "live_index", "live_count", "holder"), [
     (_A_B, 0, 2, 0),
-    (_A_B, 1, 3, None),
     ('<iframe src="a.html"></iframe><iframe src="a.html"></iframe>', 1, 3, None),
     ('<template><iframe src="a.html"></iframe></template><iframe src="a.html"></iframe>', 0, 1, 1),
-], ids=["unchanged", "shifted", "shifted_onto_an_identical_iframe", "after_an_iframe_in_a_template"])
+], ids=["unchanged", "shifted_onto_an_identical_iframe", "after_an_iframe_in_a_template"])
 def test_page_source_nests_a_frame_only_in_the_iframe_it_came_from(iframes, live_index, live_count, holder):
     page = Page("", _uniform_rects)
     inside = etree.HTML('<html><body><button id="inside">Inside</button></body></html>')

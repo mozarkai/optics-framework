@@ -33,13 +33,19 @@ _OFF = frozenset({"0", "off", "f", "false", "n", "no"})
 
 
 @lru_cache(maxsize=None)
-def _sdk_parameters(method_name: str) -> Optional[frozenset]:
-    """Parameter names of the Optics SDK method a generated step calls, or None if unknown."""
+def _sdk_method(method_name: str) -> Any:
+    """The Optics SDK method a generated step calls, or None if unknown."""
     try:
         from optics_framework.optics import Optics  # deferred: pulls in the vision stack
     except ImportError:
         return None
-    method = getattr(Optics, method_name, None)
+    return getattr(Optics, method_name, None)
+
+
+@lru_cache(maxsize=None)
+def _sdk_parameters(method_name: str) -> Optional[frozenset]:
+    """Parameter names of the Optics SDK method a generated step calls, or None if unknown."""
+    method = _sdk_method(method_name)
     if method is None:
         return None
     try:
@@ -82,11 +88,7 @@ def _positional_names(method_name: str) -> Tuple[Tuple[str, ...], Tuple[str, ...
 
 
 def _positions_to_names(method_name: str, count: int, accepted: Optional[frozenset]) -> Tuple[int, Tuple[str, ...]]:
-    """Where a step's positional values stop lining up with the SDK method, and the runner names to pass them by.
-
-    A runner step binds its values by the keyword's positional order; where the SDK method takes the same
-    parameter at another position (its added params are keyword-only), the values from there on go by name.
-    """
+    """Return where positional runner args diverge from SDK positions (due to keyword-only SDK params) and the names to bind them by."""
     runner, sdk = _positional_names(method_name)
     if accepted is None:
         return count, ()
@@ -98,12 +100,7 @@ def _positions_to_names(method_name: str, count: int, accepted: Optional[frozens
 
 
 def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tuple[str, str]]:
-    """Split ``name=value`` when ``name`` is a parameter of the target method.
-
-    Locators such as ``css=#login`` or ``text=Login`` also look like ``name=value``
-    but are the step's element, so they stay positional. The value is passed as the runner
-    passes it: the YAML reader has already dropped one layer of quotes, a CSV cell none.
-    """
+    """Split ``name=value`` only when ``name`` is an accepted parameter, leaving locators like ``css=#login`` positional."""
     match = _KWARG.match(param)
     if not match or (accepted is not None and match.group(1) not in accepted):
         return None
@@ -112,7 +109,7 @@ def _keyword_argument(param: str, accepted: Optional[frozenset]) -> Optional[Tup
     name, value = match.groups()
     return name, value
 
-_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "element"}
+_OUTPUT_VARIABLE_PARAMS = {"evaluate": "param1", "date_evaluate": "param1", "read_data": "input_element"}
 
 TestCaseKey = "Test Cases"
 
@@ -124,6 +121,8 @@ _CONFIG_SECTIONS = {
     "popup_rules": [],
     "permissions": {},
 }
+# Settings the generated file keeps only when the project sets them: the LLM and what hears and speaks to the device.
+_KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
 _PYTEST_RESERVED = frozenset(
     {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
      "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
@@ -209,7 +208,6 @@ def _robot_codepoint(char: str) -> str:
 
 logger = logging.getLogger(__name__)
 
-# Type aliases for clarity
 TestCases = Dict[str, List[str]]
 Modules = Dict[str, List[Tuple[str, List[str]]]]
 Elements = Dict[str, str | List[str]]
@@ -217,8 +215,6 @@ Config = Dict
 
 
 class TestFrameworkGenerator(ABC):
-    """Abstract base class for generating test framework code."""
-
     def __init__(self, keep_secrets: bool = False):
         self.logger = logging.getLogger(__name__)
         self._by_name: frozenset[str] = frozenset()
@@ -303,6 +299,7 @@ def _read_by_name(modules: Modules, config: Config) -> frozenset[str]:
 def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
     """The copy of ``config``, the project's config.yaml, in the generated pytest file."""
     sections = {key: config.get(key) or empty for key, empty in _CONFIG_SECTIONS.items()}
+    sections.update({key: config[key] for key in _KEPT_SETTINGS if config.get(key)})
     devices = _written_devices(elements, config)
     if devices:
         sections["devices"] = devices
@@ -310,9 +307,7 @@ def _written_sections(elements: Elements, config: Config) -> Dict[str, Any]:
 
 
 def _written_devices(elements: Elements, config: Config) -> Dict[str, Any]:
-    """The devices block of the generated file. The SDK adds no element under a name that a device holds, so a device that lacks such a value gets the project's element of that name as its value.
-
-    The generated file expands environment references, so an element's ``$`` is written as ``$$``."""
+    """Build the generated devices block, copying shared single-value elements into devices that lack them (escaping ``$`` as ``$$`` for env expansion)."""
     devices = _devices(config)
     lacked = {
         name for name in _device_values(config)
@@ -341,13 +336,14 @@ def _element_values(elements: Elements) -> Dict[str, List[str]]:
 
 def _written_args(params: list[str], method_name: str) -> list[_Arg]:
     accepted = _sdk_parameters(method_name)
+    renamed = getattr(_sdk_method(method_name), "_renamed_params", {})
     kwargs = [_keyword_argument(param, accepted) for param in params]
     # In `Enter Text text=Email hello`, `text=Email` is the locator.
     first_named = len(params)
     while first_named and kwargs[first_named - 1]:
         first_named -= 1
     return [
-        _Arg(kwarg[1], name=kwarg[0]) if i >= first_named and kwarg
+        _Arg(kwarg[1], name=renamed.get(kwarg[0], kwarg[0])) if i >= first_named and kwarg
         else _Arg(param, looks_named=bool(kwarg) and accepted is not None)
         for i, (param, kwarg) in enumerate(zip(params, kwargs))
     ]
@@ -511,8 +507,6 @@ _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items(
 
 
 class PytestGenerator(TestFrameworkGenerator):
-    """Generator for pytest-compatible test code."""
-
     def generate(
         self,
         test_cases: TestCases,
@@ -632,8 +626,6 @@ class PytestGenerator(TestFrameworkGenerator):
 
 
 class RobotGenerator(TestFrameworkGenerator):
-    """Generator for Robot Framework-compatible test code."""
-
     def generate(
         self,
         test_cases: TestCases,
@@ -679,7 +671,7 @@ class RobotGenerator(TestFrameworkGenerator):
             transformed["text_detection"] = sanitized.get('text_detection', [])
         if sanitized.get('execution_output_path'):
             transformed["execution_output_path"] = sanitized.get('execution_output_path')
-        for key in ("popup_rules", "permissions"):
+        for key in ("popup_rules", "permissions", *_KEPT_SETTINGS):
             if sanitized.get(key):
                 transformed[key] = sanitized[key]
         devices = _written_devices(elements, sanitized)
@@ -728,16 +720,16 @@ class RobotGenerator(TestFrameworkGenerator):
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
-        runtime_names: set[str] | None = None, lines: list[str] | None = None,
+        runtime_names: set[str] | None = None, lines: list[str] | None = None, free_named: bool = False,
     ) -> list[str]:
         return [
-            self._render_parameter(arg, keys, i, lines)
+            self._render_parameter(arg, keys, i, lines, free_named)
             for i, arg in enumerate(self._arguments(params, keys, method_name, runtime_names))
         ]
 
-    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None) -> str:
+    def _render_parameter(self, arg: _Arg, keys: dict[str, str], index: int, lines: list[str] | None, free_named: bool) -> str:
         if lines is None or not (arg.runtime or arg.inline):
-            return self._render(arg, keys)
+            return self._render(arg, keys, free_named)
         if arg.runtime:
             variable = f"${{optics_runtime_{index}}}"
             lines.append(f"    {variable}=    Get Element Value    {_robot_cell(arg.value)}")
@@ -761,14 +753,17 @@ class RobotGenerator(TestFrameworkGenerator):
         return value
 
     @staticmethod
-    def _render(arg: _Arg, keys: dict[str, str]) -> str:
+    def _render(arg: _Arg, keys: dict[str, str], free_named: bool = False) -> str:
         if arg.element:
             element = f"${{ELEMENTS}}[{keys[arg.value]}]"
             return f"{arg.name}={element}" if arg.name else element
         if arg.name:
             return f"{arg.name}={_robot_cell(arg.value)}"
         cell = _robot_cell(arg.value)
-        # The name part is an identifier, so the first "=" is the one Robot would split on.
+        # The name part is an identifier, so the first "=" is the one Robot would split on. A keyword that takes free
+        # named arguments, as Run And Store does, splits on the first "=" left unescaped, so there every one is escaped.
+        if free_named:
+            return cell.replace("=", "\\=")
         return cell.replace("=", "\\=", 1) if arg.looks_named else cell
 
     def _generate_keywords(
@@ -795,12 +790,18 @@ class RobotGenerator(TestFrameworkGenerator):
                     # Robot also has a built-in Evaluate with a different signature.
                     name = "optics_framework.optics.Optics.Evaluate"
                 clean_params, store_as = split_store_as(params)
-                cells = [_robot_cell(name), *self._resolve_params(clean_params, keys, method, runtime_names, lines)]
+                # The runner keeps nothing from a step that runs a module, so neither does the suite.
+                store_as = None if keyword in modules else store_as
+                args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
                 if store_as:
-                    lines.append("    ${_stored}=    " + "    ".join(cells))
-                    lines.append(f"    Store Element    {_robot_cell(store_as)}    ${{_stored}}")
+                    # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
+                    # stored as a secret; Run And Store stores it first and returns nothing. Qualified, as Evaluate is,
+                    # since a project module named Run And Store would otherwise take the call.
+                    cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
+                             f"store_as={_robot_cell(store_as)}"]
                 else:
-                    lines.append("    " + "    ".join(cells))
+                    cells = [_robot_cell(name), *args]
+                lines.append("    " + "    ".join(cells))
             lines.append("")
         return "\n".join(lines)
 
@@ -905,13 +906,7 @@ def _detect_yaml_type(file_path: str) -> Optional[Tuple[str, str]]:
 
 
 def _iter_project_files(folder_path: str) -> Iterator[Tuple[str, str, str]]:
-    """Yield ``(file_path, file_format, content_type)`` for every recognised file.
-
-    Walks ``folder_path`` recursively so files organised into subfolders
-    (``test_cases/``, ``modules/``, ``test_data/`` — the layout ``optics init``
-    scaffolds) are discovered, not only files sitting at the project root. Caches,
-    generated code and run artefacts are skipped.
-    """
+    """Yield ``(file_path, file_format, content_type)`` recursively under ``folder_path``, skipping caches and generated artifacts."""
     for root, _dirs, files in walk_project(folder_path):
         for name in files:
             file_path = os.path.join(root, name)
@@ -930,37 +925,10 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         "elements": [],
         "config": [],
     }
-
-    # First pass: collect all files by type
-    all_files_by_type: dict[str, dict[str, list[str]]] = {
-        "test_cases": {"csv": [], "yaml": []},
-        "modules": {"csv": [], "yaml": []},
-        "elements": {"csv": [], "yaml": []},
-        "config": {"csv": [], "yaml": []},
-    }
-
+    # In walk order whatever the format, as optics execute reads them; a config is YAML only.
     for file_path, file_format, content_type in _iter_project_files(folder_path):
-        if content_type in all_files_by_type:
-            all_files_by_type[content_type][file_format].append(file_path)
-
-    # Apply merging rules:
-    # - test_cases: Merge all files, raise error on conflicts
-    # - modules: Merge all files, raise error on conflicts
-    # - elements: Merge all files, raise error on conflicts
-    # - config: Always YAML only
-
-    # Test cases: Merge all with conflict detection
-    files["test_cases"] = all_files_by_type["test_cases"]["csv"] + all_files_by_type["test_cases"]["yaml"]
-
-    # Modules: Merge both CSV and YAML with conflict detection
-    files["modules"] = all_files_by_type["modules"]["csv"] + all_files_by_type["modules"]["yaml"]
-
-    # Elements: Merge both CSV and YAML with conflict detection
-    files["elements"] = all_files_by_type["elements"]["csv"] + all_files_by_type["elements"]["yaml"]
-
-    # Config: YAML only
-    files["config"] = all_files_by_type["config"]["yaml"]
-
+        if content_type in files and (content_type != "config" or file_format == "yaml"):
+            files[content_type].append(file_path)
     return files
 
 
@@ -977,14 +945,12 @@ def _read_project_file(file_path: str, data_type: str) -> dict:
 def read_mixed_data(files: list[str], data_type: str) -> dict:
     """Read and merge data from multiple CSV and YAML files with conflict detection."""
     merged_data = {}
-    conflict_sources = {}  # Track which file each key came from
+    conflict_sources = {}
 
     for file_path in files:
         data = _read_project_file(file_path, data_type)
-        # Check for conflicts and merge the data
         for key, value in data.items():
             if key in merged_data:
-                # Conflict detected - raise descriptive error
                 existing_source = conflict_sources[key]
                 current_source = os.path.basename(file_path)
                 raise ValueError(
@@ -1036,11 +1002,13 @@ def _put_on_device(test_cases: TestCases, config: Config, on: List[str]) -> tupl
         raise ValueError(f"Cannot generate: devices.{device} leases its devices, and only optics execute --on leases one.")
     steps_on_device = {case: [DeviceStep(step, device) for step in steps] for case, steps in test_cases.items()}
     on_device = {**config, "devices": {device: devices[device]}}
-    if config.get("elements_sources"):
+    if config.get("elements_sources") or config.get("audio_sources"):
         # With one entry left, the SDK cannot tell which shared source is for a driver of the entries taken out.
         drivers = {name: {driver for source in entry["driver_sources"] for driver, details in source.items() if _is_on(details)}
                    for name, entry in devices.items()}
-        on_device["elements_sources"] = sources_of_device(config["elements_sources"], drivers, device)
+        for kind in ("elements_sources", "audio_sources"):
+            if config.get(kind):
+                on_device[kind] = sources_of_device(config[kind], drivers, device)
     return steps_on_device, on_device
 
 
@@ -1186,19 +1154,13 @@ def generate_test_file(
     keep_secrets: bool = False,
     on: List[str] | None = None,
 ) -> None:
-    """
-    Generate a test file from mixed CSV and YAML files in the specified folder.
+    """Generate a ``'pytest'`` or ``'robot'`` test file from a project's CSV/YAML files.
 
-    Args:
-        folder_path (str): Path to the folder containing input files and config.yaml.
-        framework (str): Target framework ('pytest' or 'robot').
-        output_filename (str): Name of the output file (optional).
-        keep_secrets (bool): Retain literal secret values instead of redacting them to ``****``.
-        on: The one device of the devices block that a suite whose steps name no device runs on.
+    Set ``keep_secrets=True`` to retain literal secret values instead of redacting them to ``****``.
+    ``on`` selects the single device from the ``devices`` block for a suite whose steps name no device.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    # Find all files for mixed CSV/YAML support
     all_files = find_all_files(folder_path)
 
     required = {
@@ -1224,12 +1186,10 @@ def generate_test_file(
         raise ValueError(
             f"Unsupported framework: {framework}. Use 'pytest' or 'robot'.")
 
-    # Read and merge data from all files
     test_cases = read_mixed_data(all_files["test_cases"], "test_cases")
     modules = read_mixed_data(all_files["modules"], "modules")
     elements = read_mixed_data(all_files["elements"], "elements")
 
-    # Config is always single YAML file
     config = load_project_yaml(all_files["config"][0]) or {}
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
     of_other_devices = _device_values(config) - frozenset(elements)

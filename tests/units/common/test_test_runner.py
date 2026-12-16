@@ -1,9 +1,10 @@
 """TestRunner on a session with no driver: the keywords are plain functions, the events are recorded."""
 import pytest
 
-from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.events import EventStatus
+from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
 from tests.units.fakes import FakeSession, RecordingEvents, elements
@@ -29,9 +30,9 @@ def failed(keyword, status, message, code, extra=SESSION):
     ]
 
 
-def setup(test_cases, modules, keyword_map, element_data=None):
+def setup(test_cases, modules, keyword_map, element_data=None, popup_run=None):
     events = RecordingEvents()
-    runner = _TestRunner(FakeSession(test_cases, modules, element_data), keyword_map, NullResultPrinter(), events)
+    runner = _TestRunner(FakeSession(test_cases, modules, element_data), keyword_map, NullResultPrinter(), events, popup_run=popup_run or PopupRun(), heals=HealRecord())
     return runner, events
 
 
@@ -88,15 +89,15 @@ class TestRunAll:
         assert events.records()[-3:] == failed("Press Element", status, "miss", code.value, {**SESSION, "hint": hint})
 
     async def test_a_popup_that_stops_the_step(self):
-        tried = []
+        tried, popups = [], PopupRun()
 
         def press_element(element):
             tried.append(element)
-            test_context.popup_run.get().events.append({"type": "popup", "verdict": "limit", "rule": "Rate Us", "code": "E0407"})
+            popups.events.append({"type": "popup", "verdict": "limit", "rule": "Rate Us", "code": "E0407"})
             raise OpticsError(Code.E0407, message="Popup 'Rate Us' came back too often")
 
         runner, events = setup({"T": ["M"]}, {"M": [("Launch App", []), ("Press Element", ["${card}"])]},
-                               {"press_element": press_element, "launch_app": lambda: None}, cards(2))
+                               {"press_element": press_element, "launch_app": lambda: None}, cards(2), popups)
         await runner.run_all()
         assert tried == ["//v0"]
         message = "Popup 'Rate Us' came back too often"
@@ -111,13 +112,15 @@ class TestRunAll:
         ]
 
     async def test_a_popup_that_stops_the_run(self):
+        popups = PopupRun()
+
         def log_in_elsewhere():
-            test_context.popup_run.get().stop = "Another device is trying to log in"  # NOSONAR as the popup guard sets it
+            popups.stop = "Another device is trying to log in"  # NOSONAR as the popup guard sets it
             raise OpticsError(Code.E0408, message="Popup 'Login elsewhere' ended the run")
 
         runner, events = setup({"A": ["Stop"], "B": ["Ok"], "Teardown": ["Ok"], "Suite Teardown": ["Ok"]},
                                {"Stop": [("Log In Elsewhere", [])], "Ok": [("Fine", [])]},
-                               {"log_in_elsewhere": log_in_elsewhere, "fine": lambda: None})
+                               {"log_in_elsewhere": log_in_elsewhere, "fine": lambda: None}, popup_run=popups)
         await runner.run_all()
         skipped = "Run stopped by a popup: Another device is trying to log in"
         teardown = {**SESSION, "kind": "teardown"}

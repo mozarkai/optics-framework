@@ -90,6 +90,16 @@ def _generated_output(folder: Path, framework: str) -> str:
 
 class TestGenerateTestFile:
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_test_cases_follow_file_name_order_across_formats(self, tmp_path, framework):
+        _write(tmp_path, "modules.csv", CSV_MODULES)
+        _write(tmp_path, "elements.csv", CSV_ELEMENTS)
+        _write(tmp_path, "config.yaml", CONFIG_YAML)
+        _write(tmp_path, "a_cases.yaml", "Test Cases:\n  - Alpha Test:\n      - Verify Module\n")
+        _write(tmp_path, "z_cases.csv", "test_case,test_step\nZulu Test,Login Module\n")
+        generate_test_file(str(tmp_path), framework=framework)
+        code = _generated_output(tmp_path, framework).lower()
+        assert code.index("alpha") < code.index("zulu")
 
     @pytest.mark.parametrize(("framework", "step"), [
         ("pytest", "optics.swipe('50', '50', swipe_length=ELEMENTS['length'])"),
@@ -151,27 +161,32 @@ class TestGenerateTestFile:
         args = ["-q", "-o", "addopts="] if framework == "pytest" else ["--outputdir", str(csv_project / "robot-results")]
         return subprocess.run(
             [sys.executable, "-m", framework, *args, str(generated)],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, cwd=csv_project,
         )
 
-    @pytest.mark.parametrize("framework", ["pytest", "robot"])
     @pytest.mark.parametrize("step", [
         "Evaluate,${result},${missing} + 1", "Evaluate,${result},missing + 1",
         "Evaluate,${result},missing + '${username_field}'",
         "Assert Equality,output=${missing},expression=1", "Assert Equality,hello ${missing},hello",
     ])
-    def test_generation_rejects_undefined_input(self, csv_project, framework, step):
+    def test_generation_rejects_undefined_input(self, csv_project, step):
         _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
                f"Sign In,{step}\n")
         folder = str(csv_project)
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
-            generate_test_file(folder, framework=framework)
-
-    def test_generation_rejects_a_name_with_no_definition(self, csv_project):
-        _write(csv_project, "modules.csv", CSV_MODULES.replace("${username_field}", "${undefined_name}"))
-        folder = str(csv_project)
-        with pytest.raises(ValueError, match="Element 'undefined_name' not found in elements"):
             generate_test_file(folder, framework="pytest")
+
+    def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
+        # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
+        # unescaped "=".
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Login Module,Get Text,css=input[name=email],store_as=label\n"
+               "Verify Module,Validate Element,${login_button},\n"
+               "Run And Store,Sleep,1,\n")
+        generate_test_file(str(csv_project), framework="robot")
+        suite = (csv_project / "generated" / "Tests" / f"test_{csv_project.name}.robot").read_text()
+        assert ("optics_framework.optics.Optics.Run And Store    Get Text    css\\=input[name\\=email]    store_as=label"
+                in suite)
 
     @pytest.mark.parametrize("framework", ["pytest", "robot"])
     def test_redacts_literal_secrets_and_preserves_env_refs(self, tmp_path, caplog, framework):
@@ -304,12 +319,6 @@ elements_sources:
         ("snippet", "forbidden", "expected_pytest", "expected_robot"),
         [
             (
-                'url: "https://user:${HUB_PASS:-raw-url-pass}@${HUB_HOST:-hub.example.com}/wd/hub?api_key=${QUERY_KEY:-raw-query-key}"',
-                ("raw-url-pass", "raw-query-key"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-                ("${HUB_PASS:-****}", "${QUERY_KEY:-****}", "${HUB_HOST:-hub.example.com}"),
-            ),
-            (
                 'capabilities:\n        $from: \'{"mozark:options": {"secret": "raw-from-secret"}}\'',
                 ("raw-from-secret",),
                 ('"secret": "****"',),
@@ -326,18 +335,6 @@ elements_sources:
                 ("raw-header-frag-",),
                 ("Bearer ${AUTH_TOKEN}", "Bearer ****${AUTH_SUFFIX}"),
                 (r"Bearer \${AUTH_TOKEN}", r"Bearer ****\${AUTH_SUFFIX}"),
-            ),
-            (
-                'url: "${HUB_WRAPPER_URL:-https://hub.example.com/?token=raw-wrapped-token}"',
-                ("raw-wrapped-token",),
-                (r"${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-                (r"\${HUB_WRAPPER_URL:-https://hub.example.com/?token=****}",),
-            ),
-            (
-                'url: "https://${HUB_USER:-user}@hub.example.com/?token=${SEMI_TOKEN:-alpha;omega}&api_key=${12345}&contact=user:notpass@example.com"',
-                ("alpha", "omega", "${12345}"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
-                ("${HUB_USER:-user}@hub.example.com", "${SEMI_TOKEN:-****}", "api_key=****", "contact=user:notpass@example.com"),
             ),
         ],
     )

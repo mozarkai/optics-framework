@@ -130,9 +130,11 @@ class _Evaluator:
         return self.names[name]
 
     def unary(self, op: ast.unaryop, value: Any) -> Any:
-        return _UNARY[type(op)](value)
+        number = None if isinstance(op, ast.Not) else _number(value)
+        return _UNARY[type(op)](value if number is None else number)
 
     def binary(self, op: ast.operator, left: Any, right: Any) -> Any:
+        left, right = _as_numbers(left, right)
         self._check_cost(op, left, right)
         result = _BINARY[type(op)](left, right)
         if isinstance(result, int) and result.bit_length() > MAX_INT_BITS:
@@ -260,6 +262,19 @@ class _RowFilter(_Evaluator):
         return _COMPARE[type(op)](left, right)
 
 
+def _as_numbers(left: Any, right: Any) -> tuple[Any, Any]:
+    """Both operands as numbers when each is one or reads as one, else as they are."""
+    numbers = (_number(left), _number(right))
+    return (left, right) if None in numbers else numbers
+
+
+def _number(value: Any) -> int | float | None:
+    """A number, or the ``number`` text carries when it reads as one (a Condition's stored ``"2"``)."""
+    if isinstance(value, str):
+        return getattr(value, "number", None)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _numeric(value: Any) -> bool:
     if isinstance(value, pd.Series):
         return pd.api.types.is_numeric_dtype(value)
@@ -269,6 +284,11 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+def check_syntax(expression: str) -> None:
+    """Raise what ``evaluate`` raises before it reads a name: E0403 when ``expression`` does not parse, E0406 for a part it refuses."""
+    _Evaluator(expression, {}, {})._parse()
 
 
 def jsonpath_first(data: Any, path: str) -> tuple[bool, Any]:

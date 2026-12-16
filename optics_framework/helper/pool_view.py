@@ -27,8 +27,7 @@ class PoolView(EventSubscriber):
         return None
 
     def note(self, device: str, message: str, code: Optional[str] = None, status: EventStatus = EventStatus.ERROR) -> None:
-        """Something that happened to ``device`` itself: it did not start, or the run lost it; NOT_RUN when the run
-        had no work left for it."""
+        """Record a device-level event (failed start, lost device, or NOT_RUN when idle)."""
 
     def moved(self, case: str, device: str) -> None:
         """``case`` left ``device`` for another device."""

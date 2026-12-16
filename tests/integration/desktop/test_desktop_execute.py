@@ -1,5 +1,6 @@
 """The optics CLI on a desktop project: init, configure, doctor and execute."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,10 @@ from optics_framework.helper.project_config import (
 from tests.integration.desktop.support import driver_config, junit, run_optics, runs, started_fresh, write_project
 
 pytestmark = pytest.mark.black_box
+
+# What the driver of each Host tells about its ready desktop session; the driver of a Windows Host tells nothing.
+_HOST_SESSIONS = {"Linux": r"Linux, (x11|wayland) session, at \S+: ready \(sessionBus, accessibilityBus, .+\)",
+                  "Mac": r"Mac, at \S+: ready \(accessibility, screenRecording\)"}
 
 
 def _configured_sample(tmp_path, host, desktop):
@@ -27,6 +32,10 @@ def test_the_desktop_sample_runs_once_configured(tmp_path, host, desktop):
     folder = _configured_sample(tmp_path, host, desktop)
 
     assert [r for r in doctor.validate_project(folder) if r.status == "fail"] == []
+    told = [row.detail for _, rows in doctor.diagnose(folder).sections for row in rows if row.name == "desktop host"]
+    session = _HOST_SESSIONS.get(desktop.platform)
+    assert len(told) == bool(session), told
+    assert not session or re.fullmatch(session, told[0]), told
     checked = run_optics("doctor", folder, "--check")
     assert checked.returncode == 0, checked.stdout + checked.stderr
     ran = run_optics("execute", folder)

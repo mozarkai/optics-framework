@@ -3,7 +3,6 @@ import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
 from optics_framework.common import keyword_outcome
-from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
@@ -33,16 +32,6 @@ class TestAssertPresence:
             screen.assert_presence(["Submit"], "Text", timeout=1, rule="any")
         assert set(outcome.lookup_s) == {"Text", "OCR"}
         assert all(seconds > 0 for seconds in outcome.lookup_s.values())
-
-
-class WaitOnly(PhoneSource):
-    """A source that can only wait for elements, so an assertion round asks it through the default one-look check."""
-
-    check_elements = ElementSourceInterface.check_elements
-
-    def assert_elements(self, elements, timeout=30, rule="any"):
-        if not any(self.phone.find(element) for element in elements):
-            raise TimeoutError(elements)
 
 
 class TreeLess(PhoneSource):

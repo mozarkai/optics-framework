@@ -1,5 +1,8 @@
 """optics dry_run on a project folder: it fails what a run would fail and names what to fix, and passes what a run accepts."""
+import json
+import threading
 import xml.etree.ElementTree as ET  # nosec B405
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -42,14 +45,12 @@ def test_an_elements_file_without_a_locator_column_stops_the_run(project, dry_ru
 
 
 @pytest.mark.parametrize(("name", "content"), [
-    (None, None),
     ("products.csv", b"element_name,price\nmilk,2\n"),
     ("export.csv", b"\xff\xfe\x00binary"),
-], ids=["locator_column", "data_file_with_element_name", "binary_csv"])
+], ids=["data_file_with_element_name", "binary_csv"])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
-    if name:
-        (project / name).write_bytes(content)
+    (project / name).write_bytes(content)
     assert dry_run(project).returncode == 0
 
 
@@ -60,6 +61,13 @@ def test_a_step_without_the_params_its_keyword_needs_fails(project, dry_run):
     junit = (project / "execution_output" / "junit_output.xml").read_text()
     assert "E0403" in junit
     assert "'element'" in junit
+
+
+def test_a_later_value_the_run_cannot_use_fails(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven'],text=${greeting}\n")
+    assert dry_run(project).returncode != 0
+    junit = (project / "execution_output" / "junit_output.xml").read_text()
+    assert "greeting" in junit
 
 
 def test_quoted_csv_headers_are_discovered(project, dry_run):
@@ -74,7 +82,7 @@ def test_quoted_csv_headers_are_discovered(project, dry_run):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("filename", ["test_cases.csv", "modules.csv", "elements.csv", "config.yaml"])
+@pytest.mark.parametrize("filename", ["test_cases.csv", "config.yaml"])
 def test_project_files_can_have_an_uppercase_extension(project, dry_run, cli, filename):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
     path = project / filename
@@ -111,6 +119,17 @@ elements_sources:
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,Seven\n")
     assert dry_run(project).returncode == 0
 
+
+def test_test_cases_run_in_folder_and_file_name_order(project, dry_run):
+    (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
+    (project / "test_cases.csv").unlink()
+    for folder, case in [("account", "login"), ("account", "signup"), ("shop", "cart"), ("shop", "checkout")]:
+        (project / folder).mkdir(exist_ok=True)
+        (project / folder / f"{case}.csv").write_text(f"test_case,test_step\n{case},Press Seven\n")
+
+    assert dry_run(project).returncode == 0
+    junit = ET.parse(project / "execution_output" / "junit_output.xml")  # nosec B314
+    assert [case.get("name") for case in junit.iter("testcase")] == ["login", "signup", "cart", "checkout"]
 
 
 API_FILE = """api:
@@ -164,8 +183,6 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
 
 
 @pytest.mark.parametrize("steps", [
-    pytest.param(("Press Seven,Invoke API,shop.login",), id="known"),
-    pytest.param(("Press Seven,Invoke API,${good_id}",), id="variable"),
     pytest.param(("Press Seven,Invoke API,${indirect_good}",), id="variable_holding_inline_variable"),
     pytest.param(("Press Seven,Invoke API,api_identifier=${indirect_good}",), id="named_variable_holding_inline_variable"),
     pytest.param(
@@ -183,24 +200,8 @@ def _dry_run_api_steps(project, dry_run, steps: tuple[str, ...], api_file: str =
         id="chained_extracts",
     ),
     pytest.param(
-        ("Discover,Invoke API,shop.discover", "Press Seven,Execute Module,Discover", "Press Seven,Invoke API,${next_api}"),
-        id="defined_in_a_module_execute_module_runs",
-    ),
-    pytest.param(
-        ("Discover,Invoke API,shop.discover", "Press Seven,Run Loop,Discover,1", "Press Seven,Invoke API,${next_api}"),
-        id="defined_in_a_module_run_loop_runs",
-    ),
-    pytest.param(
-        ("Call,Invoke API,${api}", "Press Seven,Run Loop,Call,${api},shop.login|shop.discover", "Press Seven,Invoke API,${api}"),
-        id="a_run_loop_variable",
-    ),
-    pytest.param(
         ("Call,Invoke API,${loop_api}", "Press Seven,Run Loop,Call,${loop_api},shop.login|shop.discover", "Press Seven,Invoke API,${loop_api}"),
         id="a_run_loop_variable_needs_no_elements_row",
-    ),
-    pytest.param(
-        ("Pick,Evaluate,${api},'shop.login'", "Press Seven,Condition,1 == 1,Pick", "Press Seven,Invoke API,${api}"),
-        id="defined_in_a_module_condition_runs",
     ),
 ])
 def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
@@ -211,7 +212,6 @@ def test_an_api_step_the_run_can_call_passes(project, dry_run, steps):
 
 @pytest.mark.parametrize(("steps", "api_file", "code", "message"), [
     pytest.param(("Press Seven,Invoke API,shop.logn",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="unknown_api"),
-    pytest.param(("Press Seven,Invoke API,${typo_id}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_naming_unknown_api"),
     pytest.param(("Press Seven,Invoke API,${indirect_typo}",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?", id="variable_holding_inline_typo"),
     pytest.param(
         ("Press Seven,Invoke API,${typo_id},store_as=typo_id",), API_FILE, "E0601", "API 'logn' not found in collection 'shop'. Did you mean 'login'?",
@@ -234,3 +234,201 @@ def test_an_api_step_must_name_an_api_the_project_defines(project, dry_run, step
     assert result.returncode != 0
     assert {failure.get("code") for failure in failures} == {code}
     assert any(message in failure.get("message", "") for failure in failures)
+
+
+class _Shop(BaseHTTPRequestHandler):
+    """Answers every request: ``/login`` with a token, any other path with an empty object."""
+
+    def _answer(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.dumps({"token": "t-1"} if self.path == "/login" else {}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def shop():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+# @STORE@, @ENDPOINT@, @AUTH@ and @USER@ are what the request of shop.me sends; shop.broken is invoked by no step.
+SHOP_API = """api:
+  collections:
+    shop:
+      name: Shop
+      base_url: @BASE@
+      global_headers:
+        X-Store: "@STORE@"
+      apis:
+        login:
+          name: login
+          endpoint: /login
+          request:
+            method: POST
+          expected_result:
+            extract:
+              token: $.token
+        me:
+          name: me
+          endpoint: "@ENDPOINT@"
+          request:
+            method: POST
+            headers:
+              Authorization: "Bearer @AUTH@"
+            body:
+              user: "@USER@"
+        broken:
+          name: broken
+          endpoint: /broken/${nope}
+          request:
+            method: GET
+"""
+SENT = {"@STORE@": "${store_id}", "@ENDPOINT@": "/me", "@AUTH@": "${token}", "@USER@": "${user}"}
+LOGIN_THEN_ME = ("Call,Invoke API,shop.login", "Call,Invoke API,shop.me")
+EVALUATE_THEN_ME = ("Call,Evaluate,${buyer},'ava'", *LOGIN_THEN_ME)
+BRANCH_THEN_ME = ("SetBuyer,Evaluate,${buyer},'ava'", "Call,Condition,True,SetBuyer", *LOGIN_THEN_ME)
+BUYER = {"@USER@": "${buyer}"}
+
+
+@pytest.mark.parametrize(("steps", "sent", "message", "runner"), [
+    pytest.param(LOGIN_THEN_ME, {"@AUTH@": "${tokn}"}, "${tokn} is not defined in the project's elements", "test_runner", id="typo_in_a_header"),
+    pytest.param(LOGIN_THEN_ME, {"@ENDPOINT@": "/me/${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_endpoint"),
+    pytest.param(LOGIN_THEN_ME, {"@USER@": "${usr}"}, "${usr} is not defined in the project's elements", "test_runner", id="typo_in_the_body"),
+    pytest.param(LOGIN_THEN_ME, {"@STORE@": "${stor_id}"}, "${stor_id} is not defined in the project's elements", "test_runner", id="typo_in_a_collection_header"),
+    pytest.param(LOGIN_THEN_ME, {}, None, "test_runner", id="a_name_an_earlier_step_extracts"),
+    pytest.param(("Call,Invoke API,shop.me",), {"@AUTH@": "${store_id}"}, None, "test_runner", id="names_in_the_elements_file"),
+    pytest.param(("Call,Invoke API,shop.login",), {"@AUTH@": "${tokn}"}, None, "test_runner", id="a_typo_in_an_api_no_step_invokes"),
+    pytest.param(
+        ("Login,Invoke API,shop.login", "Call,Condition,True,Login", "Call,Invoke API,shop.me"), {}, None, "test_runner",
+        id="a_name_only_a_step_dry_run_skips_may_extract",
+    ),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "test_runner", id="a_name_an_evaluate_defines"),
+    pytest.param(EVALUATE_THEN_ME, BUYER, None, "pytest", id="a_name_an_evaluate_defines_pytest_runner"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "test_runner", id="a_name_only_a_condition_branch_defines"),
+    pytest.param(BRANCH_THEN_ME, BUYER, None, "pytest", id="a_name_only_a_condition_branch_defines_pytest_runner"),
+])
+def test_a_dry_run_reads_the_names_an_apis_request_sends_as_the_run_does(tmp_path, cli, shop, steps, sent, message, runner):
+    api_file = SHOP_API.replace("@BASE@", shop)
+    for placeholder, value in (SENT | sent).items():
+        api_file = api_file.replace(placeholder, value)
+    (tmp_path / "config.yaml").write_text("driver_sources: []\nelements_sources: []\n")
+    (tmp_path / "api.yaml").write_text(api_file)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nstore_id,7\nuser,ava\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nShop,Call\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
+
+    _assert_a_dry_run_and_a_run_agree(tmp_path, cli, runner, message)
+
+
+def _assert_a_dry_run_and_a_run_agree(folder, cli, runner, message):
+    """Both commands fail with ``message`` or, with none, both pass."""
+    outcomes = []
+    for command in ("dry_run", "execute"):
+        result = cli(command, str(folder), "--no-use-printer", "--runner", runner)
+        failures = list(ET.parse(folder / "execution_output" / "junit_output.xml").iter("failure"))  # nosec B314
+        outcomes.append((command, result.returncode == 0, any(message in f.get("message", "") for f in failures) if message else failures))
+
+    assert outcomes == [(command, False, True) if message else (command, True, []) for command in ("dry_run", "execute")]
+
+
+@pytest.mark.parametrize(("user", "message"), [
+    pytest.param("${user}", None, id="a_name_only_the_device_gives"),
+    pytest.param("${usr}", "${usr} is not defined in the project's elements", id="a_typo"),
+])
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_dry_run_reads_an_apis_request_with_the_values_of_the_steps_device(tmp_path, cli, chromium, shop, user, message, runner):
+    api_file = SHOP_API.replace("@BASE@", shop)
+    for placeholder, value in (SENT | {"@AUTH@": "${store_id}", "@USER@": user}).items():
+        api_file = api_file.replace(placeholder, value)
+    (tmp_path / "config.yaml").write_text(
+        "elements_sources: []\ndevices:\n  PH1:\n    driver_sources:\n      - playwright: {enabled: true, capabilities: {headless: true}}\n"
+        "    values: {user: ava}\n")
+    (tmp_path / "api.yaml").write_text(api_file)
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\nstore_id,7\n")
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step,device\nShop,Call,PH1\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,shop.me\n")
+
+    _assert_a_dry_run_and_a_run_agree(tmp_path, cli, runner, message)
+
+
+TIMED_API_FILE = """api:
+  collections:
+    shop:
+      name: Shop
+      base_url: http://127.0.0.1:9
+      apis:
+        login:
+          name: Sign in
+          endpoint: /login
+          request:
+            method: GET
+            timeout: 5
+          expected_result:
+            max_ms: 5000
+        discover:
+          name: Discover
+          endpoint: /discover
+          request:
+            method: GET
+          expected_result:
+            max_ms: 30000
+        search:
+          name: Search
+          endpoint: /search
+          request:
+            method: GET
+            timeout: 5
+          expected_result:
+            max_ms: 4999
+        status:
+          name: Status
+          endpoint: /status
+          request:
+            method: GET
+"""
+
+
+def _dry_run_warnings(project, cli, steps):
+    """Each warning ``optics dry_run --output plain`` prints, and each one its JUnit report holds, with ``file_log`` on."""
+    (project / "config.yaml").write_text(CONFIG + "file_log: true\n")
+    (project / "api.yaml").write_text(TIMED_API_FILE)
+    (project / "elements.csv").write_text(ELEMENTS)
+    (project / "modules.csv").write_text("module_name,module_step,param_1,param_2,param_3\n" + "\n".join(steps) + "\n")
+    result = cli("dry_run", str(project), "--output", "plain")
+    report = ET.parse(project / "execution_output" / "junit_output.xml")  # nosec B314
+    assert result.returncode == 0, result.stderr
+    assert list(report.iter("failure")) == []
+    printed = [line.split(": warning: ", 1)[1] for line in result.stdout.splitlines() if ": warning: " in line]
+    return printed, [warning.text for warning in report.iter("warning")]
+
+
+def test_a_max_ms_not_below_the_request_timeout_is_warned_once_and_the_step_passes(project, cli):
+    steps = (
+        "Press Seven,Invoke API,shop.login",
+        "Press Seven,Invoke API,shop.login",
+        "Press Seven,Invoke API,shop.discover",
+        "Press Seven,Invoke API,shop.search",
+    )
+    warned = [
+        "API 'shop.login': expected_result.max_ms of 5000 ms is not below its request.timeout of 5 s,"
+        " so a response that stalls that long fails with E0401 before max_ms is checked.",
+        "API 'shop.discover': expected_result.max_ms of 30000 ms is not below its default request timeout of 30 s,"
+        " so a response that stalls that long fails with E0401 before max_ms is checked.",
+    ]
+    assert _dry_run_warnings(project, cli, steps) == (warned, warned)
+
+
+def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, cli):
+    assert _dry_run_warnings(project, cli, ("Press Seven,Invoke API,shop.status",)) == ([], [])

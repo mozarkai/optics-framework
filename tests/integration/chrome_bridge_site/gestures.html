@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Gestures</title>
+<style>
+  body { margin: 20px; font-family: sans-serif; }
+  #hold { width: 140px; height: 48px; }
+  .board { display: flex; gap: 160px; margin-top: 32px; }
+  #card { width: 120px; height: 60px; background: #e0f2fe; border: 2px solid #0284c7; display: flex; align-items: center; justify-content: center; user-select: none; }
+  #drop { width: 160px; height: 80px; background: #fef3c7; border: 2px dashed #d97706; display: flex; align-items: center; justify-content: center; }
+</style></head>
+<body>
+<button id="hold" type="button">Hold me</button>
+<div class="board">
+  <div id="card">Drag card</div>
+  <div id="drop">Drop zone</div>
+</div>
+<script>
+window.hold = { downAt: 0, heldMs: 0, down: false };
+const holdBtn = document.getElementById("hold");
+holdBtn.addEventListener("pointerdown", () => { window.hold.downAt = performance.now(); window.hold.down = true; });
+holdBtn.addEventListener("pointerup", () => {
+  if (window.hold.down) window.hold.heldMs = Math.round(performance.now() - window.hold.downAt);
+  window.hold.down = false;
+});
+
+window.dragState = { started: false, movesWithButton: 0, dropped: false, buttonDown: false };
+const card = document.getElementById("card");
+const drop = document.getElementById("drop");
+card.addEventListener("mousedown", (e) => {
+  if (e.button === 0) { window.dragState.started = true; window.dragState.buttonDown = true; }
+});
+document.addEventListener("mousemove", (e) => {
+  if (window.dragState.started && (e.buttons & 1)) window.dragState.movesWithButton += 1;
+});
+document.addEventListener("mouseup", (e) => {
+  window.dragState.buttonDown = false;
+  if (!window.dragState.started) return;
+  const r = drop.getBoundingClientRect();
+  if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+    window.dragState.dropped = true;
+    drop.textContent = "Dropped";
+  }
+});
+</script>
+</body></html>

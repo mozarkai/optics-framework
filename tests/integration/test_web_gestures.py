@@ -4,7 +4,6 @@ import asyncio
 import os
 import pathlib
 import shutil
-from contextlib import contextmanager
 
 import pytest
 
@@ -30,7 +29,7 @@ DRIVERS = {
       capabilities:
         browserName: chrome
         goog:chromeOptions:
-          args: ["--headless=new"]
+          args: ["--headless=new", "--use-mock-keychain"]
         element_timeout_ms: 3000
 """,
 }
@@ -150,26 +149,6 @@ def test_playwright_offers_long_press_and_drag_only_with_a_mouse(capabilities, o
         driver.terminate()
 
 
-class ChromeOnAPhone:
-    """Chrome as ``AppiumWeb`` reaches a phone's browser, without the phone: the page fills the screen, a CSS pixel to
-    a screen pixel."""
-
-    def __init__(self, browser):
-        self.driver = browser
-
-    @staticmethod
-    def native_ui_platform():
-        return "android"
-
-    @contextmanager
-    def web_context(self, queries=()):
-        yield self.driver
-
-    def web_element_screen_rect(self, element):
-        rect = self.driver.execute_script("return arguments[0].getBoundingClientRect().toJSON();", element)
-        return {key: round(rect[key]) for key in ("x", "y", "width", "height")}
-
-
 def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(server_url):
     """A drag finds its target again inside ``holding_view`` once finding the element moved the page."""
     pytest.importorskip("appium")
@@ -178,9 +157,11 @@ def test_a_phone_page_scrolls_to_an_element_only_while_the_screen_may_move(serve
     from optics_framework.common.error import ElementNotFound
     from optics_framework.common.strategies import held_frames, holding_view, one_capture_per_source, read_again
     from optics_framework.engines.elementsources.appium_web import AppiumWeb
+    from tests.units.fake_appium import ChromeOnAPhone
 
     options = webdriver.ChromeOptions()
     options.add_argument("--headless=new")
+    options.add_argument("--use-mock-keychain")
     browser = webdriver.Remote(server_url, options=options)
 
     def scrolled():
