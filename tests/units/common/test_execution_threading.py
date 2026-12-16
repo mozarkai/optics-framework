@@ -71,6 +71,11 @@ def test_a_cancelled_attempt_keeps_the_lock_until_its_worker_finishes(driverless
 
         await asyncio.wait_for(asyncio.to_thread(keyword.first_started.wait), timeout=0.5)
         first.cancel()
+        for _ in range(50):
+            # Cancel again and again while the first attempt drains its worker: a further
+            # cancellation must not break the drain and release the lock early.
+            first.cancel()
+            await asyncio.sleep(0)
         second_heals = HealRecord()
         second = asyncio.create_task(run_keyword_method(session, "heal", keyword.heal, ["second"], second_heals))
         done, _ = await asyncio.wait({second}, timeout=0.05)
