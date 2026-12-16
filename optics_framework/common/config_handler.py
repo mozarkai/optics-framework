@@ -71,8 +71,8 @@ def parse_yaml(source: Any, name: str) -> Any:
 
 
 def compose_yaml(source: Any, name: str) -> yaml.Node | None:
-    """The node tree of YAML text, each node marked with where it starts and ends, under the alias limit of ``parse_yaml``."""
-    loader = yaml.SafeLoader(source)
+    """The node tree of YAML text, each node marked with where it starts and ends, under the checks of ``parse_yaml``."""
+    loader = _ProjectLoader(source, name)
     try:
         return _checked_node(loader, name)
     finally:
