@@ -1,5 +1,6 @@
 """Appium on Android and Selenium read responses only with ``capture_responses: true``, and a suite that waits for
-one turns it on: for the devices whose steps wait, never where the config gives ``capture_responses`` itself."""
+one turns it on: for the devices whose steps wait, never where the config gives ``capture_responses`` itself, nor where
+an Appium config sets the ChromeDriver performance log to a level that capture would change."""
 from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from optics_framework.common.config_handler import Config, DependencyConfig, Sources
@@ -78,9 +79,20 @@ def waiting_devices(steps: Iterable[tuple[Optional[str], str]], modules: Mapping
     return frozenset(device or "" for device, step in steps if waits(step))
 
 
+def _sets_performance_log(capabilities: Mapping[str, Any]) -> bool:
+    """Whether Appium ``capabilities`` give the ChromeDriver performance log a level other than the ALL capture sets."""
+    caps = promote_appium_options(dict(capabilities))
+    return any(
+        isinstance(prefs, dict) and "performance" in prefs and str(prefs["performance"]).strip().upper() != "ALL"
+        for prefs in (caps.get("chromeLoggingPrefs"), caps.get("appium:chromeLoggingPrefs"))
+    )
+
+
 def _captured(driver: str, capabilities: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """``capabilities`` with ``capture_responses: true``, or None where they stay as they are."""
     if CAPTURE_RESPONSES in capabilities or not reads_responses_when_asked(driver, capabilities):
+        return None
+    if driver == "appium" and _sets_performance_log(capabilities):
         return None
     return {**capabilities, CAPTURE_RESPONSES: True}
 
