@@ -50,8 +50,8 @@ from optics_framework.common import utils
 from optics_framework.common.utils import encode_numpy_to_base64, env_number, redact_url
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED
 from optics_framework.api import Verifier
-from optics_framework.api.keywords import (  # noqa: F401 - _humanize_keyword is read by mcp_server
-    KeywordInfo, _humanize_keyword, build_keywords, discover_keywords,
+from optics_framework.api.keywords import (  # noqa: F401 - KeywordParameter is re-exported with KeywordInfo
+    KeywordInfo, KeywordParameter, build_keywords, discover_keywords,
 )
 from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper import builder

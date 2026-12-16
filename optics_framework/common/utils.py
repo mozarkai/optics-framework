@@ -31,7 +31,7 @@ OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's ex
 
 
 class LazyModule:
-    """A module imported on first use, so a command that never touches an image pays nothing for it."""
+    """A module imported on first attribute access, so a command that never uses it does not pay for the import."""
 
     def __init__(self, name: str) -> None:
         self._name = name
