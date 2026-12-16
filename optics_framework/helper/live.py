@@ -71,6 +71,7 @@ from optics_framework.common.nl_agent import (
 from optics_framework.api import ActionKeyword
 from optics_framework.api.flow_control import loop_values
 from optics_framework.api.keywords import build_keywords
+from optics_framework.helper.abort import abort_with_panel
 from optics_framework.helper.execute import (
     discover_templates,
     find_files,
@@ -1737,8 +1738,7 @@ def live_main(folder_path: Optional[str] = None) -> None:
     try:
         controller = LiveController(folder_path)
     except OpticsError as exc:
-        print(f"Error: {exc.message}", file=sys.stderr)
-        sys.exit(1)
+        abort_with_panel([exc.message, *(["", exc.hint] if exc.hint else [])], exc.code.value)
     except Exception as exc:  # noqa: BLE001 - surface setup failures cleanly
         print(f"Error: failed to start live session: {exc}", file=sys.stderr)
         sys.exit(1)
