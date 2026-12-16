@@ -155,3 +155,16 @@ def test_a_module_that_runs_one_which_runs_it_again_waits_for_what_either_waits_
         "Paid": [("Assert Presence", ["Thank you"])],
     }
     assert _captured_on(tmp_path, {"PH1": "Checkout", "PH2": "Retry Payment"}, modules) == {"PH1": True, "PH2": True}
+
+
+@pytest.mark.parametrize(("caps", "captured"), [
+    ({"appium:chromeLoggingPrefs": {"performance": "OFF"}}, None),
+    ({"chromeLoggingPrefs": {"performance": "INFO"}}, None),
+    ({"appium:options": {"chromeLoggingPrefs": {"performance": "OFF"}}}, None),
+    ({"appium:chromeLoggingPrefs": {"performance": "ALL"}}, True),
+    ({"appium:chromeLoggingPrefs": {"browser": "OFF"}}, True),
+], ids=["appium:chromeLoggingPrefs", "chromeLoggingPrefs", "chromeLoggingPrefs in appium:options",
+        "the level capture sets", "another log's level"])
+def test_a_suite_leaves_capture_off_where_the_config_sets_the_performance_log_level_capture_would_change(tmp_path, caps, captured):
+    # Capture reads the ChromeDriver performance log at ALL: only a capture_responses: true of the config overrides a level it sets.
+    assert _captured_on(tmp_path, {"PH1": "Checkout"}, {"Checkout": CHECKOUT}, **caps) == {"PH1": captured}
