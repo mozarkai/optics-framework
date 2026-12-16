@@ -77,3 +77,95 @@ def test_a_tv_has_no_pointer_for_a_gesture(monkeypatch, gesture):
         gesture(driver)
     assert refused.value.code == Code.E0105
     assert (driver.supports("long_press"), driver.supports("drag"), server.commands("actions")) == (False, False, [])
+
+
+@pytest.mark.parametrize(("capabilities", "gesture", "expected"), [
+    pytest.param(
+        ANDROID,
+        "zoom",
+        [
+            ("touch", [move(480, 1800), DOWN, move(400, 1800, 400), UP]),
+            ("touch", [move(520, 1800), DOWN, move(600, 1800, 400), UP]),
+        ],
+        id="Android zoom spreads outward",
+    ),
+    pytest.param(
+        IOS,
+        "zoom",
+        [
+            ("touch", [move(480, 1800), DOWN, move(400, 1800, 400), UP]),
+            ("touch", [move(520, 1800), DOWN, move(600, 1800, 400), UP]),
+        ],
+        id="iOS zoom spreads outward",
+    ),
+    pytest.param(
+        ANDROID,
+        "pinch",
+        [
+            ("touch", [move(400, 1800), DOWN, move(480, 1800, 400), UP]),
+            ("touch", [move(600, 1800), DOWN, move(520, 1800, 400), UP]),
+        ],
+        id="Android pinch closes inward",
+    ),
+    pytest.param(
+        IOS,
+        "pinch",
+        [
+            ("touch", [move(400, 1800), DOWN, move(480, 1800, 400), UP]),
+            ("touch", [move(600, 1800), DOWN, move(520, 1800, 400), UP]),
+        ],
+        id="iOS pinch closes inward",
+    ),
+])
+def test_pinch_and_zoom_send_dual_touch_w3c_actions(monkeypatch, capabilities, gesture, expected):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, capabilities)
+    getattr(driver, gesture)(row(server, "Notes"), distance=200)
+    assert gestures(server) == expected
+
+
+@pytest.mark.parametrize(("gesture", "expected"), [
+    pytest.param(
+        "zoom_percentage",
+        [
+            ("touch", [move(480, 1000), DOWN, move(400, 1000, 400), UP]),
+            ("touch", [move(520, 1000), DOWN, move(600, 1000, 400), UP]),
+        ],
+        id="zoom percentage",
+    ),
+    pytest.param(
+        "pinch_percentage",
+        [
+            ("touch", [move(400, 1000), DOWN, move(480, 1000, 400), UP]),
+            ("touch", [move(600, 1000), DOWN, move(520, 1000, 400), UP]),
+        ],
+        id="pinch percentage",
+    ),
+])
+def test_pinch_and_zoom_percentage_center_on_window_area(monkeypatch, gesture, expected):
+    server = AppiumServer(WINDOWS, page=PAGE)
+    driver = started_driver(monkeypatch, server, ANDROID)
+    getattr(driver, gesture)(50, 50, distance=200)
+    assert gestures(server) == expected
+
+
+@pytest.mark.parametrize("capabilities", [pytest.param(TIZEN, id="TV"), pytest.param(MAC, id="desktop")])
+@pytest.mark.parametrize("method", ["pinch", "zoom", "pinch_percentage", "zoom_percentage"])
+def test_non_mobile_platforms_reject_dual_touch_gestures(monkeypatch, capabilities, method):
+    server = AppiumServer()
+    driver = appium_driver(monkeypatch, server, capabilities)
+    assert driver.supports(method) is False
+    args = (50, 50) if method.endswith("_percentage") else ((10, 10),)
+    with pytest.raises(OpticsError) as refused:
+        getattr(driver, method)(*args)
+    assert refused.value.code == Code.E0105
+    assert server.commands("actions") == []
+
+
+def test_pinch_failure_clears_action_state_and_raises_e0401(monkeypatch):
+    server = AppiumServer({"actions": WebDriverException("gesture failed")}, page=PAGE)
+    driver, groceries = started_driver(monkeypatch, server, ANDROID), row(server, "Groceries")
+    with pytest.raises(OpticsError) as refused:
+        driver.pinch(groceries, distance=200)
+    assert refused.value.code == Code.E0401
+    assert [command for command, *_ in server.commands("actions", "clearActionState")] == ["actions", "clearActionState"]

@@ -31,6 +31,7 @@ from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
+from selenium.webdriver.common.actions.pointer_actions import PointerActions  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
 from selenium.webdriver.common.actions import interaction  # type: ignore
 from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: ignore
@@ -89,6 +90,8 @@ _SCROLL_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)
 _TOUCH_DRAG_HOLD_S = 1.0
 _DRAG_MOVE_MS = 1000
 _DROP_PAUSE_S = 0.5
+_PINCH_ZOOM_MOVE_MS = 400
+_PINCH_ZOOM_INNER_OFFSET_PX = 20
 _XA11Y_CHORD = "xa11y: chord"
 _XA11Y_TYPE_TEXT = "xa11y: typeText"
 _XA11Y_LIST_WINDOWS = "xa11y: listWindows"
@@ -2193,6 +2196,72 @@ class Appium(DriverInterface):
         pointer.pause(_DROP_PAUSE_S).pointer_up()
         internal_logger.debug(f"Dragging from ({x}, {y}) to ({to_x}, {to_y})")
         self._perform_gesture(actions, "drag", event_name)
+
+    @supported_on(*MOBILE)
+    def pinch(self, target: Any, distance: int = 200, event_name: Optional[str] = None) -> None:
+        """Pinch inward with two fingers moving symmetrically toward ``target``'s centre."""
+        self._pinch_or_zoom(target, distance, spread=False, event_name=event_name)
+
+    @supported_on(*MOBILE)
+    def zoom(self, target: Any, distance: int = 200, event_name: Optional[str] = None) -> None:
+        """Zoom outward with two fingers spreading symmetrically from ``target``'s centre."""
+        self._pinch_or_zoom(target, distance, spread=True, event_name=event_name)
+
+    @supported_on(*MOBILE)
+    def pinch_percentage(
+        self, percentage_x: float, percentage_y: float, distance: int = 200, event_name: Optional[str] = None
+    ) -> None:
+        """Pinch inward centered at ``(percentage_x, percentage_y)`` of the screen."""
+        self.pinch(self._percentage_point(percentage_x, percentage_y), distance=distance, event_name=event_name)
+
+    @supported_on(*MOBILE)
+    def zoom_percentage(
+        self, percentage_x: float, percentage_y: float, distance: int = 200, event_name: Optional[str] = None
+    ) -> None:
+        """Zoom outward centered at ``(percentage_x, percentage_y)`` of the screen."""
+        self.zoom(self._percentage_point(percentage_x, percentage_y), distance=distance, event_name=event_name)
+
+    def _percentage_point(self, percentage_x: float, percentage_y: float) -> tuple[int, int]:
+        area = self.app_area()
+        return (
+            area["x"] + int(area["width"] * float(percentage_x) / 100),
+            area["y"] + int(area["height"] * float(percentage_y) / 100),
+        )
+
+    def _pinch_or_zoom(
+        self, target: Any, distance: int, *, spread: bool, event_name: Optional[str]
+    ) -> None:
+        """Build and run a dual-pointer W3C touch pinch (``spread=False``) or zoom (``spread=True``)."""
+        cx, cy = self._gesture_point(target)
+        area = self.app_area()
+        min_x, max_x = area["x"], max(area["x"], area["x"] + area["width"] - 1)
+        min_y, max_y = area["y"], max(area["y"], area["y"] + area["height"] - 1)
+        cx, cy = min(max(cx, min_x), max_x), min(max(cy, min_y), max_y)
+        half = max(10, int(distance) // 2)
+        inner = min(_PINCH_ZOOM_INNER_OFFSET_PX, max(2, half // 4))
+        near_left, near_right = max(min_x, cx - inner), min(max_x, cx + inner)
+        far_left, far_right = max(min_x, cx - half), min(max_x, cx + half)
+        start_left, end_left = (near_left, far_left) if spread else (far_left, near_left)
+        start_right, end_right = (near_right, far_right) if spread else (far_right, near_right)
+        actions = ActionBuilder(
+            self._require_driver(),
+            mouse=PointerInput(interaction.POINTER_TOUCH, "finger1"),
+            duration=0,
+        )
+        finger1 = PointerActions(actions.pointer_action.source, duration=0)
+        finger2 = PointerActions(actions.add_pointer_input(interaction.POINTER_TOUCH, "finger2"), duration=0)
+        for finger, start_x, end_x in (
+            (finger1, start_left, end_left),
+            (finger2, start_right, end_right),
+        ):
+            finger.move_to_location(start_x, cy).pointer_down()
+            finger.source.create_pointer_move(duration=_PINCH_ZOOM_MOVE_MS, x=end_x, y=cy, origin="viewport")
+            finger.pointer_up()
+        gesture = "zoom" if spread else "pinch"
+        internal_logger.debug(
+            f"{gesture.capitalize()} at ({cx}, {cy}): ({start_left}->{end_left}, {start_right}->{end_right})"
+        )
+        self._perform_gesture(actions, gesture, event_name)
 
     def _gesture_point(self, located: Any) -> tuple[int, int]:
         """Where a gesture touches ``located``: a point as it is, an element at the centre of its visible part."""

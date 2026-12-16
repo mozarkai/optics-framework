@@ -166,3 +166,43 @@ class TestDragElement:
         with pytest.raises(OpticsError) as missed:
             action.drag_element("Groceries", "Done")
         assert (missed.value.code, missed.value.message, phone.drags) == (Code.E0201, "'Done' is not on the screen.", [])
+
+
+class TestPinchAndZoom:
+    @pytest.mark.parametrize(("method", "attr", "node", "expected_target"), [
+        pytest.param("pinch_element", "pinches", Node("Map", GROCERIES), GROCERIES, id="pinch element"),
+        pytest.param("zoom_element", "zooms", Node("Map", GROCERIES), GROCERIES, id="zoom element"),
+        pytest.param("pinch_element", "pinches", Node("Map", GROCERIES, web=True), GROCERIES, id="pinch web point"),
+        pytest.param("zoom_element", "zooms", Node("Map", GROCERIES, web=True), GROCERIES, id="zoom web point"),
+    ])
+    def test_element_pinch_and_zoom_forward_target_distance_and_event(
+        self, keywords, method, attr, node, expected_target
+    ):
+        phone, action = keywords(node)
+        getattr(action, method)("Map", distance="300", event_name="gesture")
+        assert (getattr(phone, attr), phone.named) == ([(expected_target, 300)], ["gesture"])
+
+    @pytest.mark.parametrize(("method", "attr"), [
+        pytest.param("pinch_by_percentage", "pinches", id="pinch percentage"),
+        pytest.param("zoom_by_percentage", "zooms", id="zoom percentage"),
+    ])
+    def test_percentage_pinch_and_zoom_forward_coordinates_and_distance(self, keywords, method, attr):
+        phone, action = keywords()
+        getattr(action, method)(percent_x="40", percent_y="60", distance="180", event_name="scaled")
+        assert (getattr(phone, attr), phone.named) == ([((40.0, 60.0), 180)], ["scaled"])
+
+    @pytest.mark.parametrize("method", ["pinch_element", "zoom_element"])
+    @pytest.mark.parametrize("distance", ["10", "-5", "abc", "99999"])
+    def test_invalid_distance_is_refused_before_lookup(self, keywords, method, distance):
+        phone, action = keywords(Node("Map", GROCERIES))
+        with pytest.raises(OpticsError) as refused:
+            getattr(action, method)("Map", distance=distance)
+        assert (refused.value.code, phone.lookups, phone.pinches, phone.zooms) == (Code.E0403, [], [], [])
+
+    @pytest.mark.parametrize("method", ["pinch_by_percentage", "zoom_by_percentage"])
+    @pytest.mark.parametrize(("percent_x", "percent_y"), [("-1", "50"), ("50", "101"), ("nan", "50")])
+    def test_invalid_percentage_is_refused_before_driver_call(self, keywords, method, percent_x, percent_y):
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            getattr(action, method)(percent_x=percent_x, percent_y=percent_y)
+        assert (refused.value.code, phone.pinches, phone.zooms) == (Code.E0403, [], [])

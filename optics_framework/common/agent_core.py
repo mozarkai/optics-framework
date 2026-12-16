@@ -45,6 +45,7 @@ DIRECTIONS = ("up", "down", "left", "right")
 # Keywords that pass without proving the goal was reached; a run of them is flailing.
 NON_VERIFYING_KEYWORDS = (
     "press_by_percentage", "press_by_coordinates", "swipe", "swipe_by_percentage", "swipe_from_element",
+    "pinch_element", "zoom_element", "pinch_by_percentage", "zoom_by_percentage",
     "scroll", "scroll_from_element", "drag_element", "press_keycode", "sleep", "detect_and_press",
     "scroll_until_element_appears", "swipe_until_element_appears",
     "enter_text_direct", "enter_text_using_keyboard",
@@ -57,7 +58,7 @@ HIDDEN_KEYWORDS = RESOURCE_KEYWORDS | {
     "execute_main_script",
 }
 COORDINATE_TAPS = frozenset({"press_by_coordinates", "press_by_percentage"})
-COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe"}
+COORDINATE_KEYWORDS = COORDINATE_TAPS | {"swipe", "pinch_by_percentage", "zoom_by_percentage"}
 TYPED_VALUE_PARAMS = {
     "enter_text": "text", "enter_number": "number", "enter_text_direct": "text", "enter_text_using_keyboard": "text_input",
 }
