@@ -1222,8 +1222,11 @@ def _target_rows() -> dict[str, tuple[str, ...]]:
 
 
 def _appium_platform(stack: dict) -> str:
-    """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks."""
-    caps = promote_appium_options(_drivers(stack).get("appium", {}).get("capabilities") or {})
+    """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks.
+
+    Capabilities that are not a mapping name no platform: the settings row says what is wrong with them."""
+    raw = _drivers(stack).get("appium", {}).get("capabilities") or {}
+    caps = promote_appium_options(raw) if isinstance(raw, dict) else {}
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
