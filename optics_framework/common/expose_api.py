@@ -1073,7 +1073,7 @@ async def _handle_execution_failure(
     e: Exception, session: Session, execution_id: str, keyword: str
 ) -> None:
     """Put FAIL event and raise HTTPException. Never returns."""
-    await session.event_queue.put(ExecutionEvent(
+    session.event_feed.publish(ExecutionEvent(
         execution_id=execution_id,
         status=STATUS_FAIL,
         message=f"{keyword}: {plain(e)}"
@@ -1106,7 +1106,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     request_temp_dirs = await _setup_request_template_overrides(session, request.template_images)
 
     try:
-        await session.event_queue.put(ExecutionEvent(
+        session.event_feed.publish(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_RUNNING,
             message=f"Starting keyword: {request.keyword}"
@@ -1130,7 +1130,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
 
-        await session.event_queue.put(ExecutionEvent(
+        session.event_feed.publish(ExecutionEvent(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
             message=f"Keyword {request.keyword} executed successfully"
@@ -1515,6 +1515,7 @@ async def get_logs(
 async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
+    Every connected client gets every event. Events sent while no client is connected go to the next one, the last 1000 at most.
     """
     session = _step_session(session_id)
     internal_logger.info(f"Starting event stream for session {session_id}")
@@ -1714,56 +1715,40 @@ async def event_generator(session: Session):
     HEARTBEAT_INTERVAL = 15  # seconds
     loop = asyncio.get_running_loop()
     last_sent = loop.time()
-    # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
-    while session_manager.get_session(session.session_id) is not None or not session.event_queue.empty():
-        try:
-            try:
-                event = await asyncio.wait_for(session.event_queue.get(), timeout=_SESSION_END_POLL_S)
-                internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+    try:
+        with session.event_feed.subscribe() as events:
+            # An ended session sends nothing more, and a stream left open would hold a drained server's shutdown.
+            while session_manager.get_session(session.session_id) is not None or not events.empty():
+                try:
+                    event = await asyncio.wait_for(events.get(), timeout=_SESSION_END_POLL_S)
+                    internal_logger.debug(f"Streaming event for session {session.session_id}: {event}")
+                except asyncio.TimeoutError:
+                    if loop.time() - last_sent < HEARTBEAT_INTERVAL:
+                        continue
+                    internal_logger.debug(f"Heartbeat for session {session.session_id}")
+                    event = ExecutionEvent(
+                        execution_id=EXECUTION_ID_HEARTBEAT,
+                        status=STATUS_HEARTBEAT,
+                        message="No new event, sending heartbeat"
+                    ).model_dump()
                 yield {KEY_DATA: json.dumps(event)}
                 last_sent = loop.time()
-            except asyncio.TimeoutError:
-                if loop.time() - last_sent < HEARTBEAT_INTERVAL:
-                    continue
-                last_sent = loop.time()
-                internal_logger.debug(f"Heartbeat for session {session.session_id}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_HEARTBEAT,
-                    status=STATUS_HEARTBEAT,
-                    message="No new event, sending heartbeat"
-                ).model_dump())}
-            except Exception as exc:
-                internal_logger.error(f"Unexpected error while waiting for event: {exc}")
-                yield {KEY_DATA: json.dumps(ExecutionEvent(
-                    execution_id=EXECUTION_ID_UNKNOWN,
-                    status=STATUS_ERROR,
-                    message=f"Unexpected error while waiting for event: {exc}"
-                ).model_dump())}
-                break
-        except AttributeError as attr_err:
-            internal_logger.error(f"AttributeError in event streaming for session {session.session_id}: {attr_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"AttributeError: {attr_err}"
-            ).model_dump())}
-            break
-        except asyncio.CancelledError as cancel_err:
-            internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_CANCELLED,
-                message=f"Event streaming cancelled: {cancel_err}"
-            ).model_dump())}
-            raise
-        except Exception as e:
-            internal_logger.error(f"General error in event streaming for session {session.session_id}: {e}")
-            yield {KEY_DATA: json.dumps(ExecutionEvent(
-                execution_id=EXECUTION_ID_UNKNOWN,
-                status=STATUS_ERROR,
-                message=f"Event streaming failed: {e}"
-            ).model_dump())}
-            break
+    # outside the with: a client that left must not hold its queue while this last event waits to be read
+    except asyncio.CancelledError as cancel_err:
+        internal_logger.warning(f"Event streaming cancelled for session {session.session_id}: {cancel_err}")
+        yield {KEY_DATA: json.dumps(ExecutionEvent(
+            execution_id=EXECUTION_ID_UNKNOWN,
+            status=STATUS_CANCELLED,
+            message=f"Event streaming cancelled: {cancel_err}"
+        ).model_dump())}
+        raise
+    except Exception as e:
+        internal_logger.error(f"Error in event streaming for session {session.session_id}: {e}")
+        yield {KEY_DATA: json.dumps(ExecutionEvent(
+            execution_id=EXECUTION_ID_UNKNOWN,
+            status=STATUS_ERROR,
+            message=f"Event streaming failed: {e}"
+        ).model_dump())}
 
 _STOP_DRAIN_TIMEOUT_S = 2.0
 
