@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
@@ -502,12 +502,9 @@ class Playwright(DriverInterface):
         url = ws.url
         config = self._session_config()
         # refuse_private_navigation only checks http(s) schemes, so give it the http twin of the ws url.
-        lowered = url.lower()
-        check_url = url
-        if lowered.startswith("ws://"):
-            check_url = "http://" + url[5:]
-        elif lowered.startswith("wss://"):
-            check_url = "https://" + url[6:]
+        parts = urlsplit(url)
+        twin_scheme = {"ws": "http", "wss": "https"}.get(parts.scheme.lower(), parts.scheme)
+        check_url = urlunsplit((twin_scheme, parts.netloc, parts.path, parts.query, parts.fragment))
         try:
             refuse_local_resource(config, url)
             await asyncio.to_thread(refuse_private_navigation, config, check_url)
