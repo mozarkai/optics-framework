@@ -204,11 +204,18 @@ def _candidates_for(
 
 
 async def _drain_worker(worker: asyncio.Task) -> None:
-    """Wait a cancelled attempt's thread out; a further cancellation must not break out early."""
+    """Wait a cancelled attempt's thread out; a further cancellation must not break out early.
+
+    Absorbed cancellations are acknowledged with ``uncancel()``; the caller re-raises the
+    original cancellation once the worker is done.
+    """
     while not worker.done():
         try:
             await asyncio.wait({worker})
         except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None:
+                current.uncancel()
             continue
 
 
