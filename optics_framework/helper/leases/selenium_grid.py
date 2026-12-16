@@ -55,6 +55,8 @@ _PLATFORMS: dict[str, tuple[str, tuple[str, ...], Optional[str]]] = {
 class SeleniumGrid(WebDriverProvider):
     name = "selenium_grid"
     drivers = ("selenium",)
+    # A slot fits some capabilities and not others, so each entry's count of free slots is its own.
+    capacity_per_entry = True
 
     def __init__(self, entry: DeviceEntry, lease: Optional[LeaseConfig]):
         super().__init__(entry, lease)
@@ -62,7 +64,7 @@ class SeleniumGrid(WebDriverProvider):
         url = urlsplit(self.hub)
         self._auth = basic_auth(unquote(url.username), unquote(url.password or "")) if url.username else None
         self.hub = urlunsplit(url._replace(netloc=url.netloc.rpartition("@")[2]))
-        self.caps: dict[str, Any] = dict(self.driver.capabilities)
+        self.caps: dict[str, Any] = _requested(dict(self.driver.capabilities))
         # Where the Grid lists its nodes: its hub, unless lease.api names another url.
         self.api = ((lease.api if lease else None) or self.hub).rstrip("/")
 
@@ -122,6 +124,17 @@ class SeleniumGrid(WebDriverProvider):
         if type(most) is not int:
             return idle
         return max(0, min(idle, most - sum(1 for slot in slots if slot.get("session"))))
+
+
+def _requested(capabilities: dict) -> dict:
+    """The capabilities the selenium driver's session request carries: its browser's option defaults, such as
+    Firefox's acceptInsecureCerts, under the entry's own. A browser it has no options for, or a run without the
+    selenium extra, asks for the entry's capabilities as they are, and its session fails at the start."""
+    try:
+        from optics_framework.engines.drivers.selenium import SeleniumDriver
+        return SeleniumDriver.session_capabilities(capabilities)
+    except (ImportError, ValueError):
+        return capabilities
 
 
 def _slots(node: dict) -> list[dict]:
