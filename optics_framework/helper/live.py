@@ -372,7 +372,7 @@ class LiveController:
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(module_files),
+            load_modules(module_files, self.folder_path),
             ElementData(),
             read_api_files(api_files, self.folder_path),
             self.templates,
