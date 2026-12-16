@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Order updates</title>
+</head>
+<body>
+  <h1>Order updates</h1>
+  <button onclick="fetch('/api/press')">Send updates</button>
+  <button onclick="fetch('/api/press?late=1')">Send late updates</button>
+  <p id="status">Connecting</p>
+  <ul id="updates"></ul>
+  <script>
+    function show(event) {
+      const item = document.createElement('li');
+      item.textContent = event.type + ' ' + event.data;
+      document.getElementById('updates').append(item);
+      document.getElementById('status').textContent = event.data.includes('"done"') ? 'All updates in' : 'Stream ready';
+    }
+    const updates = new EventSource('/api/events');
+    updates.onmessage = show;
+    updates.addEventListener('order', show);
+  </script>
+</body>
+</html>

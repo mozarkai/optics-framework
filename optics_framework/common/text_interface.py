@@ -93,12 +93,8 @@ class TextInterface(ABC):
     def detect_text(
         self, input_data
     ) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
-        """
-        Detect text in the input data and return a tuple of (detected_text_str, results).
+        """Detect text in the input data and return a tuple of (detected_text_str, results).
 
         Each result is a tuple: (bbox, text, confidence) where bbox is a list of (x,y) tuples.
-
-        :param input_data: The input source (e.g., image, video frame) for detection.
-        :type input_data: Any
         """
         pass

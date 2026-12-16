@@ -3,12 +3,14 @@ import base64
 import json
 import pathlib
 import threading
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 from appium import webdriver as appium_webdriver
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from selenium.common.exceptions import WebDriverException
 
@@ -72,6 +74,14 @@ def test_a_session_whose_app_does_not_close_is_still_stopped(client):
     assert expose_api.session_manager.get_session(session_id) is None
 
 
+def test_a_helper_module_of_a_driver_is_not_a_driver(client):
+    before = set(expose_api.session_manager.sessions)
+    start = {"driver_sources": [{"playwright_locator": {"capabilities": {"app": "/bin/sh"}}}]}
+    response = client.post("/v1/sessions/start", json=start)
+    assert (response.status_code, response.json()["detail"]["code"]) == (500, str(Code.E0603))
+    assert set(expose_api.session_manager.sessions) == before
+
+
 @pytest.mark.parametrize(
     ("llm_model", "failure_type"),
     [(None, "model"), ("test-model", "key")],
@@ -115,6 +125,56 @@ def test_a_session_with_an_unavailable_self_heal_model_fails_during_startup(
         assert "no API key" in payload["message"]
     assert set(expose_api.session_manager.sessions) == before
     assert len(terminated_drivers) == 1
+
+
+def test_a_session_with_self_heal_on_stops_and_leaves_the_server(client, monkeypatch):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    server = AppiumServer()
+    monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "test-model",
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    session_id = started.json()["session_id"]
+    stopped = client.delete(f"/v1/sessions/{session_id}/stop")
+
+    assert started.status_code == 200
+    assert (stopped.status_code, stopped.json()["status"]) == (200, "terminated")
+    assert expose_api.session_manager.get_session(session_id) is None
+    assert server.commands("quit") == [("quit",)]
+
+
+@pytest.mark.parametrize(("engine", "status"), [("openai", 200), ("gemini", 400)],
+                         ids=["the session's LLM", "an engine the session does not enable"])
+def test_a_served_session_takes_a_decision_model_only_from_its_own_llm(client, monkeypatch, engine, status):
+    pytest.importorskip("openai", reason="the OpenAI provider extra is required")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer().remote)
+    config = {
+        "driver_sources": [{"appium": {"url": "http://appium.test:4723", "capabilities": {"platformName": "Android"}}}],
+        "elements_sources": [],
+        "ai_self_heal": True,
+        "llm_provider": "openai",
+        "llm_model": "large-model",
+        "decision_models": {"features": {"recording_cleanup": {"engine": engine, "model": "small-model"}}},
+    }
+
+    started = client.post("/v1/sessions/start", json=config)
+    if started.status_code == 200:
+        client.delete(f"/v1/sessions/{started.json()['session_id']}/stop")
+
+    assert started.status_code == status, started.text
+    if status == 400:
+        assert started.json()["detail"]["code"] == "E0501"
+        assert "decision_models.features.recording_cleanup.engine" in started.json()["detail"]["message"]
 
 
 @pytest.mark.parametrize(("cancelled", "error"), [(False, HTTPException), (True, asyncio.CancelledError)],
@@ -249,13 +309,30 @@ def test_the_server_answers_only_the_allowed_host_patterns(monkeypatch, client, 
     assert client.get("/health", headers={"Host": host}).status_code == status
 
 
-@pytest.mark.parametrize("allowed", ["*", "*.com", "api.example.com,*.org"])
-def test_a_wildcard_allowed_host_without_a_domain_stops_the_server_at_startup(monkeypatch, allowed):
-    monkeypatch.setenv(http_guard.ENV_ALLOWED_HOSTS, allowed)
-    app = FastAPI()
+@pytest.mark.parametrize(("variable", "value"), [
+    (http_guard.ENV_ALLOWED_HOSTS, "*"),
+    (http_guard.ENV_ALLOWED_HOSTS, "*.com"),
+    (http_guard.ENV_ALLOWED_HOSTS, "api.example.com,*.org"),
+    (http_guard.ENV_CORS_ORIGINS, "*"),
+    (http_guard.ENV_MAX_REQUEST_BODY_BYTES, "0"),
+])
+def test_a_refused_guard_variable_stops_the_server_at_startup(monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(expose_api.app, "middleware_stack", None)  # as in a new process: its first call builds it
+    sent = []
+
+    async def receive():
+        return {"type": "lifespan.startup"}
+
+    async def send(message):
+        sent.append(message["type"])
+
+    startup = expose_api.app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
     with pytest.raises(OpticsError) as err:
-        http_guard.add_http_guards(app)
+        asyncio.run(startup)
     assert err.value.code == Code.E0501
+    # uvicorn stops on this message; on a bare raise it takes the app for one without a lifespan and serves on
+    assert sent == ["lifespan.startup.failed"]
 
 
 def test_workspace_stream_emits_masked_source_string_and_deduplicates_timestamps(monkeypatch, session):
@@ -400,6 +477,23 @@ def test_a_draining_server_refuses_new_sessions_and_keeps_open_ones(monkeypatch,
     assert client.get("/livez").json() == {"status": "alive"}
 
 
+def _healthcheck_path(service: str) -> str:
+    compose = yaml.safe_load((pathlib.Path(__file__).parents[3] / "Docker" / "docker-compose.yml").read_text())
+    command = compose["services"][service]["healthcheck"]["test"]
+    return urlsplit(next(part for part in command if part.startswith("http"))).path
+
+
+# Only the images that install this repository's wheel: app and mcp install the release their Dockerfiles pin.
+@pytest.mark.parametrize("service", ["dev"])
+def test_an_api_container_turns_unhealthy_while_its_server_drains(monkeypatch, client, service):
+    """The healthcheck runs ``curl -f``, which fails on any status of 400 or more."""
+    path = _healthcheck_path(service)
+    healthy = client.get(path).status_code
+    monkeypatch.setattr(expose_api.server_state, "draining", True)
+
+    assert (healthy, client.get(path).status_code >= 400) == (200, True)
+
+
 def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatch):
     monkeypatch.setenv("OPTICS_MAX_SESSIONS", "1")
     monkeypatch.setattr(expose_api.session_manager, "limit", 0)
@@ -410,3 +504,58 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypatch, session):
+    active = 0
+    max_active = 0
+    calls = 0
+    count_lock = threading.Lock()
+    first_entered = threading.Event()
+    second_started = threading.Event()
+    release_first = threading.Event()
+
+    class _SlowVerifier:
+        def _safe_capture_screenshot_np(self):
+            nonlocal active, max_active
+            with count_lock:
+                active += 1
+                max_active = max(max_active, active)
+            first_entered.set()
+            release_first.wait(timeout=2)
+            return None
+
+        def _collect_interactive_elements(self, _filter_config, _screenshot_np):
+            nonlocal active
+            with count_lock:
+                active -= 1
+            return [{"name": "btn"}]
+
+    real_on_device = session.on_device
+
+    def track_on_device(fn, *args, **kwargs):
+        nonlocal calls
+        with count_lock:
+            calls += 1
+            if calls == 2:
+                second_started.set()
+        return real_on_device(fn, *args, **kwargs)
+
+    monkeypatch.setattr(session, "on_device", track_on_device)
+    monkeypatch.setattr(
+        session.optics,
+        "build",
+        lambda cls: _SlowVerifier() if cls is Verifier else None,
+    )
+
+    async def gather_both():
+        first = asyncio.create_task(expose_api._gather_workspace_data(session))
+        await asyncio.to_thread(first_entered.wait, 2)
+        second = asyncio.create_task(expose_api._gather_workspace_data(session))
+        await asyncio.to_thread(second_started.wait, 2)
+        release_first.set()
+        return await asyncio.gather(first, second)
+
+    results = asyncio.run(gather_both())
+    assert max_active == 1
+    assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
