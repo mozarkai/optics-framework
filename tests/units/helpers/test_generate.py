@@ -154,6 +154,21 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
+    def test_a_module_named_like_a_test_runs_only_as_a_step(self, csv_project):
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        _write(csv_project, "elements.csv", "Element_Name,Element_ID\nseed,1\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nTotals,Test Data\nTotals,Testimonials\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Test Data,Evaluate,${total},${seed} + 2\n"
+               "Testimonials,Assert Equality,${total},3\n")
+
+        result = self._run_generated(csv_project, "pytest", "py")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+
     @staticmethod
     def _run_generated(csv_project, framework, extension):
         generate_test_file(str(csv_project), framework=framework)
