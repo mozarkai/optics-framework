@@ -54,7 +54,6 @@ from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
-    DataReader,
     csv_rows,
     test_steps,
 )
@@ -507,31 +506,40 @@ class LiveController:
                     yield os.path.join(root, fname), lname
 
     @staticmethod
-    def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
-        """Merge the elements parsed from ``path`` into ``elements`` (dedup per name)."""
-        for name, values in reader.read_elements(path).items():
+    def _merge_elements(read: Dict[str, List[str]], elements: ElementData) -> None:
+        """Merge the elements one file holds into ``elements`` (dedup per name)."""
+        for name, values in read.items():
             for value in values:
                 existing = elements.get_element(name) or []
                 if value not in existing:
                     elements.add_element(name, value)
 
     def ensure_elements_loaded(self) -> None:
-        """Load named elements from the project on first use (not eagerly at startup)."""
+        """Load named elements from the project on first use (not eagerly at startup).
+
+        An elements file the reader refuses raises its ``OpticsError`` before any file is merged, and the
+        next call reads the project again, so the step shows the refusal and a fixed file loads.
+        """
         if self._elements_loaded:
             return
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
-        # Every device reads the store of the session that holds them, so that is where a project's elements go.
-        group = self.session.group
-        elements = group.elements if self.session.elements is not None else ElementData()
+        reads: List[Dict[str, List[str]]] = []
         for path, lname in self._iter_element_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
                 reader = csv_reader if lname.endswith(".csv") else yaml_reader
-                self._merge_elements(reader, path, elements)
+                reads.append(reader.read_elements(path))
+            except OpticsError:
+                raise
             except Exception as exc:  # pragma: no cover - defensive
                 internal_logger.debug("Failed to load elements from %s: %s", path, exc)
+        # Every device reads the store of the session that holds them, so that is where a project's elements go.
+        group = self.session.group
+        elements = group.elements if self.session.elements is not None else ElementData()
+        for read in reads:
+            self._merge_elements(read, elements)
         group.elements = elements
         self._elements_loaded = True
 

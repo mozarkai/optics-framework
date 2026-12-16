@@ -910,7 +910,10 @@ class BaseRunner:
             _abort_unreadable(e)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        try:
+            self.elements_data: ElementData = load_elements(element_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
@@ -922,8 +925,9 @@ class BaseRunner:
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
         for file_path in error_definition_files:
             raw = self.csv_reader.read_error_definitions(file_path)
-            for code, meta in raw.items():
-                self.error_definitions_data.add_error(code, **meta)
+            for code, definitions in raw.items():
+                for meta in definitions:
+                    self.error_definitions_data.add_match(code, **meta)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""
