@@ -745,8 +745,7 @@ class ActionKeyword:
                 locate_error = e
                 break
             result_count += 1
-            if self.capture_policy == "always":
-                _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+            self._save_annotated_evidence(result, screenshot_np, func_name)
             ret, error = self._act_on(result, act, element, func_name, allow_covered)
             if error is not None:
                 act_ran = act_ran or not isinstance(error, NotActed)
@@ -767,6 +766,17 @@ class ActionKeyword:
             self._flush_held_frame(func_name)
             raise _not_located(element, locate_error)
         healed = partial(self._heal_after_popup_check, act_ran, element, func_name, intent_args, screenshot_np, value, heal)
+        return self._after_failed_acts_with_evidence(last_exception, unsupported, element, func_name, healed)
+
+    def _save_annotated_evidence(self, result: Any, screenshot_np: Any, func_name: str) -> None:
+        """Write the annotated frame that shows what was found, which only ``always`` keeps for a step that passes."""
+        if self.capture_policy == "always":
+            _save_annotated_for_result(result, screenshot_np, self.capture_output_dir, func_name)
+
+    def _after_failed_acts_with_evidence(
+        self, last_exception: Any, unsupported: Any, element: Any, func_name: str, healed: Any
+    ) -> Any:
+        """Run the failure path, keeping the frame a failing step held before the error leaves the step."""
         try:
             return self._after_failed_acts(last_exception, unsupported, element, func_name, healed)
         except Exception:

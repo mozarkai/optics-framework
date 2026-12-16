@@ -1,6 +1,7 @@
 """How much evidence a step saves: every step, only the steps that failed, or none."""
 import pytest
 
+from optics_framework.common.error import ElementNotFound
 from tests.units.fakes import Node, Phone, phone_keywords
 
 
@@ -19,7 +20,7 @@ def test_a_passing_step_saves_no_image_when_captures_are_kept_for_failures(tmp_p
 def test_a_failing_step_saves_the_frame_it_held(tmp_path):
     keywords = phone_keywords(Phone([Node("Submit", (10, 20))]), tmp_path, save_captures="on_failure")
 
-    with pytest.raises(Exception):
+    with pytest.raises(ElementNotFound):
         keywords.action_keyword.press_element("Not on the screen")
 
     assert [name for name in _images(tmp_path) if "pre_press_element" in name]

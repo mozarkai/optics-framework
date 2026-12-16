@@ -2,7 +2,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -474,7 +474,7 @@ class Config(BaseModel):
     speech_audio_to_llm: bool = False
     file_log: bool = False
     json_log: bool = False
-    save_captures: Union[bool, Literal["always", "on_failure", "off"]] = True
+    save_captures: bool | Literal["always", "on_failure", "off"] = True
     remote_caller: bool = False
     json_path: Optional[str] = None
     log_level: str = "INFO"
