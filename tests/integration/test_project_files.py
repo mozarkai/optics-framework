@@ -146,7 +146,8 @@ def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name
     b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n",
     b"Element_Name,Element_ID\nSeven," + b"A" * 20000 + b"\xe9\n",
     "Element_Name,Element_ID\nSeven,//button[@id='Seven']\n".encode("utf-16"),
-], ids=["invalid_header", "invalid_body_after_read_ahead", "utf16_bom"])
+    "Element_Name,Element_ID\nSeven,valid\n".encode("utf-16") + b"\x00\xd8",
+], ids=["invalid_header", "invalid_body_after_read_ahead", "utf16_bom", "utf16_bom_invalid_body"])
 def test_a_non_utf8_project_csv_stops_with_file_and_encoding_guidance(project, dry_run, content):
     (project / "elements.csv").write_bytes(content)
 

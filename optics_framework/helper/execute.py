@@ -342,7 +342,7 @@ def _bom_csv_headers(file_path: str) -> Optional[Set[str]]:
     encoding = next((name for bom, name in encodings if prefix.startswith(bom)), None)
     if encoding is None:
         return None
-    with open(file_path, "r", encoding=encoding, newline="") as f:
+    with open(file_path, "r", encoding=encoding, errors="replace", newline="") as f:
         header = next(csv.reader(f), ())
     return {h.strip().lower() for h in header}
 
