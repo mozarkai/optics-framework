@@ -467,12 +467,16 @@ function originOfUrl(rawUrl) {
   }
 }
 
+function originInList(rawUrl, allowed) {
+  if (!Array.isArray(allowed) || !allowed.length) return true;
+  const origin = originOfUrl(rawUrl);
+  return Boolean(origin) && allowed.some((item) => String(item).toLowerCase() === origin);
+}
+
 function assertOriginAllowed(rawUrl, params) {
-  const allowed = params?.allowedOrigins;
-  if (!Array.isArray(allowed) || !allowed.length) return;
   const url = String(rawUrl || '');
+  if (originInList(url, params?.allowedOrigins)) return;
   const origin = originOfUrl(url);
-  if (origin && allowed.some((item) => String(item).toLowerCase() === origin)) return;
   fail('origin_blocked', `Origin ${origin || url || '(none)'} is not in allowed_origins.`, { url, origin: origin || '' });
 }
 
@@ -551,7 +555,10 @@ async function setLabel(newLabel) {
 async function setControl(enabled) {
   controlEnabled = Boolean(enabled);
   await chrome.storage.local.set({ opticsControlEnabled: controlEnabled });
-  if (!controlEnabled) await revokeDialogControl();
+  if (!controlEnabled) {
+    await revokeDialogControl();
+    await revokeNetworkCapture();
+  }
   refreshBadge();
   notifyProfileUpdate();
   return { instanceId, controlEnabled };
@@ -564,6 +571,11 @@ async function revokeDialogControl() {
     state.windowUntil = 0;
     await applyPolicy(tabId, null).catch(() => {});
   }));
+}
+
+// Nor can it hand back a tab whose responses it reads: the pause ends each capture and drops what it kept.
+async function revokeNetworkCapture() {
+  await Promise.all([...debuggerSessions.keys()].map((tabId) => disarmNetwork(tabId).catch(() => {})));
 }
 
 async function tabsList() {
@@ -690,7 +702,7 @@ async function tabCreate(params) {
     if (network) {
       await blankLoaded(created.id);
       // A tab Chrome lets no extension debug still loads; the run learns why its responses cannot be read.
-      armed = await armNetwork(created.id, network).then(
+      armed = await armNetwork(created.id, { ...network, allowedOrigins: params.allowedOrigins }).then(
         (value) => ({ network: value }),
         (error) => ({ networkError: chromeErrorText(error) }),
       );
@@ -1740,10 +1752,14 @@ async function armNetwork(tabId, buffers) {
       session.networkEnabled = true;
     }
     const state = tabState(tabId);
-    state.network = { events: [], requests: new Set(), nextSeq: state.network?.nextSeq ?? 0 };
+    // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
+    const nextSeq = state.network?.nextSeq ?? 0;
+    state.network = { events: [], requests: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
     const cutoff = metrics.find((metric) => metric.name === 'Timestamp')?.value;
-    return { cutoff, nextSeq: state.network.nextSeq };
+    // A pause that came while the tab was armed found no capture to end.
+    if (!controlEnabled) failPaused();
+    return { cutoff, nextSeq };
   } catch (error) {
     await disarmNetwork(tabId);
     throw error;
@@ -1771,7 +1787,11 @@ async function disarmNetwork(tabId) {
 function keepNetworkEvent(tabId, method, params) {
   const network = tabStates.get(tabId)?.network;
   if (!network) return;
-  if (method === 'Network.requestWillBeSent' && NETWORK_TYPES.has(params.type)) network.requests.add(params.requestId);
+  // With allowed_origins, a request counts only when the page or frame that sent it is on the list: a tab that leaves
+  // the list keeps none of what it sends there.
+  if (method === 'Network.requestWillBeSent' && NETWORK_TYPES.has(params.type) && originInList(params.documentURL, network.allowedOrigins)) {
+    network.requests.add(params.requestId);
+  }
   if (!network.requests.has(params.requestId)) return;
   network.events.push({ seq: network.nextSeq, method, params: networkParams(method, params) });
   network.nextSeq += 1;

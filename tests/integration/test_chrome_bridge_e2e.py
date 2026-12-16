@@ -1212,6 +1212,121 @@ def test_a_run_on_the_users_tab_hands_it_back_without_its_debugger(bridge, user_
     assert bridge.devtools.target(user_tab) is not None
 
 
+def _network_pinned(bridge: Bridge) -> bool:
+    return bridge.devtools.evaluate(
+        "runtime-worker.js", "[...debuggerSessions.values()].some((session) => session.networkPinned)", kind="service_worker")
+
+
+def test_a_pause_lets_go_of_the_capture_on_the_users_tab(bridge, user_tab):
+    """A run cannot hand the tab back while the profile is paused, so the pause ends the capture itself."""
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "tab": "active"}})
+    driver.launch_app()
+    try:
+        driver.execute_script("fetch('/user.html?again')")
+        driver.wait_for_response("/user.html?again", "GET", 200, 5)
+        assert _network_pinned(bridge) is True
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
+        wait_until(lambda: _network_pinned(bridge) is False, timeout=3.0, what="the pause to end the tab's capture")
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(true)", kind="service_worker")
+        driver.terminate()
+
+
+# Chrome reads its clock for the arm, and answers 800 ms later: a request the page starts meanwhile began after the arm.
+SLOW_CLOCK = """(() => {
+  self.opticsSend = cdpSend;
+  cdpSend = async (target, method, params) => {
+    const result = await self.opticsSend(target, method, params);
+    if (method === 'Performance.getMetrics') await delay(800);
+    return result;
+  };
+})()"""
+
+
+# Chrome turns the Network domain on for the tab's first arm, and answers 800 ms later.
+SLOW_ENABLE = """(() => {
+  self.opticsSend = cdpSend;
+  cdpSend = async (target, method, params) => {
+    const result = await self.opticsSend(target, method, params);
+    if (method === 'Network.enable') {
+      self.opticsEnabling = true;
+      await delay(800);
+    }
+    return result;
+  };
+})()"""
+
+
+def test_a_pause_while_a_launch_arms_its_tab_leaves_no_capture(bridge, shop):
+    driver = Chrome({"capabilities": NETWORK_CAPS})
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_ENABLE, kind="service_worker")
+    outcome: list[BaseException] = []
+
+    def launch() -> None:
+        try:
+            driver.launch_app(f"{shop}/network.html")
+        except OpticsError as error:
+            outcome.append(error)
+
+    try:
+        launching = threading.Thread(target=launch)
+        launching.start()
+        wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", "self.opticsEnabling === true", kind="service_worker"),
+                   timeout=10.0, what="the launch to arm its tab")
+        bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
+        launching.join(timeout=10)
+        kept = bridge.devtools.evaluate(
+            "runtime-worker.js", "[...tabStates.values()].some((state) => state.network)", kind="service_worker")
+        pinned = _network_pinned(bridge)
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "cdpSend = self.opticsSend; setControl(true)", kind="service_worker")
+        driver.terminate()
+
+    assert (kept, pinned, len(outcome)) == (False, False, 1)
+
+
+def test_a_request_that_starts_while_an_action_arms_the_tab_counts(bridge, shop):
+    driver = Chrome({"capabilities": NETWORK_CAPS})
+    driver.launch_app(f"{shop}/network.html")
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_CLOCK, kind="service_worker")
+    try:
+        driver.execute_script("setTimeout(() => fetch('/api/orders?during'), 300)")
+        # The next action arms the tab again; the page's fetch starts while that arm waits for Chrome's clock.
+        driver.execute_script("return 1")
+        response = driver.wait_for_response("/api/orders?during", "GET", 200, 5)
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "cdpSend = self.opticsSend", kind="service_worker")
+        driver.terminate()
+
+    assert response["url"].endswith("/api/orders?during")
+
+
+@pytest.mark.parametrize("by_action", [True, False], ids=["an action leaves the list", "the page leaves the list"])
+def test_a_tab_keeps_none_of_what_it_sends_outside_allowed_origins(bridge, shop, by_action):
+    away = shop.replace("127.0.0.1", "localhost")
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "allowed_origins": [shop]}})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        leave = f"location.href = '{away}/network.html'"
+        if by_action:
+            driver.execute_script(leave)
+        else:
+            # Only the launch armed the tab.
+            bridge.devtools.evaluate(f"{shop}/network.html", leave)
+        # Outside the list the page sends a request, then goes back; no action arms the tab again in between.
+        bridge.devtools.evaluate(f"{away}/network.html", "fetch('/api/orders?away').then((r) => r.text()).then(() => 1)")
+        bridge.devtools.evaluate(f"{away}/network.html", f"location.href = '{shop}/network.html'")
+        bridge.devtools.evaluate(f"{shop}/network.html", "fetch('/api/orders?home').then((r) => r.text()).then(() => 1)")
+        home = driver.wait_for_response("/api/orders?home", "GET", 200, 5)
+        with pytest.raises(OpticsError) as away_wait:
+            driver.wait_for_response("/api/orders?away", None, None, 2)
+    finally:
+        driver.terminate()
+
+    assert home["url"].endswith("/api/orders?home")
+    assert (away_wait.value.code, "allowed_origins" in str(away_wait.value)) == (Code.E0401, False)
+
+
 @pytest.fixture
 def orders_sdk(bridge, shop):
     from optics_framework.optics import Optics

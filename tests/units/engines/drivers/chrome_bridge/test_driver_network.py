@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -215,3 +216,73 @@ def test_a_run_that_attaches_again_after_it_ended_arms_the_tab_again(broker):
         driver.terminate()
 
     assert response["body"] == {"n": 2}
+
+
+def test_a_popup_the_run_moves_to_while_a_press_looks_for_its_element_counts_the_press(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(8, "popup", "https://shop.test/api/session", body=json.dumps({"signed_in": True})))
+    # The popup opened after the last action; the press finds no button on the opener and moves to the popup.
+    notices = [{"kind": "popup", "tabId": 8, "openerTabId": 7}]
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "page.locate":
+            return {"elements": [{"ref": "r1", "selector": "#go"}] if params["tabId"] == 8 else []}
+        if method == "dialog.get":
+            return {"notices": [notices.pop()] if notices else []}
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element("css=#go")
+        response = driver.wait_for_response("/api/session", None, None, 2)
+        driver.terminate()
+
+    assert response["body"] == {"signed_in": True}
+
+
+def test_a_zero_second_wait_claims_a_response_that_already_came(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: network.send(7, "r1"))
+    with FakeExtensionHost(label="Work", handler=network.handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        response = driver.wait_for_response("/api/orders", None, None, 0)
+        started = time.monotonic()
+        with pytest.raises(OpticsError) as missed:
+            driver.wait_for_response("/api/never", None, None, 0)
+        waited = time.monotonic() - started
+        driver.terminate()
+
+    assert response["body"] == {"n": 2}
+    assert (missed.value.code, waited < 1.0) == (Code.E0401, True)
+
+
+def test_a_wait_ends_at_its_timeout_though_bodies_read_slowly_and_leaves_the_rest_for_the_next_wait(broker):
+    network = FakeNetwork()
+    network.on_press.append(lambda: [network.send(7, f"r{n}", f"https://shop.test/api/item/{n}") for n in range(3)])
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.body":
+            # Each body takes 0.7 s to read; like the extension, a read stops at its timeoutMs, never under 500 ms.
+            limit = max(0.5, params.get("timeoutMs", 5000) / 1000)
+            time.sleep(min(0.7, limit))
+            if limit < 0.7:
+                raise FakeError("timeout", f"network.body did not finish within {limit * 1000:.0f} ms")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        started = time.monotonic()
+        with pytest.raises(OpticsError) as missed:
+            driver.wait_for_response("/api/never", None, None, 1)
+        waited = time.monotonic() - started
+        # A body read the timeout cut short is read again, not reported unavailable.
+        bodies = [driver.wait_for_response(f"/api/item/{n}", None, None, 10)["body"] for n in range(3)]
+        driver.terminate()
+
+    assert (missed.value.code, waited < 2.0) == (Code.E0401, True)
+    assert bodies == [{"n": 2}] * 3

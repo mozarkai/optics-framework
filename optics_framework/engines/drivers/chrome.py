@@ -445,6 +445,9 @@ class Chrome(DriverInterface):
             if not _tab_gone(exc, tab_id):
                 raise
             self._forget_tab(tab_id)
+            return
+        # An action that moves to the popup as it looks for its element sends its requests from the popup.
+        self._arm_network()
 
     def _record_notices(self, result: Any) -> None:
         if not isinstance(result, dict):
