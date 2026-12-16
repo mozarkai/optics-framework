@@ -55,15 +55,12 @@ def current_deadline() -> float | None:
 
 @contextmanager
 def within_deadline(deadline: float | None) -> Iterator[None]:
-    """Inside, every poll stops at ``deadline`` (monotonic), or at an earlier deadline already set.
+    """Inside, every poll stops at ``deadline`` (monotonic); ``None`` clears an outer deadline.
 
-    None changes nothing: an outer budget (a step's fallback ladder) stays in force inside.
+    Clearing is for nested work with its own budget (a popup rule's module step, a recovery
+    tap): the outer step's spent budget must not starve it to one look.
     """
-    current = _deadline.get()
-    effective = current
-    if deadline is not None:
-        effective = deadline if current is None else min(current, deadline)
-    token = _deadline.set(effective)
+    token = _deadline.set(deadline)
     try:
         yield
     finally:

@@ -33,6 +33,9 @@ def test_polls_stop_at_the_context_deadline(monkeypatch):
 
     with poll_wait.within_deadline(ctx_deadline):
         assert poll_wait.current_deadline() == ctx_deadline
+        with poll_wait.within_deadline(None):  # nested work (a popup module step) starts uncapped
+            assert poll_wait.current_deadline() is None
+        assert poll_wait.current_deadline() == ctx_deadline
         looks = poll_wait.Looks(0.3, clock.monotonic() + 10)
         attempts = 0
         while not looks.over():
