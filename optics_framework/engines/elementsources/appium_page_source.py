@@ -8,6 +8,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common import utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
+from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
 from optics_framework.common.page_masking import masked_appium_source
 
@@ -188,13 +189,7 @@ class AppiumPageSource(ElementSourceInterface):
         Compatible with Android (UIAutomator2) and iOS (XCUITest); both expose
         W3C location/size/rect on the WebElement.
         """
-        def locate_safe(element: str) -> Any:
-            try:
-                return self.locate(element)
-            except Exception:
-                return None
-
-        return utils.bboxes_from_webelements(locate_safe, elements)
+        return utils.bboxes_from_webelements(self.locate, elements, on_error=raise_if_session_dead)
 
     def get_bbox_for_element(
         self, element: Any

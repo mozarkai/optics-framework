@@ -176,7 +176,9 @@ class AppiumFindElement(ElementSourceInterface):
         Compatible with Android (UIAutomator2) and iOS (XCUITest); both expose
         W3C location/size/rect on the WebElement.
         """
-        return utils.bboxes_from_webelements(self.locate, elements)
+        return utils.bboxes_from_webelements(
+            self.locate, elements, on_error=raise_if_session_dead
+        )
 
     def get_bbox_for_element(
         self, element: Any
