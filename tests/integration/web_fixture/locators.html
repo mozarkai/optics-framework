@@ -15,6 +15,11 @@
     Save draft
   </button>
   <p>Total: <b>3</b> items in cart</p>
+  <button onclick="hit('cart')">Add to <b>cart</b></button>
+  <h2>Add to <em>basket</em></h2>
+  <button onclick="hit('basket')">Add to basket</button>
+  <p id="username-caption">Enter your user<b>name</b></p>
+  <input id="username" aria-labelledby="username-caption" onfocus="hit('username')">
   <script>
     function hit(name) { document.getElementById('status').textContent = 'hit ' + name; }
   </script>
