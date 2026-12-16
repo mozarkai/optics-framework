@@ -28,6 +28,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError, Code
 from optics_framework.common.agent_core import (
     TYPED_VALUE_PARAMS,
+    VALUE_PARAMS,
     Field,
     Focus,
     Value,
@@ -38,6 +39,7 @@ from optics_framework.common.agent_core import (
     secret_element,
     secret_hint,
     typed_secret,
+    written_secret,
 )
 from optics_framework.common.screen_snapshot import (
     REDACTED, RefTable, Row, Snapshot, element_name, read_screen, render_rows,
@@ -88,9 +90,6 @@ _TARGET_KEYS: Dict[str, tuple[str, ...]] = {
     "ble": ("serial", "port", "platform"),
     "tn3270": ("lu_name", "host"),
 }
-# A prompt answer goes into no field on the screen, so it is secret only when marked @: or already a secret.
-_ANSWER_PARAMS = {"handle_dialogs": "text"}
-_SECRET_PARAMS = {**TYPED_VALUE_PARAMS, **_ANSWER_PARAMS}
 Typing = tuple[dict[str, Value], Field | None, Field | None]
 
 
@@ -739,7 +738,7 @@ class LiveController:
         return result.value, result.strategy
 
     def _typing_and_secret(self, method: Callable[..., Any], func_name: str, params: list[str]) -> tuple[Typing, str]:
-        """The step's typing, and the raw value it types into a secret field.
+        """The step's typing, and the raw value it writes when that is a secret.
 
         That value, and each value held by a ``${name}`` it fills into a secret field, is masked in every later log
         line and everywhere in the trajectory; the step itself keeps the reference.
@@ -764,8 +763,8 @@ class LiveController:
 
     @staticmethod
     def _typed_value(method: Callable[..., Any], func_name: str, params: list[str]) -> str:
-        """The literal value a step would type, read without the screen; a ``${name}`` is a reference, not a value."""
-        value_param = TYPED_VALUE_PARAMS.get(func_name, "")
+        """The literal value a step would write, read without the screen; a ``${name}`` is a reference, not a value."""
+        value_param = VALUE_PARAMS.get(func_name, "")
         try:
             bound = bind(method, params, hidden=True) if value_param in inspect.signature(method).parameters else {}
         except ValueError:
@@ -774,8 +773,8 @@ class LiveController:
         return "" if utils.whole_var_name(value) else value
 
     def _typing(self, method: Callable[..., Any], func_name: str, params: list[str]) -> Typing:
-        """``params`` bound, the field they name and the field their typed value goes into, read before the step."""
-        value_param = _SECRET_PARAMS.get(func_name, "")
+        """``params`` bound, the field they name and the field their value goes into, if any, read before the step."""
+        value_param = VALUE_PARAMS.get(func_name, "")
         try:
             typed = {value_param, "element"} & inspect.signature(method).parameters.keys()
             bound = bind(method, params, hidden=True) if typed else {}
@@ -784,19 +783,20 @@ class LiveController:
         element = str(bound.get("element", ""))
         var = utils.whole_var_name(element) or ""
         locators = (self.session.elements.get_element(var) if var and self.session.elements else None) or [element]
-        named = (None, None, (var, *locators)) if element else None
-        if func_name in _ANSWER_PARAMS or not bound.get(value_param):
+        named = (None, None, (var, *locators) if var else (element,)) if element else None
+        value = str(bound.get(value_param) or "")
+        field = self._focus.into(func_name, named, lambda: None) if value else None
+        if field is None:
             return bound, named, None
-        row, snap, raws = self._focus.into(named, self._screen)
-        return bound, named, (row, snap or self._screen(), raws)
+        # The screen only tells whether the field is secret, so a value that already is one needs no look.
+        row, _, raws = field
+        return bound, named, (row, None if is_secret_value(value) else self._screen(), raws)
 
     def _typed_secret(self, func_name: str, typing: Typing) -> str:
-        """The raw value the step types into a secret field, or its secret prompt answer, else empty."""
+        """The raw value the step writes when that is a secret (``written_secret``), else empty."""
         bound, _, into = typing
-        value = str(bound.get(_SECRET_PARAMS.get(func_name, ""), ""))
-        if func_name in _ANSWER_PARAMS:
-            return value if is_secret_value(value) else ""
-        return value if into is not None and typed_secret(into, value, self._session_elements().elements) else ""
+        value = str(bound.get(VALUE_PARAMS.get(func_name, ""), ""))
+        return value if written_secret(func_name, value, into, self._session_elements().elements) else ""
 
     def _referenced_secrets(self, func_name: str, typing: Typing) -> list[str]:
         """The values of the ``${name}`` the step fills into a secret field, else none."""
@@ -810,16 +810,16 @@ class LiveController:
     def _redact_typed_secret(
         self, method: Callable[..., Any], func_name: str, params: list[str], typing: Typing, secret: str,
     ) -> list[str]:
-        """``params`` with a raw value typed into a secret field, or a secret prompt answer, moved to a secret element."""
+        """``params`` with a raw secret value moved to a secret element."""
         bound, named, into = typing
         self._focus.moved(func_name, named)
         if not secret:
             return params
         elements = self._session_elements().elements
-        hint = secret_hint(into) if into is not None else ""
-        name = secret_element(elements, self._secret_names, hint, secret, self._taken_names())
+        name = secret_element(elements, self._secret_names, secret_hint(into), secret, self._taken_names())
         self._agent_elements.add(name)
-        return runner_params(method, {**bound, _SECRET_PARAMS[func_name]: "${" + name + "}"})
+        stored = [param for param in params if utils.STORE_AS_PATTERN.match(param)]
+        return [*runner_params(method, {**bound, VALUE_PARAMS[func_name]: "${" + name + "}"}), *stored]
 
     def _screen(self) -> Snapshot:
         return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])
@@ -1432,7 +1432,7 @@ class LiveController:
         marked = [value for value in map(_marked_value, params) if value]
         self.trace.typed_secrets.update(marked)
         if mask or marked:
-            params = [_mask_marked(_mask_typed(param, mask) if mask else param) for param in params]
+            params = [_mask_typed(_mask_marked(param), mask) if mask else _mask_marked(param) for param in params]
             raw = " ".join([keyword, *params])
         ok = result.status is ActionStatus.PASS
         lines = ["ok" if ok else "FAIL"]

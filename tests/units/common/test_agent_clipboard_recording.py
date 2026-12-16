@@ -17,6 +17,15 @@ _PASSWORD_ROW = {
     "extra": {"class": "text_field", "hint": "Password"},
     "loc": '//*[@hint="Password"]',
 }
+_MESSAGE_ROWS = [
+    {"text": text, "act": [], "bounds": [0, top, 10, top + 10], "extra": {"class": "p", "id": rid}, "loc": f"css=#{rid}"}
+    for top, rid, text in ((20, "message", "Check your details"), (40, "password-error", "Too short"))
+]
+# A disabled password field: no actions, but the page still holds its value.
+_DISABLED_PASSWORD_ROW = {
+    "text": "Account number", "act": [], "bounds": [0, 60, 10, 70], "value": "4821",
+    "extra": {"class": "input", "id": "f1", "password": True}, "loc": "css=#f1",
+}
 
 
 def set_clipboard_text(text: str, event_name: str | None = None) -> None:
@@ -115,38 +124,34 @@ def test_a_plain_clipboard_value_stays_public_when_a_password_field_has_focus():
     assert REDACTED not in elements_csv
 
 
-def test_assert_text_on_a_password_field_masks_an_unmarked_expected_value():
+# A message of a sign-in page is compared, not typed, so the password field beside it does not make it a secret.
+@pytest.mark.parametrize(("element", "expected", "secret"), [
+    ("Password", "hunter2", True),
+    ("css=#message", "Check your details", False),
+    ("css=#password-error", "Too short", False),
+    ("css=#f1", "4821", True),
+])
+def test_assert_text_records_its_expected_value_as_a_secret_only_on_a_password_field(element, expected, secret):
     async def read(png=None):
-        return [_PASSWORD_ROW]
+        return [_PASSWORD_ROW, *_MESSAGE_ROWS, _DISABLED_PASSWORD_ROW]
 
     async def run(keyword, params):
         return None, None
 
     async def go():
-        session = AgentSession(
-            read,
-            run,
-            {"press_element": press_element, "assert_text": assert_text},
-        )
+        session = AgentSession(read, run, {"assert_text": assert_text})
         step = await session.act(
-            Action(
-                "keyword",
-                keyword="assert_text",
-                params={"element": "Password", "expected": "hunter2"},
-            )
+            Action("keyword", keyword="assert_text", params={"element": element, "expected": expected})
         )
-        modules_csv, elements_csv = session.recorder.csv()
-        held = next(iter(session.recorder.secrets))
-        return step, modules_csv, elements_csv, held
+        return step, *session.recorder.csv(), list(session.recorder.secrets)
 
     step, modules_csv, elements_csv, held = asyncio.run(go())
-    dumped = modules_csv + elements_csv
 
     assert step.ok
-    assert step.secret
-    assert "${" + held + "}" in modules_csv
-    assert "hunter2" not in dumped
-    assert REDACTED in elements_csv
+    assert step.secret is secret
+    assert (expected in modules_csv) is not secret
+    assert ("${" + "".join(held) + "}" in modules_csv, REDACTED in elements_csv) == (secret, secret)
+    assert expected not in elements_csv
 
 
 def test_a_clipboard_value_typed_into_a_password_field_earlier_is_recorded_as_a_secret():
