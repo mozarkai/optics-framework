@@ -232,14 +232,16 @@ def test_credentials_in_the_hub_url_reach_the_grid(pool):
     assert (passed, results, codes, grid.sessions) == (True, {("Case 0", "PASS"), ("Case 1", "PASS")}, set(), {})
 
 
-def test_an_entry_whose_browser_has_a_free_slot_starts_while_another_entry_on_the_grid_waits(tmp_path):
+@pytest.mark.parametrize("firefox_wait", [4, 0], ids=["firefox waits", "firefox does not wait"])
+def test_an_entry_whose_browser_has_a_free_slot_starts_while_another_entry_on_the_grid_waits(tmp_path, firefox_wait):
     """Entries on one Grid share its polls, but a slot fits one browser and not another: chrome, whose only slot is
-    another run's, neither holds firefox back nor runs down its wait."""
+    another run's, neither holds firefox back nor starts its wait, which a firefox entry that does not wait shows."""
     grid = Grid(node(CHROME, busy={0}), node(FIREFOX))
     server = _server(grid)
     url = f"http://127.0.0.1:{server.server_port}"
+    waits = {"chrome": 4, "firefox": firefox_wait}
     (tmp_path / "config.yaml").write_text("devices:\n" + "".join(
-        f"  {browser}:\n    lease: {{provider: selenium_grid, count: 1, wait_s: 4}}\n    driver_sources:\n"
+        f"  {browser}:\n    lease: {{provider: selenium_grid, count: 1, wait_s: {waits[browser]}}}\n    driver_sources:\n"
         f"      - selenium: {{enabled: true, url: '{url}', capabilities: {{browserName: {browser}}}}}\n"
         for browser in ("chrome", "firefox")))
     (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCase 0,Visit\n")
