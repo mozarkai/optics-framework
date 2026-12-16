@@ -596,7 +596,7 @@ def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], b
 def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
     match driver:
         case "appium" | "selenium":
-            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            problems, fatal = _appium_problems(caps) if driver == "appium" else _capture_flag_problems(caps)
             return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
         case "playwright":
             return _playwright_settings_problems(caps, folder)
@@ -1084,13 +1084,18 @@ def _appium_problems(caps: dict) -> tuple[list[str], bool]:
     return problems + capture, stops or capture_stops
 
 
+def _capture_flag_problems(caps: dict) -> tuple[list[str], bool]:
+    """Appium and Selenium both refuse a ``capture_responses`` that is not a boolean, so the session does not start."""
+    if isinstance(caps.get("capture_responses", False), bool):
+        return [], False
+    return ["capture_responses must be true or false: the session does not start"], True
+
+
 def _capture_problems(caps: dict) -> tuple[list[str], bool]:
     """``capture_responses`` as the Appium driver reads it, and whether its value stops the session from starting."""
-    capture = caps.get("capture_responses", False)
-    if not isinstance(capture, bool):
-        return ["capture_responses must be true or false: the session does not start"], True
-    if not capture:
-        return [], False
+    problems, stops = _capture_flag_problems(caps)
+    if stops or not caps.get("capture_responses", False):
+        return problems, stops
     platform = str(_cap(caps, "platformName") or "android").strip()
     if platform.lower() != "android":
         return [f"capture_responses: true does nothing on {platform}: Wait For Response needs Android"], False

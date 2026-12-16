@@ -54,6 +54,15 @@ driver_sources:
 """
 CHROME = "platformName: Android, deviceName: pixel, browserName: Chrome"
 RECREATE_OFF = ("warn", "recreateChromeDriverSessions: true turns capture_responses off: Wait For Response fails")
+SELENIUM_CONFIG = """\
+elements_sources:
+  - selenium_find_element: {{enabled: true}}
+driver_sources:
+  - selenium:
+      enabled: true
+      url: 'http://127.0.0.1:4444'
+      capabilities: {{browserName: chrome{caps}}}
+"""
 
 
 def _write_config(tmp_path, answers=None, raw=None) -> str:
@@ -98,5 +107,17 @@ class TestValidateProject:
     ], ids=["a value that is not a boolean", "recreateChromeDriverSessions", "appium:recreateChromeDriverSessions",
             "recreateChromeDriverSessions in appium:options", "an iOS session", "an Android Chrome session that captures"])
     def test_the_appium_settings_row_names_a_capture_responses_that_cannot_work(self, tmp_path, caps, expected):
-        rows = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=APPIUM_CONFIG.format(caps=caps)))}
-        assert (rows["config: appium settings"].status, rows["config: appium settings"].detail) == expected
+        row = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=APPIUM_CONFIG.format(caps=caps)))}[
+            "config: appium settings"]
+        status, detail = expected
+        assert (row.status, row.detail) == (status, detail)
+
+    @pytest.mark.parametrize(("caps", "status", "detail"), [
+        (", capture_responses: 'true'", "fail", "capture_responses must be true or false: the session does not start"),
+        (", capture_responses: true", "ok", "required settings present"),
+        ("", "ok", "required settings present"),
+    ], ids=["a value that is not a boolean", "capture_responses: true", "no capture_responses"])
+    def test_the_selenium_settings_row_names_a_capture_responses_that_stops_the_session(self, tmp_path, caps, status, detail):
+        row = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=SELENIUM_CONFIG.format(caps=caps)))}[
+            "config: selenium settings"]
+        assert (row.status, row.detail) == (status, detail)
