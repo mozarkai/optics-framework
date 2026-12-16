@@ -172,7 +172,7 @@ def test_accept_handoff_is_bounded_and_resumes_without_losing_connections():
         second, _ = _poll_accept(sock)
         assert listener.wait_accepted(2)
         third, _ = _poll_accept(sock)
-        assert [first, second, third] == listener.connections
+        assert listener.connections == [first, second, third]
         assert not any(conn.closed.is_set() for conn in listener.connections)
     finally:
         sock.close()
