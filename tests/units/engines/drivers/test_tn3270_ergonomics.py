@@ -299,12 +299,12 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     assert "json" not in captured["kwargs"]
 
     fc.invoke_api("zosmf.json_str")
-    assert captured["kwargs"]["json"] == "hello-json"
-    assert "data" not in captured["kwargs"]
+    assert captured["kwargs"]["data"] == b'"hello-json"'
+    assert captured["kwargs"]["headers"]["Content-Type"] == "application/json"
 
     fc.invoke_api("zosmf.default_no_ct")
-    assert captured["kwargs"]["json"] == "hello-default"
-    assert "data" not in captured["kwargs"]
+    assert captured["kwargs"]["data"] == b'"hello-default"'
+    assert captured["kwargs"]["headers"]["Content-Type"] == "application/json"
 
     har_text = (tmp_path / "api_details.har").read_text(encoding="utf-8")
     log_text = (tmp_path / "api_details.log").read_text(encoding="utf-8")
