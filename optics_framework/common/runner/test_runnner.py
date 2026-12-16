@@ -85,6 +85,9 @@ class Runner:
     _device: Optional[str] = None
     _case_start_error: str | None = None
     _case_scope_devices: set[str] | None = None
+    _module_results: Dict[tuple[str, str], ModuleResult]
+    _keyword_results: Dict[tuple[str, str, str], KeywordResult]
+    _case_nodes: Dict[str, TestCaseNode]
 
     def _start_case_scope(self, node: TestCaseNode, dry_run: bool) -> bool:
         if dry_run or not self.config.case_isolation or not node.starts_case_scope:
@@ -377,6 +380,14 @@ class TestRunner(Runner):
         self.config = session.config
         self.event_manager = event_manager
         self._clear_failure()
+        self._module_results = {}
+        self._keyword_results = {}
+        self._case_nodes = {}
+        _case_node = self.test_cases
+        while _case_node:
+            # First node of a name wins, as the scan in _process_test_case found it.
+            self._case_nodes.setdefault(_case_node.name, _case_node)
+            _case_node = _case_node.next
         self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
@@ -448,6 +459,17 @@ class TestRunner(Runner):
                 test_result.modules = []
             test_state[current_test.name] = test_result
             current_test = current_test.next
+        self._module_results = {
+            (test_result.name, module_result.id): module_result
+            for test_result in test_state.values()
+            for module_result in test_result.modules
+        }
+        self._keyword_results = {
+            (test_result.name, module_result.id, keyword_result.id): keyword_result
+            for test_result in test_state.values()
+            for module_result in test_result.modules
+            for keyword_result in module_result.keywords
+        }
         self.result_printer.test_state = test_state
         internal_logger.debug(
             "Initialized test_state: %s with %d modules",
@@ -485,20 +507,36 @@ class TestRunner(Runner):
             raise ValueError(f"Test case {test_case_name} not found in test_state")
         if module is None:
             return test_result
-        for module_result in test_result.modules:
-            if module_result.id == module.id:
-                if keyword_id is None:
-                    return module_result
-                for keyword_result in module_result.keywords:
-                    if keyword_result.id == keyword_id:
-                        internal_logger.debug(
-                            f"Found keyword: {keyword_result.name} (id: {keyword_id})"
-                        )
-                        return keyword_result
+        module_results = getattr(self, "_module_results", None)
+        if module_results is None:
+            self._module_results = module_results = {}
+        module_result = module_results.get((test_case_name, module.id))
+        if module_result is None:
+            module_result = next(
+                (one for one in test_result.modules if one.id == module.id), None
+            )
+            if module_result is None:
+                raise ValueError(f"Module {module.name} not found in test_state")
+            module_results[(test_case_name, module.id)] = module_result
+        if keyword_id is None:
+            return module_result
+        keyword_results = getattr(self, "_keyword_results", None)
+        if keyword_results is None:
+            self._keyword_results = keyword_results = {}
+        keyword_result = keyword_results.get((test_case_name, module.id, keyword_id))
+        if keyword_result is None:
+            keyword_result = next(
+                (one for one in module_result.keywords if one.id == keyword_id), None
+            )
+            if keyword_result is None:
                 raise ValueError(
                     f"Keyword id {keyword_id} not found in module {module.name}"
                 )
-        raise ValueError(f"Module {module.name} not found in test_state")
+            keyword_results[(test_case_name, module.id, keyword_id)] = keyword_result
+        internal_logger.debug(
+            f"Found keyword: {keyword_result.name} (id: {keyword_id})"
+        )
+        return keyword_result
 
     def _step_resolves(self, module_name: str) -> bool:
         definition = (
@@ -1004,9 +1042,11 @@ class TestRunner(Runner):
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
         test_case_result = self._init_test_case(test_case)
-        current = self.test_cases
-        while current and current.name != test_case:
-            current = current.next
+        current = getattr(self, "_case_nodes", {}).get(test_case)
+        if current is None:
+            current = self.test_cases
+            while current and current.name != test_case:
+                current = current.next
         if not current:
             self._update_status(
                 test_case_result,
