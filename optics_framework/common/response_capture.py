@@ -4,10 +4,13 @@ an Appium config sets the ChromeDriver performance log to a level that capture w
 from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from optics_framework.common.config_handler import Config, DependencyConfig, Sources
+from optics_framework.common.runner.step_params import is_keyword_param
 from optics_framework.common.utils import promote_appium_options
 
 CAPTURE_RESPONSES = "capture_responses"
 _WAIT_FOR_RESPONSE = "wait_for_response"
+# The param that names the module a flow-control keyword always runs, as runs_module marks it on the keyword.
+_MODULE_PARAMS = {"execute_module": "module_name", "run_loop": "target"}
 
 
 def reads_responses_when_asked(driver: str, capabilities: Mapping[str, Any]) -> bool:
@@ -31,8 +34,10 @@ def _modules_a_step_runs(keyword: str, params: Sequence[Any]) -> list[str]:
     """The names of the modules a flow-control step may run: an Execute Module or Run Loop module, a Condition's
     targets and else target, and a condition that names a module, which a ``!`` before it inverts."""
     texts = [str(param) for param in params]
-    if keyword in ("execute_module", "run_loop"):
-        return texts[:1]
+    if keyword in _MODULE_PARAMS:
+        named = [text.split("=", 1) for text in texts if is_keyword_param(text)]
+        given = [value for name, value in named if name.strip() == _MODULE_PARAMS[keyword]]
+        return [text.strip(" ") for text in (given or texts)[:1]]
     if keyword != "condition":
         return []
     paired = len(texts) - len(texts) % 2

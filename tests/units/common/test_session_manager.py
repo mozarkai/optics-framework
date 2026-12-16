@@ -139,9 +139,11 @@ BROWSE = [("Press Element", ["Home"])]
     (("Condition", ["!Checkout", "Browse"]), True),
     (("Run Loop", ["Checkout", "2"]), True),
     (("Execute Module", ["Checkout"]), True),
+    (("Execute Module", ["module_name=Checkout"]), True),
     (("Condition", ["${paid} == 0", "Browse"]), None),
 ], ids=["a Condition target", "a Condition's else target", "a module a Condition runs as its condition",
-        "a Run Loop target", "an Execute Module module", "a Condition whose modules wait for none"])
+        "a Run Loop target", "an Execute Module module", "an Execute Module module named as module_name=",
+        "a Condition whose modules wait for none"])
 def test_a_module_that_a_flow_control_step_runs_waits_for_what_that_module_waits_for(tmp_path, step, captured):
     modules = {"Checkout": CHECKOUT, "Browse": BROWSE, "Order": [("Launch App", []), step]}
     assert _captured_on(tmp_path, {"PH1": "Order"}, modules) == {"PH1": captured}
