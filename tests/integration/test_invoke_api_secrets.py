@@ -153,6 +153,9 @@ def _project(tmp_path, port: int) -> None:
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
         # A stored response holds each secret JSON-escaped, and the request log prints the body escaped once more.
         "replay": {"name": "Replay", "endpoint": "/replay", "request": {"method": "POST", "body": {"previous": "${login_response}"}}},
+        # Escaped names after an auth scheme, and inside JSON text that escapes a slash, are templates, not credentials.
+        "template": {"name": "Template", "endpoint": "/template", "request": {"method": "POST", "headers": {"X-Session-Token": "Bearer $${session_token}"},
+                                                                                "body": '{"note_token": "$${refresh\\/path}"}'}},
         "renew": {"name": "Renew", "endpoint": "/renew", "request": {"method": "POST", "body": f'{{"refresh_token": "{TEXT_BODY_TOKEN}", "password": "{ESCAPED_SLASH_PASSWORD}"}}'}},
         "beacon": {"name": "Beacon", "endpoint": "/beacon",
                    "request": {"method": "POST", "headers": {"Content-Type": "text/plain"}, "body": json.dumps({"password": BEACON_PASSWORD})}},
@@ -173,6 +176,7 @@ def _project(tmp_path, port: int) -> None:
         "Sign In,Invoke API,demo.login,store_as=login_response\n"
         "Sign In,Invoke API,demo.oauth,store_as=oauth_response\n"
         "Sign In,Invoke API,demo.replay\n"
+        "Sign In,Invoke API,demo.template\n"
         "Sign In,Invoke API,demo.renew\n"
         "Sign In,Invoke API,demo.beacon\n"
         "Sign In,Invoke API,demo.signup\n"
@@ -197,13 +201,14 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     failures = {case.get("name"): case.find("failure") for case in suite.findall("testcase")}
     assert {name: None if failure is None else failure.get("code") for name, failure in failures.items()} == {"Sign in": None, "Old host": "E0401"}
 
-    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (replay_path, _, replay_body), (_, _, renew_body), (_, _, beacon_body), (_, _, signup_body) = backend.received
+    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (replay_path, _, replay_body), (_, template_headers, template_body), (_, _, renew_body), (_, _, beacon_body), (_, _, signup_body) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
         "/login?template=$%7Bsession_token%7D", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token",
                                                 "refresh_token_template": "${refresh_token}", "new_password": BRACED_PASSWORD,
                                                 "old_password": SHORT_BRACED_PASSWORD})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     assert (replay_path, json.loads(replay_body["previous"])["body"]["renewal"]) == ("/replay", {"value": NESTED})
+    assert (template_headers["X-Session-Token"], template_body) == ("Bearer ${session_token}", {"note_token": "${refresh/path}"})
     assert (renew_body, beacon_body) == ({"refresh_token": TEXT_BODY_TOKEN, "password": "the-slashed/password-4"}, {"password": BEACON_PASSWORD})
     assert signup_body == {"user": ["asha"], "password": [FORM_PASSWORD]}
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
@@ -224,6 +229,8 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert '"key": "environment"' in logs
     assert '"refresh_token_template": "${refresh_token}"' in logs
     assert '"session_token_template": "${session_token}"' in logs
+    assert "'X-Session-Token': 'Bearer ${session_token}'" in logs
+    assert "'note_token': '${refresh/path}'" in logs
     assert '"issued_at": "2026-12-02T10:00:00Z"' in logs
     # An object under a secret-named extract that names its secrets: only those are, the rest stays readable.
     assert '"expires_in": 86400' in logs

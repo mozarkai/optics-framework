@@ -1492,13 +1492,14 @@ class FlowControl:
 
     def _learn_secrets(self, texts: set[str], literals: set[str]) -> None:
         """Mask each text a call teaches, measured as sent, but not one made only of ``${name}``s its file escapes (with
-        spaces or quotes around them): masking that would hide every later ``${name}`` in the logs. A credential that
-        holds one is masked whole."""
+        spaces or quotes around them, or after an auth scheme): masking that would hide every later ``${name}`` in the
+        logs. A credential that holds one is masked whole."""
         def kept(text: str) -> bool:
             rest = text
             for literal in literals:
                 rest = rest.replace(literal, "")
-            return bool(rest.strip(" \t\r\n\"'"))
+            left = rest.strip(" \t\r\n\"'")
+            return bool(left) and (rest == text or left.lower() not in http_secrets.AUTH_SCHEMES)
         self._remember_secrets({text for text in texts if kept(text)}, http_secrets.LEARNED_SECRET_MIN_LENGTH)
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
@@ -1785,14 +1786,24 @@ def _extract_matches_quietly(data: Any, path: str) -> list[Any]:
 
 
 def _escaped_literals(written: Any) -> set[str]:
-    """Each ``${name}`` an API file's value escapes as ``$${name}``, at any depth: text it sends as it is, never a credential."""
+    """Each ``${name}`` an API file's value escapes as ``$${name}``, at any depth: text it sends as it is, never a
+    credential. One that JSON text writes with an escape (``$${a\\/b}``) is also taken as the body holds it."""
     if isinstance(written, str):
-        return {written[ref.start:ref.end] for ref in utils.var_refs(written) if ref.escaped}
+        literals = {written[ref.start:ref.end] for ref in utils.var_refs(written) if ref.escaped}
+        return literals | {held for literal in literals if (held := _json_string_held(literal)) is not None}
     if isinstance(written, dict):
         written = list(written.values())
     if not isinstance(written, list):
         return set()
     return {literal for item in written for literal in _escaped_literals(item)}
+
+
+def _json_string_held(text: str) -> str | None:
+    """What ``text`` reads as inside a JSON string, or None when it cannot sit in one."""
+    try:
+        return json.loads(f'"{text}"')
+    except ValueError:
+        return None
 
 
 def _join_api_url(base_url: str, endpoint: str) -> str:
