@@ -12,7 +12,6 @@ from contextvars import ContextVar
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from rich.console import Console
 from rich.logging import RichHandler
-from requests.utils import requote_uri
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote
 from pathlib import Path
@@ -329,8 +328,14 @@ _ESCAPES: tuple[Callable[[str], str], ...] = (
 )
 
 
+def _requote_uri(text: str) -> str:
+    from requests.utils import requote_uri  # imported here: the CLI loads this module for every command, even --help
+
+    return requote_uri(text)
+
+
 # As requests writes a URL, as a form body or a query string encodes a value (a space as ``+``), and as one part of a URL.
-_URL_ESCAPES: tuple[Callable[[str], str], ...] = (requote_uri, quote_plus, functools.partial(quote, safe=""))
+_URL_ESCAPES: tuple[Callable[[str], str], ...] = (_requote_uri, quote_plus, functools.partial(quote, safe=""))
 _PERCENT_TRIPLET = re.compile(r"%[0-9A-F]{2}")
 # As XML and HTML write text and an attribute, one table per writer; an attribute holds a tab, line feed or carriage
 # return only as a reference.
@@ -377,7 +382,8 @@ def _written_forms(secret: str) -> frozenset[str]:
     lines = secret.splitlines()
     if len(lines) > 1:
         forms |= {form for line in lines if len(line.strip()) >= MIN_SECRET_LENGTH for form in _written_forms(line)}
-    return frozenset(forms)
+    # A URL decodes what it need not escape (%61 is "a"), and a form shorter than a secret may be would mask ordinary text.
+    return frozenset(form for form in forms if len(form) >= min(len(secret), MIN_SECRET_LENGTH))
 
 
 def _occurrences(text: str, form: str):

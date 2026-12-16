@@ -88,6 +88,23 @@ def test_a_secret_no_url_can_hold_is_masked_without_failing_the_log_call():
     assert lines == ["password **** at 50% and '****'"]
 
 
+def test_a_secret_whose_url_form_is_too_short_to_mask_leaves_other_text_alone():
+    lines: list[str] = []
+    logger = logging.getLogger("test.short_url_form_secret")
+    logger.addFilter(SecretMaskingFilter())
+    logger.addHandler(_Collect(lines))
+    logger.propagate = False
+
+    def log() -> None:
+        # requests decodes %61%62 to "ab", which would mask every "ab" a log writes.
+        register_secret(set(), "password", "%61%62")
+        logger.warning("about a tab, password %s", "%61%62")
+
+    contextvars.copy_context().run(log)
+
+    assert lines == ["about a tab, password ****"]
+
+
 # Each line writes the secret as one serializer escapes it; the logger, a saved page source and a browser console line
 # all mask it.
 @pytest.mark.parametrize(

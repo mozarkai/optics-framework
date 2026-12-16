@@ -27,6 +27,8 @@ LISTED_TOKEN = "the-listed-renewal-11"
 TYPED_TOKEN = "the-typed-renewal-12"
 # After an auth scheme a value is a credential, even under a key that only describes one.
 TYPED_SCHEME = "the-scheme-token-13"
+# Its secret-named keys hold no text, so the object is a secret whole, as one that names none.
+CLEARED_TOKEN = "the-cleared-renewal-14"
 # Sent in a body the API file writes as JSON text.
 TEXT_BODY_TOKEN = "the-text-body-refresh-7"
 # As the text writes it, with the escaped slash JSON allows.
@@ -54,7 +56,7 @@ QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
 SECRETS = (
     PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
-    TYPED_TOKEN, TYPED_SCHEME, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
+    TYPED_TOKEN, TYPED_SCHEME, CLEARED_TOKEN, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
     CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE,
     FOLDED_COOKIE,
 )
@@ -103,7 +105,7 @@ class _Backend(BaseHTTPRequestHandler):
             "renewals": [{"value": FALLBACK_TOKEN}, {"token": KEYED_TOKEN, "expires_in": 7200}],
             "bundle": {"renewals": [{"value": LISTED_FALLBACK}, {"token": LISTED_TOKEN, "expires_in": 1800}]},
             "typed": {"value": TYPED_TOKEN, "token_type": "Bearer"}, "refresh_token_expires_at": "2026-12-03T10:00:00Z",
-            "auth_type": f"Bearer {TYPED_SCHEME}",
+            "auth_type": f"Bearer {TYPED_SCHEME}", "cleared": {"refresh_token": None, "password_expired": False, "value": CLEARED_TOKEN},
         }
         self._reply(json.dumps(answer), cookies=(f"session={COOKIE}; Path=/", f"sid={REFUSED_COOKIE}; Domain=example.com", f'pref="{QUOTED_COOKIE}"; Path=/',
                                                        f"fold=the-first-folded-cookie; Expires=Wed, 21 Oct 2037 07:28:00 GMT, refold={FOLDED_COOKIE}; Path=/"))
@@ -137,7 +139,7 @@ def _project(tmp_path, port: int) -> None:
             },
             "expected_result": {
                 "expected_status": 200,
-                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed"},
+                "extract": {"result": "$", "access_token": "$.grant", "login_otp": "$.code", "refresh_token": "$.renewal", "session_token": "$.session", "backup_token": "$.renewals[*]", "renewal_token": "$.bundle", "typed_token": "$.typed", "cleared_token": "$.cleared"},
             },
         },
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},

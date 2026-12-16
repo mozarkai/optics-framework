@@ -63,9 +63,9 @@ def named_texts(value: Any) -> set[str]:
     """
     if isinstance(value, list):
         return {text for item in value for text in named_texts(item)}
-    keyed = _under_secret_keys(value)
-    if keyed:
-        return {text for item in keyed for text in named_texts(item)}
+    # Keys that name a secret but hold no text ({"refresh_token": null}) name none, so the object stays a secret whole.
+    if found := {text for item in _under_secret_keys(value) for text in named_texts(item)}:
+        return found
     if isinstance(value, dict):
         return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
     text = scalar_text(value)
