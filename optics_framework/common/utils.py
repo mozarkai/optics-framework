@@ -1014,6 +1014,7 @@ def save_interactable_elements(elements, output_dir):
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(mask_secret_values(elements), f, indent=2, ensure_ascii=False)
 
+
 def parse_json(text: str, name: str, *, code: Code = Code.E0501, show_key: bool = True, **options: Any) -> Any:
     """Parse JSON a test author wrote, refusing a key written twice in one object with ``code``; ``name`` labels the error.
 
