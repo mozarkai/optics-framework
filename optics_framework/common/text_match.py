@@ -60,18 +60,35 @@ def _normalized(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip()
 
 
-def label_key(text: str) -> str:
+def _visible(text: str) -> str:
+    return "".join(char for char in _normalized(text) if unicodedata.category(char) != "Cf")
+
+
+def _label_key(text: str) -> str:
     """A label as a person reads it: no invisible characters, case and spacing folded, no closing punctuation."""
-    visible = "".join(char for char in _normalized(text) if unicodedata.category(char) != "Cf")
-    return " ".join(visible.casefold().split()).rstrip(".,:;!?…").rstrip()
+    return " ".join(_visible(text).casefold().split()).rstrip(".,:;!?…").rstrip()
 
 
 def same_label(have: str, wanted: str) -> bool:
     """Whether two labels read the same: equal as written, else equal once normalized, with or without their spaces."""
     if have == wanted:
         return True
-    have_key, wanted_key = label_key(have), label_key(wanted)
+    have_key, wanted_key = _label_key(have), _label_key(wanted)
     return bool(wanted_key) and (have_key == wanted_key or have_key.replace(" ", "") == wanted_key.replace(" ", ""))
+
+
+def holds_words(have: str, wanted: str, ignore_case: bool = True) -> bool:
+    """Whether label ``have`` shows the words of ``wanted`` whole and side by side, so ``Sign in`` is in
+    ``Sign in with email`` but ``Account Found`` is not in ``Account Not Found``."""
+    have_words, wanted_words = _label_words(have, ignore_case), _label_words(wanted, ignore_case)
+    size = len(wanted_words)
+    return size > 0 and any(have_words[i:i + size] == wanted_words for i in range(len(have_words) - size + 1))
+
+
+def _label_words(text: str, ignore_case: bool) -> list[str]:
+    """Its words and signs, so ``A+`` and ``A-`` or ``₹500`` and ``$500`` stay apart, without closing punctuation."""
+    visible = (_visible(text).casefold() if ignore_case else _visible(text)).rstrip(".,:;!?… ")
+    return [visible[start:end] for start, end in token_spans(visible)]
 
 
 def _in_word(char: str) -> bool:
