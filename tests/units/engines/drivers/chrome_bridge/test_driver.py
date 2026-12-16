@@ -41,7 +41,14 @@ def tab_handler(method: str, params: dict[str, Any]) -> Any:
 
 
 def test_tab_lock_contention_and_dead_owner(broker, client):
-    with FakeExtensionHost(label="Work", handler=tab_handler):
+    handed_back = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "tabs.disown":
+            handed_back.append(params["tabId"])
+        return tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
         holder = REAL_POPEN([sys.executable, "-c", HOLDER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         owner = None
         try:
@@ -64,6 +71,7 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
             holder.stdin.close()
             holder.stdout.close()
         wait_until(lambda: not pid_alive(owner), what="the lock's owner to end")
+        wait_until(lambda: handed_back == [TAB["tab"]["id"]], timeout=15.0, what="the killed run's tab to be handed back")
         successor = Chrome({"capabilities": ATTACH})
         assert successor.launch_app() is not None
         successor.terminate()

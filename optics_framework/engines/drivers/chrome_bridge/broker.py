@@ -64,7 +64,7 @@ LOCKED_METHODS = frozenset({
     "dialog.disarm",
 })
 IDLE_EXIT_S = 600.0
-_IDLE_CHECK_S = 30.0
+_WATCH_S = 5.0
 _STOP_GRACE_S = 2.0
 _PREDECESSOR_EXIT_S = _STOP_GRACE_S + 2.0
 _HANDSHAKE_TIMEOUT_S = 5.0
@@ -508,9 +508,22 @@ class ChromeBridgeBroker:
         if not self._streams:
             self._idle_since = time.monotonic()
 
-    async def _exit_when_idle(self) -> None:
+    def _hand_back_tabs_of_killed_runs(self) -> None:
+        """a killed run ran no teardown, so its tab would keep what the run set on it, such as answering the user's dialogs."""
+        for key, lock in list(self._locks.items()):
+            if pid_alive(lock.owner_pid):
+                continue
+            del self._locks[key]
+            instance_id, tab_id = key
+            conn = self.extensions.get(instance_id)
+            if conn is not None:
+                # nobody waits for the reply: the id is not pending, so it is dropped
+                _send_line(conn.writer, {"id": secrets.token_hex(8), "method": "tabs.disown", "params": {"tabId": tab_id}})
+
+    async def _watch(self) -> None:
         while not self.stop.is_set():
-            await asyncio.sleep(_IDLE_CHECK_S)
+            await asyncio.sleep(_WATCH_S)
+            self._hand_back_tabs_of_killed_runs()
             if not self._streams and time.monotonic() - self._idle_since >= IDLE_EXIT_S:
                 self.stop.set()
 
@@ -520,9 +533,9 @@ class ChromeBridgeBroker:
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(sig, self.stop.set)
-        idle = asyncio.create_task(self._exit_when_idle())
+        watch = asyncio.create_task(self._watch())
         await self.stop.wait()
-        idle.cancel()
+        watch.cancel()
         server.close()
         for writer in self._streams:
             writer.close()
