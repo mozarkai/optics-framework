@@ -3,11 +3,11 @@
 import time
 from typing import Any
 
-from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
+from selenium.common.exceptions import InvalidSelectorException, JavascriptException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
 from optics_framework.common import poll_wait, utils
-from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS
+from optics_framework.engines.drivers.web_visibility import VISIBLE_FLAGS_JS, VISIBLE_RECTS_JS
 
 _RENDERED = "//*[not(self::script or self::style or self::noscript or self::template)]"
 # WebDriver lets send_keys fill a file input it cannot interact with, and Selenium cannot answer a file chooser, so a
@@ -18,18 +18,76 @@ _VISIBLE_FLAGS = (
     ".map((shown, i) => shown || (fileInputs && els[i].matches('input[type=file]')));"
 )
 _POLL_INTERVAL_S = 0.25
+# One in-page pass answering every bare-text query at once: the winner (the first query with a
+# match past the wanted index, as _queries orders them) plus each query's visible count.
+_BATCH_PROBE_JS = (
+    "const [specs, onScreen, fileInputs, wanted, visibleOnly] = arguments;"
+    "const els = Array.from(document.querySelectorAll('*'));"
+    f"const rects = ({VISIBLE_RECTS_JS})(els, onScreen);"
+    r"""
+    const norm = (s) => (s == null ? '' : String(s).replace(/\s+/g, ' ').trim());
+    const rendered = (el) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName);
+    const textNodes = (el) => Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => norm(n.textContent));
+    const linkTextOf = (el) => norm(el.innerText !== undefined ? el.innerText : el.textContent);
+    const byIndex = (fn) => els.map((el, i) => (fn(el, i) ? i : -1)).filter((i) => i >= 0);
+    const matchSpec = (spec) => {
+        const v = spec.value;
+        const needle = norm(v);
+        switch (spec.kind) {
+            case 'textExact': return byIndex((el) => rendered(el) && textNodes(el).some((t) => t === needle));
+            case 'textContains': return byIndex((el) => rendered(el) && textNodes(el).some((t) => t.includes(needle)));
+            case 'id': return byIndex((el) => el.getAttribute('id') === v);
+            case 'name': return byIndex((el) => el.getAttribute('name') === v);
+            case 'class': return (!v || /\s/.test(v)) ? [] : byIndex((el) => el.classList.contains(v));
+            case 'tag': return byIndex((el) => el.tagName.toLowerCase() === String(v).toLowerCase());
+            case 'linkText': return byIndex((el) => el.tagName === 'A' && linkTextOf(el) === needle);
+            case 'linkPartial': return byIndex((el) => el.tagName === 'A' && linkTextOf(el).includes(needle));
+            case 'css': return byIndex((el) => el.matches(v));
+            case 'xpath': {
+                const snap = document.evaluate(v, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                const found = [];
+                for (let i = 0; i < snap.snapshotLength; i++) {
+                    const n = snap.snapshotItem(i);
+                    if (n.nodeType === 1) found.push(els.indexOf(n));
+                }
+                return found.filter((i) => i >= 0);
+            }
+            default: return [];
+        }
+    };
+    const counts = [];
+    let found = null;
+    for (const spec of specs) {
+        let matched = [];
+        try { matched = matchSpec(spec); } catch (e) { matched = []; }
+        const visible = visibleOnly
+            ? matched.filter((i) => rects[i] !== null || (fileInputs && els[i].matches('input[type="file"]')))
+            : matched;
+        counts.push(visible.length);
+        if (found === null && visible.length > wanted) found = els[visible[wanted]];
+    }
+    return {found: found, counts: counts};
+    """
+)
+_FALLBACK = object()  # the batched script refused: probe per query, as before
 
 
 def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True, on_screen: bool = False, timeout_s: float = 0.0) -> Any:
     """The ``index``-th (visible) match of ``element``, or ``None`` after ``timeout_s``; see ``playwright_locator.find``."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, utils.strict_element_match(driver))
+    strict = utils.strict_element_match(driver)
+    queries = _queries(element, strict)
+    specs = _batched_specs(element, strict)
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
-        for query in queries:
-            matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
-            if len(matches) > index:
-                return matches[index]
+        outcome = _batched_once(webdriver, specs, index, visible_only, on_screen, not on_screen) if specs is not None else _FALLBACK
+        if outcome is _FALLBACK:
+            for query in queries:
+                matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
+                if len(matches) > index:
+                    return matches[index]
+        elif outcome["found"] is not None:
+            return outcome["found"]
         if looks.over():
             return None
 
@@ -37,7 +95,33 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
 def count(driver: Any, element: str) -> int:
     """How many visible nodes the first query of ``element`` with a visible match finds."""
     webdriver = driver.require_webdriver()
+    specs = _batched_specs(element, utils.strict_element_match(driver))
+    if specs is not None:
+        outcome = _batched_once(webdriver, specs, 0, True, False, False)
+        if outcome is not _FALLBACK:
+            return next((found for found in outcome["counts"] if found), 0)
     return next((len(m) for q in _queries(element, utils.strict_element_match(driver)) if (m := _matches(webdriver, q, True, False))), 0)
+
+
+def _batched_specs(element: str, strict: bool) -> list[dict] | None:
+    """The bare-text queries of ``_queries`` as probe specs, or ``None`` outside the bare-text path."""
+    if utils.determine_element_type(element) != "Text":
+        return None
+    value = utils.without_prefix(element, "text=")
+    if strict:
+        return [{"kind": "textExact", "value": value}]
+    return [
+        {"kind": kind, "value": value}
+        for kind in ("textExact", "textContains", "id", "name", "class", "tag", "linkText", "linkPartial", "css", "xpath")
+    ]
+
+
+def _batched_once(webdriver: Any, specs: list[dict], index: int, visible_only: bool, on_screen: bool, file_inputs: bool) -> Any:
+    """One batched probe: ``{"found": element-or-None, "counts": [...]}``, or ``_FALLBACK`` when the page refuses the script."""
+    try:
+        return webdriver.execute_script(_BATCH_PROBE_JS, specs, on_screen, file_inputs, index, visible_only)
+    except (InvalidSelectorException, StaleElementReferenceException, JavascriptException):
+        return _FALLBACK
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
