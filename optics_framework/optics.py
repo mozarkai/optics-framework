@@ -10,6 +10,7 @@ from typing import (
     TypeVar,
     cast,
     get_type_hints,
+    overload,
     ParamSpec,
 )
 from functools import wraps
@@ -91,8 +92,19 @@ def _extract_fallback_keys(func: Callable[..., Any]) -> List[str]:
     ]
 
 
-def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn."""
+@overload
+def fallback_params(func: T) -> T: ...
+@overload
+def fallback_params(*, own_vars: tuple[str, ...]) -> Callable[[T], T]: ...
+def fallback_params(func: Optional[T] = None, *, own_vars: tuple[str, ...] = ()) -> T | Callable[[T], T]:
+    """Each value of a ``fallback_str`` param, and of each ``${name}`` the device in use holds, is tried in turn.
+
+    ``own_vars`` names the params whose inline ``${name}`` the keyword resolves itself, as the runner leaves them.
+    """
+    if func is None:
+        return lambda f: fallback_params(f, own_vars=own_vars)
+    fallback_keys = _extract_fallback_keys(func)
+
     @wraps(func)
     def wrapper(self, *args, **kwargs):
         target = self._target()
@@ -103,8 +115,8 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
         bound.apply_defaults()
         call_args = {k: v for k, v in bound.arguments.items() if k != "self"}
         fallback_lists = {
-            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]))
-            for k in _extract_fallback_keys(func)
+            k: utils.with_known_values(target.session.elements, fallback.normalize_values(k, call_args[k]), inline=k not in own_vars)
+            for k in fallback_keys
             if call_args.get(k) is not None
         }
         keys = list(fallback_lists)
@@ -115,7 +127,7 @@ def fallback_params(func: Callable[..., Any]) -> Callable[..., Any]:
             element_pool=fallback_lists.get("element", ()),
         )
 
-    return wrapper
+    return cast(T, wrapper)
 
 
 def _forwards(owner: str, target: Optional[str] = None) -> Callable[[T], T]:
@@ -1479,7 +1491,7 @@ class Optics:
 
     @keyword("Read Data")
     @renamed_params(element="input_element", file_path="source")
-    @fallback_params
+    @fallback_params(own_vars=("query",))
     @_forwards("flow_control")
     def read_data(
         self, input_element: str, source: fallback_str, query: fallback_str = ""
