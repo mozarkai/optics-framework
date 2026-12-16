@@ -52,9 +52,10 @@ class ImageInterface(ABC):
         hits, annotated = [], None
         for element in elements:
             try:
-                found, marked = self.assert_elements(input_data.copy(), [element], "any")
+                outcome = self.assert_elements(input_data.copy(), [element], "any")
             except RuntimeError:  # TemplateMatch reports a miss by raising
-                found, marked = False, None
+                outcome = None
+            found, marked = outcome if outcome is not None else (False, None)
             hits.append(bool(found))
             if found and marked is not None:
                 annotated = marked

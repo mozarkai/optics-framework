@@ -144,6 +144,27 @@ class TestTemplateCache:
         assert helper.find_element(frame_b, "btn.bmp")[1] == (90 + 14, 70 + 10)
 
 
+class TestAssertEachDefault:
+    def test_an_engine_returning_none_for_a_miss_reads_as_absent(self, rng):
+        from optics_framework.common.image_interface import ImageInterface
+
+        class NoneOnMiss(ImageInterface):
+            def element_exist(self, input_data, reference_data):
+                return False, (None, None), None
+
+            def find_element(self, input_data, image, index=None):
+                return None
+
+            def assert_elements(self, input_data, elements, rule="any"):
+                return (True, input_data) if elements[0] == "present" else None
+
+        frame = noise(rng, 20, 30, 3)
+        hits, annotated = NoneOnMiss().assert_each(frame, ["present", "absent"])
+
+        assert hits == [True, False]
+        assert annotated is not None
+
+
 class TestAssertEach:
     def _helper_with(self, tmp_path, templates):
         helper = make_helper()
