@@ -1,5 +1,4 @@
 import json
-import re
 import os
 import time
 import uuid
@@ -1429,13 +1428,13 @@ def runner():
 """)
 
         test_code = "import pytest\n\n" + "".join(
-            f"def test_{i}_{re.sub(r'\W', '_', tc)}(runner):\n"
+            f"def test_{i}_{''.join(c if ('_' + c).isidentifier() else '_' for c in tc)}(runner):\n"
             f"    result = runner.execute_test_case_sync({tc!r}, dry_run={dry_run})\n"
             f"    assert result.status == 'PASS', 'Test case failed with status: ' + result.status\n"
             for i, tc in enumerate(test_cases)
         )
         internal_logger.debug(f"Generated test code:\n{test_code}", extra=extra)
-        with open(test_file_path, "w") as f:
+        with open(test_file_path, "w", encoding="utf-8") as f:
             f.write(test_code)
 
         for module_name in list(sys.modules):  # NOSONAR the loop deletes from sys.modules
