@@ -339,9 +339,24 @@ class ChromeBridgeBroker:
         del self._locks[match]
         return {"released": True}
 
+    def _any_held_lock(self, instance_id: str) -> tuple[int, TabLock] | None:
+        for key in list(self._locks):  # NOSONAR: _held_lock may drop expired dead-owner locks
+            if key[0] == instance_id and (held := self._held_lock(key)) is not None:
+                return key[1], held
+        return None
+
+    def _check_missing_tab_id(self, instance_id: str, method: str, tab_id: Any) -> None:
+        if method not in LOCKED_METHODS:
+            return
+        if tab_id is not None:
+            raise RequestError("bad_request", "'tabId' must be an integer.")
+        if (held := self._any_held_lock(instance_id)) is not None:
+            raise _locked(held[0], held[1])
+
     def _check_lock(self, instance_id: str, method: str, params: dict[str, Any]) -> None:
         tab_id = params.get("tabId")
         if not _is_int(tab_id):
+            self._check_missing_tab_id(instance_id, method, tab_id)
             return
         key = (instance_id, tab_id)
         held = self._held_lock(key)

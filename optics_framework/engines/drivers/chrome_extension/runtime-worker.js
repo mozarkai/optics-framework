@@ -135,6 +135,7 @@ let identityReady = null;
 let instanceId = null;
 let profileLabel = '';
 let controlEnabled = true;
+let controlEpoch = 0;
 let brokerMeta = { connected: false, browserName: 'Chromium', isDefault: false };
 
 const debuggerSessions = new Map();
@@ -379,7 +380,8 @@ async function dispatch(message) {
   await ensureIdentity();
   if (!controlEnabled && message.method !== 'bridge.reload') failPaused();
   const raw = message.params && typeof message.params === 'object' ? message.params : {};
-  const timeoutMs = clampNumber(raw.timeoutMs, DEFAULT_TIMEOUT_MS, 500, MAX_TIMEOUT_MS);
+  const minTimeout = message.method.startsWith('network.') ? 50 : 500;
+  const timeoutMs = clampNumber(raw.timeoutMs, DEFAULT_TIMEOUT_MS, minTimeout, MAX_TIMEOUT_MS);
   const params = { ...raw, timeoutMs, deadline: Date.now() + timeoutMs };
   return withTimeout(handler(params), timeoutMs, `${message.method} did not finish within ${timeoutMs} ms`);
 }
@@ -568,6 +570,7 @@ async function setLabel(newLabel) {
 
 async function setControl(enabled) {
   controlEnabled = Boolean(enabled);
+  if (!controlEnabled) controlEpoch += 1;
   await chrome.storage.local.set({ opticsControlEnabled: controlEnabled });
   if (!controlEnabled) {
     await revokeDialogControl();
@@ -1754,34 +1757,52 @@ function cdpSend(target, method, params = {}) {
   return chrome.debugger.sendCommand(target, method, params);
 }
 
+function controlLive(epoch) {
+  return controlEnabled && epoch === controlEpoch;
+}
+
+function restoreHold(session, key, existing, hold, epoch) {
+  if (hold && existing && controlLive(epoch)) session.holds.set(key, existing);
+  else session.holds.delete(key);
+}
+
+async function applyHold(target, session, { key, sig, data, commands, hold, epoch }) {
+  const existing = session.holds.get(key);
+  // Same commands are already in force (and some, like addVirtualAuthenticator, must not run twice); updated commands run.
+  const toRun = hold && existing?.sig === sig ? [] : commands;
+  if (hold) session.holds.set(key, { sig, data });
+  else session.holds.delete(key);
+  try {
+    for (const [method, args] of toRun) await cdpSend(target, method, args); // NOSONAR: the commands of a hold run in order.
+    if (hold && !controlLive(epoch)) failPaused();
+  } catch (error) {
+    restoreHold(session, key, existing, hold, epoch);
+    throw error;
+  }
+  return { held: [...session.holds.keys()] };
+}
+
 // Run the commands that turn on, or off, what a run holds on a tab under `key`; `data` is what the tab keeps for it.
 async function cdpHold(params, hold) {
+  const epoch = controlEpoch;
   const tab = await resolveTab(params, { checkOrigin: hold });
   const commands = Array.isArray(params.commands) ? params.commands : [];
   if (!commands.every(([method]) => HELD_METHODS.has(method))) fail('bad_params', 'A tab holds only the commands of HELD_METHODS.');
   // A tab with no session holds nothing, and a session only to say so would show Chrome's infobar.
   if (!hold && !debuggerSessions.has(tab.id)) return { held: [] };
-  const key = String(params.key);
-  return withDebugger(tab.id, async (target, session) => {
-    // A tab that holds the key already takes only its new data: its commands are in force, and some must not run twice.
-    const again = hold && session.holds.has(key);
-    if (hold) session.holds.set(key, params.data ?? null);
-    else session.holds.delete(key);
-    try {
-      for (const [method, args] of again ? [] : commands) await cdpSend(target, method, args); // NOSONAR: the commands of a hold run in order.
-      // A pause that came while the commands ran found no hold to drop.
-      if (hold && !controlEnabled) failPaused();
-    } catch (error) {
-      session.holds.delete(key);
-      throw error;
-    }
-    return { held: [...session.holds.keys()] };
-  });
+  const entry = { key: String(params.key), sig: JSON.stringify(commands), data: params.data ?? null, commands, hold, epoch };
+  return withDebugger(tab.id, (target, session) => applyHold(target, session, entry));
 }
 
 async function dropHolds(tabId) {
   debuggerSessions.get(tabId)?.holds.clear();
   await detachDebugger(tabId);
+}
+
+function headerValue(headers, lowerName) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === lowerName);
+  return key ? headers[key] : undefined;
 }
 
 // Where in the URL a part of a glob can end, lowest first, given where what comes before it can end. No place is
@@ -1812,13 +1833,15 @@ function urlFits(pattern, url) {
 // A request that fits a mock gets the run's answer, with the headers that let a page of another origin read it.
 // The preflight of such a request is allowed what it asks for, so the request itself is sent and gets the mock.
 function answerPaused(source, { requestId, request }) {
-  const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks') || [];
+  const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks')?.data || [];
   const mock = mocks.find((candidate) => urlFits(candidate.url, request.url));
   if (!mock) {
     cdpSend(source, 'Fetch.continueRequest', { requestId }).catch(() => {});
     return;
   }
-  const { Origin: origin, 'Access-Control-Request-Method': asked, 'Access-Control-Request-Headers': headers = '' } = request.headers;
+  const origin = headerValue(request.headers, 'origin');
+  const asked = headerValue(request.headers, 'access-control-request-method');
+  const headers = headerValue(request.headers, 'access-control-request-headers') || '';
   const cors = origin
     ? [{ name: 'Access-Control-Allow-Origin', value: origin }, { name: 'Access-Control-Allow-Credentials', value: 'true' }]
     : [];
@@ -1826,8 +1849,13 @@ function answerPaused(source, { requestId, request }) {
     ? { responseCode: 204, responseHeaders: [...cors, { name: 'Access-Control-Allow-Methods', value: asked }, { name: 'Access-Control-Allow-Headers', value: headers }] }
     : { responseCode: mock.status, responseHeaders: [...mock.headers, ...cors], body: mock.body };
   const fulfill = (phrase) => cdpSend(source, 'Fetch.fulfillRequest', { requestId, ...answer, ...phrase });
-  // Chrome refuses a status it has no phrase for, unless the answer brings one.
-  fulfill().catch(() => fulfill({ responsePhrase: 'Unknown' })).catch(() => {});
+  // Chrome refuses a status it has no phrase for, unless the answer brings one; fail the request rather than hang if both fail.
+  fulfill()
+    .catch(() => fulfill({ responsePhrase: 'Unknown' }))
+    .catch((error) => {
+      console.warn(`Optics mock fulfillment failed for ${request.url}: ${chromeErrorText(error)}`);
+      return cdpSend(source, 'Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
+    });
 }
 
 async function networkArm(params) {
@@ -1835,32 +1863,48 @@ async function networkArm(params) {
   return armNetwork(tab.id, params);
 }
 
+async function enableNetworkDomains(session, buffers) {
+  if (session.networkEnabled) return;
+  await cdpSend(session.target, 'Network.enable', {
+    maxResourceBufferSize: positiveInt(buffers.maxResourceBufferSize),
+    maxTotalBufferSize: positiveInt(buffers.maxTotalBufferSize),
+  });
+  await cdpSend(session.target, 'Performance.enable');
+  session.networkEnabled = true;
+}
+
+function assertArmLive(session, epoch, state = null, capture = null) {
+  const intact = !capture || state?.network === capture;
+  if (!controlLive(epoch) || !session.networkPinned || !intact) failPaused();
+}
+
+function ownsCapture(tabId, session, capture) {
+  return debuggerSessions.get(tabId) === session && (!capture || tabStates.get(tabId)?.network === capture);
+}
+
 // From now on the tab keeps its fetch and XHR events; the cut-off is Chrome's clock, which their timestamps share,
 // so the run can tell a request that began before the arm from one that began after it.
 async function armNetwork(tabId, buffers) {
+  const epoch = controlEpoch;
   const session = await attachDebuggerSession(tabId);
+  if (!controlLive(epoch)) failPaused();
   session.networkPinned = true;
   clearTimeout(session.idleTimer);
+  let capture = null;
   try {
-    if (!session.networkEnabled) {
-      await cdpSend(session.target, 'Network.enable', {
-        maxResourceBufferSize: positiveInt(buffers.maxResourceBufferSize),
-        maxTotalBufferSize: positiveInt(buffers.maxTotalBufferSize),
-      });
-      await cdpSend(session.target, 'Performance.enable');
-      session.networkEnabled = true;
-    }
+    await enableNetworkDomains(session, buffers);
+    assertArmLive(session, epoch);
     const state = tabState(tabId);
     // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
     const nextSeq = state.network?.nextSeq ?? 0;
-    state.network = { events: [], requests: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
+    capture = { events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
+    state.network = capture;
     const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
+    assertArmLive(session, epoch, state, capture);
     const cutoff = metrics.find((metric) => metric.name === 'Timestamp')?.value;
-    // A pause that came while the tab was armed found no capture to end.
-    if (!controlEnabled) failPaused();
     return { cutoff, nextSeq };
   } catch (error) {
-    await disarmNetwork(tabId);
+    if (ownsCapture(tabId, session, capture)) await disarmNetwork(tabId);
     throw error;
   }
 }
@@ -1873,14 +1917,24 @@ async function disarmNetwork(tabId) {
   const state = tabStates.get(tabId);
   if (state) state.network = null;
   const session = debuggerSessions.get(tabId);
-  if (!session?.networkPinned) return;
+  if (!session) return;
+  const hadNetwork = session.networkPinned || session.networkEnabled;
+  if (!hadNetwork) return;
   session.networkPinned = false;
   if (session.networkEnabled) {
     session.networkEnabled = false;
-    await cdpSend(session.target, 'Network.disable').catch(() => {});
+    // Set Network offline holds the Network domain open; only disable Network when no hold needs it.
+    if (!session.holds.has('network')) await cdpSend(session.target, 'Network.disable').catch(() => {});
     await cdpSend(session.target, 'Performance.disable').catch(() => {});
   }
   touchDebugger(session);
+}
+
+function admitRequest(network, params) {
+  if (!NETWORK_TYPES.has(params.type) || !originInList(params.documentURL, network.allowedOrigins)) return;
+  network.requests.add(params.requestId);
+  network.allowedIds.add(params.requestId);
+  if (network.allowedIds.size > MAX_NETWORK_EVENTS) network.allowedIds.delete(network.allowedIds.values().next().value);
 }
 
 function keepNetworkEvent(tabId, method, params) {
@@ -1888,9 +1942,7 @@ function keepNetworkEvent(tabId, method, params) {
   if (!network) return;
   // With allowed_origins, a request counts only when the page or frame that sent it is on the list: a tab that leaves
   // the list keeps none of what it sends there.
-  if (method === 'Network.requestWillBeSent' && NETWORK_TYPES.has(params.type) && originInList(params.documentURL, network.allowedOrigins)) {
-    network.requests.add(params.requestId);
-  }
+  if (method === 'Network.requestWillBeSent') admitRequest(network, params);
   if (!network.requests.has(params.requestId)) return;
   network.events.push({ seq: network.nextSeq, method, params: networkParams(method, params) });
   network.nextSeq += 1;
@@ -1925,11 +1977,14 @@ async function networkTake(params) {
 
 async function networkBody(params) {
   const tab = await resolveTab(params);
+  const network = tabStates.get(tab.id)?.network;
   const session = debuggerSessions.get(tab.id);
-  if (!session?.networkEnabled) return { body: null };
+  const requestId = String(params.requestId);
+  if (!network || !session?.networkEnabled) return { body: null };
+  if (network.allowedOrigins?.length && !network.allowedIds.has(requestId)) return { body: null };
   try {
     await session.ready;
-    const { body, base64Encoded } = await cdpSend(session.target, 'Network.getResponseBody', { requestId: String(params.requestId) });
+    const { body, base64Encoded } = await cdpSend(session.target, 'Network.getResponseBody', { requestId });
     return { body, base64Encoded };
   } catch {
     // Chrome evicts old bodies and keeps none for some responses.
