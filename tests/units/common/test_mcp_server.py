@@ -438,6 +438,22 @@ def test_a_tap_that_ocr_found(desktop, row, verified):
     assert ("not by an exact locator" in _shown(reply)) == (verified == "unknown")
 
 
+@pytest.mark.parametrize(("loop_limit", "last"), [
+    (None, 'type_text e2 "Email" -> ok'),
+    (1, 'type_text e2 "Email" ran 1 times in a row without progress'),
+], ids=["types", "loop_guard_names_the_field"])
+def test_type_text_by_a_caption_types_into_the_field_it_names(desktop, monkeypatch, loop_limit, last):
+    def web(cls, act, loc):
+        return {"label": "Email", "cls": cls, "act": list(act), "bounds": [0, 0, 10, 10], "loc": loc, "extra": {}}
+    desktop.rows = [web("label", ("tap",), 'css=label[for="email"]'), web("input", ("tap", "input"), "css=#email")]
+    monkeypatch.setattr(mcp_server._STATES[S1].session, "loop_limit", loop_limit)
+
+    replies = _calls(*[("type_text", {"target": "Email", "text": "a@b.c"})] * (2 if loop_limit else 1))
+
+    assert desktop.ran == ["enter_text"]
+    assert last in _shown(replies[-1])
+
+
 def test_the_steps_of_an_ended_session_stay_readable_by_their_owner(desktop, monkeypatch):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
