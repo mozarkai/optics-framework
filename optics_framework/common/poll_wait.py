@@ -15,6 +15,7 @@ _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 _round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
 _elsewhere: ContextVar[Callable[[], bool] | None] = ContextVar("poll_elsewhere", default=None)
 _try: ContextVar["Try | None"] = ContextVar("poll_try", default=None)
+_deadline: ContextVar[float | None] = ContextVar("poll_deadline", default=None)
 
 
 class Try:
@@ -45,6 +46,28 @@ def _holding[T](var: ContextVar[T], value: T) -> Iterator[None]:
 def during(waiter: Waiter) -> AbstractContextManager[None]:
     """Inside, the web lookups of this context pause through ``waiter``."""
     return _holding(_waiter, waiter)
+
+
+def current_deadline() -> float | None:
+    """The monotonic deadline polls in this context stop at (an earlier outer one wins), or None."""
+    return _deadline.get()
+
+
+@contextmanager
+def within_deadline(deadline: float | None) -> Iterator[None]:
+    """Inside, every poll stops at ``deadline`` (monotonic), or at an earlier deadline already set.
+
+    None changes nothing: an outer budget (a step's fallback ladder) stays in force inside.
+    """
+    current = _deadline.get()
+    effective = current
+    if deadline is not None:
+        effective = deadline if current is None else min(current, deadline)
+    token = _deadline.set(effective)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
 
 
 def trying(attempt: Try) -> AbstractContextManager[None]:
@@ -101,7 +124,9 @@ class Looks:
     look, so this element still wins when it appeared meanwhile."""
 
     def __init__(self, interval: float, deadline: float):
-        self._interval, self._deadline, self._last = interval, deadline, False
+        outer = _deadline.get()
+        self._interval, self._last = interval, False
+        self._deadline = deadline if outer is None else min(deadline, outer)
 
     def over(self) -> bool:
         """After a look that missed: True when the lookup should return nothing."""

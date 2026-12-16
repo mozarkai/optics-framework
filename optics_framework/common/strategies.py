@@ -953,7 +953,10 @@ class StrategyManager:
         strategies = self._locate_strategies(text_only, effective_element)
         later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
+        step_deadline = poll_wait.current_deadline()
         for strategy in strategies:
+            if step_deadline is not None and time.monotonic() >= step_deadline:
+                break  # the step's shared budget is spent: later strategies would only re-spend it
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 with _ending_on(strategy, later):

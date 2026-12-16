@@ -56,7 +56,7 @@ from optics_framework.common.events import (
 from optics_framework.common.runner.step_params import (
     bind_params, check_dry_run_args, defined_variables, dry_run_args, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder,
     dry_run_value, names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments,
-    step_candidates, undefined_names,
+    step_candidates, timeout_budget, undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -322,7 +322,7 @@ def run_step(name: str, method: Callable, candidates: list[list[Any]], elements:
         bind_params(name, method, positional, keywords)
         return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
 
-    return fallback.run(candidates, attempt, f"keyword '{name}'")
+    return fallback.run(candidates, attempt, f"keyword '{name}'", budget_s=timeout_budget(method, candidates))
 
 
 def heal_extra(heal: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, str]:

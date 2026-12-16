@@ -530,6 +530,15 @@ class ActionKeyword:
         if screenshot_np is not None and self.capture_output_dir is not None:
             utils.save_screenshot(screenshot_np, name, output_dir=self.capture_output_dir)
 
+    def _locate_budget_s(self) -> float | None:
+        """The drivers' element timeout: one step's whole locate effort, not per strategy or value."""
+        for instance in getattr(self.driver, "instances", ()) or (self.driver,):
+            timeout = getattr(instance, "element_timeout_s", None)
+            value = timeout() if callable(timeout) else timeout
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                return float(value)
+        return None
+
     def _locate_and_act(
         self,
         element: Any,
@@ -565,8 +574,12 @@ class ActionKeyword:
         is_aoi_used = not (aoi_x == 0 and aoi_y == 0 and aoi_width == 100 and aoi_height == 100)
         lookup_index = int(index)
 
+        step_deadline = poll_wait.current_deadline()
+        if step_deadline is None and (budget := self._locate_budget_s()) is not None:
+            step_deadline = time.monotonic() + budget
+
         def attempt() -> Any:
-            with one_capture_per_source():
+            with one_capture_per_source(), poll_wait.within_deadline(step_deadline):
                 # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
                 results, screenshot_np = self._look(
                     element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
@@ -584,6 +597,9 @@ class ActionKeyword:
     ) -> Tuple[Any, Any]:
         """A screenshot and the lookup of ``element`` on it; a lookup that only the camera can make looks again until it finds it or ``wait_s`` runs out."""
         deadline = time.monotonic() + wait_s
+        outer = poll_wait.current_deadline()
+        if outer is not None:
+            deadline = min(deadline, outer)
         while True:
             screenshot_np = self._capture_screenshot_safe()
             self._save_look(screenshot_np, func_name, area, is_aoi_used)
