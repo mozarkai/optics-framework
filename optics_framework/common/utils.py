@@ -2,7 +2,6 @@ from datetime import datetime
 import difflib
 import hashlib
 import importlib
-from fuzzywuzzy import fuzz
 import re
 import os
 import json
@@ -14,8 +13,6 @@ import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit, urlunsplit
@@ -27,6 +24,7 @@ from optics_framework.common.logging_config import (
     mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
+from optics_framework.common.text_match import label_key, same_label
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 
@@ -628,67 +626,18 @@ def warn_if_ambiguous(element: str, count: int, index: int) -> None:
         )
 
 
-_absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
-
-
-@contextmanager
-def absence_check() -> Iterator[None]:
-    """Inside, compare_text takes no near spelling: a check that a text is gone must not see it in another text,
-    such as ``Account Found`` in ``Account Not Found``."""
-    token = _absence_check.set(True)
-    try:
-        yield
-    finally:
-        _absence_check.reset(token)
-
-
 def compare_text(given_text, target_text, strict: bool = False):
-    """
-    Compare two text values using exact, partial, and fuzzy matching.
-    Returns True if the texts match closely enough, otherwise False.
-
-    strict=True restricts the comparison to an exact match only -- no partial/substring
-    or fuzzy fallback -- for presence/assertion checks where a false positive is unacceptable.
-    """
-    # Normalize both texts (case insensitive, strip whitespace)
-    given_text = given_text.strip().lower()
-    target_text = target_text.strip().lower()
-
-    # Check if either of the strings is empty and return False if so
-    if not given_text or not target_text:
-        internal_logger.debug(f"One or both texts are empty: given_text='{given_text}', target_text='{target_text}'")
+    """Whether ``given_text`` shows ``target_text``: the same text ignoring case, else, unless ``strict``,
+    the same label once normalized or a part of it."""
+    given, target = given_text.strip().lower(), target_text.strip().lower()
+    if not given or not target:
         return False
-
-    # 1. Exact Match (return immediately)
-    if given_text == target_text:
-        internal_logger.debug(f"Exact match found: '{given_text}' == '{target_text}'")
-        internal_logger.debug(f'Exact match found for text: {given_text}')
+    if given == target:
         return True
-
     if strict:
-        internal_logger.debug(f"Strict match required; no exact match for '{given_text}' and '{target_text}'.")
         return False
-
-    # 2. Partial Match (substring, return immediately)
-    if target_text in given_text:
-        internal_logger.debug(f"Partial match found: '{target_text}' in '{given_text}'")
-        internal_logger.debug(f'Partial match found for text: {target_text}')
-        return True
-
-    if _absence_check.get():
-        return False
-
-    # 3. Fuzzy Match (only if exact and partial checks fail)
-    fuzzy_match_score = fuzz.ratio(given_text, target_text)
-    internal_logger.debug(f"Fuzzy match score for '{given_text}' and '{target_text}': {fuzzy_match_score}")
-    if fuzzy_match_score >= 80:  # Threshold for "close enough"
-        internal_logger.debug(f"Fuzzy match found: score {fuzzy_match_score}")
-        internal_logger.debug(f"Fuzzy match found for text: {given_text}, matched text '{target_text}' with fuzzy score {fuzzy_match_score} ")
-        return True
-
-    # If no matches found, return False
-    internal_logger.debug(f"No match found for '{given_text}' and '{target_text}' using all matching algorithms.")
-    return False
+    wanted = label_key(target_text)
+    return same_label(given_text, target_text) or bool(wanted) and wanted in label_key(given_text)
 
 
 _stamp_lock = threading.Lock()

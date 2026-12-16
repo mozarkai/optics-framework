@@ -1526,7 +1526,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
         decision_models: Annotated[dict[str, Any] | None, Field(description=(
             'A smaller model for a closed choice: {"features": {"recording_cleanup": {"engine": <llm_provider>, "model": "..."}}}.'
         ))] = None,
-        strict_element_match: Annotated[bool, Field(description="No fuzzy text matches.")] = False,
+        strict_element_match: Annotated[bool, Field(description="Exact text matches only.")] = False,
         ocr_while_waiting: Annotated[bool, Field(description="Read text by OCR while a web lookup waits.")] = True,
         fallbacks_while_waiting: Annotated[bool, Field(description="End a locator's wait once a later one shows.")] = True,
         audio_sources: Annotated[list[str | dict[str, dict[str, Any]]], Field(
