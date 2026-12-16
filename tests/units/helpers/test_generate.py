@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper.generate import (
     _mask_url_secrets,
     generate_test_file,
@@ -296,6 +297,22 @@ elements_sources:
         exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
         assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
 
+    def test_generated_pytest_refuses_a_key_written_twice_in_session_env_variables(self, tmp_path, monkeypatch):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(tmp_path, "config.yaml", "driver_sources:\n  - appium:\n      enabled: true\n")
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", '{"udid": "phone-one", "udid": "phone-two"}')
+        generate_test_file(str(tmp_path), framework="pytest")
+        prefix = _generated_output(tmp_path, "pytest").split("@pytest.fixture", 1)[0]
+        namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
+        setup = compile(prefix, "<generated>", "exec")
+        with pytest.raises(OpticsError) as refused:
+            exec(setup, namespace)  # nosec B102
+        assert refused.value.code == Code.E0501
+        assert "TEST_SESSION_ENV_VARIABLES: 'udid' is written twice" in refused.value.message
+        assert "phone-" not in refused.value.message
+
     def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
@@ -374,26 +391,30 @@ elements_sources:
             assert marker in code
         assert "Redacted secret" in caplog.text
 
-    def test_refuses_env_fallback_in_from_key(self, tmp_path):
+    @pytest.mark.parametrize(("from_value", "error"), [
+        pytest.param('${CAPS_ENV:-{"secret":"raw"}}', "Unsupported env fallback", id="an env fallback"),
+        pytest.param('{"secret": "raw", "secret": "raw2"}', "a key is written twice", id="a key written twice"),
+    ])
+    def test_refuses_a_from_json_map_it_cannot_redact(self, tmp_path, from_value, error):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
         _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
         _write(
             tmp_path,
             "config.yaml",
-            """\
+            f"""\
 driver_sources:
   - appium:
       enabled: true
       capabilities:
-        $from: '${CAPS_ENV:-{"secret":"raw"}}'
+        $from: '{from_value}'
 elements_sources:
   - appium_find_element:
       enabled: true
 """,
         )
         project = str(tmp_path)
-        with pytest.raises(ValueError, match="Unsupported env fallback"):
+        with pytest.raises(ValueError, match=error):
             generate_test_file(project, framework="pytest")
 
 
