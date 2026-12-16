@@ -49,7 +49,9 @@ from optics_framework.common.logging_config import execution_logger, internal_lo
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
+from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.engines.drivers import mac_front
+from optics_framework.engines.drivers.playwright_popup import READ_POPUP_DOM, PlaywrightPopupScreen
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
 
 # The pause at the end of a drag lets the target take the hover before the drop.
@@ -993,6 +995,20 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
         self.driver.back()
+
+    def popup_screen(self, source: str | None) -> PopupScreen:
+        if not source or self.driver is None:
+            return BlankScreen()
+        try:
+            dom = self.driver.execute_script(
+                f"return ({READ_POPUP_DOM})(arguments[0]);", PlaywrightPopupScreen.visibility_marker)
+        except Exception as error:
+            raise_if_session_dead(error)
+            if not isinstance(error, WebDriverException):
+                raise
+            internal_logger.debug("Popup guard: Selenium page could not be read: %s", plain(error))
+            return BlankScreen()
+        return PlaywrightPopupScreen(source, *dom) if dom is not None else BlankScreen()
 
     def get_text_element(self, element) -> str:
         return element.parent.execute_script(f"return ({TEXT_OR_VALUE_JS})(arguments[0]);", element)
