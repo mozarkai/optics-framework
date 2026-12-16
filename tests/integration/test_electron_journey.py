@@ -3,6 +3,7 @@
 import pathlib
 import subprocess  # nosec
 import sys
+from urllib.parse import urlencode
 
 import pytest
 
@@ -137,6 +138,20 @@ def test_electron_main_script_advances_response_freshness(tmp_path, mock_api_ser
             """electron.BrowserWindow.getFocusedWindow().webContents.executeJavaScript("fetch('/openapi.json?new').then(r => r.text())")"""
         )
         assert sdk.wait_for_response("/openapi.json")["url"].endswith("?new")
+    finally:
+        sdk.quit()
+
+
+def test_a_stream_the_first_window_opens_is_claimed_without_a_navigation(tmp_path, shop):
+    # The first window loaded before Optics attached, so no init script ran in it.
+    stream = f"{shop}/api/named?" + urlencode({"name": "update", "data": '{"n": 1}'})
+    sdk = Optics()
+    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    try:
+        sdk.launch_app()
+        sdk.execute_script(f"new EventSource('{stream}').addEventListener('update', () => {{}})")
+        event = sdk.wait_for_response("/api/named", method="EVENT", timeout="5")
+        assert (event["event"], event["data"]) == ("update", {"n": 1})
     finally:
         sdk.quit()
 

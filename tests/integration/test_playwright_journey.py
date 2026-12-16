@@ -2305,6 +2305,111 @@ def test_a_busy_stream_does_not_push_an_earlier_response_out(tmp_path, shop, eng
     assert run_project(project, use_printer=False) is True
 
 
+def _existing_tab_config(endpoint):
+    return CONFIG.replace(
+        "      enabled: true\n      capabilities:\n        headless: true",
+        f"      enabled: true\n      url: {endpoint}\n      capabilities:\n        context: existing", 1,
+    )
+
+
+def _load_before_attach(endpoint, url, ready, script=None, frame_ready=None):
+    """Load url in the remote browser's own tab, run script in it and wait for its text, all before Optics attaches."""
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            page = browser.contexts[0].pages[0]
+            await page.goto(url)
+            if script:
+                await page.evaluate(script)
+            await page.get_by_text(ready).wait_for(timeout=5000)
+            if frame_ready:
+                await page.frame_locator("iframe").get_by_text(frame_ready).wait_for(timeout=5000)
+
+    asyncio.run(load())
+
+
+def test_a_stream_a_tab_opened_before_optics_attached_is_claimed(tmp_path, shop, remote_headless_chromium):
+    # The tab opened the stream and listened for order events before Optics attached; Launch App does not navigate it.
+    _load_before_attach(remote_headless_chromium, f"{shop}/events.html", "Stream ready")
+    project = _project(tmp_path, [
+        # The recorder replaces EventSource in the open page, yet the page's earlier stream is still one.
+        "Execute Script,() => updates instanceof EventSource,store_as=still_one",
+        "Assert Equality,${still_one},True",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,store_as=first,timeout=5",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 2",
+        "Wait For Response,/api/events,method=EVENT,path=$.kind,condition=$ == 'done'",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_an_event_a_page_listens_for_after_optics_attached_is_claimed_from_an_earlier_stream(
+        tmp_path, shop, remote_headless_chromium):
+    # The stream opened before Optics attached with a message handler only; the page listens for order events later.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {}; }")
+    project = _project(tmp_path, [
+        _step("Execute Script", "() => orders.addEventListener('order', () => {})"),
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_streams_in_a_page_and_its_frame_open_before_optics_attached_are_claimed(tmp_path, shop, remote_headless_chromium):
+    # The page and its frame each opened a stream before Optics attached; the frame opens another after it.
+    before = (
+        "() => { window.main = new EventSource('/api/events?main'); main.onmessage = () => {};"
+        " document.body.append(Object.assign(document.createElement('iframe'), {src: '/events.html'})); }"
+    )
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before, "Stream ready")
+    later = "/api/named?" + urlencode({"name": "update", "data": '{"n": 7}'})
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/press')",
+        # The page listens for messages only, so its first is n=2; the frame listens for order events too.
+        "Wait For Response,/api/events?main,method=EVENT,path=$.n,condition=$ == 2,timeout=5",
+        "Wait For Response,**/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+        _step("Execute Script", "() => { const inner = document.querySelector('iframe').contentWindow;"
+                                f" new inner.EventSource('{later}').addEventListener('update', () => {{}}); }}"),
+        "Wait For Response,/api/named,method=EVENT,path=$.n,condition=$ == 7,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_browser_optics_launches_opens_no_cdp_session_for_its_blank_tab(tmp_path, monkeypatch, shop):
+    opened = []
+    new_cdp_session = playwright_api.BrowserContext.new_cdp_session
+
+    async def counted(self, page):
+        opened.append(page.url)
+        return await new_cdp_session(self, page)
+
+    monkeypatch.setattr(playwright_api.BrowserContext, "new_cdp_session", counted)
+    project = _project(tmp_path, [
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1",
+    ], launch_url=f"{shop}/events.html")
+
+    assert run_project(project, use_printer=False) is True
+    assert opened == []
+
+
+def test_a_stream_a_tab_opens_after_optics_attached_is_claimed_without_a_navigation(
+        tmp_path, shop, remote_headless_chromium):
+    # The tab loaded before Optics attached, so no init script ran in it; the stream opens after the attach.
+    page = f"{shop}/named-events.html?" + urlencode({"name": "update", "data": '{"n": 1}'})
+    _load_before_attach(remote_headless_chromium, page, "Waiting")
+    project = _project(tmp_path, [
+        "Press Element,Connect",
+        "Assert Presence,Got update with data,5",
+        "Wait For Response,/api/named,method=EVENT,path=$.n,condition=$ == 1,timeout=3",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_failed_response_condition_redacts_nested_keys_strings_and_numbers(tmp_path, shop):
     project = _project(tmp_path, [
         f"Launch App,{shop}/network.html",

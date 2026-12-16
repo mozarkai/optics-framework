@@ -149,37 +149,57 @@ class Playwright(DriverInterface):
     SETTLE_POLL_S = 0.1
     _CAPTURED_RESOURCES = ("fetch", "xhr")
     _STREAM_BINDING = "__opticsStreamEvent"
-    # Runs before the page's own scripts in every frame. An EventSource reports each message, open and
-    # error event, and each other named event the page listens for; other named events with no page
-    # listener are not seen. A server event is a MessageEvent whatever its name, even "open" or "error";
-    # the browser's own open and connection-error signals are plain Events and are not reported.
+    # Runs before the page's own scripts in every frame, and in each frame already open when the context is
+    # configured. An EventSource reports each message, open and error event, and each other named event the
+    # page listens for; other named events with no page listener are not seen. A server event is a
+    # MessageEvent whatever its name, even "open" or "error"; the browser's own open and connection-error
+    # signals are plain Events and are not reported.
     _STREAM_RECORDER = """(() => {
       const Native = window.EventSource;
       if (!Native || Native.__opticsRecorded) return;
+      const listen = Native.prototype.addEventListener;
       const report = (source, event) => {
         if (!(event instanceof MessageEvent)) return;
         try {
           window.__opticsStreamEvent({url: source.url, event: event.type, data: String(event.data), id: event.lastEventId});
         } catch (_) {}
       };
+      const follow = (source, type) => {
+        if (source.__opticsTypes.has(type)) return;
+        source.__opticsTypes.add(type);
+        listen.call(source, type, event => report(source, event));
+      };
+      // A page may handle open and error with onopen and onerror, which addEventListener never sees.
+      const record = (source, types) => {
+        source.__opticsTypes = new Set();
+        for (const type of ['message', 'open', 'error', ...types]) follow(source, type);
+      };
       class Recorded extends Native {
         constructor(url, init) {
           super(url, init);
-          // A page may handle open and error with onopen and onerror, which addEventListener never sees.
-          this.__opticsTypes = new Set(['message', 'open', 'error']);
-          for (const type of this.__opticsTypes) super.addEventListener(type, event => report(this, event));
+          record(this, []);
         }
         addEventListener(type, listener, options) {
-          if (!this.__opticsTypes.has(type)) {
-            this.__opticsTypes.add(type);
-            super.addEventListener(type, event => report(this, event));
-          }
+          follow(this, type);
           return super.addEventListener(type, listener, options);
+        }
+        // A stream the page opened before the recorder ran is still an EventSource to the page.
+        static [Symbol.hasInstance](value) {
+          return value instanceof Native;
         }
       }
       Recorded.__opticsRecorded = true;
+      // Records a stream the page opened before the recorder ran, from now on: the types it already
+      // listens for, and each type it listens for later.
+      Recorded.__opticsAdopt = (source, types) => {
+        if (source.__opticsTypes) return;
+        record(source, types);
+        source.addEventListener = Recorded.prototype.addEventListener;
+      };
       window.EventSource = Recorded;
     })();"""
+    # Runs on a stream the page opened before the recorder, with the event types the page listens for on it.
+    _STREAM_ADOPTER = "function (types) { window.EventSource.__opticsAdopt?.(this, types); }"
     # None while the document is still parsing, so "loading" never counts as stable.
     _DOM_FINGERPRINT_SCRIPT = """() => {
         if (document.readyState === 'loading' || !document.body) return null;
@@ -445,6 +465,7 @@ class Playwright(DriverInterface):
         await self._allow_page_copies()
         await self._record_streams()
         self._follow_pages()
+        await self._record_open_pages()
         await self._start_failure_trace()
 
     def _session_config(self) -> Any:
@@ -515,13 +536,72 @@ class Playwright(DriverInterface):
             internal_logger.warning("[Playwright] The browser kept pages from copying to the clipboard: %s", e)
 
     async def _record_streams(self):
-        """Report server-sent events from pages that load from now on; an already-open page reports after its next navigation."""
+        """Report server-sent events from pages that load from now on; ``_record_open_pages`` records the pages already open."""
         try:
             await self._context.expose_binding(self._STREAM_BINDING, self._on_stream_event)
             await self._context.add_init_script(self._STREAM_RECORDER)
             self._network.record_events()
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Server-sent events are not recorded: %s", e)
+
+    async def _record_open_pages(self):
+        """Record streams in the pages open before the context was configured, which no init script reached.
+
+        An Electron app's first window and the tabs of a ``context: existing`` browser load before Optics attaches.
+        """
+        for page in list(self._context.pages):
+            for frame in page.frames:
+                try:
+                    await frame.evaluate(self._STREAM_RECORDER)
+                except PlaywrightError as e:
+                    internal_logger.debug("[Playwright] A frame open before Optics attached records no streams: %s", e)
+            # A blank tab, such as each one Optics opens itself, has opened no stream yet.
+            if page.url != "about:blank":
+                await self._adopt_open_streams(page)
+
+    async def _adopt_open_streams(self, page: Page):
+        """On Chromium, record each EventSource the page opened before the recorder ran, from now on.
+
+        Firefox and WebKit offer no CDP session, so a stream opened there before Optics attached is not recorded.
+        """
+        try:
+            cdp = await self._context.new_cdp_session(page)
+        except PlaywrightError:
+            return
+        try:
+            worlds = []
+            cdp.on("Runtime.executionContextCreated", lambda created: worlds.append(created["context"]))
+            # Enabling reports every execution context that exists already: each frame's own world among them.
+            await cdp.send("Runtime.enable")
+            for world in worlds:
+                if world.get("auxData", {}).get("isDefault"):
+                    await self._adopt_streams_in(cdp, world["id"])
+        except PlaywrightError as e:
+            internal_logger.debug("[Playwright] Streams opened before Optics attached are not recorded: %s", e)
+        finally:
+            with contextlib.suppress(PlaywrightError):
+                await cdp.detach()
+
+    async def _adopt_streams_in(self, cdp, world: int):
+        # The recorder extends the browser's own EventSource, whose prototype every stream has.
+        native = await cdp.send("Runtime.evaluate", {
+            "expression": "window.EventSource && EventSource.__opticsAdopt && Object.getPrototypeOf(EventSource).prototype",
+            "contextId": world,
+        })
+        prototype = native["result"].get("objectId")
+        if prototype is None:
+            return
+        found = await cdp.send("Runtime.queryObjects", {"prototypeObjectId": prototype})
+        listed = await cdp.send("Runtime.getProperties", {"objectId": found["objects"]["objectId"], "ownProperties": True})
+        for entry in listed["result"]:
+            stream = entry.get("value", {}).get("objectId")
+            if not entry["name"].isdigit() or stream is None:
+                continue
+            listeners = await cdp.send("DOMDebugger.getEventListeners", {"objectId": stream})
+            types = sorted({listener["type"] for listener in listeners["listeners"]})
+            await cdp.send("Runtime.callFunctionOn", {
+                "objectId": stream, "functionDeclaration": self._STREAM_ADOPTER, "arguments": [{"value": types}],
+            })
 
     def _on_stream_event(self, source, event):
         """Queue the event the recorder reports; it trusts what the page under test passes to ``__opticsStreamEvent``."""

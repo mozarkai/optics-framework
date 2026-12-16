@@ -987,8 +987,9 @@ class ActionKeyword:
         With ``method=EVENT`` the wait claims a server-sent event instead: each event an EventSource
         receives is delivered on its own, as ``url``, ``event``, ``data`` (JSON when it parses) and
         ``id``; it counts from when it arrives, and ``path`` and ``condition`` check its ``data``. Only
-        messages and the named events the page listens for are seen. A page open before Optics attached
-        is recorded from its next navigation. Any other wait never claims an event, and events are kept
+        messages and the named events the page listens for are seen. A page already open when Optics
+        attaches, such as an Electron app's first window, is recorded too, and on Chromium so are the
+        streams it opened before. Any other wait never claims an event, and events are kept
         apart from responses, so a busy stream does not push responses out. Other streaming responses,
         including streams read with fetch(), are never delivered. The ``set-cookie`` header value is hidden.
         Bodies are limited to 1 MB after decoding, so gzip, br and chunked JSON or text is kept.
