@@ -97,8 +97,8 @@ def session_limit_reached(limit: int, driver: str | None = None) -> HTTPExceptio
         detail = f"The server holds its limit of {limit} sessions ({ENV_MAX_SESSIONS}); stop one or retry later."
     else:
         detail = (
-            f"This start would exceed the limit of {limit} sessions for driver '{driver}' "
-            f"({ENV_MAX_SESSIONS_PER_DRIVER})."
+            f"This start would exceed the capacity of driver '{driver}' "
+            f"({ENV_MAX_SESSIONS_PER_DRIVER} sets a limit of {limit})."
         )
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -564,8 +564,8 @@ def test_driver_capacity_from_environment_applies_to_rest_starts(monkeypatch, va
         assert first.status_code == 200, first.text
         if value == " appium : 1 , playwright : 4 ":
             assert (second.status_code, second.headers.get("Retry-After")) == (503, "5")
-            assert "appium" in second.json()["detail"]
-            assert "OPTICS_MAX_SESSIONS_PER_DRIVER" in second.json()["detail"]
+            assert "driver 'appium'" in second.json()["detail"]
+            assert "OPTICS_MAX_SESSIONS_PER_DRIVER sets a limit of 1" in second.json()["detail"]
             assert (live_client.get("/readyz").status_code, live_client.get("/readyz").json()) == (
                 200, {"status": "ready"}
             )

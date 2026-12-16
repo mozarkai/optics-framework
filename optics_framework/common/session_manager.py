@@ -375,8 +375,8 @@ class SessionLimitReached(Exception):
     """A new session would exceed the global or a driver limit."""
 
     def __init__(self, limit: int, driver: str | None = None) -> None:
-        kind = f" for driver '{driver}'" if driver else ""
-        super().__init__(f"the limit of {limit} sessions{kind} is reached")
+        detail = f"driver '{driver}' would exceed its capacity of {limit}" if driver else f"the limit of {limit} sessions is reached"
+        super().__init__(detail)
         self.limit = limit
         self.driver = driver
 
@@ -391,12 +391,12 @@ class SessionManager(SessionHandler):
         self.driver_limits: dict[str, int] = {}
         self._driver_use: Counter[str] = Counter()
         # An opening or closing session can hold hardware while absent from self.sessions.
-        self._driver_reservations: dict[str, set[str]] = {}
+        self._driver_reservations: dict[str, tuple[str, ...]] = {}
         self._opening = 0
         self._ended = 0  # terminate_all calls, so a session that opened across one is ended too
         self._count_lock = threading.Lock()
 
-    def _reserve_opening(self, reservations: dict[str, set[str]]) -> int:
+    def _reserve_opening(self, reservations: dict[str, tuple[str, ...]]) -> int:
         demand = Counter(driver for drivers in reservations.values() for driver in drivers)
         with self._count_lock:
             if self.limit and len(self.sessions) + self._opening >= self.limit:
@@ -416,11 +416,13 @@ class SessionManager(SessionHandler):
                 for driver in self._driver_reservations.pop(session_id, ()):
                     self._driver_use[driver] -= 1
 
-    def _limited_drivers(self, config: object) -> set[str]:
+    def _limited_drivers(self, config: object) -> tuple[str, ...]:
         enabled = _get_enabled_config_list(config, "driver_sources")
-        return {name for item in enabled if self.driver_limits.get(name := next(iter(item)), 0) > 0}
+        return tuple(name for item in enabled if self.driver_limits.get(name := next(iter(item)), 0) > 0)
 
-    def _driver_places_for_start(self, session_id: str, config: Config, devices: Sequence[str]) -> dict[str, set[str]]:
+    def _driver_places_for_start(
+        self, session_id: str, config: Config, devices: Sequence[str]
+    ) -> dict[str, tuple[str, ...]]:
         parts = {f"{session_id}-{name}": config.devices[name] for name in devices} if devices else {session_id: config}
         return {part_id: drivers for part_id, part in parts.items() if (drivers := self._limited_drivers(part))}
 

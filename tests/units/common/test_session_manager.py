@@ -120,6 +120,68 @@ class _DriverBuildFailed(Exception):
     pass
 
 
+def test_repeated_driver_entries_each_take_a_place(monkeypatch):
+    manager = SessionManager()
+    manager.driver_limits = {"playwright": 2}
+    playwright = _driver_config("playwright")
+    repeated = Config(driver_sources=playwright.driver_sources * 2, save_captures=False)
+    built = []
+
+    def build(source, *_args, **_kwargs):
+        built.extend(source)
+        return SimpleNamespace(terminate=lambda: None)
+
+    monkeypatch.setattr(DeviceFactory, "create_instance_dynamic", build)
+    try:
+        first = _start(manager, playwright)
+        with pytest.raises(SessionLimitReached, match="playwright"):
+            _start(manager, repeated)
+        assert built == ["playwright"]
+        manager.terminate_session(first)
+
+        both = _start(manager, repeated)
+        with pytest.raises(SessionLimitReached, match="playwright"):
+            _start(manager, playwright)
+        assert built == ["playwright"] * 3
+        manager.terminate_session(both)
+        _start(manager, repeated)
+    finally:
+        manager.terminate_all()
+
+
+def test_a_group_whose_idle_thread_cannot_start_closes_all_drivers(monkeypatch):
+    manager = SessionManager()
+    manager.driver_limits = {"playwright": 2}
+    entry = {"driver_sources": [{"playwright": {"enabled": True}}]}
+    group = Config(devices={"first": entry, "second": entry}, save_captures=False)
+    stopped = []
+    original_start = threading.Thread.start
+    watcher_starts = []
+
+    def start_thread(thread):
+        if thread.name == "optics-idle-devices":
+            watcher_starts.append(thread)
+            if len(watcher_starts) == 2:
+                raise RuntimeError("test could not start the second watcher")
+        original_start(thread)
+
+    def build(*_args, **_kwargs):
+        return SimpleNamespace(terminate=lambda: stopped.append("closed"))
+
+    monkeypatch.setenv("OPTICS_DEVICE_IDLE_S", "1")
+    monkeypatch.setattr(threading.Thread, "start", start_thread)
+    monkeypatch.setattr(DeviceFactory, "create_instance_dynamic", build)
+    try:
+        with pytest.raises(RuntimeError, match="test could not start the second watcher"):
+            _start(manager, group, devices=["first", "second"])
+        assert stopped == ["closed", "closed"]
+        assert manager.in_use() == 0
+        assert not watcher_starts[0].is_alive()
+        _start(manager, group, devices=["first", "second"])
+    finally:
+        manager.terminate_all()
+
+
 def test_a_failed_fallback_start_closes_drivers_before_returning_capacity(monkeypatch):
     manager = SessionManager()
     manager.driver_limits = {"ble": 1}
