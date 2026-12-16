@@ -1661,6 +1661,32 @@ class ActionKeyword:
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
         self.driver.set_network(wanted, event_name=event_name)
 
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """
+        Answer the app's fetch and XHR requests to ``url`` with a made-up response, as a tester who needs the
+        server to fail or to return data that it does not have.
+
+        The request does not reach the server. The mock stays on every tab of the session until ``Clear Mocks``
+        or the end of the session; on Playwright with case isolation, until the end of the case. A later mock of
+        the same ``url`` replaces it, and the newest mock that fits a request answers it. Supported on Playwright
+        sessions and the chrome driver, where a request still reaches the server from a frame of another site,
+        through a service worker, and from a popup before the run moves to it. Other drivers raise E0105.
+
+        :param url: The requests to answer, written as the ``url`` of Wait For Response.
+        :param status: The status of the response.
+        :param body: The body of the response.
+        :param content_type: The Content-Type header of the response.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        self.driver.mock_response(url, _bounded(status, "status", 100, 599), str(body), str(content_type))
+
+    def clear_mocks(self) -> None:
+        """
+        Remove every mock of Mock Response, so each request reaches its server again.
+        """
+        self.driver.clear_mocks()
+
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.
