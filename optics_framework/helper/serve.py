@@ -133,7 +133,16 @@ def _serve_one_process(options: dict) -> None:
 
 def _serve_workers(options: dict, workers: int) -> None:
     """Serve from ``workers`` processes on one socket, each with its own sessions, its own drain and shared metrics."""
+    from optics_framework.common.server_ops import ENV_MAX_SESSIONS_PER_DRIVER, max_sessions_per_driver
+
     _, timeout_s = _read_server_ops()  # a bad value stops the server before any worker starts
+    try:
+        driver_limits = max_sessions_per_driver()
+    except ValueError as e:
+        raise SystemExit(f"optics serve: {e}") from e
+    if driver_limits:
+        raise SystemExit(f"optics serve: {ENV_MAX_SESSIONS_PER_DRIVER} requires --workers 1")
+
     config = uvicorn.Config(APP_STRING, workers=workers, **options)
     with server_metrics.shared_by_workers() as metrics_dir:
         target = functools.partial(serve_worker.serve, config, timeout_s)

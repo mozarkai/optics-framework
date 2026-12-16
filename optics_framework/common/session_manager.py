@@ -7,6 +7,8 @@ import threading
 import uuid
 from optics_framework.common.driver_interface import DriverInterface
 from abc import ABC, abstractmethod
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from optics_framework.common.Junit_eventhandler import setup_junit, cleanup_junit
@@ -370,11 +372,13 @@ class Session:
 
 
 class SessionLimitReached(Exception):
-    """A new session would pass ``SessionManager.limit``."""
+    """A new session would exceed the global or a driver limit."""
 
-    def __init__(self, limit: int) -> None:
-        super().__init__(f"the limit of {limit} sessions is reached")
+    def __init__(self, limit: int, driver: str | None = None) -> None:
+        kind = f" for driver '{driver}'" if driver else ""
+        super().__init__(f"the limit of {limit} sessions{kind} is reached")
         self.limit = limit
+        self.driver = driver
 
 
 class SessionManager(SessionHandler):
@@ -384,9 +388,41 @@ class SessionManager(SessionHandler):
         self.sessions: Dict[str, Session] = {}
         self._leaving = threading.Lock()
         self.limit = limit  # 0 is no limit
+        self.driver_limits: dict[str, int] = {}
+        self._driver_use: Counter[str] = Counter()
+        # An opening or closing session can hold hardware while absent from self.sessions.
+        self._driver_reservations: dict[str, set[str]] = {}
         self._opening = 0
         self._ended = 0  # terminate_all calls, so a session that opened across one is ended too
         self._count_lock = threading.Lock()
+
+    def _reserve_opening(self, reservations: dict[str, set[str]]) -> int:
+        demand = Counter(driver for drivers in reservations.values() for driver in drivers)
+        with self._count_lock:
+            if self.limit and len(self.sessions) + self._opening >= self.limit:
+                raise SessionLimitReached(self.limit)
+            for driver, count in sorted(demand.items()):
+                limit = self.driver_limits[driver]
+                if self._driver_use[driver] + count > limit:
+                    raise SessionLimitReached(limit, driver)
+            self._driver_use.update(demand)
+            self._driver_reservations.update(reservations)
+            self._opening += 1
+            return self._ended
+
+    def _release_driver_places(self, session_ids: Iterable[str]) -> None:
+        with self._count_lock:
+            for session_id in session_ids:
+                for driver in self._driver_reservations.pop(session_id, ()):
+                    self._driver_use[driver] -= 1
+
+    def _limited_drivers(self, config: object) -> set[str]:
+        enabled = _get_enabled_config_list(config, "driver_sources")
+        return {name for item in enabled if self.driver_limits.get(name := next(iter(item)), 0) > 0}
+
+    def _driver_places_for_start(self, session_id: str, config: Config, devices: Sequence[str]) -> dict[str, set[str]]:
+        parts = {f"{session_id}-{name}": config.devices[name] for name in devices} if devices else {session_id: config}
+        return {part_id: drivers for part_id, part in parts.items() if (drivers := self._limited_drivers(part))}
 
     def create_session(self, config: Config,
                        test_cases: Optional[TestCaseNode],
@@ -401,18 +437,14 @@ class SessionManager(SessionHandler):
         """Creates a session with a unique ID; with ``devices``, it holds one session for each of those identifiers.
 
         With ``left_after_s``, a device that waits is not kept open while the caller sent no call for that long.
-        Raises ``SessionLimitReached`` when ``limit`` sessions are open."""
-        with self._count_lock:
-            # sessions still opening hold their place, since building one takes seconds and starts run in threads
-            if self.limit and len(self.sessions) + self._opening >= self.limit:
-                raise SessionLimitReached(self.limit)
-            self._opening += 1
-            ended = self._ended
+        Raises ``SessionLimitReached`` if the start would exceed a capacity limit."""
         session_id = str(uuid.uuid4())
         store = ElementData() if devices and elements is None else elements
         shared = (modules, store, apis, templates, error_definitions, open_devices)
         # The session that holds a run's devices drives none itself, so it records none.
         own_config = config.model_copy(update={"devices": {}, "audio_sources": []}) if devices else config
+        reservations = self._driver_places_for_start(session_id, config, devices) if self.driver_limits and open_devices else {}
+        ended = self._reserve_opening(reservations)
         session: Optional[Session] = None
         try:
             session = Session(session_id, own_config, test_cases, *shared)
@@ -426,6 +458,7 @@ class SessionManager(SessionHandler):
                 self._opening -= 1
             if session is not None:
                 _end_group(session)
+            self._release_driver_places(reservations)
             raise
         # publish and release in one step, so a concurrent start never counts this session twice; only a whole
         # session is published, so terminate_all never ends half of one that is still being built
@@ -470,8 +503,10 @@ class SessionManager(SessionHandler):
         if not whole:
             group.idle.forget(session.device)
             _end(session)
+            self._release_driver_places((session_id,))
             return
         _end_group(group)
+        self._release_driver_places([group.session_id, *(device.session_id for device in group.devices.values())])
 
     def terminate_all(self) -> None:
         """Terminates every session, and each one still opening once it opens; one failing does not spare the rest."""

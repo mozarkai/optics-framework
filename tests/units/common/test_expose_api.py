@@ -3,6 +3,7 @@ import base64
 import json
 import pathlib
 import threading
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import cv2
@@ -538,6 +539,52 @@ def test_app_lifespan_enforces_max_sessions_env_without_serve_wrapper(monkeypatc
             assert live_client.post("/v1/sessions/start", json={}).status_code == 503
         finally:
             expose_api.session_manager.terminate_session(session_id)
+
+
+@pytest.mark.parametrize("value", [None, " ", "appium:0", " appium : 1 , playwright : 4 "])
+def test_driver_capacity_from_environment_applies_to_rest_starts(monkeypatch, value):
+    manager = session_manager.SessionManager()
+    monkeypatch.setattr(expose_api, "session_manager", manager)
+    monkeypatch.delenv("OPTICS_MAX_SESSIONS", raising=False)
+    if value is None:
+        monkeypatch.delenv("OPTICS_MAX_SESSIONS_PER_DRIVER", raising=False)
+    else:
+        monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_DRIVER", value)
+    monkeypatch.setattr(session_manager.DeviceFactory, "create_instance_dynamic",
+                        lambda *_args, **_kwargs: SimpleNamespace(terminate=lambda: None))
+
+    async def launch_app(_session_id):
+        return "driver-session"
+
+    monkeypatch.setattr(expose_api, "_launched", launch_app)
+    appium = {"driver_sources": ["appium"]}
+    with TestClient(expose_api.app) as live_client:
+        first = live_client.post("/v1/sessions/start", json=appium)
+        second = live_client.post("/v1/sessions/start", json=appium)
+        assert first.status_code == 200, first.text
+        if value == " appium : 1 , playwright : 4 ":
+            assert (second.status_code, second.headers.get("Retry-After")) == (503, "5")
+            assert "appium" in second.json()["detail"]
+            assert "OPTICS_MAX_SESSIONS_PER_DRIVER" in second.json()["detail"]
+            assert (live_client.get("/readyz").status_code, live_client.get("/readyz").json()) == (
+                200, {"status": "ready"}
+            )
+            browser = live_client.post("/v1/sessions/start", json={"driver_sources": ["playwright"]})
+            assert browser.status_code == 200, browser.text
+            assert live_client.delete(f"/v1/sessions/{first.json()['session_id']}/stop").status_code == 200
+            retry = live_client.post("/v1/sessions/start", json=appium)
+            assert retry.status_code == 200, retry.text
+        else:
+            assert second.status_code == 200, second.text
+
+
+@pytest.mark.parametrize("value", ["ble", "ble:-1", "ble:1.5", "ble:1,ble:0", "playwrit:1", "ble:1,"])
+def test_invalid_driver_capacity_stops_rest_startup(monkeypatch, value):
+    monkeypatch.setenv("OPTICS_MAX_SESSIONS_PER_DRIVER", value)
+
+    with pytest.raises(ValueError, match="OPTICS_MAX_SESSIONS_PER_DRIVER"):
+        with TestClient(expose_api.app):
+            pass
 
 
 def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypatch, session):
