@@ -666,7 +666,7 @@ class Optics:
         break the surrounding workflow.
         """
         from optics_framework.common.strategies import StrategyManager
-        from optics_framework.common.error_detection import detect_errors_in_text
+        from optics_framework.common.screen_errors import detect_screen_errors
 
         target = self._target()
         if target is None:
@@ -683,9 +683,10 @@ class Optics:
             )
             with target.idle.busy(target.device):
                 screen = sm.read_screen_text()
-            return detect_errors_in_text(
+            return detect_screen_errors(
                 screen.text,
                 error_defs.get_all(),
+                session.optics.get_decider(),
                 context_label=context_label,
                 test_case=test_case,
             )

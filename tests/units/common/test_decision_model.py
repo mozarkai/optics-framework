@@ -17,10 +17,12 @@ from optics_framework.common.decision_model import (
     decider_from_config,
 )
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error_detection import describe_detected_error
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger, use_secrets
 from optics_framework.common.nl_agent import NaturalLanguageAgent
 from optics_framework.common.optics_builder import session_decider
+from optics_framework.common.screen_errors import detect_screen_errors
 from tests.units.fakes import Node, Phone, ScriptedDecisionModel, ScriptedModel, phone_keywords
 
 CLEANUP = "recording_cleanup"
@@ -304,6 +306,7 @@ class TestConfig:
             return ScriptedModel({"chosen": ["2"], "reason": "press only"})
 
         settings = Config(**llm_config(features={CLEANUP: {"engine": "openai", "model": "gpt-5-nano"},
+                                                 "error_detection": {"engine": "openai"},
                                                  "error_detecton": {"engine": "openai"}})).decision_models
         decider = decider_from_config(settings, start)
         assert started == []
@@ -313,6 +316,7 @@ class TestConfig:
         assert (decision.chosen, decision.model, started) == (("2",), "openai:gpt-5-nano", [("openai", "gpt-5-nano")])
         assert any("decision_models.features.error_detecton: no feature asks for decisions" in text
                    for _, text in decision_log)
+        assert not any("decision_models.features.error_detection:" in text for _, text in decision_log)
 
     def test_an_engine_that_cannot_start_fails_only_its_decisions(self, decision_log):
         def start(engine, model):
@@ -386,3 +390,59 @@ def test_an_instruction_keeps_only_the_steps_its_cleanup_model_chooses():
     assert len(llm.prompts) == 3
     [(shown, options)] = model.shown
     assert [option.id for option in options] == ["1", "2"]
+
+
+ERRORS = {
+    "ERR_PAYMENT": {"match_string": "Payment failed", "description": "The card was declined", "severity": "critical"},
+    "ERR_SESSION": {"match_string": "Session expired", "description": "Sign in again", "severity": "major"},
+}
+REWORDED = "Checkout | Payment couldn't be processed. Try another card."
+
+
+class TestErrorDetection:
+    """On-screen errors: the definitions' exact matches first, the error_detection model only for other wording."""
+
+    def detect(self, screen, model=None, definitions=ERRORS):
+        decider = Decider({"error_detection": model}) if model else None
+        return detect_screen_errors(screen, definitions, decider, context_label="end_of_run")
+
+    def test_the_model_finds_an_error_in_other_words_and_the_report_says_who_matched_it(self):
+        model = ScriptedDecisionModel(chose("1", reason="the card payment did not go through"))
+
+        [found] = self.detect(REWORDED, model)
+
+        assert (found["error_code"], found["matched_on"], found["detected_at"]) == ("ERR_PAYMENT", "model", "end_of_run")
+        assert describe_detected_error(found) == (
+            "ERR_PAYMENT | critical | Payment failed | The card was declined"
+            " (matched by fake: the card payment did not go through)"
+        )
+        [(shown, options)] = model.shown
+        assert (shown.feature, shown.pick, shown.context) == ("error_detection", "some", REWORDED)
+        assert [(o.id, o.text) for o in options] == [
+            ("1", "ERR_PAYMENT - Payment failed - The card was declined"), ("2", "ERR_SESSION - Session expired - Sign in again"),
+        ]
+
+    def test_a_screen_can_show_several_errors(self):
+        assert [e["error_code"] for e in self.detect(REWORDED, ScriptedDecisionModel(chose("2", "1")))] == [
+            "ERR_SESSION", "ERR_PAYMENT",
+        ]
+
+    def test_an_exact_match_wins_and_the_model_is_not_asked(self):
+        model = ScriptedDecisionModel(chose("2"))
+
+        [found] = self.detect("Your session expired", model)
+
+        assert (found["error_code"], found["matched_on"], model.shown) == ("ERR_SESSION", "match_string", [])
+
+    @pytest.mark.parametrize("model", [
+        ScriptedDecisionModel(chose(NONE)), ScriptedDecisionModel(RuntimeError("the model is down")), None,
+    ], ids=["the model sees no error", "the model fails", "no error_detection model"])
+    def test_without_a_model_match_the_screen_shows_no_error(self, model):
+        assert self.detect(REWORDED, model) == []
+
+    def test_the_model_picks_among_the_definitions_of_one_code(self):
+        definitions = {"ERR_PAYMENT": [ERRORS["ERR_PAYMENT"], {"match_string": "Card expired", "description": "Use another card"}]}
+
+        [found] = self.detect(REWORDED, ScriptedDecisionModel(chose("2")), definitions)
+
+        assert (found["error_code"], found["match_string"]) == ("ERR_PAYMENT", "Card expired")

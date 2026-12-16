@@ -68,8 +68,8 @@ from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
     ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE,
     describe_detected_error,
-    detect_errors_in_text,
 )
+from optics_framework.common.screen_errors import detect_screen_errors
 
 
 class Runner:
@@ -796,7 +796,7 @@ class TestRunner(Runner):
             stamp = stamp or timestamp
             if searchable:
                 device = {"device": identifier} if identifier else {}
-                matched = detect_errors_in_text(searchable, rules, context_label="end_of_run")
+                matched = detect_screen_errors(searchable, rules, self.session.optics.get_decider(), context_label="end_of_run")
                 detected.extend({**error, **device} for error in matched)
         await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 

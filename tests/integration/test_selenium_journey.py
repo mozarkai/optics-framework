@@ -229,6 +229,51 @@ def test_a_journey_moves_between_windows(tmp_path, server_url):
     assert run_project(project, use_printer=False) is True
 
 
+def test_an_error_the_screen_words_differently_is_found_by_the_error_detection_model(tmp_path, server_url, monkeypatch):
+    from optics_framework.common.decision_model import Decider, Decision
+    from optics_framework.common.optics_builder import OpticsBuilder
+    from tests.units.fakes import ScriptedDecisionModel
+
+    model = ScriptedDecisionModel(Decision(("1",), "the card payment did not go through", "fake"))
+    monkeypatch.setattr(OpticsBuilder, "get_decider", lambda self: Decider({"error_detection": model}))
+    project = _project(tmp_path, server_url, [f"Launch Other App,{(FIXTURE / 'payment.html').as_uri()}"])
+    (tmp_path / "error_definitions.csv").write_text(
+        "error_code,match_string,description,severity\nERR_PAYMENT,Payment failed,The card was declined,critical\n",
+        encoding="utf-8",
+    )
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "ERR_PAYMENT | critical | Payment failed | The card was declined (matched by fake: the card payment did not go through)" in report
+    [(shown, _)] = model.shown
+    assert "Payment couldn't be processed" in shown.context
+
+
+def test_capture_and_detect_errors_reports_what_the_error_detection_model_matched(tmp_path, server_url, monkeypatch):
+    from optics_framework.common.decision_model import Decider, Decision
+    from optics_framework.common.optics_builder import OpticsBuilder
+    from tests.units.fakes import ScriptedDecisionModel
+
+    model = ScriptedDecisionModel(Decision(("1",), "the card payment did not go through", "fake"))
+    monkeypatch.setattr(OpticsBuilder, "get_decider", lambda self: Decider({"error_detection": model}))
+    optics = Optics()
+    optics.setup(config={
+        "driver_sources": [{"selenium": {"enabled": True, "url": server_url, "capabilities": CAPABILITIES}}],
+        "elements_sources": [{"selenium_page_source": {"enabled": True}}],
+        "execution_output_path": str(tmp_path),
+    })
+    try:
+        optics.add_error_definitions({"ERR_PAYMENT": {"match_string": "Payment failed", "description": "The card was declined",
+                                                      "severity": "critical"}})
+        optics.launch_app((FIXTURE / "payment.html").as_uri())
+        found = optics.capture_and_detect(test_case="Checkout")
+    finally:
+        optics.quit()
+    assert [(e["error_code"], e["matched_on"], e["decided_by"], e["test_case"]) for e in found] == [
+        ("ERR_PAYMENT", "model", "fake", "Checkout"),
+    ]
+
+
 def test_a_journey_uploads_a_file_through_its_label_or_a_hidden_field(tmp_path, server_url):
     (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
     project = _project(tmp_path, server_url, [
