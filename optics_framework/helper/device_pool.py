@@ -785,7 +785,7 @@ class _DryRunPool:
             self._terminate()
 
     def _start_due(self, context) -> None:
-        while self.pending and len(self.active) < self.jobs:
+        while self.pending and len(self.active) < self.jobs and not self.stopping:
             entry = self.pending.popleft()
             ours, theirs = context.Pipe()
             stop_read, stop_write = context.Pipe(duplex=False)
@@ -819,18 +819,25 @@ class _DryRunPool:
         for worker in list(self.active.values()):
             if worker.passed is None and worker.process.is_alive():
                 continue
-            worker.process.join(timeout=10.0)
-            if worker.process.is_alive():
-                worker.process.kill()
-                worker.process.join(timeout=1.0)
-            if worker.passed is not True:
-                self.failed.add(worker.entry)
-                if worker.passed is None and not worker.problems and not self.stopping:
-                    self.view.note(worker.entry, "the dry-run worker ended without a result")
-            for connection in (worker.link, worker.stops):
-                with suppress(OSError):
-                    connection.close()
-            del self.active[worker.link]
+            self._settle(worker)
+
+    def _settle(self, worker: _DryWorker) -> None:
+        if worker.passed is None:
+            # The worker may have sent its result and exited since the last read: drain
+            # its buffered events and result before calling the entry failed.
+            self._read(worker)
+        worker.process.join(timeout=10.0)
+        if worker.process.is_alive():
+            worker.process.kill()
+            worker.process.join(timeout=1.0)
+        if worker.passed is not True:
+            self.failed.add(worker.entry)
+            if worker.passed is None and not worker.problems and not self.stopping:
+                self.view.note(worker.entry, "the dry-run worker ended without a result")
+        for connection in (worker.link, worker.stops):
+            with suppress(OSError):
+                connection.close()
+        del self.active[worker.link]
 
     def _stop(self, signum: int, _frame: object) -> None:
         self._stops_seen += 1
