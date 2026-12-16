@@ -99,6 +99,13 @@ def holds_words(have: str, wanted: str, ignore_case: bool = True) -> bool:
     return size > 0 and any(have_words[i:i + size] == wanted_words for i in range(len(have_words) - size + 1))
 
 
+def holds_phrase(have: str, wanted: str, ignore_case: bool = True) -> bool:
+    """``holds_words`` for a phrase of two or more words: one word alone, such as ``Login``, never picks a longer label
+    such as ``Login, it appears you already have an account``."""
+    words = _label_words(wanted, ignore_case)
+    return sum(_in_word(word[0]) for word in words) >= 2 and holds_words(have, wanted, ignore_case)
+
+
 def close_label(have: str, wanted: str) -> bool:
     """Whether ``have`` is ``wanted`` with typos: the same words in order, where each word that differs has four or more
     letters, scores 80 against its pair and is not its pair with a prefix such as ``un``. Numbers and signs must be equal."""
