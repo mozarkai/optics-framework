@@ -633,12 +633,17 @@ _absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
 
 @contextmanager
 def absence_check() -> Iterator[None]:
-    """Inside, compare_text takes no typo: a check that a text is gone must not see it in a text spelled close to it."""
+    """Inside, a text takes no typo: a check that a text is gone must not see it in a text spelled close to it."""
     token = _absence_check.set(True)
     try:
         yield
     finally:
         _absence_check.reset(token)
+
+
+def close_text(have: str, wanted: str) -> bool:
+    """``close_label`` outside an absence check."""
+    return not _absence_check.get() and close_label(have, wanted)
 
 
 def compare_text(given_text, target_text, strict: bool = False):
@@ -653,7 +658,7 @@ def compare_text(given_text, target_text, strict: bool = False):
         return False
     if same_label(given_text, target_text) or holds_words(given_text, target_text):
         return True
-    return not _absence_check.get() and close_label(given_text, target_text)
+    return close_text(given_text, target_text)
 
 
 _stamp_lock = threading.Lock()
