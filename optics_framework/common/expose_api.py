@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
@@ -43,7 +43,7 @@ from optics_framework.common.caller_policy import (
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
+from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import split_store_as_params
 from optics_framework.common import utils
@@ -123,7 +123,6 @@ KEY_IMAGE_DETECTION = "image_detection"
 KEY_AUDIO_SOURCES = "audio_sources"
 KEY_SPEECH_TO_TEXT = "speech_to_text"
 KEY_TEXT_TO_SPEECH = "text_to_speech"
-KEY_API = "api"
 KEY_ENABLED = "enabled"
 KEY_URL = "url"
 KEY_CAPABILITIES = "capabilities"
@@ -573,11 +572,7 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     """
     if not isinstance(api_data, dict):
         raise ValueError("api_data must be a dictionary (inline API definition)")
-    content = api_data.get(KEY_API, api_data)
-    try:
-        return ApiData(**content)
-    except ValidationError as e:
-        raise ValueError(str(e)) from e
+    return api_data_from(api_data)
 
 
 @app.get("/", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
