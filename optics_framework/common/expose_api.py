@@ -33,7 +33,7 @@ from optics_framework.common.http_guard import add_http_guards, check_http_guard
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import locator_routes, sound_match
+from optics_framework.common import api_schema, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
@@ -95,10 +95,10 @@ _KEYWORD_RESPONSES: Dict[int | str, Dict[str, Any]] = {
     404: {"description": SESSION_NOT_FOUND},
     500: {"description": MSG_KEYWORD_FAILED},
 }
-MSG_INVALID_API_DATA = "Invalid api_data:"
 MSG_SESSION_CREATION_FAILED = "Session creation failed:"
 MSG_EXECUTION_FAILED = "Execution failed:"
 MSG_INVALID_BASE64_IMAGE = "Invalid base64 image data:"
+API_DATA_HINT = "Correct the field the message names in this request's api_data, then send it again."
 
 # --- Execution / request ---
 MODE_KEYWORD = "keyword"
@@ -570,9 +570,31 @@ def _parse_api_data_to_model(api_data: Dict[str, Any]) -> ApiData:
     callers must pass the parsed API definition to avoid path traversal from
     user-controlled input.
     """
-    if not isinstance(api_data, dict):
-        raise ValueError("api_data must be a dictionary (inline API definition)")
-    return api_data_from(api_data)
+    apis = api_data_from(api_data, "api_data", hint=API_DATA_HINT)
+    if not server_reads_allowed:
+        _refuse_regex_schemas(apis)
+    return apis
+
+
+def _refuse_regex_schemas(apis: ApiData) -> None:
+    """A regex cannot be stopped once it runs, so a remote caller's json_schema may not hold one."""
+    for collection_id, collection in apis.collections.items():
+        for api_id, api in collection.apis.items():
+            schema = api.expected_result.json_schema if api.expected_result else None
+            if schema is not None and api_schema.uses_regex(schema):
+                raise OpticsError(
+                    Code.E0406,
+                    message=f"api_data: collections.{collection_id}.apis.{api_id}.expected_result.json_schema holds"
+                    f" {' or '.join(api_schema.REGEX_KEYWORDS)}, and a regex cannot be stopped once it runs",
+                    hint="Leave pattern and patternProperties out of json_schema in a remote session; a project run with optics execute keeps them.",
+                )
+
+
+def _session_api_data(api_data: Dict[str, Any]) -> ApiData:
+    try:
+        return _parse_api_data_to_model(api_data)
+    except OpticsError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.to_payload(include_status=True)) from e
 
 
 @app.get("/", response_model=HealthCheckResponse, status_code=status.HTTP_200_OK)
@@ -657,10 +679,7 @@ def _warn_on_start(config: SessionConfig) -> None:
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:
     if config.api_data is None:
         return None
-    try:
-        return _parse_api_data_to_model(config.api_data)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"{MSG_INVALID_API_DATA} {e}") from e
+    return _session_api_data(config.api_data)
 
 
 def _http_error(error: OpticsError) -> HTTPException:
@@ -854,7 +873,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
-        apis = _session_apis(config)
+        # A schema check can take seconds, so it runs beside the event loop rather than on it.
+        apis = await asyncio.to_thread(_session_apis, config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
@@ -1347,13 +1367,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     Replaces session API data (same semantics as Add API keyword).
     """
     session = _require_session(session_id)
-    try:
-        api_data = _parse_api_data_to_model(body)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{MSG_INVALID_API_DATA} {e}",
-        ) from e
+    api_data = await asyncio.to_thread(_session_api_data, body)
     for sharing in _sharing(session):
         sharing.apis = api_data
 

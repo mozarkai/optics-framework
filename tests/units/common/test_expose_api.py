@@ -241,8 +241,7 @@ _API_C2 = {"collections": {"c2": {"name": "C2", "base_url": "http://y"}}}
 )
 def test_add_session_api_invalid_data_returns_400(client, session, body):
     resp = client.post(f"/v1/sessions/{session.session_id}/api", json=body)
-    assert resp.status_code == 400
-    assert expose_api.MSG_INVALID_API_DATA in resp.json()["detail"]
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (400, "E0501")
 
 
 @pytest.mark.parametrize(

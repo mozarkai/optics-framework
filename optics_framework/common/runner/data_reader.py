@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Literal, Optional, Dict, Set, List, Tuple
+from optics_framework.common import api_schema
 from optics_framework.common.config_handler import ANY_KEY, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -16,6 +17,7 @@ from optics_framework.common.models import (
     DeviceStep,
     ExpectedResultDefinition,
     PopupRule,
+    parse_api_data,
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
@@ -389,8 +391,9 @@ def yaml_section_kinds(data: object) -> set[SectionKind]:
 _NOT_API_DEFINITIONS = "API definitions must be a mapping, with collections: and optionally global_defaults:"
 
 
-def api_data_from(data: object) -> ApiData:
-    """The API definitions a document holds under its api keys, or at its top level when no api key holds them.
+def api_data_from(data: object, source: str = "api_data", hint: Optional[str] = None) -> ApiData:
+    """The API definitions a document holds under its api keys, or at its top level when no api key holds them; an
+    invalid one raises E0501 naming ``source`` and the field (``parse_api_data``).
 
     Every api key holding a mapping holds definitions. When the document also holds ``collections:`` or
     ``global_defaults:`` itself, an api key holds definitions only if its mapping holds one of them too. Any other api
@@ -403,8 +406,13 @@ def api_data_from(data: object) -> ApiData:
     part only adds to what an earlier one defines: a collection or API named again keeps its first definition, and a
     later part adds only the global headers it does not already set (names compared without case), APIs and extracts.
     """
+    with api_schema.one_deadline():
+        return _api_data_from(data, source, hint)
+
+
+def _api_data_from(data: object, source: str, hint: Optional[str]) -> ApiData:
     if not isinstance(data, dict):
-        raise ValueError(_NOT_API_DEFINITIONS)
+        raise OpticsError(Code.E0501, message=f"{source}: {_NOT_API_DEFINITIONS}", hint=hint)
     top_level = bool(_API_SECTION_KEYS & data.keys())
     sections = {key: value for key, value in data.items() if yaml_section_name(key) == "api"}
     defining = {
@@ -415,13 +423,13 @@ def api_data_from(data: object) -> ApiData:
         parts = [defining[key] for key in sorted(defining, key=lambda key: key != "api")]
         if top_level and "api" not in defining:
             parts.insert(0, {key: value for key, value in data.items() if key in _API_SECTION_KEYS})
-        merged, *later = (ApiData.model_validate(value) for value in parts)
+        merged, *later = (parse_api_data(value, source, hint) for value in parts)
         for more in later:
             _merge_api_data(merged, more, keep_first=True)
         return merged
     if sections and not top_level:
-        raise ValueError(_NOT_API_DEFINITIONS)
-    return ApiData.model_validate(data)
+        raise OpticsError(Code.E0501, message=f"{source}: {_NOT_API_DEFINITIONS}", hint=hint)
+    return parse_api_data(data, source, hint)
 
 
 def _merge_api_data(existing_api_data: ApiData, new_api_data: ApiData, keep_first: bool = False) -> None:
@@ -772,24 +780,20 @@ class YAMLDataReader(DataReader):
         except yaml.YAMLError as e:
             internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
             data = {}
-        try:
-            new_api_data = api_data_from(data)
+        new_api_data = api_data_from(data, file_path)
+        internal_logger.debug(
+            f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+        )
+        if existing_api_data:
             internal_logger.debug(
-                f"YAMLDataReader: New API data parsed: {new_api_data.model_dump_json(indent=2)}"
+                f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
             )
-            if existing_api_data:
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data before merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                _merge_api_data(existing_api_data, new_api_data)
-                internal_logger.debug(
-                    f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
-                )
-                return existing_api_data
-            return new_api_data
-        except Exception as e:
-            internal_logger.error(f"Error parsing API data from {file_path}: {e}")
-            raise ValueError(f"Invalid API data structure in {file_path}: {e}") from e
+            _merge_api_data(existing_api_data, new_api_data)
+            internal_logger.debug(
+                f"YAMLDataReader: Existing API data after merge: {existing_api_data.model_dump_json(indent=2)}"
+            )
+            return existing_api_data
+        return new_api_data
 
 
 def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:

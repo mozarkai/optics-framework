@@ -901,7 +901,10 @@ class BaseRunner:
             _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = read_api_files(api_files)
+        try:
+            self.api_data: ApiData = read_api_files(api_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
