@@ -142,15 +142,15 @@ def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name
 
 @pytest.mark.parametrize("content", [
     b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n",
-    b"Element_Name,Element_ID\nSeven,\xe9\n",
-], ids=["invalid_header", "invalid_row"])
+    b"Element_Name,Element_ID\nSeven," + b"A" * 20000 + b"\xe9\n",
+], ids=["invalid_header", "invalid_body_after_read_ahead"])
 def test_a_non_utf8_project_csv_stops_with_file_and_encoding_guidance(project, dry_run, content):
     (project / "elements.csv").write_bytes(content)
 
     result = dry_run(project)
 
     assert result.returncode != 0
-    assert "E0503" in result.stderr
+    assert "Cannot start: E0503" in result.stderr
     assert "elements.csv" in result.stderr
     assert "UTF-8" in result.stderr
 
