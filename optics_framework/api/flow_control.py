@@ -16,6 +16,7 @@ from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
 from optics_framework.common.config_handler import ConfigHandler
+from optics_framework.common.utils import parse_json
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiCollection, ApiData, ApiDefinition, ElementData
@@ -640,7 +641,8 @@ class FlowControl:
         if isinstance(iterable, str):
             if iterable.lstrip().startswith("["):
                 try:
-                    return json.loads(iterable)
+                    # The runner expands ${name} inside these values before they arrive, so a key may hold a secret.
+                    return parse_json(iterable, f"the values of '{variable}'", code=Code.E0403, show_key=False)
                 except json.JSONDecodeError:
                     internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
             if '|' in iterable:
@@ -925,7 +927,7 @@ class FlowControl:
 
         if looks_like_json:
             try:
-                json_data = json.loads(env_data, parse_int=str, parse_float=str)
+                json_data = parse_json(env_data, f"ENV:{env_var}", parse_int=str, parse_float=str)
                 internal_logger.debug("[READ_DATA] Parsed environment variable as JSON.")
                 # If the parsed JSON is a scalar (not list/dict), return as string
                 if not isinstance(json_data, (list, dict)):
@@ -935,6 +937,8 @@ class FlowControl:
             except json.JSONDecodeError:
                 # Fall through to CSV parsing
                 pass
+            except OpticsError:
+                raise
             except Exception as e:
                 internal_logger.error(f"[READ_DATA] Unexpected error occurred: {e}")
                 raise OpticsError(Code.E0501, message=f"Unexpected error while loading environment variable '{env_var}': {e}", cause=e)
@@ -1001,7 +1005,7 @@ class FlowControl:
 
     def _load_json_file(self, file_path):
         with open(file_path, 'r', encoding='utf-8') as f:
-            json_data = json.load(f, parse_int=str, parse_float=str)
+            json_data = parse_json(f.read(), file_path, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
         return pd.json_normalize(self._normalize_json_data(json_data))
 

@@ -116,7 +116,7 @@ class Phone:
         self.app, self.layers, self.below, self.loading = list(app), list(layers), list(below), list(loading)
         self.lookups, self.taps, self.swipes, self.typed, self.named, self.source_reads = [], [], [], [], [], 0
         self.clipboard = ""
-        self.holds, self.drags = [], []
+        self.holds, self.drags, self.scripts = [], [], []
         self.gone = False
         self.drawing, self.captures, self.far = drawing, 0, far
         self.scrolls, self.page_top = scrolls, 0
@@ -234,6 +234,10 @@ class PhoneDriver(DriverInterface):
         if not element.readable:
             raise RuntimeError("stale element")
         return element.value or element.text
+
+    def execute_script(self, script, *args, event_name=None):
+        self._name(event_name)
+        self.phone.scripts.append((script, list(args)))
 
     def get_clipboard_text(self):
         return self.phone.clipboard

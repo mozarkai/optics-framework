@@ -23,7 +23,7 @@ from optics_framework.common.logging_config import is_secret_entry, is_secret_na
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
 from optics_framework.common.models import DeviceStep, parse_popup_rules
-from optics_framework.common.utils import split_store_as, walk_project
+from optics_framework.common.utils import parse_json, split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import device_problems, merge_project_popup_rules
 
@@ -1096,9 +1096,12 @@ def _redact_from_json(value: str, name: str, path: str, redacted: List[str]) -> 
     if _is_pure_env_ref(value):
         return value
     try:
-        parsed = json.loads(value)
+        # Written back with json.dumps once redacted, which would drop a repeated key the run would refuse.
+        parsed = parse_json(value, f"Cannot generate: $from in '{path}'", show_key=False)
     except (TypeError, json.JSONDecodeError):
         parsed = None
+    except OpticsError as error:
+        raise ValueError(error.message) from error
     if isinstance(parsed, dict):
         before = len(redacted)
         sanitized = _redact_config_value(parsed, name, path, redacted)
