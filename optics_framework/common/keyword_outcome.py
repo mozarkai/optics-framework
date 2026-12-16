@@ -37,6 +37,7 @@ class Outcome:
     errors: list[str] = field(default_factory=list)
     lookup_s: dict[str, float] = field(default_factory=dict)
     found: bool = False
+    healed: bool = False
     locators: list[LocatorUse] = field(default_factory=list)
 
     @property
@@ -105,20 +106,21 @@ def trying() -> None:
     o = _outcome.get()
     if o is not None:
         o.found = False
+        o.healed = False
 
 
 def found() -> bool:
-    """Whether a lookup found its element since ``trying``."""
+    """Whether a lookup found its element since ``trying``, without AI self-heal stepping in."""
     o = _outcome.get()
-    return o is not None and o.found
+    return o is not None and o.found and not o.healed
 
 
-def check_missed() -> None:
-    """The current try's check missed what it looked for, whatever a lookup in it found: under ``rule=all``, one kind of
-    locator can be found and another missed."""
+def clear_found(*, healed: bool = False) -> None:
+    """The current try did not pass on its own locator; ``healed=True`` also ignores later lookups in the try."""
     o = _outcome.get()
     if o is not None:
         o.found = False
+        o.healed = o.healed or healed
 
 
 def used(use: LocatorUse) -> None:
@@ -130,14 +132,14 @@ def used(use: LocatorUse) -> None:
 
 @contextmanager
 def aside() -> Iterator[None]:
-    """Inside, lookups do not change whether the current try found its element: for a nested ladder or a popup's tap."""
+    """Inside, lookups do not change whether the current try found its element: for a nested ladder or absence wait."""
     o = _outcome.get()
-    kept = o is not None and o.found
+    kept = (o.found, o.healed) if o is not None else (False, False)
     try:
         yield
     finally:
         if o is not None:
-            o.found = kept
+            o.found, o.healed = kept
 
 
 def current() -> Outcome | None:
@@ -147,7 +149,7 @@ def current() -> Outcome | None:
 
 @contextmanager
 def apart() -> Iterator[None]:
-    """Inside, logged errors and lookups count for no keyword: for work on another thread that can outlive its step."""
+    """Inside, logged errors and lookups count for no keyword: for background work, popup handling or AI self-heal."""
     token = _outcome.set(None)
     try:
         yield
