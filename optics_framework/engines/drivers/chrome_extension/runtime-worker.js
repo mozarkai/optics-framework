@@ -26,6 +26,16 @@ const REPLY_MARGIN_MAX_MS = 1000;
 const ACTION_LOAD_CAP_MS = 10000;
 const MAX_LOGS_PER_TAB = 500;
 const MAX_NOTICES = 30;
+// The fetch and XHR events an armed tab keeps between two reads of a wait; past it the oldest goes.
+const MAX_NETWORK_EVENTS = 2000;
+const NETWORK_TYPES = new Set(['Fetch', 'XHR']);
+const NETWORK_EVENTS = new Set([
+  'Network.requestWillBeSent',
+  'Network.responseReceived',
+  'Network.dataReceived',
+  'Network.loadingFinished',
+  'Network.loadingFailed',
+]);
 const MAX_CLOSED_TABS = 50;
 // The press keywords take a repeat of up to 100.
 const MAX_REPEAT = 100;
@@ -344,6 +354,9 @@ const RPC_HANDLERS = {
   'cdp.type': (p) => cdpType(p),
   'cdp.wheel': (p) => cdpWheel(p),
   'cdp.uploadFiles': (p) => cdpUploadFiles(p),
+  'network.arm': (p) => networkArm(p),
+  'network.take': (p) => networkTake(p),
+  'network.body': (p) => networkBody(p),
 };
 
 async function dispatch(message) {
@@ -578,6 +591,7 @@ async function releaseTab(tabId) {
   const state = tabStates.get(tabId);
   if (!state) return;
   if (state.policy) await applyPolicy(tabId, null).catch(() => {});
+  await disarmNetwork(tabId);
   await detachDebugger(tabId);
   tabStates.delete(tabId);
 }
@@ -656,18 +670,36 @@ async function navigateAndWait(tabId, params, action) {
   return loadOutcome(tabId, load);
 }
 
+// The blank tab's own load ends first, or its end would read as the end of the URL's load.
+async function blankLoaded(tabId) {
+  for (let tries = 0; tries < 25 && !(await checkTabComplete(tabId)).done; tries += 1) await delay(20);
+}
+
 async function tabCreate(params) {
   if (params.url) assertOriginAllowed(params.url, params);
+  // With network capture the tab opens blank and is armed before it loads, so the requests of the load count.
+  const network = params.url && params.network && typeof params.network === 'object' ? params.network : null;
   const options = { active: params.active !== false };
-  if (params.url) options.url = params.url;
+  if (params.url) options.url = network ? 'about:blank' : params.url;
   const created = await chrome.tabs.create(options);
   // The run's from its first moment: a popup that the page opens while it loads is the run's too.
   tabState(created.id).owned = true;
   if (!params.url) return { tab: tabBrief(created), loaded: true };
   try {
-    const result = await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
+    let armed = {};
+    if (network) {
+      await blankLoaded(created.id);
+      // A tab Chrome lets no extension debug still loads; the run learns why its responses cannot be read.
+      armed = await armNetwork(created.id, network).then(
+        (value) => ({ network: value }),
+        (error) => ({ networkError: chromeErrorText(error) }),
+      );
+    }
+    const result = network
+      ? await navigateAndWait(created.id, params, () => chrome.tabs.update(created.id, { url: params.url }))
+      : await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
     assertOriginAllowed(result.tab?.url || params.url, params);
-    return result;
+    return { ...result, ...armed };
   } catch (error) {
     // The caller learns the tab's id only from the result, so a tab that fails here would stay open with no owner.
     await tabClose({ tabId: created.id }).catch(() => {});
@@ -1584,6 +1616,10 @@ async function unpinPageEvents(tabId) {
 }
 
 function onDebuggerEvent(source, method, params) {
+  if (NETWORK_EVENTS.has(method)) {
+    keepNetworkEvent(source.tabId, method, params);
+    return;
+  }
   if (method !== 'Page.javascriptDialogOpening') return;
   const state = tabStates.get(source.tabId);
   if (!state?.policy) return;
@@ -1597,7 +1633,7 @@ function cdpHealth() {
   return {
     debuggerApiAvailable: Boolean(chrome.debugger),
     attachedTabs: [...debuggerSessions.values()].filter((s) => !s.detaching).map((s) => s.tabId),
-    pinnedTabs: [...debuggerSessions.values()].filter((s) => s.pinned).map((s) => s.tabId),
+    pinnedTabs: [...debuggerSessions.values()].filter(held).map((s) => s.tabId),
     idleDetachMs: DEBUGGER_IDLE_MS,
   };
 }
@@ -1608,7 +1644,9 @@ async function attachDebuggerSession(tabId) {
   if (existing?.detaching) await existing.detaching;
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
-  const session = { tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, detaching: null };
+  const session = {
+    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, detaching: null,
+  };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
     () => {
@@ -1623,10 +1661,15 @@ async function attachDebuggerSession(tabId) {
   return session.ready;
 }
 
+// A tab keeps its debugger session while Handle Dialogs or Wait For Response needs it.
+function held(session) {
+  return session.pinned || session.networkPinned;
+}
+
 function touchDebugger(session) {
   clearTimeout(session.idleTimer);
   // A session the user cancelled is not the tab's any more: its timer would end the session that came after it.
-  if (session.pinned || debuggerSessions.get(session.tabId) !== session) return;
+  if (held(session) || debuggerSessions.get(session.tabId) !== session) return;
   session.idleTimer = setTimeout(() => detachDebugger(session.tabId), DEBUGGER_IDLE_MS);
 }
 
@@ -1634,7 +1677,7 @@ function touchDebugger(session) {
 // would fail with "Another debugger is already attached".
 async function detachDebugger(tabId) {
   const session = debuggerSessions.get(tabId);
-  if (!session || session.detaching || session.pinned) return;
+  if (!session || session.detaching || held(session)) return;
   clearTimeout(session.idleTimer);
   session.detaching = session.ready
     .then(() => chrome.debugger.detach(session.target))
@@ -1674,6 +1717,105 @@ function steadyViewport(tabId) {
 
 function cdpSend(target, method, params = {}) {
   return chrome.debugger.sendCommand(target, method, params);
+}
+
+async function networkArm(params) {
+  const tab = await resolveTab(params, { checkOrigin: false });
+  return armNetwork(tab.id, params);
+}
+
+// From now on the tab keeps its fetch and XHR events; the cut-off is Chrome's clock, which their timestamps share,
+// so the run can tell a request that began before the arm from one that began after it.
+async function armNetwork(tabId, buffers) {
+  const session = await attachDebuggerSession(tabId);
+  session.networkPinned = true;
+  clearTimeout(session.idleTimer);
+  try {
+    if (!session.networkEnabled) {
+      await cdpSend(session.target, 'Network.enable', {
+        maxResourceBufferSize: positiveInt(buffers.maxResourceBufferSize),
+        maxTotalBufferSize: positiveInt(buffers.maxTotalBufferSize),
+      });
+      await cdpSend(session.target, 'Performance.enable');
+      session.networkEnabled = true;
+    }
+    const state = tabState(tabId);
+    state.network = { events: [], requests: new Set(), nextSeq: state.network?.nextSeq ?? 0 };
+    const { metrics } = await cdpSend(session.target, 'Performance.getMetrics');
+    const cutoff = metrics.find((metric) => metric.name === 'Timestamp')?.value;
+    return { cutoff, nextSeq: state.network.nextSeq };
+  } catch (error) {
+    await disarmNetwork(tabId);
+    throw error;
+  }
+}
+
+function positiveInt(value) {
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+async function disarmNetwork(tabId) {
+  const state = tabStates.get(tabId);
+  if (state) state.network = null;
+  const session = debuggerSessions.get(tabId);
+  if (!session?.networkPinned) return;
+  session.networkPinned = false;
+  if (session.networkEnabled) {
+    session.networkEnabled = false;
+    await cdpSend(session.target, 'Network.disable').catch(() => {});
+    await cdpSend(session.target, 'Performance.disable').catch(() => {});
+  }
+  touchDebugger(session);
+}
+
+function keepNetworkEvent(tabId, method, params) {
+  const network = tabStates.get(tabId)?.network;
+  if (!network) return;
+  if (method === 'Network.requestWillBeSent' && NETWORK_TYPES.has(params.type)) network.requests.add(params.requestId);
+  if (!network.requests.has(params.requestId)) return;
+  network.events.push({ seq: network.nextSeq, method, params: networkParams(method, params) });
+  network.nextSeq += 1;
+  if (network.events.length > MAX_NETWORK_EVENTS) network.events.shift();
+  if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') network.requests.delete(params.requestId);
+}
+
+// Only what the run reads of each event: a request's initiator stack or post data can be large.
+function networkParams(method, params) {
+  const { requestId } = params;
+  if (method === 'Network.requestWillBeSent') {
+    const request = { method: params.request?.method, url: params.request?.url };
+    return { requestId, timestamp: params.timestamp, type: params.type, request, redirectResponse: responseBrief(params.redirectResponse) };
+  }
+  if (method === 'Network.responseReceived') return { requestId, response: responseBrief(params.response) };
+  if (method === 'Network.dataReceived') return { requestId, dataLength: params.dataLength };
+  return { requestId, errorText: params.errorText, canceled: params.canceled };
+}
+
+function responseBrief(response) {
+  return response ? { url: response.url, status: response.status, headers: response.headers } : undefined;
+}
+
+async function networkTake(params) {
+  const tab = await resolveTab(params);
+  const network = tabStates.get(tab.id)?.network;
+  if (!network) return { events: [], nextSeq: Number(params.sinceSeq) || 0 };
+  const since = Number(params.sinceSeq) || 0;
+  network.events = network.events.filter((event) => event.seq >= since);
+  return { events: network.events.map(({ method, params: eventParams }) => ({ method, params: eventParams })), nextSeq: network.nextSeq };
+}
+
+async function networkBody(params) {
+  const tab = await resolveTab(params);
+  const session = debuggerSessions.get(tab.id);
+  if (!session?.networkEnabled) return { body: null };
+  try {
+    await session.ready;
+    const { body, base64Encoded } = await cdpSend(session.target, 'Network.getResponseBody', { requestId: String(params.requestId) });
+    return { body, base64Encoded };
+  } catch {
+    // Chrome evicts old bodies and keeps none for some responses.
+    return { body: null };
+  }
 }
 
 function mouse(target, type, x, y, extra = {}) {

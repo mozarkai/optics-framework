@@ -6,6 +6,7 @@ import base64
 import os
 import time
 from dataclasses import dataclass
+from functools import wraps
 from typing import Any
 
 from pydantic import ValidationError
@@ -34,6 +35,7 @@ from optics_framework.engines.drivers.chrome_bridge.connect import (
 )
 from optics_framework.engines.drivers.chrome_bridge.install import describe
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
+from optics_framework.engines.drivers.chrome_network import NEEDS_CAPTURE, NETWORK_BUFFERS, ChromeNetwork
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
 from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
@@ -174,6 +176,29 @@ def _tab_ref(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _network_action(method):
+    """An action that may send requests: with capture on, a wait after it counts only the requests that start from it
+    on, on the tab the run is on once it is done. A nested action does not arm the tab again."""
+
+    @wraps(method)
+    def marked(self: Chrome, *args: Any, **kwargs: Any) -> Any:
+        network = self._network
+        if network is None or self._network_action_active:
+            return method(self, *args, **kwargs)
+        self._network_action_active = True
+        try:
+            self._arm_network()
+            result = method(self, *args, **kwargs)
+            if self._tab_id != network.tab:
+                # The action moved the run to another tab, whose requests count from here on.
+                self._arm_network()
+            return result
+        finally:
+            self._network_action_active = False
+
+    return marked
+
+
 def _tab_gone(exc: OpticsError, tab_id: int | None = None) -> bool:
     """Whether ``exc`` says a tab closed: ``tab_id``, or any tab when none is given."""
     cause = exc.__cause__
@@ -207,6 +232,8 @@ class Chrome(DriverInterface):
         self._last_dialog_message: str | None = None
         self._clipboard_used = False
         self._logs = SessionLog()
+        self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
+        self._network_action_active = False
 
     @property
     def driver(self) -> BridgeClient | None:
@@ -338,7 +365,11 @@ class Chrome(DriverInterface):
         internal_logger.warning("[Chrome] The page was still loading after %s ms; the run goes on.", limit)
 
     def _open_owned_tab(self, url: str | None) -> None:
-        created = self._rpc("tabs.create", {"url": url, "active": True}, timeout_ms=self.capabilities.navigation_timeout_ms)
+        params: dict[str, Any] = {"url": url, "active": True}
+        if self._network is not None and url:
+            # The tab opens blank and is armed before it loads the URL, so the requests the page makes as it loads count.
+            params["network"] = NETWORK_BUFFERS
+        created = self._rpc("tabs.create", params, timeout_ms=self.capabilities.navigation_timeout_ms)
         tab_id = int(created["tab"]["id"])
         try:
             self._check_loaded(created)
@@ -346,10 +377,14 @@ class Chrome(DriverInterface):
             self._rpc(_TABS_CLOSE, {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
             raise
         self._take_tab(tab_id, owned=True)
+        if self._network is not None and url:
+            self._network.opened(tab_id, created)
 
     def _navigate(self, url: str) -> bool:
         """Load ``url`` in the bound tab; False when that tab had closed, so the launch picks its tab again."""
         tab_id = self._bound_tab()
+        if self._network is not None:
+            self._network.arm(tab_id)
         try:
             load = self._rpc("page.navigate", {"tabId": tab_id, "url": url}, timeout_ms=self.capabilities.navigation_timeout_ms)
         except OpticsError as exc:
@@ -376,6 +411,8 @@ class Chrome(DriverInterface):
             internal_logger.debug("[Chrome] The lock of tab %s was not released: %s", tab_id, exc.code)
 
     def _forget_tab(self, tab_id: int, opener: int | None = None) -> None:
+        if self._network is not None:
+            self._network.forget(tab_id)
         tab = self._tabs.pop(tab_id, None)
         if tab is not None:
             self._release_lock(tab_id, tab)
@@ -459,6 +496,7 @@ class Chrome(DriverInterface):
             raise_if_session_dead(exc)
             internal_logger.debug("[Chrome] The page did not settle: %s", exc.code)
 
+    @_network_action
     def launch_app(
         self,
         app_identifier: str | None = None,
@@ -474,12 +512,27 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
         return self.get_driver_session_id()
 
+    @_network_action
     def launch_other_app(self, app_name: str, event_name: str | None = None) -> None:
         check_origin_allowed(app_name, self.capabilities.allowed_origins)
         self._open_session()
         self._open_owned_tab(app_name)
         self._launched = True
         self._capture_event(event_name)
+
+    def _arm_network(self) -> None:
+        if self._network is not None and self._tab_id is not None:
+            self._network.arm(self._tab_id)
+
+    def supports(self, capability: str) -> bool:
+        if capability == "wait_for_response":
+            return self._network is not None
+        return super().supports(capability)
+
+    def wait_for_response(self, url: str, method: str | None, status: int | None, timeout_s: float) -> dict[str, Any]:
+        if self._network is None:
+            raise OpticsError(Code.E0105, message=NEEDS_CAPTURE)
+        return self._network.wait(self._bound_tab(), url, method, status, timeout_s)
 
     def get_app_version(self) -> str:
         self.connect()
@@ -498,11 +551,13 @@ class Chrome(DriverInterface):
     def window_titles(self) -> list[str]:
         return [str(t.get("title") or "") for t in self._session_tabs()]
 
+    @_network_action
     def switch_window(self, title: str) -> None:
         tab_id = self._tab_titled(title)
         self._rpc("tabs.select", {"tabId": tab_id})
         self._tab_id = tab_id
 
+    @_network_action
     def close_window(self, title: str | None = None) -> None:
         if title is not None:
             self._close_tab(self._tab_titled(title))
@@ -557,6 +612,8 @@ class Chrome(DriverInterface):
                 self._release_lock(tab_id, tab)
             self._tabs.clear()
             self._tab_id = None
+            if self._network is not None:
+                self._network.forget()
 
     def _resolve_target(self, element: Any) -> ChromeElement:
         """The element to act on; one found on a tab the run has left is refused, since its locator may name another element there."""
@@ -586,6 +643,7 @@ class Chrome(DriverInterface):
         found = self._resolve_target(element)
         return self._tab_rpc(found.tab_id, method, {"target": found.target_dict(), "frameId": found.frame_id, **(params or {})})
 
+    @_network_action
     def press_element(self, element: Any, repeat: int = 1, event_name: str | None = None) -> None:
         params = {"repeat": int(repeat or 1), "trusted": self.capabilities.trusted_input}
         result = self._element_rpc("page.click", element, params)
@@ -598,6 +656,7 @@ class Chrome(DriverInterface):
             )
         self._capture_event(event_name)
 
+    @_network_action
     def press_coordinates(self, coor_x: int, coor_y: int, event_name: str | None = None) -> None:
         self._page_rpc("cdp.click", {"x": coor_x, "y": coor_y, "clickCount": 1})
         self._capture_event(event_name)
@@ -606,6 +665,7 @@ class Chrome(DriverInterface):
         size = size or self.get_window_size()
         return round(size["width"] * float(percentage_x) / 100.0), round(size["height"] * float(percentage_y) / 100.0)
 
+    @_network_action
     def press_percentage_coordinates(
         self,
         percentage_x: float,
@@ -625,12 +685,14 @@ class Chrome(DriverInterface):
         point = self._element_rpc("page.actionPoint", found, {"scroll": scroll, "toFileField": to_file_field})
         return int(point["x"]), int(point["y"]), found.tab_id
 
+    @_network_action
     def long_press(self, target: Any, seconds: float, event_name: str | None = None) -> None:
         x, y, tab = self._gesture_point(target)
         hold_ms = max(0, round(float(seconds) * 1000))
         self._tab_rpc(tab, "cdp.longPress", {"x": x, "y": y, "holdMs": hold_ms}, timeout_ms=self.capabilities.action_timeout_ms + hold_ms)
         self._capture_event(event_name)
 
+    @_network_action
     def drag(self, source: Any, target: Any, event_name: str | None = None) -> None:
         has_point = isinstance(source, tuple) or isinstance(target, tuple)
         x1, y1, tab = self._gesture_point(source, scroll=not has_point)
@@ -647,6 +709,7 @@ class Chrome(DriverInterface):
         self._tab_rpc(tab or drop_tab, "cdp.drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
         self._capture_event(event_name)
 
+    @_network_action
     def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         if isinstance(text, SpecialKey):
             self._page_rpc(_CDP_KEY, _key_press(text))
@@ -654,6 +717,7 @@ class Chrome(DriverInterface):
             self._page_rpc(_PAGE_TYPE, {"target": None, "text": utils.strip_sensitive_prefix(str(text)), "replace": False})
         self._capture_event(event_name)
 
+    @_network_action
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         if isinstance(text, SpecialKey):
             self._page_rpc(_CDP_KEY, _key_press(text))
@@ -661,6 +725,7 @@ class Chrome(DriverInterface):
             self._page_rpc("cdp.type", {"text": utils.strip_sensitive_prefix(str(text))})
         self._capture_event(event_name)
 
+    @_network_action
     def enter_text_element(self, element: Any, text: str | SpecialKey, event_name: str | None = None) -> None:
         if isinstance(text, SpecialKey):
             # A key goes to the field that has the focus.
@@ -671,24 +736,29 @@ class Chrome(DriverInterface):
             self._element_rpc(_PAGE_TYPE, element, {"text": utils.strip_sensitive_prefix(str(text)), "replace": True})
         self._capture_event(event_name)
 
+    @_network_action
     def clear_text(self, event_name: str | None = None) -> None:
         self._page_rpc("page.clear", {"target": None})
         self._capture_event(event_name)
 
+    @_network_action
     def clear_text_element(self, element: Any, event_name: str | None = None) -> None:
         self._element_rpc("page.clear", element)
         self._capture_event(event_name)
 
+    @_network_action
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
         self._page_rpc(_CDP_KEY, _key_press(keycode))
         self._capture_event(event_name)
 
+    @_network_action
     def select_option(self, element: Any, option: str, event_name: str | None = None) -> bool:
         if not self._element_rpc("page.selectOption", element, {"option": option}).get("handled"):
             return False
         self._capture_event(event_name)
         return True
 
+    @_network_action
     def scroll(self, direction: str, duration: int = 300, event_name: str | None = None) -> None:
         dx, dy = _scroll_delta(direction, max(100, int(duration or 300)))
         self._page_rpc("page.scroll", {"dx": dx, "dy": dy})
@@ -698,10 +768,12 @@ class Chrome(DriverInterface):
         dx, dy = _scroll_delta(direction, length)
         self._tab_rpc(tab_id, "cdp.wheel", {"x": x, "y": y, "dx": dx, "dy": dy})
 
+    @_network_action
     def swipe(self, x_coor: int, y_coor: int, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         self._wheel(x_coor, y_coor, direction, swipe_length)
         self._capture_event(event_name)
 
+    @_network_action
     def swipe_percentage(
         self,
         x_percentage: int,
@@ -715,6 +787,7 @@ class Chrome(DriverInterface):
         self._wheel(x, y, direction, round(min(size["width"], size["height"]) * swipe_length_percentage / 100.0))
         self._capture_event(event_name)
 
+    @_network_action
     def swipe_element(self, element: Any, direction: str, swipe_length: int, event_name: str | None = None) -> None:
         found = self._resolve_target(element)
         box = found.bbox()
@@ -733,11 +806,13 @@ class Chrome(DriverInterface):
     def is_element_checked(self, element: Any) -> bool:
         return bool(self._element_rpc("page.elementState", element).get("checked"))
 
+    @_network_action
     def execute_script(self, script: str, *args: Any, event_name: str | None = None) -> Any:
         result = self._page_rpc("page.executeScript", {"script": script, "args": list(args)})
         self._capture_event(event_name)
         return result.get("result")
 
+    @_network_action
     def go_back(self, event_name: str | None = None) -> None:
         self._page_rpc("tabs.back", {}, timeout_ms=self.capabilities.navigation_timeout_ms)
         self._capture_event(event_name)
@@ -756,6 +831,7 @@ class Chrome(DriverInterface):
                 self._last_dialog_message = str(last)
         return self._last_dialog_message
 
+    @_network_action
     def upload_files(self, element: Any, paths: list[str]) -> None:
         x, y, tab = self._gesture_point(element, to_file_field=True)
         wait_ms = self.capabilities.element_timeout_ms
