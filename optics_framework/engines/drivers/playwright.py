@@ -186,18 +186,25 @@ class Playwright(DriverInterface):
           follow(this, type);
           return super.addEventListener(type, listener, options);
         }
-        // A stream the page opened before the recorder ran is still an EventSource to the page.
+        // A stream the page opened before the recorder ran is still an EventSource to the page; a class the page
+        // derives from EventSource still matches only its own streams.
         static [Symbol.hasInstance](value) {
-          return value instanceof Native;
+          return this === Recorded ? value instanceof Native : Function.prototype[Symbol.hasInstance].call(this, value);
         }
       }
       Recorded.__opticsRecorded = true;
-      // Records a stream the page opened before the recorder ran, from now on: the types it already
-      // listens for, and each type it listens for later.
+      // Records a stream the page opened before the recorder ran, from now on: each type it listens for later,
+      // and the types it already listens for. The page's own addEventListener on the stream, if it set one, still runs.
       Recorded.__opticsAdopt = (source, types) => {
-        if (source.__opticsTypes) return;
-        record(source, types);
-        source.addEventListener = Recorded.prototype.addEventListener;
+        if (!source.__opticsTypes) {
+          record(source, []);
+          const previous = source.addEventListener;
+          source.addEventListener = function (type, ...rest) {
+            follow(this, type);
+            return previous.call(this, type, ...rest);
+          };
+        }
+        for (const type of types) follow(source, type);
       };
       window.EventSource = Recorded;
     })();"""
@@ -594,17 +601,22 @@ class Playwright(DriverInterface):
                     await frame.evaluate(self._STREAM_RECORDER)
                 except PlaywrightError as e:
                     internal_logger.debug("[Playwright] A frame open before Optics attached records no streams: %s", e)
-            # A blank tab, such as each one Optics opens itself, has opened no stream yet.
-            if page.url != "about:blank":
+            # A blank tab, such as each one Optics opens itself, has opened no stream yet; a frame in a blank tab may have.
+            if any(frame.url != "about:blank" for frame in page.frames):
                 await self._adopt_open_streams(page)
+                # A frame from another site runs in a process of its own, which the page's session does not reach.
+                for frame in page.frames[1:]:
+                    await self._adopt_open_streams(frame)
 
-    async def _adopt_open_streams(self, page: Page):
-        """On Chromium, record each EventSource the page opened before the recorder ran, from now on.
+    async def _adopt_open_streams(self, target: Page | Frame):
+        """On Chromium, record each EventSource the page, or a frame in a process of its own, opened before the
+        recorder ran, from now on.
 
-        Firefox and WebKit offer no CDP session, so a stream opened there before Optics attached is not recorded.
+        Firefox and WebKit offer no CDP session, so a stream opened there before Optics attached is not recorded. A
+        frame in its page's process has no session of its own either: the page's session reaches it.
         """
         try:
-            cdp = await self._context.new_cdp_session(page)
+            cdp = await self._context.new_cdp_session(target)
         except PlaywrightError:
             return
         try:
@@ -614,7 +626,11 @@ class Playwright(DriverInterface):
             await cdp.send("Runtime.enable")
             for world in worlds:
                 if world.get("auxData", {}).get("isDefault"):
-                    await self._adopt_streams_in(cdp, world["id"])
+                    # A frame that navigated since its world was listed fails on its own.
+                    try:
+                        await self._adopt_streams_in(cdp, world["id"])
+                    except PlaywrightError as e:
+                        internal_logger.debug("[Playwright] A frame changed before its streams were adopted: %s", e)
         except PlaywrightError as e:
             internal_logger.debug("[Playwright] Streams opened before Optics attached are not recorded: %s", e)
         finally:
@@ -636,11 +652,16 @@ class Playwright(DriverInterface):
             stream = entry.get("value", {}).get("objectId")
             if not entry["name"].isdigit() or stream is None:
                 continue
+            # The recorder takes the stream's addEventListener before the page's listeners are read, so that a
+            # listener the page adds in between reaches it.
+            await self._adopt_stream(cdp, stream, [])
             listeners = await cdp.send("DOMDebugger.getEventListeners", {"objectId": stream})
-            types = sorted({listener["type"] for listener in listeners["listeners"]})
-            await cdp.send("Runtime.callFunctionOn", {
-                "objectId": stream, "functionDeclaration": self._STREAM_ADOPTER, "arguments": [{"value": types}],
-            })
+            await self._adopt_stream(cdp, stream, sorted({listener["type"] for listener in listeners["listeners"]}))
+
+    async def _adopt_stream(self, cdp, stream: str, types: list[str]):
+        await cdp.send("Runtime.callFunctionOn", {
+            "objectId": stream, "functionDeclaration": self._STREAM_ADOPTER, "arguments": [{"value": types}],
+        })
 
     def _on_stream_event(self, source, event):
         """Queue the event the recorder reports; it trusts what the page under test passes to ``__opticsStreamEvent``."""
