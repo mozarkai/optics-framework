@@ -1536,6 +1536,9 @@ def build_server(toolset: str | None = None) -> "FastMCP":
             'Omit for faster_whisper. Another language: {"faster_whisper": {"capabilities": {"language": "hi"}}}.'
         ))] = [],  # noqa: B006
         text_to_speech: Annotated[list[str | dict[str, dict[str, Any]]], Field(description="Omit for the default (system_voice on macOS, kokoro elsewhere).")] = [],  # noqa: B006
+        error_definitions: Annotated[dict[str, dict[str, str]], Field(description=(
+            'On-screen errors for run_keyword assert_no_screen_errors: {"SESSION": {"match_string": "Session expired"}}.'
+        ))] = {},  # noqa: B006
         devices: Annotated[dict[str, dict[str, Any]], Field(description=(
             'One session per device: {"PH1": {...}, "PH2": {...}}. An entry replaces driver, app, url, '
             "elements_sources, audio_sources, speech_to_text, text_to_speech, adds to capabilities, and gives values: {name: text} it reads as ${name}."
@@ -1553,6 +1556,7 @@ def build_server(toolset: str | None = None) -> "FastMCP":
             "project_path": project_path or None, "ai_self_heal": ai_self_heal, "llm_provider": llm_provider or None,
             "llm_model": llm_model or None, "decision_models": decision_models or {}, "strict_element_match": strict_element_match,
             "ocr_while_waiting": ocr_while_waiting, "fallbacks_while_waiting": fallbacks_while_waiting,
+            "error_definitions": error_definitions,
         }
         return await _start_each(own, devices, engines, fields)
 

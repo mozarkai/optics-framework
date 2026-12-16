@@ -1417,6 +1417,12 @@ class Optics:
     ) -> None:
         """Fail unless the element's text, or a field's value, equals the expected text within the timeout."""
 
+    @keyword("Assert No Screen Errors")
+    @fallback_params
+    @_forwards("verifier")
+    def assert_no_screen_errors(self) -> None:
+        """Fail if the screen shows an error added with :meth:`add_error_definitions`, or cannot be read; unlike :meth:`capture_and_detect`, which then returns ``[]``."""
+
     @keyword("Get Interactive Elements")
     @_forwards("verifier")
     def get_interactive_elements(self, filter_config: List[str] | str | None = None, compact: bool = False) -> List:

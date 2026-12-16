@@ -82,6 +82,9 @@ or `key` are masked too.
   `Validate Screen` never fails a step: it only returns whether the check held.
 - `Assert Text,${price_label},9.99` fails the step unless the element shows that
   text (or a field holds that value) within the timeout (default 10 s).
+- `Assert No Screen Errors` fails the step when the screen shows an error listed in the
+  project's `test_data/error_definitions.csv` (columns:
+  error_code,match_string,description,severity). With that file, a run also checks its last screen.
 - `Enter Text Direct` types into whatever has focus at once. Prefer `Enter Text`
   with the field's locator; on the web it waits until the field accepts input.
 - `Is Element` checks `visible`, `invisible`, `enabled`, `disabled`, `checked` and

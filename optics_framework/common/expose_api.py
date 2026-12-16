@@ -21,7 +21,7 @@ from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_error_definitions, parse_popup_rules
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.execution import KeywordParams, run_keyword_method
 from optics_framework.common.popup_guard import PopupRun
@@ -195,6 +195,12 @@ class PopupRulesUpdate(BaseModel):
     """Request model for replacing a running session's popup rules."""
 
     popup_rules: List[Dict[str, Any]] = []
+
+
+class ErrorDefinitionsUpdate(BaseModel):
+    """Request model for replacing the on-screen errors a running session looks for."""
+
+    error_definitions: Dict[str, Dict[str, Any]] = {}
 
 
 class SessionModulesUpdate(BaseModel):
@@ -534,6 +540,7 @@ class SessionConfig(BaseModel):
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
     popup_rules: List[Dict[str, Any]] = []
+    error_definitions: Dict[str, Dict[str, Any]] = {}  # code: {match_string, description, severity}, for Assert No Screen Errors
     modules_csv: str = ""  # module_name,module_step,param_n rows, for a popup rule that runs a module
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
     permissions: Dict[str, Literal["allow", "deny"]] = {}  # Android only, applied as the session starts
@@ -940,6 +947,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         )
         apis = _session_apis(config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
+        error_definitions = parse_error_definitions(config.error_definitions)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
         counted = not server_reads_allowed
@@ -953,6 +961,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             elements=elements,
             apis=apis,
             templates=templates,
+            error_definitions=error_definitions,
             devices=list(devices),
             left_after_s=client_idle_s,
         ))
@@ -1389,6 +1398,26 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     for sharing in _sharing(session):
         sharing.config.popup_rules = rules
     return {"popup_rules": len(rules)}
+
+
+@app.put(
+    "/v1/sessions/{session_id}/error_definitions",
+    responses={
+        400: {"description": "A definition that cannot be read (E0501)"},
+        404: {"description": SESSION_NOT_FOUND},
+    },
+)
+async def replace_error_definitions(session_id: str, body: ErrorDefinitionsUpdate):
+    """
+    Replace the on-screen errors that Assert No Screen Errors looks for, as
+    ``{code: {match_string, description, severity}}``. The next check already uses them.
+    """
+    session = _require_session(session_id)
+    with _as_http():
+        definitions = parse_error_definitions(body.error_definitions)
+    for sharing in _sharing(session):
+        sharing.error_definitions = definitions
+    return {"error_definitions": len(definitions.get_all())}
 
 
 @app.put(

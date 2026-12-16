@@ -3,7 +3,7 @@ from enum import Enum
 from collections.abc import Iterator, MutableMapping
 from typing import Optional, Dict, List, Callable, Any, Literal
 from lxml import etree  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from optics_framework.common import test_context
 from optics_framework.common.logging_config import register_marked_secret, secret_of
 from optics_framework.common.error import OpticsError, Code
@@ -269,6 +269,15 @@ class ErrorDefinitions(BaseModel):
         return self.errors
 
 
+class _ErrorDefinition(BaseModel):
+    """One definition as a caller sends it; an unknown key is refused, since a misspelled one would be dropped in silence."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    match_string: str = Field(min_length=1)
+    description: str = ""
+    severity: str = ""
+
+
 class PopupDetect(BaseModel):
     """What a popup looks like. Every key given must match the screen."""
     text_contains: List[str] = Field(default_factory=list)
@@ -370,6 +379,27 @@ def parse_popup_rules(raw: Any, source: str = "") -> List[PopupRule]:
         raise OpticsError(Code.E0501, message=prefix + invalid_fields(e, raw, "popup_rules")) from e
     require_unique_names(rules, source or "popup_rules")
     return rules
+
+
+_DEFINITIONS = TypeAdapter(Dict[str, _ErrorDefinition])
+
+
+def parse_error_definitions(raw: Any) -> ErrorDefinitions:
+    """Definitions from ``{code: {match_string, description, severity}}``; a bad one raises E0501 rather than never matching a screen."""
+    try:
+        parsed = _DEFINITIONS.validate_python(raw)
+    except ValidationError as e:
+        raise OpticsError(Code.E0501, message=invalid_fields(e, raw, "error_definitions")) from e
+    definitions = ErrorDefinitions()
+    for written, definition in parsed.items():
+        code = written.strip()
+        if not code:
+            raise OpticsError(Code.E0501, message="error_definitions: a definition needs a code")
+        if code in definitions.get_all():
+            # Stored under one code, the second would replace the first, whose text would then never be looked for.
+            raise OpticsError(Code.E0501, message=f"error_definitions: two definitions have the code {code!r}")
+        definitions.add_error(code, **definition.model_dump())
+    return definitions
 
 
 def require_unique_names(rules: List[PopupRule], source: str) -> None:

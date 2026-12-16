@@ -22,10 +22,11 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.logging_config import is_secret_entry, is_secret_name
 from optics_framework.common.runner.data_reader import CSVDataReader, YAMLDataReader, is_elements_header
 from optics_framework.common.error import OpticsError
-from optics_framework.common.models import DeviceStep, parse_popup_rules
+from optics_framework.common.error_detection import ON_SCREEN_ERROR_CASE
+from optics_framework.common.models import CaseKind, DeviceStep, parse_popup_rules
 from optics_framework.common.utils import split_store_as, walk_project
 from optics_framework.helper.case_selection import select_devices
-from optics_framework.helper.execute import device_problems, merge_project_popup_rules
+from optics_framework.helper.execute import case_kind, device_problems, load_error_definitions, merge_project_popup_rules
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 # The texts that the config's bool reads as false.
@@ -159,6 +160,10 @@ class _Identifiers:
     def test(self, name: Any) -> str:
         return self._identifier("test", f"test {name}")
 
+    def check(self, name: str) -> str:
+        """A test the generator adds; a project case of the same name keeps its own function."""
+        return self._identifier("check", f"test {name}")
+
     def _identifier(self, kind: str, text: str) -> str:
         if (kind, text) not in self._assigned:
             base = _identifier_base(text)
@@ -228,6 +233,7 @@ class TestFrameworkGenerator(ABC):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        error_definitions: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> str:
         pass
 
@@ -469,14 +475,40 @@ def _inline_parts(text: str, refs: Iterable[VarRef]) -> tuple[tuple[str, bool], 
     return tuple(parts)
 
 
-def _session_data(modules: Modules, elements: Elements, config: Config) -> Dict[str, Any]:
-    """Seed variables for runtime expressions and modules that popup rules may call."""
+def _last_case_before_suite_teardown(test_cases: TestCases) -> Optional[str]:
+    """The test case that leaves the final screen: the suite teardown may close the app, so a run reads the screen before it."""
+    names = list(test_cases)
+    if len(names) > 1 and case_kind(str(names[-1])) is CaseKind.SUITE_TEARDOWN:
+        names.pop()
+    return names[-1] if names else None
+
+
+def _in_run_order(test_cases: TestCases) -> TestCases:
+    """The test cases in the order optics execute runs them: the suite setup first and the suite teardown last."""
+    first = [name for name in test_cases if case_kind(str(name)) is CaseKind.SUITE_SETUP]
+    last = [name for name in test_cases if case_kind(str(name)) is CaseKind.SUITE_TEARDOWN]
+    middle = [name for name in test_cases if name not in first and name not in last]
+    return {name: test_cases[name] for name in (*first, *middle, *last)}
+
+
+def _devices_of_steps(test_cases: TestCases, config: Config) -> List[str]:
+    """The devices that the steps name, in the order of config.yaml: a run reads the final screen of each."""
+    named = {getattr(step, "device", None) for steps in test_cases.values() for step in steps}
+    return [device for device in _devices(config) if device in named]
+
+
+def _session_data(
+    modules: Modules, elements: Elements, config: Config, error_definitions: Optional[Dict[str, Dict[str, str]]] = None,
+) -> Dict[str, Any]:
+    """Seed variables for runtime expressions, modules that popup rules may call and the on-screen errors to look for."""
     holders = [config, *(entry for entry in _devices(config).values() if isinstance(entry, dict))]
     rules = [rule for holder in holders for rule in holder.get("popup_rules") or []]
     popup_modules = any((rule.get("action") or {}).get("type") == "module" for rule in rules)
-    if not popup_modules and not elements:
+    errors = {"error_definitions": error_definitions} if error_definitions else {}
+    if not popup_modules and not elements and not errors:
         return {}
     return {
+        **errors,
         "modules": {name: [[keyword, list(params)] for keyword, params in steps]
                     for name, steps in modules.items()} if popup_modules else {},
         # The devices block of the generated file holds a device's value, and the SDK adds no element of that name.
@@ -504,6 +536,7 @@ _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items(
         for value in values:
             optics.add_element(name, value)
 """
+_PYTEST_ERROR_SETUP = "    optics.add_error_definitions(SESSION_DATA['error_definitions'])\n"
 
 
 class PytestGenerator(TestFrameworkGenerator):
@@ -514,17 +547,18 @@ class PytestGenerator(TestFrameworkGenerator):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        error_definitions: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> str:
         names = _Identifiers(_PYTEST_RESERVED)
         runtime_names = _runtime_names(modules)
         self._by_name = _read_by_name(modules, config) | of_other_devices
-        session = _session_data(modules, elements, config)
+        session = _session_data(modules, elements, config, error_definitions)
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(elements, config),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
-            _PYTEST_SETUP.format(session=_PYTEST_SESSION_SETUP if session else ""),
+            _PYTEST_SETUP.format(session=(_PYTEST_SESSION_SETUP if session else "") + (_PYTEST_ERROR_SETUP if error_definitions else "")),
             "# Module functions\n",
         ]
         module_funcs = {name: names.module(name) for name in modules}
@@ -534,6 +568,7 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         code_parts.append("# Test functions\n")
         devices = _devices(config)
+        last = _last_case_before_suite_teardown(test_cases) if error_definitions else None
         for test_case_name, steps in test_cases.items():
             code_parts.append(
                 self._generate_test_function(
@@ -541,7 +576,17 @@ class PytestGenerator(TestFrameworkGenerator):
                     [(names.module(step), getattr(step, "device", None) if devices else None) for step in steps],
                 )
             )
+            if test_case_name == last:
+                code_parts.append(self._generate_screen_check(names.check(ON_SCREEN_ERROR_CASE), _devices_of_steps(test_cases, config)))
         return "\n".join(code_parts)
+
+    @staticmethod
+    def _generate_screen_check(func_name: str, devices: List[str]) -> str:
+        """The test that reads the final screen of the suite, once for each device that a step names."""
+        if not devices:
+            return f"def {func_name}(optics):\n    optics.assert_no_screen_errors()\n"
+        return (f"@pytest.mark.parametrize('device', {_python_literal(devices)})\n"
+                f"def {func_name}(optics, device):\n    optics.device(device).assert_no_screen_errors()\n")
 
     def _generate_config(self, elements: Elements, config: Config) -> str:
         sections = _written_sections(elements, self._sanitize_config(config))
@@ -625,6 +670,17 @@ class PytestGenerator(TestFrameworkGenerator):
         return "\n".join(lines) + "\n"
 
 
+_ROBOT_QUIT = "Quit Optics"
+
+
+def _screen_check_and_quit(devices: List[str]) -> str:
+    """The Robot call that reads the screen of each of ``devices``, or the only one when there are none, then quits."""
+    # Qualified, as Evaluate is, since a project module of that name would otherwise take the call.
+    check = "optics_framework.optics.Optics.Assert No Screen Errors"
+    checks = [f"Use Device    {_robot_cell(device)}    AND    {check}" for device in devices] or [check]
+    return "BuiltIn.Run Keywords    " + "    AND    ".join([*checks, _ROBOT_QUIT])
+
+
 class RobotGenerator(TestFrameworkGenerator):
     def generate(
         self,
@@ -633,16 +689,17 @@ class RobotGenerator(TestFrameworkGenerator):
         elements: Elements,
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
+        error_definitions: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> str:
         names = _Identifiers()
         self._by_name = _read_by_name(modules, config) | of_other_devices
         keys = {name: names.module(name) for name in elements}
         runtime_names = _runtime_names(modules)
-        session = _session_data(modules, elements, config)
+        session = _session_data(modules, elements, config, error_definitions)
         code_parts = [
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
-            self._generate_test_cases(test_cases, bool(_devices(config))),
+            self._generate_test_cases(test_cases, config, bool(error_definitions)),
             self._generate_keywords(modules, keys, session, runtime_names),
         ]
         return "\n".join(code_parts)
@@ -702,7 +759,9 @@ class RobotGenerator(TestFrameworkGenerator):
             lines.extend([f"${{OPTICS_SESSION_JSON}}=    {_robot_cell(session_json)}", ""])
         return "\n".join(lines)
 
-    def _generate_test_cases(self, test_cases: TestCases, devices: bool) -> str:
+    def _generate_test_cases(self, test_cases: TestCases, config: Config, checks_screen: bool) -> str:
+        devices = _devices(config)
+        checks = self._screen_checks(test_cases, config) if checks_screen else {}
         lines = ["*** Test Cases ***"]
         for test_case_name, steps in test_cases.items():
             lines.append(_robot_cell(str(test_case_name)))
@@ -714,9 +773,24 @@ class RobotGenerator(TestFrameworkGenerator):
                     lines.append(f"    Use Device    {_robot_cell(device)}")
                     in_use = device
                 lines.append(f"    {_robot_cell(str(step))}")
-            lines.append("    [Teardown]    Quit Optics")
+            lines.append(f"    [Teardown]    {checks.get(test_case_name, _ROBOT_QUIT)}")
             lines.append("")
         return "\n".join(lines)
+
+    @staticmethod
+    def _screen_checks(test_cases: TestCases, config: Config) -> dict[str, str]:
+        """The teardown of each test that leaves a final screen. Every test opens its own session, so the last screen of a
+        device is read in the last test that uses it. Robot runs every keyword of a teardown, also after one that fails."""
+        last = _last_case_before_suite_teardown(test_cases)
+        devices_by_case: dict[str, list[str]] = {last: []} if last is not None and not _devices(config) else {}
+        for device in _devices_of_steps(test_cases, config):
+            users = [
+                name for name, steps in test_cases.items()
+                if case_kind(str(name)) is not CaseKind.SUITE_TEARDOWN and any(step.device == device for step in steps)
+            ]
+            if users:
+                devices_by_case.setdefault(users[-1], []).append(device)
+        return {name: _screen_check_and_quit(devices) for name, devices in devices_by_case.items()}
 
     def _resolve_params(
         self, params: list[str], keys: dict[str, str], method_name: str,
@@ -775,9 +849,9 @@ class RobotGenerator(TestFrameworkGenerator):
             "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
-            *(self._session_setup() if session else []),
+            *(self._session_setup(session) if session else []),
             "",
-            "Quit Optics",
+            _ROBOT_QUIT,
             "    Quit",
             "",
         ]
@@ -806,7 +880,7 @@ class RobotGenerator(TestFrameworkGenerator):
         return "\n".join(lines)
 
     @staticmethod
-    def _session_setup() -> List[str]:
+    def _session_setup(session: Dict[str, Any]) -> List[str]:
         return [
             "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
             "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
@@ -817,6 +891,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "            Add Element    ${name}    ${value}",
             "        END",
             "    END",
+            *(["    optics_framework.optics.Optics.Add Error Definitions    ${session_data}[error_definitions]"] if "error_definitions" in session else []),
         ]
 
 
@@ -884,6 +959,8 @@ def _detect_csv_type(file_path: str) -> Optional[Tuple[str, str]]:
             return "csv", "modules"
         if is_elements_header(set(headers)):
             return "csv", "elements"
+        if {"error_code", "match_string"}.issubset(headers):
+            return "csv", "error_definitions"
     except Exception as e:
         logger.exception(f"Error reading CSV {file_path}: {e}")
     return None
@@ -923,6 +1000,7 @@ def find_all_files(folder_path: str) -> dict[str, list[str]]:
         "test_cases": [],
         "modules": [],
         "elements": [],
+        "error_definitions": [],
         "config": [],
     }
     # In walk order whatever the format, as optics execute reads them; a config is YAML only.
@@ -1194,13 +1272,15 @@ def generate_test_file(
     # A value of a device that --on leaves out stays a ${name}, as optics execute --on leaves it until its step runs.
     of_other_devices = _device_values(config) - frozenset(elements)
     test_cases, config = _for_devices(test_cases, config, on)
+    test_cases = _in_run_order(test_cases)
     rules = merge_project_popup_rules(parse_popup_rules(config.get("popup_rules") or []), folder_path)
     if rules:
         config["popup_rules"] = [rule.model_dump(mode="json") for rule in rules]
 
     output_filename = output_filename or default_filename
     generated_folder = str(safe_fs.make_dirs("generated", folder_path))
-    code = generator.generate(test_cases, modules, elements, config, of_other_devices)
+    error_definitions = load_error_definitions(all_files["error_definitions"]).get_all()
+    code = generator.generate(test_cases, modules, elements, config, of_other_devices, error_definitions)
     FileWriter().write(generated_folder, output_filename, code, framework)
 
     FileWriter().copy_input_templates(folder_path, generated_folder)

@@ -71,6 +71,7 @@ from optics_framework.helper.execute import (
     discover_templates,
     find_files,
     identify_file_content,
+    load_error_definitions,
     load_modules,
     merge_project_popup_rules,
 )
@@ -364,13 +365,15 @@ class LiveController:
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
         devices = list(self.config.devices)
+        _, module_files, _, _, error_definition_files, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
             ApiData(),
             self.templates,
+            load_error_definitions(error_definition_files),
             devices=devices,
         )
         session = self.manager.get_session(self.session_id)

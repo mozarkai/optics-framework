@@ -3,8 +3,9 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import Callable, Optional, Any, List, Tuple
 
+from optics_framework.common.error_detection import describe_detected_error, detect_errors_in_text
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
-from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
+from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secret_values, mask_secrets
 from optics_framework.common import fallback, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
@@ -442,6 +443,30 @@ class Verifier:
         if not found and fallback.more_to_try():
             raise ElementNotFound(elements)
         return found
+
+    def assert_no_screen_errors(self) -> None:
+        """
+        Fails the step if the screen shows an error that the project defines, such as "Session expired".
+
+        The definitions come from the project's error_definitions.csv, or from the error_definitions of the call
+        that started the session. The screen is read once, without a wait, as at the end of a run: the page source,
+        or the text of a screenshot where a device has no page source. A screen that cannot be read fails the step
+        too, with the error of the read, and so does a session without definitions.
+        """
+        definitions = self.session.error_definitions
+        if definitions is None or not definitions.get_all():
+            raise OpticsError(
+                Code.E0501, message="This session has no error definitions to look for",
+                hint="Add an error_definitions.csv to the project, or start the session with error_definitions.",
+            )
+        try:
+            screen = self.strategy_manager.read_screen_text()
+        except OpticsError as e:
+            raise OpticsError(e.code, message=f"The screen was not checked for errors: {e.message}", cause=e) from e
+        found = mask_secret_values(detect_errors_in_text(screen.text, definitions.get_all()))
+        if found:
+            shown = "; ".join(describe_detected_error(error) for error in found)
+            raise OpticsError(Code.E0401, message=f"The screen shows {shown}", details={"errors": found})
 
     def capture_screenshot(self, event_name: Optional[str] = None) -> str:
         """
