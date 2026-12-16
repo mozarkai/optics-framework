@@ -7141,4 +7141,4 @@ windows-ocr = ["winrt-Windows.Globalization", "winrt-Windows.Graphics.Imaging", 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "e5f172b36873d401ec46dbb95b0fb2103127892f2067fd8232527cd02979f758"
+content-hash = "f012cdafc6741badbb4e353bc746a1203a4619a371ae970b8ed7767690fabdae"
