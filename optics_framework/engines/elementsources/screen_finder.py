@@ -101,11 +101,7 @@ def frame_signals(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def find_screen(region: np.ndarray, edge: np.ndarray, aspect: float, dark_side: int | None = None) -> tuple[np.ndarray, str | None]:
-    """The screen's corners (top-left, top-right, bottom-right, bottom-left), and the side placed by ``aspect``, its width / height.
-
-    ``dark_side`` is the camera side (0 top, 1 right, 2 bottom, 3 left) of the device's bottom, where an OLED strip may be
-    black; ``None`` places no side.
-    """
+    """Return screen corners (TL, TR, BR, BL) and any side placed by ``aspect``; ``dark_side`` (0..3: top/right/bottom/left) names an OLED black strip."""
     scale = min(1.0, WORK_SIZE / max(region.shape))
     small = cv2.resize(region, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else region
     quad, hull = _coarse_quad(_normalised(small), aspect)

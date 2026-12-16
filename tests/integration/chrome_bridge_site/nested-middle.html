@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Nested Middle</title></head>
+<body style="margin:0">
+<iframe id="inner" title="Form" style="position:absolute;left:50px;top:60px;width:600px;height:400px;border:0"></iframe>
+<script>document.getElementById("inner").src = new URLSearchParams(location.search).get("inner");</script>
+</body></html>

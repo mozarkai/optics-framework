@@ -1,14 +1,4 @@
-"""Decide when each pool device may start and close sessions left open by its worker.
-
-A device of an entry that names its device starts at once, as before. A leased device waits until its provider has a
-device free according to the latest plan snapshot. Jobs outside the pool can still compete for that slot. Devices of one
-provider start one at a time, ``ramp_s`` apart; while none is free, the broker asks again after a random pause that
-doubles each time (full jitter), so devices that wait together do not ask together. A device that waits longer than
-its entry's ``lease.wait_s`` is refused with E0107.
-
-The pool's process ends every session a device reported when the device's process ends, however it ended: a process
-that was killed, or that crashed, cannot end its own, and a cloud bills a session it leaves open until its idle limit.
-"""
+"""Schedule pooled device starts (with jittered backoff) and release cloud sessions left open by dead workers."""
 import random
 import threading
 import time
@@ -89,9 +79,7 @@ class Broker:
         return refused
 
     def due(self) -> tuple[list[tuple[str, Optional[dict[str, Any]]]], dict[str, OpticsError]]:
-        """The devices that start now, each with the capabilities its provider granted (None: the entry's own), and
-        the devices refused while they waited. Remote provider polls run off the pool loop so slow HTTP never stalls
-        events or meetings."""
+        """Return ``(starting, refused)``; polls remote providers off-thread so slow HTTP never stalls pool events."""
         starting: list[tuple[str, Optional[dict[str, Any]]]] = []
         refused: dict[str, OpticsError] = {}
         now = time.monotonic()
@@ -180,8 +168,7 @@ class Broker:
             self._none_free(account, now)
 
     def _none_free(self, account: _Account, now: float) -> None:
-        """No device is free: each waiting lease on this account starts waiting now if it had not, and the account
-        asks again after a random pause that doubles each time (full jitter)."""
+        """Start wait timers on this account's leases and schedule the next poll with full-jitter exponential backoff."""
         for lease in self.leases.values():
             if lease.state is State.WAITING and self.entries[lease.entry].account is account and lease.refused_at is None:
                 lease.refused_at = now
@@ -238,8 +225,7 @@ class Broker:
         self.leases[device].sessions.append(session_id)
 
     def ended(self, device: str) -> None:
-        """The device's process ended: end what it left open, and learn what its provider gave it, without holding
-        the pool up."""
+        """Mark ``device`` ended and asynchronously release/describe any sessions it left open."""
         lease = self.leases[device]
         lease.state = State.ENDED
         if not lease.sessions:

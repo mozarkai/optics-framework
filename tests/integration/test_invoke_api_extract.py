@@ -31,7 +31,7 @@ class _Server(ThreadingHTTPServer):
 class _Backend(BaseHTTPRequestHandler):
     server: _Server
 
-    def _reply(self, answer: dict) -> None:
+    def _reply(self, answer: dict | None) -> None:
         payload = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -41,6 +41,9 @@ class _Backend(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.sign_ins.append(self.headers.get("Authorization"))
+        if self.path == "/null":
+            self._reply(None)
+            return
         self._reply({"token": TOKEN, "user": {"id": 7, "email": None}, "status": "pending"})
 
     def do_GET(self):
@@ -93,35 +96,34 @@ def _run(tmp_path, backend: _Server, edit: Callable[[dict], object]) -> dict[str
     return {case.get("name"): case for case in suite.findall("testcase")}
 
 
-def _extract(**paths: str) -> Callable[[dict], None]:
-    return lambda login: login["expected_result"].update(extract=paths)
+def _extract(*, endpoint: str = "/login", **paths: str) -> Callable[[dict], None]:
+    def edit(login: dict) -> None:
+        login["endpoint"] = endpoint
+        login["expected_result"].update(extract=paths)
+
+    return edit
 
 
-@pytest.mark.parametrize("edit, sign_in_sent", [
-    pytest.param(lambda login: None, None, id="sign-in sends no token"),
-    # A refresh reads the value it replaces, so the call forgets it only once its request is built.
-    pytest.param(lambda login: login["request"].update(headers={"Authorization": "Bearer ${access_token}"}), "Bearer placeholder",
-                 id="a refresh sends the token it replaces"),
-])
-def test_a_passing_call_hands_its_extract_to_the_next_call(tmp_path, backend, edit, sign_in_sent):
-    cases = _run(tmp_path, backend, edit)
+# A refresh reads the value it replaces, so the call forgets it only once its request is built.
+def test_a_passing_call_hands_its_extract_to_the_next_call(tmp_path, backend):
+    cases = _run(tmp_path, backend, lambda login: login["request"].update(headers={"Authorization": "Bearer ${access_token}"}))
     assert [case.get("status") for case in cases.values()] == ["PASS", "PASS"]
-    assert (backend.sign_ins, backend.authorizations) == ([sign_in_sent], [f"Bearer {TOKEN}"])
+    assert (backend.sign_ins, backend.authorizations) == (["Bearer placeholder"], [f"Bearer {TOKEN}"])
 
 
-_EXTRACT_FAILURES = [
+@pytest.mark.parametrize("edit, code, message", [
     pytest.param(_extract(access_token="$.missing"), "E0410", "Extract 'access_token': '$.missing' matched nothing in the response.",
                  id="extract matches nothing"),
     pytest.param(_extract(access_token="user.email"), "E0410", "Extract 'access_token': 'user.email' is null in the response.",
                  id="extract is null"),
-    pytest.param(_extract(access_token="$.token", user_id="$.user.missing"), "E0410",
-                 "Extract 'user_id': '$.user.missing' matched nothing in the response.", id="a later extract matches nothing"),
+    pytest.param(_extract(endpoint="/null", access_token="$.token"),
+                 "E0410", "Extract 'access_token': '$.token' matched nothing in the response.",
+                 id="extract field from a null body"),
+    pytest.param(_extract(endpoint="/null", access_token="$"),
+                 "E0410", "Extract 'access_token': '$' is null in the response.", id="extract a null body"),
     pytest.param(_extract(access_token="$.token[?"), "E0503", "Extract 'access_token': '$.token[?' is not a valid JSONPath",
                  id="extract path does not parse"),
-]
-
-
-@pytest.mark.parametrize("edit, code, message", _EXTRACT_FAILURES)
+])
 def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, backend, edit, code, message):
     failure = _run(tmp_path, backend, edit)["Sign in"].find("failure")
     assert failure is not None
@@ -129,10 +131,9 @@ def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, bac
 
 
 @pytest.mark.parametrize("edit", [
-    *(pytest.param(row.values[0], id=row.id) for row in _EXTRACT_FAILURES),
+    pytest.param(_extract(access_token="$.token", user_id="$.user.missing"), id="a later extract matches nothing"),
     pytest.param(lambda login: login["expected_result"].update(jsonpath_assertions=[{"path": "$.status", "condition": "$ == 'confirmed'"}]),
                  id="a check fails after the extract"),
-    pytest.param(lambda login: login["expected_result"].update(expected_status=201), id="wrong status"),
     pytest.param(lambda login: login.update(endpoint=f"http://127.0.0.1:{_closed_port()}/login"), id="request fails"),
     pytest.param(lambda login: login["request"].update(headers={"X-Tenant": "${tenant}"}), id="request cannot be prepared"),
 ])

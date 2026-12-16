@@ -17,7 +17,6 @@ _CONFIG_LIST_ID = "#config-list"
 
 
 def _project_config_path(folder: str) -> str:
-    """Absolute path to a project's ``config.yaml``."""
     return os.path.join(folder, "config.yaml")
 
 
@@ -28,12 +27,7 @@ class ProjectConfig(NamedTuple):
 
 
 def _load_project_config(folder: str) -> ProjectConfig:
-    """Read ``<folder>/config.yaml`` for editing.
-
-    A missing or malformed file yields the built-in defaults (every source
-    present but disabled). A field ``Config`` refuses is kept as written in
-    ``refused`` and named in ``warning``, so the editor still opens on the
-    file the user came to fix."""
+    """Read ``<folder>/config.yaml`` for editing, keeping invalid fields in ``refused`` so the editor can open to fix them."""
     path = _project_config_path(folder)
     if not os.path.exists(path):
         return ProjectConfig(Config(), {}, None)
@@ -74,8 +68,6 @@ def _warn(warning: str | None) -> None:
 
 
 class QuitConfirmScreen(ModalScreen[bool]):
-    """Modal screen to confirm quitting without saving."""
-
     BINDINGS = [
         ("y", "confirm_yes", "Yes"),
         ("n", "confirm_no", "No"),
@@ -104,8 +96,6 @@ class QuitConfirmScreen(ModalScreen[bool]):
 
 
 class ErrorScreen(ModalScreen[None]):
-    """Modal screen to display error messages."""
-
     def __init__(self, message: str):
         super().__init__()
         self.message = message
@@ -123,11 +113,7 @@ class ErrorScreen(ModalScreen[None]):
 
 
 class ProjectConfigTUI(App):
-    """A Textual-based UI for editing a PROJECT's ``config.yaml``.
-
-    Unlike the old global-file editor, this reads and writes the project's own
-    ``config.yaml`` — the file the runner actually loads — so edits here take
-    effect on the next ``optics execute``/``dry_run``."""
+    """Textual editor for a project's ``config.yaml``."""
 
     TITLE = "optics configure"
 
@@ -217,11 +203,7 @@ class ProjectConfigTUI(App):
             self.notify(self.warning, severity="warning", timeout=15, markup=False)
 
     def get_value(self, key: str) -> str:
-        """Fetch and format the current config value.
-
-        Dependency-list keys show their enabled source names (e.g.
-        ``['appium']``) instead of the full nested structure — the part a
-        user is actually tuning."""
+        """Format a config field for display, showing only enabled source names for dependency lists."""
         if key in self.refused:
             return f"{self.refused[key]} (not valid)"
         value = getattr(self.config, key)
@@ -332,17 +314,7 @@ class ProjectConfigTUI(App):
 
 
 def configure(folder: str | None = None, edit: bool = False) -> None:
-    """Edit a project's ``config.yaml``.
-
-    ``edit=False`` (the default, beginner path) confirms before overwriting an
-    existing ``config.yaml`` — BEFORE any question is asked, so declining
-    wastes no answers — then walks the user through
-    :func:`prompt_project_config`, writes the rendered result and prints next
-    steps.
-
-    ``edit=True`` launches the full-field Textual editor on the project's
-    ``config.yaml`` for power users.
-    """
+    """Edit ``config.yaml`` via guided Q&A (confirming before overwrite) or the Textual editor (``edit=True``)."""
     target = folder if folder is not None else os.getcwd()
 
     if edit:

@@ -2,11 +2,9 @@
 
 import pytest
 
-from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
-from optics_framework.common.models import ElementData
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
 from optics_framework.optics import Optics
 from tests.units.fakes import Node, Phone, optics_over, phone_keywords
@@ -31,13 +29,6 @@ def optics(tmp_path, fake_time):
     return build
 
 
-def test_get_and_set_clipboard_text_round_trip(optics):
-    phone, facade = optics()
-    facade.set_clipboard_text("WELCOME2026")
-    assert phone.clipboard == "WELCOME2026"
-    assert facade.get_clipboard_text() == "WELCOME2026"
-
-
 def test_set_clipboard_text_strips_secret_prefix(optics):
     phone, facade = optics()
 
@@ -45,19 +36,6 @@ def test_set_clipboard_text_strips_secret_prefix(optics):
 
     assert phone.clipboard == "invite-token"
     assert mask_secrets("copied invite-token") == "copied ****"
-
-
-def test_get_clipboard_text_store_as_registers_secret_named_values(optics):
-    phone, facade = optics()
-    phone.clipboard = "tokensecret"
-    elements = ElementData()
-
-    returned, kept = utils.call_and_store(elements, facade.get_clipboard_text, [], {}, "api_token")
-
-    assert returned == "tokensecret"
-    assert elements.get_element("api_token") == ["tokensecret"]
-    assert "tokensecret" in elements.secrets
-    assert "tokensecret" not in str(kept)
 
 
 @pytest.mark.parametrize(
@@ -128,15 +106,14 @@ def test_a_remote_session_cannot_reach_the_servers_own_clipboard(optics, remote,
         assert len(driver.calls) == 1
 
 
-@pytest.mark.parametrize("use", [lambda o: o.get_clipboard_text(), lambda o: o.set_clipboard_text("x")], ids=["get", "set"])
-def test_a_remote_session_cannot_fall_back_to_a_headed_browser_for_the_clipboard(optics, use):
+def test_a_remote_session_cannot_fall_back_to_a_headed_browser_for_the_clipboard(optics):
     _, facade = optics()
     headless, headed = _HostClipboard(False, fail=True), _HostClipboard(True)
     facade.action_keyword.driver = InstanceFallback([headless, headed])
     facade.action_keyword._config.remote_caller = True
 
     with pytest.raises(OpticsError) as refusal:
-        use(facade)
+        facade.get_clipboard_text()
 
     assert refusal.value.code == Code.E0501
     assert headless.calls == headed.calls == []

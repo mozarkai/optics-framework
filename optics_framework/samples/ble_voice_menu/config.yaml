@@ -1,0 +1,21 @@
+# An ESP32 running airhand calls a voice menu from the phone, answers it by tone and by voice, and checks each prompt.
+# Put the number to call in test_data/elements.csv: 5550100 is a placeholder. Call only a number that you may record.
+# The phone needs a SIM, and in its Bluetooth settings airhand audio selected, with calls turned on for it.
+driver_sources:
+  - ble:
+      enabled: true
+      capabilities:
+        platform: android
+        frame: {width: 1080, height: 2400}
+
+elements_sources: []
+
+audio_sources:
+  - airhand:
+      enabled: true
+
+speech_to_text:
+  - faster_whisper:
+      enabled: true
+      capabilities:
+        language: en

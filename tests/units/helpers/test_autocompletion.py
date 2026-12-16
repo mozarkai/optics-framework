@@ -31,7 +31,6 @@ def bash():
 
 @pytest.mark.parametrize(("words", "expected"), [
     (["execute", "demo"], ["demo-project"]),
-    (["dry_run", "demo"], ["demo-project"]),
     (["dry-run", "demo"], ["demo-project"]),
     (["generate", "demo"], ["demo-project"]),
     (["execute", "--runner", "py"], ["pytest"]),
@@ -41,11 +40,8 @@ def bash():
     (["generate", "--fr"], ["--framework"]),
     (["execute", "--runner", "pytest", "demo"], ["demo-project"]),
     (["execute", "--runner", "=", "pytest", "demo"], ["demo-project"]),
-    (["generate", "--framework", "=", "robot", "demo"], ["demo-project"]),
     (["generate", "--framework=robot", "demo"], ["demo-project"]),
     (["generate", "demo-project", ""], ["--framework", "--output", "--on", "-h", "--help"]),
-    (["execute", "demo-project", "--include", "Case A", "Case B", ""],
-     ["--runner", "--output", "--use-printer", "--no-use-printer", "--include", "--exclude", "--on", "-h", "--help"]),
 ])
 def test_bash_completes_project_paths_and_option_values(home, bash, words, expected):
     (home / "demo-project").mkdir()

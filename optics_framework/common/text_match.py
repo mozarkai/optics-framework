@@ -1,4 +1,5 @@
 """Exact matching of a text locator against OCR detections, the same for every OCR engine."""
+import math
 import unicodedata
 from collections.abc import Iterable, Sequence
 from itertools import accumulate
@@ -19,6 +20,31 @@ class TextMatch(NamedTuple):
     box: tuple[Point, Point]
 
 
+class _Band(NamedTuple):
+    """Where a detection's text runs: its midline from ``(x0, y0)`` to ``(x1, y1)``, and the box's horizontal extent,
+    ``left`` to ``right``, over which the tokens share out the text."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    left: float
+    right: float
+
+    @property
+    def level(self) -> bool:
+        return self.y0 == self.y1
+
+    def along(self, x: float) -> float:
+        """Where a point of the box's extent falls on the midline, as an x of the frame."""
+        if self.right <= self.left:
+            return x
+        return self.x0 + (x - self.left) / (self.right - self.left) * (self.x1 - self.x0)
+
+    def at(self, x: float) -> float:
+        """The midline's y at ``x``."""
+        return self.y0 + (self.y1 - self.y0) * (x - self.x0) / (self.x1 - self.x0) if self.x1 > self.x0 else self.y0
+
+
 class _Token(NamedTuple):
     text: str
     left: float
@@ -27,6 +53,7 @@ class _Token(NamedTuple):
     bottom: float
     detection: int
     order: int
+    band: _Band
 
 
 def _normalized(text: str) -> str:
@@ -108,7 +135,7 @@ def _slots(text: str) -> list[int]:
     return slots
 
 
-def _spans(text: str) -> Iterable[tuple[int, int]]:
+def token_spans(text: str) -> Iterable[tuple[int, int]]:
     """A token is a word, or one character of an unspaced script or punctuation, with its combining marks."""
     end = 0
     while end < len(text):
@@ -121,6 +148,24 @@ def _spans(text: str) -> Iterable[tuple[int, int]]:
         yield start, end
 
 
+def _band(bbox: Sequence[Sequence[float]], left: float, top: float, right: float, bottom: float) -> _Band:
+    """The text's band in a four-corner box, from the box's shape alone, so the order its corners come in does not matter."""
+    level = _Band(left, (top + bottom) / 2, right, (top + bottom) / 2, left, right)
+    if len(bbox) != 4:
+        return level
+    centre_x, centre_y = sum(p[0] for p in bbox) / 4, sum(p[1] for p in bbox) / 4
+    ring = sorted(bbox, key=lambda p: math.atan2(p[1] - centre_y, p[0] - centre_x))
+    edges = [(ring[i], ring[(i + 1) % 4]) for i in range(4)]
+    middles = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in edges]
+    # The text's two ends are the opposite edges whose middles lie furthest apart, so the band follows the text's length
+    # even on a steep line; of two pairs as far apart, the one that runs further across the frame.
+    ends = max((0, 2), (1, 3), key=lambda pair: (round(math.dist(middles[pair[0]], middles[pair[1]]), 6), abs(middles[pair[0]][0] - middles[pair[1]][0])))
+    (left_x, left_y), (right_x, right_y) = sorted(middles[i] for i in ends)
+    if right_x <= left_x:
+        return level
+    return _Band(left_x, left_y, right_x, right_y, left, right)
+
+
 def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[_Token]:
     """Split one detection into tokens in reading order, sharing its box out by where each character is drawn."""
     text = _normalized(text)
@@ -130,10 +175,11 @@ def _tokens(bbox: Sequence[Sequence[float]], text: str, detection: int) -> list[
     left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
     step = (right - left) / len(text)
     slots = _slots(text)
+    band = _band(bbox, left, top, right, bottom)
     tokens = []
-    for order, (start, end) in enumerate(_spans(text)):
+    for order, (start, end) in enumerate(token_spans(text)):
         drawn = [slots[i] for i in range(start, end)]
-        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order))
+        tokens.append(_Token(text[start:end].casefold(), left + min(drawn) * step, top, left + (max(drawn) + 1) * step, bottom, detection, order, band))
     return tokens
 
 
@@ -143,14 +189,34 @@ def _same_row(a: _Token, b: _Token) -> bool:
     return tall.top <= (short.top + short.bottom) / 2 <= tall.bottom
 
 
+def _beside(a: _Token, b: _Token) -> bool:
+    """Near and on one line: each middle inside the other box, so a box two lines tall joins neither; a box of punctuation alone needs only its own."""
+    gap = max(a.left - b.right, b.left - a.right)
+    if a.detection != b.detection and gap > max(a.bottom - a.top, b.bottom - b.top):
+        return False
+    if not any(ch.isalnum() for ch in min(a, b, key=lambda t: t.bottom - t.top).text):
+        return _same_row(a, b)
+    return all(other.top <= (box.top + box.bottom) / 2 <= other.bottom for box, other in ((a, b), (b, a)))
+
+
 def _rows(tokens: Iterable[_Token]) -> list[list[_Token]]:
+    """Lines in top-to-bottom order: a token joins every line a neighbour of it is on, else the line its middle falls in."""
     rows: list[list[_Token]] = []
+    bottoms: list[float] = []
     for token in sorted(tokens, key=lambda t: t.top + t.bottom):
-        row = rows[-1] if rows else None
-        if row and _same_row(token, row[0]):
-            row.append(token)
-        else:
-            rows.append([token])
+        near = [i for i, row in enumerate(rows) if bottoms[i] >= token.top and any(_beside(token, t) for t in row)]
+        if not near and rows and _same_row(token, rows[-1][0]):
+            near = [len(rows) - 1]
+        if not near:
+            near = [len(rows)]
+            rows.append([])
+            bottoms.append(token.bottom)
+        at = near[0]
+        for i in reversed(near[1:]):
+            rows[at] += rows.pop(i)
+            bottoms[at] = max(bottoms[at], bottoms.pop(i))
+        rows[at].append(token)
+        bottoms[at] = max(bottoms[at], token.bottom)
     return rows
 
 
@@ -248,10 +314,23 @@ def _matches_in(tokens: list[_Token], wanted: str, strict: bool) -> Iterable[tup
             box = ((round(left), round(top)), (round(right), round(bottom)))
             # A wrapped match's middle falls between its lines, so the tap goes to the middle of its first line.
             line = [w for w in words if _same_row(w, words[0])]
-            x = (min(w.left for w in line) + max(w.right for w in line)) / 2
-            y = (min(w.top for w in line) + max(w.bottom for w in line)) / 2
+            x, y = _tap(line)
             yield whole, words[0], TextMatch((round(x), round(y)), box)
         at = joined.find(wanted, at + 1)
+
+
+def _tap(line: list[_Token]) -> tuple[float, float]:
+    """The middle of a match's first line, taken along the text, so it lands on the text even when the line is tilted."""
+    spans = [(w.band.along(w.left), w.band.along(w.right), w) for w in line]
+    x = (min(start for start, _, _ in spans) + max(end for _, end, _ in spans)) / 2
+    if all(w.band.level for w in line):
+        return x, (min(w.top for w in line) + max(w.bottom for w in line)) / 2
+    # On a tilted line the tap is read on the band of the word under it, never on a band carried past its own detection;
+    # a middle that falls in a gap between words moves to the middle of the nearest one.
+    start, end, under = min(spans, key=lambda span: max(span[0] - x, x - span[1], 0))
+    if not start <= x <= end:
+        x = (start + end) / 2
+    return x, under.band.at(x)
 
 
 def find_text(detections: Iterable[tuple], text: str, strict: bool = False) -> list[TextMatch]:
