@@ -177,6 +177,19 @@ def test_remote_serve_refuses_a_json_schema_it_cannot_check_within_bounds(client
         client.delete(f"/v1/sessions/{session_id}/stop")
 
 
+def test_remote_serve_checks_a_response_against_a_json_schema_with_a_property_named_pattern(client, monkeypatch, secret_backend):
+    monkeypatch.setenv("OPTICS_API_ALLOWED_HOSTS", f"127.0.0.1:{secret_backend.server_port}")
+    api_data = _api_data(f"http://127.0.0.1:{secret_backend.server_port}")
+    schema = {"type": "object", "properties": {"pattern": {"type": "string"}}}
+    api_data["api"]["collections"]["internal"]["apis"]["fetch"]["expected_result"] = {"json_schema": schema}
+
+    session_id = _start_session(client, api_data=api_data)
+    try:
+        assert (_invoke(client, session_id).status_code, len(secret_backend.requests_seen)) == (200, 1)
+    finally:
+        client.delete(f"/v1/sessions/{session_id}/stop")
+
+
 def test_remote_serve_refuses_redirect_from_allowed_host_to_private_target(client, monkeypatch, secret_backend):
     redirect_targets = [
         f"http://127.0.0.1:{secret_backend.server_port}/secret",

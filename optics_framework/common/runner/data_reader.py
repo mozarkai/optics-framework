@@ -6,6 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Literal, Optional, Dict, Set, List, Tuple
+from optics_framework.common import api_schema
 from optics_framework.common.config_handler import ANY_KEY, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -405,6 +406,11 @@ def api_data_from(data: object, source: str = "api_data", hint: Optional[str] = 
     part only adds to what an earlier one defines: a collection or API named again keeps its first definition, and a
     later part adds only the global headers it does not already set (names compared without case), APIs and extracts.
     """
+    with api_schema.one_deadline():
+        return _api_data_from(data, source, hint)
+
+
+def _api_data_from(data: object, source: str, hint: Optional[str]) -> ApiData:
     if not isinstance(data, dict):
         raise OpticsError(Code.E0501, message=f"{source}: {_NOT_API_DEFINITIONS}", hint=hint)
     top_level = bool(_API_SECTION_KEYS & data.keys())

@@ -270,6 +270,9 @@ def test_a_response_that_breaks_its_definition_fails_its_step_with_a_code(tmp_pa
     # referencing reads a dependencies map as all schemas or none by its first value.
     pytest.param({"$schema": D7, "dependencies": {"a": ["b"], "c": {"$ref": "#/definitions/c"}}}, "$ref '#/definitions/c' does not resolve inside the schema",
                  10.0, id="a $ref to nothing beside a property dependency"),
+    pytest.param({"$schema": D7, "dependencies": {"c": {"type": "string"}, "a": ["b"]}, "$ref": "#c"}, "$ref '#c' cannot be resolved", 10.0,
+                 id="an anchor $ref beside a property dependency after a schema"),
+    pytest.param({"const": 1, "$ref": "#/const/x"}, "$ref '#/const/x' cannot be resolved", 10.0, id="a $ref through a number"),
     pytest.param({"properties": {"code": {"pattern": "a{4294967296}"}}}, "cannot be checked: the repetition number is too large", 10.0,
                  id="a pattern too large to compile"),
     pytest.param(_nested_not(150), "nests too deep to check", 10.0, id="a schema nested too deep"),

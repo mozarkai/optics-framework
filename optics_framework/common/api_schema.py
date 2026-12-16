@@ -6,7 +6,10 @@ Optics never downloads a schema or reads one from a file, since ``optics serve``
 does not trust. jsonschema is imported on first use, so a run without a schema does not pay for it.
 """
 import time
-from typing import Any, Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import masked_excerpt
@@ -19,6 +22,20 @@ CHECK_SECONDS = 10.0
 REGEX_KEYWORDS = ("pattern", "patternProperties")
 _DRAFT_3 = "json-schema.org/draft-03/schema"
 _REF_KEYWORDS = ("$ref", "$dynamicRef", "$recursiveRef")
+_SCHEMA_KEY = "$schema"
+_shared_deadline: ContextVar[float | None] = ContextVar("_shared_deadline", default=None)
+
+
+@contextmanager
+def one_deadline() -> Iterator[None]:
+    """Every schema checked inside shares one ``CHECK_SECONDS``, so API definitions with many schemas cost no more
+    than one; a nested call keeps the outer deadline."""
+    token = _shared_deadline.set(time.monotonic() + CHECK_SECONDS) if _shared_deadline.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _shared_deadline.reset(token)
 
 
 class _TooCostly(Exception):
@@ -44,7 +61,7 @@ def _drafts() -> dict[str, Any]:
 
 
 def _draft(schema: dict[str, Any]) -> Any:
-    declared = schema.get("$schema")
+    declared = schema.get(_SCHEMA_KEY)
     if not isinstance(declared, str):
         # A ``$schema`` that is not text is reported by the meta-schema check.
         return _drafts()["json-schema.org/schema"]
@@ -63,14 +80,17 @@ def _draft(schema: dict[str, Any]) -> Any:
 
 
 def _objects(value: Any) -> Iterator[dict[str, Any]]:
-    """Every object anywhere in ``value``, keyword position or not."""
-    pending = [value]
+    """Every object anywhere in ``value``, keyword position or not, each once; a YAML !!omap or !!pairs holds tuples."""
+    pending, seen = [value], set()
     while pending:
         node = pending.pop()
+        if not isinstance(node, (dict, list, tuple)) or id(node) in seen:
+            continue
+        seen.add(id(node))
         if isinstance(node, dict):
             yield node
             pending.extend(node.values())
-        elif isinstance(node, list):
+        else:
             pending.extend(node)
 
 
@@ -126,7 +146,7 @@ def _bounded(draft: Any) -> Any:
     """``draft`` raising ``_TooCostly`` once the check passes ``CHECK_SECONDS``, with a uniqueItems that takes linear time."""
     from jsonschema import validators
 
-    deadline = time.monotonic() + CHECK_SECONDS
+    deadline = _shared_deadline.get() or time.monotonic() + CHECK_SECONDS
 
     def bounded(check):
         def run(validator, value, instance, schema):
@@ -156,6 +176,10 @@ def _ref_targets(subschema: dict[str, Any], resolver: Any) -> Iterator[tuple[str
                 f"{keyword} {_shown(ref)!r} does not resolve inside the schema; Optics never downloads one,"
                 " so put the definition under $defs and $ref it as #/$defs/<name>"
             ) from None
+        # A pointer through a number or a list ("#/const/x"), or a draft 4 to 7 dependencies that holds a property
+        # list after a schema, which referencing reads as all schemas when it looks up an anchor or an $id.
+        except (TypeError, AttributeError) as e:
+            raise ValueError(f"{keyword} {_shown(ref)!r} cannot be resolved: {_shown(e)}") from None
         if not isinstance(target.contents, (dict, bool)):
             raise ValueError(f"{keyword} {_shown(ref)!r} points at {type(target.contents).__name__}, not at a schema")
         yield f"{keyword} {_shown(ref)!r}", target
@@ -189,7 +213,7 @@ def _reachable(schema: dict[str, Any], draft: Any, meta: Any) -> Iterator[dict[s
     from jsonschema_specifications import REGISTRY
     from referencing.jsonschema import specification_with
 
-    specification = specification_with(draft.META_SCHEMA["$schema"])
+    specification = specification_with(draft.META_SCHEMA[_SCHEMA_KEY])
     inside = {id(node) for node in _objects(schema)}
     root = specification.create_resource(schema)
     pending: list[tuple[Any, Any, str | None]] = [(REGISTRY.resolver_with_root(root), root, None)]
@@ -211,14 +235,18 @@ def _reachable(schema: dict[str, Any], draft: Any, meta: Any) -> Iterator[dict[s
         )
 
 
-def _check(schema: dict[str, Any], draft: Any) -> None:
+def _meta(draft: Any) -> Any:
     from jsonschema_specifications import REGISTRY
 
-    meta = _bounded(draft)(draft.META_SCHEMA, format_checker=draft.FORMAT_CHECKER, registry=REGISTRY)
+    return _bounded(draft)(draft.META_SCHEMA, format_checker=draft.FORMAT_CHECKER, registry=REGISTRY)
+
+
+def _check(schema: dict[str, Any], draft: Any) -> None:
+    meta = _meta(draft)
     _meta_check(meta, schema, "")
     for subschema in _reachable(schema, draft, meta):
-        if subschema is not schema and "$schema" in subschema:
-            raise ValueError(f"only the root of json_schema may name $schema, and a subschema names {_shown(subschema['$schema'])!r}")
+        if subschema is not schema and _SCHEMA_KEY in subschema:
+            raise ValueError(f"only the root of json_schema may name $schema, and a subschema names {_shown(subschema[_SCHEMA_KEY])!r}")
 
 
 def checked_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -238,8 +266,10 @@ def checked_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def uses_regex(schema: dict[str, Any]) -> bool:
-    """Whether ``schema`` holds a regex keyword anywhere, even where it names a property: a ``$ref`` can reach any object."""
-    return any(keyword in node for node in _objects(schema) for keyword in REGEX_KEYWORDS)
+    """Whether a subschema a check can reach, through keywords or a ``$ref``, holds a regex keyword; a property named
+    ``pattern`` is not one. ``schema`` has passed ``checked_schema``."""
+    draft = _draft(schema)
+    return any(keyword in node for node in _reachable(schema, draft, _meta(draft)) for keyword in REGEX_KEYWORDS)
 
 
 def check_body(api_name: str, schema: dict[str, Any], body: Any) -> None:

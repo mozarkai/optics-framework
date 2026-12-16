@@ -873,7 +873,8 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         templates = (
             discover_templates(config.project_path) if config.project_path else None
         )
-        apis = _session_apis(config)
+        # A schema check can take seconds, so it runs beside the event loop rather than on it.
+        apis = await asyncio.to_thread(_session_apis, config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
@@ -1366,7 +1367,7 @@ async def add_session_api(session_id: str, body: Annotated[Dict[str, Any], Body(
     Replaces session API data (same semantics as Add API keyword).
     """
     session = _require_session(session_id)
-    api_data = _session_api_data(body)
+    api_data = await asyncio.to_thread(_session_api_data, body)
     for sharing in _sharing(session):
         sharing.apis = api_data
 
