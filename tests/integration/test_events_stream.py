@@ -63,8 +63,30 @@ async def test_every_client_gets_every_event_and_a_late_one_gets_those_sent_whil
     assert (stopped, after_stop) == (200, [[], []])
 
 
+async def test_events_sent_after_a_client_left_in_the_middle_of_a_write_go_to_the_next_one(served):
+    session_id = served.rsplit("/", 1)[-1]
+    feed = expose_api.session_manager.get_session(session_id).event_feed
+    writing = asyncio.Event()
+
+    async def stuck_write(message):
+        if message.get("body"):
+            writing.set()
+            await asyncio.Event().wait()
+
+    async def leaves():
+        await writing.wait()
+        return {"type": "http.disconnect"}
+
+    reply = await expose_api.stream_events(session_id)
+    await reply({"type": "http"}, leaves, stuck_write)
+    feed.publish({"n": 1})
+
+    with feed.subscribe() as back:
+        assert _drain(back)[-1:] == [{"n": 1}]
+
+
 def _drain(reader):
-    return [reader.get_nowait()["n"] for _ in range(reader.qsize())]
+    return [reader.get_nowait() for _ in range(reader.qsize())]
 
 
 def test_what_the_last_client_left_unread_goes_to_the_next_one():
@@ -73,11 +95,11 @@ def test_what_the_last_client_left_unread_goes_to_the_next_one():
         with feed.subscribe() as second:
             feed.publish({"n": 1})
         feed.publish({"n": 2})
-        assert (_drain(second), first.get_nowait()) == ([1], {"n": 1})
+        assert (_drain(second), first.get_nowait()) == ([{"n": 1}], {"n": 1})
     feed.publish({"n": 3})
 
     with feed.subscribe() as back:
-        assert _drain(back) == [2, 3]
+        assert _drain(back) == [{"n": 2}, {"n": 3}]
 
 
 def test_a_feed_holds_the_newest_events_only_for_a_slow_client_and_for_none():
@@ -89,4 +111,4 @@ def test_a_feed_holds_the_newest_events_only_for_a_slow_client_and_for_none():
         kept = slow.qsize()
         for n in sent:
             feed.publish({"n": n})
-        assert (kept, _drain(slow)) == (EventFeed.HELD_EVENTS, list(sent)[5:])
+        assert (kept, _drain(slow)) == (EventFeed.HELD_EVENTS, [{"n": n} for n in sent][5:])

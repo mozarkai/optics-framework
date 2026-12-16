@@ -9,6 +9,7 @@ import tempfile
 import uuid
 import inspect
 import asyncio
+import contextlib
 import warnings
 import hashlib
 import threading
@@ -20,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Respo
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
+from starlette.types import Receive, Scope, Send
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
 from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
 from optics_framework.common.ai_self_heal import HealRecord
@@ -1515,11 +1517,12 @@ async def get_logs(
 async def stream_events(session_id: str):
     """
     Stream execution events for the specified session using Server-Sent Events (SSE).
-    Every connected client gets every event. Events sent while no client is connected go to the next one, the last 1000 at most.
+    Every connected client gets every event, unless it falls more than 1000 behind: then it loses its oldest ones.
+    Events sent while no client is connected go to the next one, the last 1000 at most.
     """
     session = _step_session(session_id)
     internal_logger.info(f"Starting event stream for session {session_id}")
-    return EventSourceResponse(event_generator(session))
+    return _EventStream(event_generator(session))
 
 @app.get("/v1/sessions/{session_id}/workspace/stream", responses={404: {"description": SESSION_NOT_FOUND}})
 async def stream_workspace(
@@ -1708,6 +1711,14 @@ async def workspace_generator(
             await asyncio.sleep(interval_seconds)
 
 _SESSION_END_POLL_S = 0.5
+
+
+class _EventStream(EventSourceResponse):
+    """closes its generator when the client leaves, even mid-write, so its subscription does not outlive it."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with contextlib.aclosing(self.body_iterator):
+            await super().__call__(scope, receive, send)
 
 
 async def event_generator(session: Session):
