@@ -588,7 +588,7 @@ class Playwright(DriverInterface):
 
         An Electron app's first window and the tabs of a ``context: existing`` browser load before Optics attaches.
         """
-        for page in list(self._context.pages):
+        for page in self._context.pages:
             for frame in page.frames:
                 try:
                     await frame.evaluate(self._STREAM_RECORDER)

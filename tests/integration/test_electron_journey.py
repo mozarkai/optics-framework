@@ -54,6 +54,51 @@ def _running_fixture() -> list[str]:
     return [line for line in listing.splitlines() if str(FIXTURE) in line]
 
 
+FEED_CONFIG = """\
+driver_sources:
+  - playwright:
+      enabled: true
+      capabilities:
+        app: {electron}
+        args:
+          - {app}
+elements_sources:
+  - playwright_page_source:
+      enabled: true
+"""
+
+FEED_MAIN = """\
+const { app, BrowserWindow } = require('electron');
+const path = require('node:path');
+
+app.whenReady().then(() => new BrowserWindow().loadFile(path.join(__dirname, 'index.html')));
+app.on('window-all-closed', () => app.quit());
+"""
+
+FEED_PAGE = """\
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src {shop}">
+  <title>Feed</title>
+</head>
+<body><p>Feed</p></body>
+</html>
+"""
+
+
+def _feed_app(folder: pathlib.Path, shop: str) -> str:
+    """The config of a one-window app run by the fixture's Electron, whose policy lets it connect to the shop only."""
+    folder.mkdir()
+    (folder / "package.json").write_text('{"name": "feed", "main": "main.js"}', encoding="utf-8")
+    (folder / "main.js").write_text(FEED_MAIN, encoding="utf-8")
+    (folder / "index.html").write_text(FEED_PAGE.format(shop=shop), encoding="utf-8")
+    electron = FIXTURE / "node_modules" / "electron"
+    binary = electron / "dist" / (electron / "path.txt").read_text(encoding="utf-8").strip()
+    return FEED_CONFIG.format(electron=binary.as_posix(), app=folder.as_posix())
+
+
 READ_THEME = (
     '"return JSON.parse(require(\'fs\').readFileSync(require(\'path\').join('
     'electron.app.getPath(\'userData\'), \'store.json\'), \'utf8\')).settings.theme"'
@@ -146,7 +191,7 @@ def test_a_stream_the_first_window_opens_is_claimed_without_a_navigation(tmp_pat
     # The first window loaded before Optics attached, so no init script ran in it.
     stream = f"{shop}/api/named?" + urlencode({"name": "update", "data": '{"n": 1}'})
     sdk = Optics()
-    sdk.setup(config=CONFIG.format(app=FIXTURE), execution_output_path_param=str(tmp_path))
+    sdk.setup(config=_feed_app(tmp_path / "feed", shop), execution_output_path_param=str(tmp_path))
     try:
         sdk.launch_app()
         sdk.execute_script(f"new EventSource('{stream}').addEventListener('update', () => {{}})")
