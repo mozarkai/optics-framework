@@ -101,6 +101,7 @@ def test_accept_hands_over_a_connection_and_forwards_socket_operations():
                 conn, peer = _poll_accept(sock)
                 try:
                     assert peer[0] == "127.0.0.1"
+                    conn.settimeout(5)
                     client.sendall(b"hi")
                     assert conn.recv(2) == b"hi"
                 finally:
