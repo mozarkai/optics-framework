@@ -1,0 +1,117 @@
+name: container-scan
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Docker/**"
+      - "pyproject.toml"
+      - "poetry.lock"
+      - "scripts/lock_pins.py"
+      - ".github/workflows/container-scan.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Docker/**"
+      - "pyproject.toml"
+      - "poetry.lock"
+      - "scripts/lock_pins.py"
+      - ".github/workflows/container-scan.yml"
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: dev
+            dockerfile: Docker/dev/Dockerfile
+            needs_wheel: true
+          - name: mcp-dev
+            dockerfile: Docker/mcp/dev/Dockerfile
+            needs_wheel: true
+          - name: prod
+            dockerfile: Docker/prod/Dockerfile
+            needs_wheel: false
+          - name: mcp-prod
+            dockerfile: Docker/mcp/prod/Dockerfile
+            needs_wheel: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12 for wheel build
+        if: matrix.needs_wheel
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel for development Dockerfiles
+        if: matrix.needs_wheel
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry build --format wheel
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      - name: Build image (${{ matrix.name }})
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: optics-framework:${{ matrix.name }}-scan
+          build-args: |
+            VISION_BACKEND=pytesseract
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@e6c2c5e321ed9123bda567646e2f96565e34abe1 # v0.2.5
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Scan image for vulnerabilities and generate SBOM (${{ matrix.name }})
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          trivy image \
+            --format sarif \
+            --output "trivy-${IMAGE_NAME}.sarif" \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 0 \
+            "optics-framework:${IMAGE_NAME}-scan"
+          trivy image \
+            --format cyclonedx \
+            --output "sbom-${IMAGE_NAME}.cdx.json" \
+            --exit-code 0 \
+            "optics-framework:${IMAGE_NAME}-scan"
+
+      - name: Upload Trivy SARIF to GitHub Security
+        if: hashFiles(format('trivy-{0}.sarif', matrix.name)) != ''
+        uses: github/codeql-action/upload-sarif@c10b8064de6f491fea524254123dbe5e09572f13 # v4.32.4
+        with:
+          sarif_file: trivy-${{ matrix.name }}.sarif
+          category: trivy-${{ matrix.name }}
+
+      - name: Upload SBOM artifact (${{ matrix.name }})
+        if: hashFiles(format('sbom-{0}.cdx.json', matrix.name)) != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ matrix.name }}-cyclonedx
+          path: sbom-${{ matrix.name }}.cdx.json

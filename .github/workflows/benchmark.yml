@@ -1,0 +1,111 @@
+name: benchmark
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  speed-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        env:
+          POETRY_VIRTUALENVS_IN_PROJECT: "true"
+          POETRY_INSTALLER_ONLY_BINARY: ":all:"
+        run: |
+          pip install --no-cache-dir --only-binary=:all: poetry==2.4.1
+          poetry install --with test --no-interaction
+
+      - name: Run benchmark suite (main baseline)
+        if: github.event_name == 'push'
+        run: |
+          .venv/bin/pytest -c pytest.toml --no-cov -o addopts="" tests/benchmarks \
+            --benchmark-only \
+            --benchmark-json=base-benchmark.json
+
+      - name: Save main benchmark baseline
+        if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4.3.0
+        with:
+          path: base-benchmark.json
+          key: optics-benchmark-main-${{ github.sha }}
+
+      - name: Run benchmark suite (PR)
+        if: github.event_name == 'pull_request'
+        run: |
+          .venv/bin/pytest -c pytest.toml --no-cov -o addopts="" tests/benchmarks \
+            --benchmark-only \
+            --benchmark-json=pr-benchmark.json
+
+      - name: Restore main benchmark baseline
+        if: github.event_name == 'pull_request'
+        id: restore-base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4.3.0
+        with:
+          path: base-benchmark.json
+          key: optics-benchmark-main-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            optics-benchmark-main-
+
+      - name: Compare latency and enforce regression gate
+        if: github.event_name == 'pull_request' && hashFiles('base-benchmark.json') != ''
+        id: gate
+        run: |
+          set +e
+          .venv/bin/python scripts/benchmark_gate.py base-benchmark.json pr-benchmark.json bench-summary.md
+          rc=$?
+          set -e
+          cat bench-summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload benchmark report artifact
+        if: github.event_name == 'pull_request' && hashFiles('bench-summary.md') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: benchmark-latency-report
+          path: bench-summary.md
+          if-no-files-found: ignore
+
+      - name: Publish PR latency summary comment
+        if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork && hashFiles('bench-summary.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          MARKER="<!-- optics-benchmark-gate -->"
+          BODY=$(printf "%s\n%s" "$MARKER" "$(cat bench-summary.md)")
+          EXISTING_ID=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" --jq "[.[] | select(.body | contains(\"${MARKER}\")) | .id]" | jq -s 'add[0] // empty')
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -f body="$BODY" >/dev/null
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$BODY" >/dev/null
+          fi
+
+      - name: Fail job on benchmark regression
+        if: github.event_name == 'pull_request' && steps.gate.outputs.exit_code != '' && steps.gate.outputs.exit_code != '0'
+        env:
+          GATE_EXIT_CODE: ${{ steps.gate.outputs.exit_code }}
+        run: exit "$GATE_EXIT_CODE"
