@@ -92,6 +92,8 @@ class ChromeCapabilities(BaseModel):
     auto_launch: bool = True
     auto_setup: bool = True
     trusted_input: bool = False
+    # Wait For Response reads the run's tab through a debugger session kept open on it, so it is off unless asked for.
+    capture_responses: bool = False
     allowed_origins: list[str] | None = None
     element_timeout_ms: int = Field(10000, ge=250, le=300000)
     navigation_timeout_ms: int = Field(60000, ge=500, le=300000)
