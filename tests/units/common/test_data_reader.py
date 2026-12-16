@@ -108,6 +108,16 @@ class TestYAMLDataReader:
         read = self.reader.read_api_data(_write(tmp_path, "api.yaml", content)).collections["shop"]
         assert read.global_headers == {"X-Tenant": "eu"}
 
+    def test_read_api_data_keeps_the_defaults_and_extracts_of_an_exact_api_key(self, tmp_path):
+        def section(key: str, timeout: int, extract: str) -> str:
+            return (f"{key}:\n  global_defaults:\n    timeout: {timeout}\n  collections:\n    shop:\n      name: Shop\n"
+                    "      base_url: http://new\n      apis:\n        order:\n          name: Order\n          endpoint: /o\n"
+                    f"          request:\n            method: GET\n          expected_result:\n            extract:\n{extract}")
+        content = section("apis", 9, "              id: $.other\n              total: $.total\n") + section("api", 5, "              id: $.id\n")
+        read = self.reader.read_api_data(_write(tmp_path, "api.yaml", content))
+        extract = read.collections["shop"].apis["order"].expected_result.extract
+        assert (read.global_defaults, extract) == ({"timeout": 5}, {"id": "$.id", "total": "$.total"})
+
     @pytest.mark.parametrize("key", ["apis", "API"])
     def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):
         path = _write(tmp_path, "api.yaml", f"{key}:\n  collections:\n    c1:\n      name: C1\n      base_url: http://x\n")

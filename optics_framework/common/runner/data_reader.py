@@ -417,49 +417,49 @@ def api_data_from(data: object) -> ApiData:
             parts.insert(0, {key: value for key, value in data.items() if key in _API_SECTION_KEYS})
         merged, *later = (ApiData.model_validate(value) for value in parts)
         for more in later:
-            _merge_api_data(merged, more, keep_headers=True)
+            _merge_api_data(merged, more, keep_first=True)
         return merged
     if sections and not top_level:
         raise ValueError(_NOT_API_DEFINITIONS)
     return ApiData.model_validate(data)
 
 
-def _merge_api_data(existing_api_data: ApiData, new_api_data: ApiData, keep_headers: bool = False) -> None:
+def _merge_api_data(existing_api_data: ApiData, new_api_data: ApiData, keep_first: bool = False) -> None:
     """Merge ``new_api_data`` into ``existing_api_data``, as a later section or file adds to what came before.
 
-    With ``keep_headers`` a global header a collection already sets, its name compared without case, keeps its value;
-    without it, as between API files, the later value replaces it.
+    With ``keep_first``, as between the sections of one file, a global default, global header (its name compared
+    without case) or extract already set keeps its value; without it, as between API files, the later value replaces it.
     """
-    existing_api_data.global_defaults.update(new_api_data.global_defaults)
+    _add(existing_api_data.global_defaults, new_api_data.global_defaults, keep_first)
     for collection_name, new_collection_obj in new_api_data.collections.items():
         if collection_name in existing_api_data.collections:
-            _merge_collection(existing_api_data.collections[collection_name], new_collection_obj, keep_headers)
+            _merge_collection(existing_api_data.collections[collection_name], new_collection_obj, keep_first)
         else:
             existing_api_data.collections[collection_name] = new_collection_obj
 
 
-def _merge_collection(existing_collection_obj: ApiCollection, new_collection_obj: ApiCollection, keep_headers: bool) -> None:
-    headers = new_collection_obj.global_headers
-    if keep_headers:
-        held = {name.casefold() for name in existing_collection_obj.global_headers}
-        headers = {name: value for name, value in headers.items() if name.casefold() not in held}
-    existing_collection_obj.global_headers.update(headers)
+def _add(held: dict, more: dict, keep_first: bool, same: Callable[[Any], Any] = lambda key: key) -> None:
+    """Add ``more`` to ``held``; with ``keep_first`` only the keys ``held`` lacks, ``same`` saying which keys are one."""
+    taken = {same(key) for key in held} if keep_first else set()
+    held.update({key: value for key, value in more.items() if same(key) not in taken})
+
+
+def _merge_collection(existing_collection_obj: ApiCollection, new_collection_obj: ApiCollection, keep_first: bool) -> None:
+    _add(existing_collection_obj.global_headers, new_collection_obj.global_headers, keep_first, str.casefold)
     for api_name, new_api_def in new_collection_obj.apis.items():
         if api_name in existing_collection_obj.apis:
-            _merge_api_def(existing_collection_obj.apis[api_name], new_api_def)
+            _merge_api_def(existing_collection_obj.apis[api_name], new_api_def, keep_first)
         else:
             existing_collection_obj.apis[api_name] = new_api_def
 
 
-def _merge_api_def(existing_api_def: ApiDefinition, new_api_def: ApiDefinition) -> None:
+def _merge_api_def(existing_api_def: ApiDefinition, new_api_def: ApiDefinition, keep_first: bool) -> None:
     if new_api_def.expected_result and new_api_def.expected_result.extract:
         if existing_api_def.expected_result is None:
             existing_api_def.expected_result = ExpectedResultDefinition()
         if existing_api_def.expected_result.extract is None:
             existing_api_def.expected_result.extract = {}
-        existing_api_def.expected_result.extract.update(
-            new_api_def.expected_result.extract
-        )
+        _add(existing_api_def.expected_result.extract, new_api_def.expected_result.extract, keep_first)
 
 
 def yaml_items(written: object) -> list:
