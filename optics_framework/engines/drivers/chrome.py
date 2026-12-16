@@ -206,6 +206,7 @@ class Chrome(DriverInterface):
         self._tabs: dict[int, _Tab] = {}
         self._last_dialog_message: str | None = None
         self._clipboard_used = False
+        self._offline = False
         self._logs = SessionLog()
 
     @property
@@ -320,6 +321,8 @@ class Chrome(DriverInterface):
             tab.lock_id = self._lock_tab(tab_id)
         self._tabs[tab_id] = tab
         self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh})
+        if self._offline:
+            self._rpc("network.offline", {"tabId": tab_id, "offline": True})
         if not owned:
             tab.log_seq = int(self._rpc("page.logs", {"tabId": tab_id, "sinceSeq": None}).get("nextSeq") or 0)
         self._tab_id = tab_id
@@ -338,7 +341,8 @@ class Chrome(DriverInterface):
         internal_logger.warning("[Chrome] The page was still loading after %s ms; the run goes on.", limit)
 
     def _open_owned_tab(self, url: str | None) -> None:
-        created = self._rpc("tabs.create", {"url": url, "active": True}, timeout_ms=self.capabilities.navigation_timeout_ms)
+        params = {"url": url, "active": True, "offline": self._offline}
+        created = self._rpc("tabs.create", params, timeout_ms=self.capabilities.navigation_timeout_ms)
         tab_id = int(created["tab"]["id"])
         try:
             self._check_loaded(created)
@@ -557,6 +561,7 @@ class Chrome(DriverInterface):
                 self._release_lock(tab_id, tab)
             self._tabs.clear()
             self._tab_id = None
+            self._offline = False
 
     def _resolve_target(self, element: Any) -> ChromeElement:
         """The element to act on; one found on a tab the run has left is refused, since its locator may name another element there."""
@@ -768,6 +773,31 @@ class Chrome(DriverInterface):
         if not result.get("uploaded"):
             # The press ran, so another press could repeat what it did.
             raise OpticsError(Code.E0405, "The press left the page before a file chooser opened, so no file was given.")
+
+    def set_network(self, state: str, event_name: str | None = None) -> None:
+        """Take every tab of the run offline or back online; a tab it opens or follows later is offline too.
+
+        ``terminate`` gives an attached tab its network back with everything else a run leaves on it."""
+        self._bound_tab()
+        offline = state == "offline"
+        refusals = self._cut_network(offline)
+        if refusals and offline:
+            self._cut_network(False)
+        if refusals:
+            raise refusals[0]
+        self._offline = offline
+        self._capture_event(event_name)
+
+    def _cut_network(self, offline: bool) -> list[OpticsError]:
+        """Set every tab, also after one refuses; return the refusals, a tab that closed meanwhile not being one."""
+        refusals = []
+        for tab_id in list(self._tabs):
+            try:
+                self._rpc("network.offline", {"tabId": tab_id, "offline": offline})
+            except OpticsError as exc:
+                if not _tab_gone(exc, tab_id):
+                    refusals.append(exc)
+        return refusals
 
     def get_clipboard_text(self) -> str:
         self.connect()

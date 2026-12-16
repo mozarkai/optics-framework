@@ -40,6 +40,7 @@ from tests.units.engines.drivers.chrome_bridge.conftest import bridge_pids
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="native host is registered through HKCU on Windows")
 
 SITE = pathlib.Path(__file__).parent / "chrome_bridge_site"
+WEB_FIXTURE = pathlib.Path(__file__).parent / "web_fixture"
 SLOW_TARGET_SECONDS = 18
 # The account's own home, not $HOME, which isolated runs point at a temp folder.
 REAL_EASYOCR_MODELS = pathlib.Path(os.environ.get("EASYOCR_MODULE_PATH") or os.path.expanduser(f"~{getpass.getuser()}/.EasyOCR"))
@@ -95,6 +96,8 @@ class _SiteHandler(http.server.SimpleHTTPRequestHandler):
             if self.path.startswith("/slow-target"):
                 threading.Event().wait(SLOW_TARGET_SECONDS)
             self._send_html("<!doctype html><title>Arrived</title><p>Arrived</p>")
+        elif self.path.startswith("/network_state.html"):
+            self._send_html((WEB_FIXTURE / "network_state.html").read_text(encoding="utf-8"))
         elif self.path.startswith("/no-content"):
             self.send_response(204)
             self.end_headers()
@@ -909,8 +912,89 @@ def test_drag_element_moves_card_to_drop_zone(bridge, below_the_fold):
     assert state["buttonDown"] is False
 
 
-def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
+def _fetch(url):
+    return f"fetch('{url}').then(() => 'synced', () => 'failed')"
+
+
+def _sync(driver):
+    """Press the order's sync button and give what the page says of that attempt."""
+    attempt = driver.execute_script("tries") + 1
+    driver.press_element("css=#fetch")
+    return wait_until(
+        lambda: (said := driver.get_text_element("css=#result")).startswith(f"Sync {attempt}:") and said.split(": ")[1],
+        what=f"sync {attempt} to end")
+
+
+def test_set_network_cuts_every_tab_of_the_run_until_it_is_back_online(bridge, chrome):
+    driver, token = chrome("network_state.html", trusted_input=True)
+    order = driver.window_titles()[0]
+    driver.press_element("text=Open in a new tab")
+    wait_until(lambda: _sync(driver) == "synced", what="the second tab to load")
+    driver.set_network("offline")
+    assert (driver.get_text_element("css=#state"), _sync(driver)) == ("You're offline", "failed")
+    driver.switch_window(order)
+    pass_time(65)
+    assert (driver.get_text_element("css=#state"), _sync(driver)) == ("You're offline", "failed")
+    with bridge.devtools.session(token) as session:
+        bridge.devtools.call("Runtime.evaluate", {"expression": "window.open('about:blank#late'); 1", "userGesture": True}, session)
+    wait_until(lambda: driver.dialog_message() or len(driver.window_titles()) == 3, what="the run to follow the popup")
+    ask = _fetch(f"{bridge.site}/hit/late")
+    assert bridge.value("about:blank#late", ask) == "failed"
+    driver.launch_other_app(f"{bridge.site}/hit/launched")
+    assert not {"/hit/late", "/hit/launched"} & set(_SiteHandler.hits)
+    driver.set_network("online")
+    assert bridge.value("about:blank#late", ask) == "synced"
+    driver.switch_window(order)
+    assert (driver.get_text_element("css=#state"), _sync(driver)) == ("Online", "synced")
+
+
+def test_set_network_leaves_no_tab_offline_when_one_tab_cannot_be_cut(bridge):
+    driver = Chrome({"capabilities": {**CAPS, "tab": "new"}})
+    url, token = bridge.url("network_state.html")
+    try:
+        driver.launch_app()  # Chrome's own new tab page, which it lets no extension debug
+        driver.launch_other_app(url)
+        with pytest.raises(OpticsError, match="extensions") as refused:
+            driver.set_network("offline")
+        assert refused.value.code == Code.E0401
+        assert bridge.value(token, _fetch(f"{bridge.site}/hit/rolled-back")) == "synced"
+    finally:
+        driver.terminate()
+
+
+def test_a_frame_of_another_site_goes_offline_with_its_tab(bridge, chrome, other_site):
     driver, _ = chrome("form.html")
+    driver.execute_script(
+        "const f = document.createElement('iframe'); f.src = arguments[0]; document.body.append(f); return new Promise((done) => { f.onload = () => done(1); })",
+        f"{other_site}/network_state.html?framed")
+    synced = []
+    for state in ("offline", "online"):
+        driver.set_network(state)
+        bridge.devtools.evaluate("network_state.html?framed", "document.getElementById('fetch').click()", kind="iframe")
+        synced.append(wait_until(
+            lambda: (said := bridge.devtools.evaluate("network_state.html?framed", "document.getElementById('result').textContent", kind="iframe"))
+            .startswith(f"Sync {len(synced) + 1}:") and said, what="the frame's sync to end"))
+    assert synced == ["Sync 1: failed", "Sync 2: synced"]
+
+
+def test_a_run_that_ends_offline_gives_the_users_tabs_their_network_back(bridge, user_tab):
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app()
+    driver.set_network("offline")
+    with bridge.devtools.session(user_tab) as session:
+        bridge.devtools.call("Runtime.evaluate", {"expression": "window.open('about:blank#untaken'); 1", "userGesture": True}, session)
+    ask = _fetch(f"{bridge.site}/hit/untaken")
+    tabs = (user_tab, "about:blank#untaken")
+    wait_until(lambda: [bridge.value(tab, ask) for tab in tabs] == ["failed", "failed"], what="both tabs to go offline")
+    driver.terminate()
+    assert [bridge.value(tab, ask) for tab in tabs] == ["synced", "synced"]
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == []
+    bridge.devtools.call("Target.closeTarget", {"targetId": bridge.devtools.target("about:blank#untaken")["targetId"]})
+
+
+def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
+    driver, token = chrome("form.html")
+    driver.set_network("offline")
     driver.handle_dialogs(True)
     late, late_url = Chrome({"capabilities": CAPS}), bridge.url("form.html")[0]
     bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
@@ -921,6 +1005,7 @@ def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
             what="broker to record controlEnabled=False",
         )
         assert "paused" in cli("chrome", "status").stdout
+        assert bridge.value(token, _fetch(f"{bridge.site}/hit/paused")) == "synced"
         with pytest.raises(OpticsError, match="Allow Optics") as blocked:
             driver.execute_script("document.title")
         assert blocked.value.code == Code.E0106

@@ -63,7 +63,7 @@ def _tn3270():
     (_selenium("chrome"), True), (_selenium("firefox"), False),
     (_playwright("chromium"), True), (_playwright("firefox"), True), (_playwright("webkit"), True),
     (_appium("Android"), True), (_appium("iOS"), False), (_appium("Mac", **{"appium:app": "com.apple.TextEdit"}), False),
-    (_chrome(), False), (_tn3270(), False),
+    (_chrome(), True), (_tn3270(), False),
 ], ids=["selenium chrome", "selenium firefox", "playwright chromium", "playwright firefox", "playwright webkit",
         "appium android", "appium ios", "appium mac", "chrome bridge", "tn3270"])
 def test_mcp_offers_set_network_only_where_the_driver_can_cut_the_network(monkeypatch, build, offered):

@@ -62,6 +62,7 @@ LOCKED_METHODS = frozenset({
     "cdp.uploadFiles",
     "dialog.arm",
     "dialog.disarm",
+    "network.offline",
 })
 IDLE_EXIT_S = 600.0
 _WATCH_S = 5.0

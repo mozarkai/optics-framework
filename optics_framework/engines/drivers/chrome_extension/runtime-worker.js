@@ -336,6 +336,7 @@ const RPC_HANDLERS = {
   'dialog.arm': (p) => dialogArm(p),
   'dialog.disarm': (p) => dialogDisarm(p),
   'dialog.get': (p) => dialogGet(p),
+  'network.offline': (p) => networkOffline(p),
   'cdp.health': () => cdpHealth(),
   'cdp.click': (p) => cdpClick(p),
   'cdp.longPress': (p) => cdpLongPress(p),
@@ -415,6 +416,7 @@ function onTabRemoved(tabId) {
   }
   popupsSeen.delete(tabId);
   forgetTab(tabId);
+  void popupsOnline(tabId);
 }
 
 function forgetTab(tabId) {
@@ -538,7 +540,10 @@ async function setLabel(newLabel) {
 async function setControl(enabled) {
   controlEnabled = Boolean(enabled);
   await chrome.storage.local.set({ opticsControlEnabled: controlEnabled });
-  if (!controlEnabled) await revokeDialogControl();
+  if (!controlEnabled) {
+    await revokeDialogControl();
+    await revokeOffline();
+  }
   refreshBadge();
   notifyProfileUpdate();
   return { instanceId, controlEnabled };
@@ -551,6 +556,11 @@ async function revokeDialogControl() {
     state.windowUntil = 0;
     await applyPolicy(tabId, null).catch(() => {});
   }));
+}
+
+// the same for a tab that is offline: a paused run could not give its network back.
+async function revokeOffline() {
+  await Promise.all([...debuggerSessions.keys()].map((tabId) => setOffline(tabId, false).catch(() => {})));
 }
 
 async function tabsList() {
@@ -578,6 +588,8 @@ async function releaseTab(tabId) {
   const state = tabStates.get(tabId);
   if (!state) return;
   if (state.policy) await applyPolicy(tabId, null).catch(() => {});
+  await setOffline(tabId, false).catch(() => {});
+  await popupsOnline(tabId);
   await detachDebugger(tabId);
   tabStates.delete(tabId);
 }
@@ -658,14 +670,22 @@ async function navigateAndWait(tabId, params, action) {
 
 async function tabCreate(params) {
   if (params.url) assertOriginAllowed(params.url, params);
+  // an offline run's tab opens blank, so that its network is cut before the page asks for anything.
+  const blankFirst = Boolean(params.url) && params.offline === true;
   const options = { active: params.active !== false };
-  if (params.url) options.url = params.url;
+  if (params.url) options.url = blankFirst ? 'about:blank' : params.url;
   const created = await chrome.tabs.create(options);
   // The run's from its first moment: a popup that the page opens while it loads is the run's too.
   tabState(created.id).owned = true;
   if (!params.url) return { tab: tabBrief(created), loaded: true };
   try {
-    const result = await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
+    if (blankFirst) {
+      await waitForTabLoad(created.id, remainingMs(params));
+      await setOffline(created.id, true);
+    }
+    const result = blankFirst
+      ? await navigateAndWait(created.id, params, () => chrome.tabs.update(created.id, { url: params.url }))
+      : await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
     assertOriginAllowed(result.tab?.url || params.url, params);
     return result;
   } catch (error) {
@@ -1583,7 +1603,55 @@ async function unpinPageEvents(tabId) {
   touchDebugger(session);
 }
 
+// a popup the run never took has nobody to give its network back once its opener is gone; one taken later is cut again.
+async function popupsOnline(openerTabId) {
+  const left = [...tabStates].filter(([, state]) => state.openerTabId === openerTabId && !state.owned);
+  await Promise.all(left.map(([tabId]) => setOffline(tabId, false).catch(() => {})));
+}
+
+async function networkOffline(params) {
+  if (typeof params.offline !== 'boolean') fail('bad_params', 'offline must be true or false');
+  const tab = await resolveTab(params, { checkOrigin: false });
+  await setOffline(tab.id, params.offline);
+  return { offline: params.offline };
+}
+
+// chrome gives the network back when the debugger detaches, so an offline tab keeps its session.
+async function setOffline(tabId, offline) {
+  if (!offline && !debuggerSessions.get(tabId)?.offline) return;
+  const session = await attachDebuggerSession(tabId);
+  clearTimeout(session.idleTimer);
+  session.offline = offline;
+  try {
+    await cutNetwork(session.target, offline);
+    // the frames chrome named while it attached, so that none still has a network when the run goes on
+    while (session.frameCuts.length) await session.frameCuts.pop(); // NOSONAR: a frame can add its own frames.
+    // a pause that came while the tab went offline found nothing to give back
+    if (offline && !controlEnabled) failPaused();
+  } catch (error) {
+    session.offline = false;
+    if (offline) await cutNetwork(session.target, false).catch(() => {});
+    throw error;
+  } finally {
+    touchDebugger(session);
+  }
+}
+
+// a frame of another site is a target of its own; it comes back online when the auto-attach ends.
+async function cutNetwork(target, offline) {
+  // chrome applies the conditions to a request only while the network domain is on; no body is kept for it.
+  if (offline) await cdpSend(target, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+  await cdpSend(target, 'Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  if (!offline) await cdpSend(target, 'Network.disable');
+  await cdpSend(target, 'Target.setAutoAttach', { autoAttach: offline, waitForDebuggerOnStart: false, flatten: true });
+}
+
 function onDebuggerEvent(source, method, params) {
+  if (method === 'Target.attachedToTarget') {
+    const session = debuggerSessions.get(source.tabId);
+    if (session?.offline) session.frameCuts.push(cutNetwork({ tabId: source.tabId, sessionId: params.sessionId }, true).catch(() => {}));
+    return;
+  }
   if (method !== 'Page.javascriptDialogOpening') return;
   const state = tabStates.get(source.tabId);
   if (!state?.policy) return;
@@ -1597,7 +1665,7 @@ function cdpHealth() {
   return {
     debuggerApiAvailable: Boolean(chrome.debugger),
     attachedTabs: [...debuggerSessions.values()].filter((s) => !s.detaching).map((s) => s.tabId),
-    pinnedTabs: [...debuggerSessions.values()].filter((s) => s.pinned).map((s) => s.tabId),
+    pinnedTabs: [...debuggerSessions.values()].filter(held).map((s) => s.tabId),
     idleDetachMs: DEBUGGER_IDLE_MS,
   };
 }
@@ -1608,7 +1676,7 @@ async function attachDebuggerSession(tabId) {
   if (existing?.detaching) await existing.detaching;
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
-  const session = { tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, detaching: null };
+  const session = { tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, offline: false, frameCuts: [], detaching: null };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
     () => {
@@ -1623,10 +1691,15 @@ async function attachDebuggerSession(tabId) {
   return session.ready;
 }
 
+// a tab keeps its debugger session while handle dialogs or set network needs it.
+function held(session) {
+  return session.pinned || session.offline;
+}
+
 function touchDebugger(session) {
   clearTimeout(session.idleTimer);
   // A session the user cancelled is not the tab's any more: its timer would end the session that came after it.
-  if (session.pinned || debuggerSessions.get(session.tabId) !== session) return;
+  if (held(session) || debuggerSessions.get(session.tabId) !== session) return;
   session.idleTimer = setTimeout(() => detachDebugger(session.tabId), DEBUGGER_IDLE_MS);
 }
 
@@ -1634,7 +1707,7 @@ function touchDebugger(session) {
 // would fail with "Another debugger is already attached".
 async function detachDebugger(tabId) {
   const session = debuggerSessions.get(tabId);
-  if (!session || session.detaching || session.pinned) return;
+  if (!session || session.detaching || held(session)) return;
   clearTimeout(session.idleTimer);
   session.detaching = session.ready
     .then(() => chrome.debugger.detach(session.target))
@@ -2122,6 +2195,7 @@ function notePopup(openerTabId, tabId, url) {
   tabState(tabId).openerTabId = openerTabId;
   pushNotice(openerTabId, { kind: 'popup', tabId, openerTabId, url: url || '' });
   if (opener.policy) applyPolicy(tabId, opener.policy).catch(() => {});
+  if (debuggerSessions.get(openerTabId)?.offline) setOffline(tabId, true).catch(() => {});
 }
 
 function onTabCreated(tab) {
