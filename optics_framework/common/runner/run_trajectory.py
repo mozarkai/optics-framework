@@ -67,13 +67,15 @@ class RunTrajectory:
         lines.append(render_rows(after) if after is not None else "screen: unreadable")
         name = "_".join(run.keyword.name.split()).lower()
         self._note_secrets(name, run, before, after)
+        outer = run.calls[0].method
+        nested = [(call.method.__name__, {"params": _as_params(call)}) for call in run.calls if call.method is not outer]
         self._builder.agent(
-            f"{where}{run.label}", [(name, {"params": run.keyword.params})], "\n".join(lines), time.time(),
+            f"{where}{run.label}", [(name, {"params": run.keyword.params}), *nested], "\n".join(lines), time.time(),
             deterministic=True, heals=run.heals,
         )
 
     def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> None:
-        """mask in the whole trajectory what ``run`` typed into a secret field, or into one that no screen shows."""
+        """mask in the whole trajectory what ``run`` typed into a secret field, or into one it cannot tell."""
         params, _ = utils.split_store_as(run.keyword.params)
         method = run.calls[0].method
         values = chain(params, *([*call.args, *call.kwargs.values()] for call in run.calls))
@@ -95,9 +97,12 @@ class RunTrajectory:
             # an empty name would stand for every field on the screen
             named = (None, None, tuple(filter(None, (written_as, element)))) if element else None
             row, _, raws = focus.into(named, lambda: None)
+            if run.heals:
+                # self-heal picks the field itself, so it can be any on the screen
+                raws = (*raws, "")
             if any(typed_secret((row, screen, raws), value) for screen in (before, after)):
                 self._builder.typed_secrets.add(value)
-            elif before is None and after is None:
+            elif run.heals or before is None or after is None:
                 self._note_unknown(value)
         focus.moved(name, named)
 
@@ -116,6 +121,10 @@ class RunTrajectory:
             internal_logger.warning("%s not written: %s", trajectory.FILE_NAME, error)
             return
         internal_logger.info("Trajectory written to %s", path)
+
+
+def _as_params(call: Call) -> list[str]:
+    return [*map(str, call.args), *(f"{name}={value}" for name, value in call.kwargs.items())]
 
 
 def _written(method: Callable[..., Any], params: list[Any]) -> dict[str, Any]:

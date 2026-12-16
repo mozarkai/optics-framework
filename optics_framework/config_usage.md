@@ -352,7 +352,7 @@ json_path: "./logs/test_logs.json"
 ```
 
 ### save_trajectory
-- What it does: Makes `optics execute` write the run as `trajectory.json` in the output folder, in the [ATIF](https://docs.harborframework.com/agents/atif) format, to study a run or train a model on it. It holds each step of each test case, what the step did, the screen it left as text, and each AI self-heal with the model's reasoning. Secret values are written as `<redacted>`, and so is text typed while the screen cannot be read or by a step inside a loop or a condition. Each step reads the screen once more, so the run takes longer. With `--on`, each device's folder gets its own file. `optics dry_run` writes none. Off by default.
+- What it does: Makes `optics execute` write the run as `trajectory.json` in the output folder, in the [ATIF](https://docs.harborframework.com/agents/atif) format, to study a run or train a model on it. It holds each step of each test case, the keywords that a loop, a condition or a module ran inside it, the screen it left as text, and each AI self-heal with the model's reasoning. Secret values are written as `<redacted>`, and so is typed text when nothing shows that its field is not secret: text typed inside a loop, a condition or a module, by self-heal, or by a step whose screen cannot be read before or after it. Each step reads the screen once more, so the run takes longer. With `--on`, each device's folder gets its own file. `optics dry_run` writes none. Off by default.
 ```bash
 save_trajectory: true
 ```

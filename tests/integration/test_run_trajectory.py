@@ -94,22 +94,30 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
 
 
 @pytest.mark.parametrize(("steps", "shown"), [
-    ([("Launch App", STORE), ("Run Loop", "Login", "${value}", "zq9 in a loop")], ["launch_app", "run_loop"]),
-    ([("Launch App", STORE), ("Enter Text", "#password", "zq9 refused", "text=twice")], ["launch_app", None]),
-    ([("Launch App", STORE), ("Close And Terminate App",), ("Enter Text", "#email", "zq9 echoed")],
-     ["launch_app", "close_and_terminate_app", "enter_text"]),
-], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen"])
-def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, monkeypatch, steps, shown):
-    folder = _project(tmp_path, [], CONFIG.replace("ai_self_heal: true\n", ""))
+    ([("Run Loop", "Login", "${value}", "zq9 in a loop")], [["run_loop", "press_element", "enter_text"]]),
+    ([("Enter Text", "#password", "zq9 refused", "text=twice")], [[]]),
+    ([("Close And Terminate App",), ("Enter Text", "#email", "zq9 echoed")], [["close_and_terminate_app"], ["enter_text"]]),
+    ([("Enter Text", "#email", "zq9 closes")], [["enter_text"]]),
+    ([("Press Element", "${fields}"), ("Enter Text Using Keyboard", "zq9 focused")], [["press_element"], ["enter_text_using_keyboard"]]),
+    ([("Enter Text", "Obsolete field", "zq9 healed")], [["enter_text"]]),
+], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
+        "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field"])
+def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
+    model.replies = [{**HEAL, "keyword": "enter_text", "params": ["#password", "<value>"]}]
+    folder = _project(tmp_path, [])
+    (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nfields,#password,#email\n")
     with (tmp_path / "modules.csv").open("w") as modules:
-        modules.write("module_name,module_step,param_1,param_2,param_3\nLogin,Enter Text,#password,${value},\n")
+        modules.write("module_name,module_step,param_1,param_2,param_3\nLogin,Press Element,#email,,\nLogin,Enter Text,#password,${value},\n")
+        modules.write(f"Steps,Launch App,{STORE},,\n")
         modules.writelines(",".join(["Steps", *step, *[""] * (4 - len(step))]) + "\n" for step in steps)
     typed = ActionKeyword.enter_text
 
     @functools.wraps(typed)
     def enter_text(self, element, text, *args, **kwargs):
         try:
-            return typed(self, element, text, *args, **kwargs)
+            typed(self, element, text, *args, **kwargs)
+            if text == "zq9 closes":
+                self.driver.terminate()
         except OpticsError as error:
             raise OpticsError(error.code, f"The field does not hold {text!r}") from error
 
@@ -118,8 +126,9 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, monk
     run_project(folder, use_printer=False)
 
     text = (tmp_path / "execution_output" / "trajectory.json").read_text()
-    ran = json.loads(text)["steps"][1:-1]
-    assert [step["tool_calls"][0]["function_name"] if "tool_calls" in step else None for step in ran] == shown
+    document = json.loads(text)
+    assert atif_problems(document) == []
+    assert [[call["function_name"] for call in step.get("tool_calls", [])] for step in document["steps"][2:-1]] == shown
     assert "zq9" not in text
 
 

@@ -474,8 +474,10 @@ class LiveController:
 
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
-        self._heals = HealRecord(keep_trajectories=True)
-        keywords = build_keywords(self.session, device=self.session.driver is not None, heals=self._heals)
+        heals = HealRecord(keep_trajectories=True)
+        keywords = build_keywords(self.session, device=self.session.driver is not None, heals=heals)
+        # only now: a device that cannot be selected leaves the old keywords, which still write to the old record
+        self._heals = heals
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
