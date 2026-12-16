@@ -796,7 +796,16 @@ class _DryRunPool:
             process.start()
             theirs.close()
             stop_read.close()
-            self.active[ours] = _DryWorker(entry, process, ours, stop_write)
+            worker = _DryWorker(entry, process, ours, stop_write)
+            self.active[ours] = worker
+            if self.stopping:
+                # A stop that arrived while this worker started missed the forwarding in
+                # _stop: replay it now (or kill, when a second stop already arrived).
+                if self._stops_seen >= 2:
+                    if process.is_alive():
+                        process.kill()
+                else:
+                    _tell(worker.stops, (self.stopping,))
 
     def _read(self, worker: _DryWorker) -> None:
         try:
