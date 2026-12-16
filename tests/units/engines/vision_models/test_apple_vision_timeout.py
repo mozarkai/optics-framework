@@ -18,7 +18,7 @@ from optics_framework.common.error import Code, OpticsError
 def vision(monkeypatch):
     entered, release = threading.Event(), threading.Event()
     workers, pool_threads, sdk_threads = [], [], []
-    state = SimpleNamespace(block=False, failure=None, calls=0, sequence=[])
+    state = SimpleNamespace(block=False, failure=None, calls=0, sequence=[], delay_s=0.0)
 
     @contextmanager
     def pool():
@@ -41,6 +41,8 @@ def vision(monkeypatch):
         entered.set()
         if state.block:
             release.wait()
+        elif state.delay_s:
+            threading.Event().wait(state.delay_s)
         if state.failure:
             raise state.failure
         state.sequence.append("end")
@@ -98,9 +100,10 @@ def blocked_lookup(vision, timeout_s=0.05):
     return engine, done, outcome, caller
 
 
-def test_apple_vision_times_out_a_blocked_native_read(vision):
+@pytest.mark.parametrize("timeout_s", [0.05, "0.05"], ids=["number", "numeric string"])
+def test_apple_vision_times_out_a_blocked_native_read(vision, timeout_s):
     started = time.monotonic()
-    _, done, outcome, caller = blocked_lookup(vision)
+    _, done, outcome, caller = blocked_lookup(vision, timeout_s)
     try:
         assert done.wait(1), "a blocked native call hung the OCR caller"
         assert isinstance(outcome[0], OpticsError)
@@ -135,9 +138,19 @@ def test_apple_vision_refuses_another_read_while_native_is_stuck(vision):
     assert vision.calls == 2
 
 
+def waiting_for_the_slot(engine, frame):
+    """Start a read that has reached the engine's read slot, which the read in flight holds."""
+    reached = threading.Event()
+    budget = engine._read_wait_s
+    engine._read_wait_s = lambda: (reached.set(), budget())[1]
+    started = call_in_thread(engine, frame)
+    assert reached.wait(2), "the second read never asked for the read slot"
+    return started
+
+
 def test_apple_vision_waits_for_a_healthy_overlapping_read(vision):
     engine, done, outcome, caller = blocked_lookup(vision, timeout_s=5.0)
-    second_done, second, second_caller = call_in_thread(engine, FRAME + 1)
+    second_done, second, second_caller = waiting_for_the_slot(engine, FRAME + 1)
     try:
         assert not done.is_set()
     finally:
@@ -154,7 +167,29 @@ def test_apple_vision_waits_for_a_healthy_overlapping_read(vision):
     assert vision.calls == 2
 
 
-@pytest.mark.parametrize("timeout", [0, -1, True, None, "soon", "0.1", float("nan"), float("inf"), 1e100, 10**500])
+def test_an_overlapping_read_spends_one_budget_on_its_wait_and_its_read(vision):
+    vision.delay_s = 0.8
+    engine = vision.engine(timeout_s=1.0)
+    first_done, first, first_caller = call_in_thread(engine, FRAME)
+    assert vision.entered.wait(2), "native Vision was not called"
+    started = time.monotonic()
+    second_done, second, second_caller = waiting_for_the_slot(engine, FRAME + 1)
+    try:
+        assert second_done.wait(3), "the overlapping read hung"
+        waited = time.monotonic() - started
+    finally:
+        first_caller.join(3)
+        second_caller.join(3)
+        for worker in vision.workers:
+            worker.join(3)
+    assert first_done.is_set()
+    assert first[0][0] == "Continue"
+    assert isinstance(second[0], OpticsError)
+    assert second[0].code == Code.E0401
+    assert waited < 1.4, f"the overlapping read took {waited:.2f}s of a 1s budget"
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, None, "soon", "", float("nan"), float("inf"), 1e100, 10**500])
 def test_apple_vision_rejects_invalid_timeout(vision, timeout):
     with pytest.raises(OpticsError, match="timeout_s") as invalid:
         vision.engine(timeout_s=timeout)
