@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import getpass
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET  # nosec B405
 from urllib.parse import quote
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -35,6 +38,8 @@ from optics_framework.engines.drivers.chrome_bridge.client import BridgeClient, 
 from optics_framework.engines.elementsources.chrome_screen import ChromeScreen
 from optics_framework.helper.execute import run_project
 from tests.conftest import set_home, wait_until
+from tests.integration import network_checks
+from tests.integration.network_shop import COOKIE, TICKET
 from tests.units.engines.drivers.chrome_bridge.conftest import bridge_pids
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="native host is registered through HKCU on Windows")
@@ -1056,3 +1061,178 @@ def test_run_project_with_chrome_and_chrome_screen(bridge, tmp_path):
         encoding="utf-8",
     )
     assert run_project(str(project), use_printer=False) is True
+
+
+# Wait For Response reads the shop's network page, which the Playwright and Selenium journeys read too, through the
+# extension's debugger session on the tab.
+NETWORK_CAPS = {**CAPS, "capture_responses": True}
+SHOP_SEARCH = "css=label input"
+
+
+def _network_config(caps: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "driver_sources": [{"chrome": {"enabled": True, "capabilities": caps}}],
+        "elements_sources": [{"chrome_screen": {"enabled": True}}],
+    }
+
+
+def _network_suite(folder: pathlib.Path, shop: str, steps: list[str], caps: dict[str, Any] | None = None) -> str:
+    modules = [
+        "module_name,module_step,param_1,param_2",
+        f"Open Shop,Launch App,{shop}/network.html",
+        *(f"Journey,{step}" for step in steps),
+        "Close Shop,Close And Terminate App",
+    ]
+    files = {
+        "config.yaml": json.dumps(_network_config({**NETWORK_CAPS, **(caps or {})})),
+        "test_cases/test_cases.csv": "test_case,test_step\nSuite Setup,Open Shop\nShop,Journey\nSuite Teardown,Close Shop\n",
+        "modules/modules.csv": "\n".join(modules) + "\n",
+        "test_data/elements.csv": f"Element_Name,Element_ID\nsearch_field,{SHOP_SEARCH}\n",
+    }
+    for name, content in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(content, encoding="utf-8")
+    return str(folder)
+
+
+def _step(keyword: str, *params: str) -> str:
+    row = io.StringIO()
+    csv.writer(row).writerow([keyword, *params])
+    return row.getvalue().rstrip("\r\n")
+
+
+def _wait_failure(project: str) -> str:
+    report = ET.parse(pathlib.Path(project, "execution_output", "junit_output.xml")).getroot()  # nosec B314
+    failure = report.find("testsuite/testcase/failure")
+    assert failure is not None
+    assert failure.get("code") == "E0401"
+    return failure.get("message", "")
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["any origin", "allowed_origins"])
+def test_a_journey_waits_for_the_responses_its_launch_and_presses_cause(bridge, tmp_path, shop, fenced):
+    project = _network_suite(tmp_path, shop, [
+        # The page fetches /api/orders itself on arrival (n=1): Launch App caused that request.
+        "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 1",
+        "Press Element,Load orders",
+        "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2,store_as=order",
+        """Evaluate,${kept},'"n": 2' in '${order}'""",
+        "Assert Equality,${kept},True",
+        "Press Element,Load legacy",
+        "Wait For Response,/api/legacy,path=$.name,condition=$ == 'café'",
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,status=500,timeout=5",
+    ], {"allowed_origins": [shop]} if fenced else None)
+
+    assert run_project(project, use_printer=False) is True
+    # Close And Terminate App lets go of the tab's debugger, so Chrome's debugging bar goes away.
+    assert bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"] == []
+
+
+@pytest.mark.parametrize(("steps", "missed"), [
+    ([
+        "Press Element,Load broken",
+        "Assert Presence,Loaded broken",
+        "Press Element,Load orders",
+        "Wait For Response,/api/orders,path=$.n,condition=$ == 2",
+    ], "/api/fail"),
+    # The held order answers only once the search field's input releases it, so its request is in flight at the action.
+    ([
+        _step("Execute Script", "window.heldOrder = fetch('/api/ordered/held').then(response => response.text()); return true;"),
+        "Enter Text,${search_field},tea",
+        "Assert Presence,Loaded fresh",
+        "Wait For Response,/api/ordered/,path=$.kind,condition=$ == 'fresh'",
+    ], "/api/ordered/held"),
+], ids=["answered before the action", "in flight at the action"])
+def test_a_response_to_a_request_from_before_the_last_action_is_not_claimed(bridge, tmp_path, shop, steps, missed):
+    project = _network_suite(tmp_path, shop, [*steps, f"Wait For Response,{missed},timeout=1"])
+
+    assert run_project(project, use_printer=False) is False
+    assert f"No response to '{missed}' came within 1s" in _wait_failure(project)
+
+
+def test_a_wait_names_the_method_and_status_it_wanted_and_the_response_it_saw(bridge, tmp_path, shop):
+    project = _network_suite(tmp_path, shop, [
+        "Press Element,Load broken",
+        "Wait For Response,/api/fail,POST,status=200,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    failure = _wait_failure(project)
+    assert "No POST 200 response to '/api/fail' came within 1s" in failure
+    assert f"GET 500 {shop}/api/fail" in failure
+
+
+def test_a_secret_in_a_response_never_reaches_the_report(bridge, tmp_path, shop):
+    project = _network_suite(tmp_path, shop, [
+        "Press Element,Load my orders",
+        "Wait For Response,/api/orders,path=$.n,store_as=mine",
+        "Evaluate,${leaked},'c00kie' in '${mine}'",
+        "Assert Equality,${leaked},False",
+        # The timeout lists the responses to the requests after the last action: this one's URL holds the ticket.
+        "Press Element,Load my orders",
+        "Assert Presence,Loaded my orders",
+        "Wait For Response,/never,timeout=1",
+    ])
+
+    assert run_project(project, use_printer=False) is False
+    assert f"GET 200 {shop}/api/orders" in _wait_failure(project)
+    report = pathlib.Path(project, "execution_output", "junit_output.xml").read_text(encoding="utf-8")
+    assert TICKET not in report
+    assert COOKIE not in report
+
+
+def test_without_capture_responses_a_wait_names_the_capability_and_is_not_offered(bridge, shop):
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app(f"{shop}/network.html")
+    try:
+        driver.press_element("text=Load orders")
+        with pytest.raises(OpticsError) as refused:
+            driver.wait_for_response("/api/orders", None, None, 1)
+        offered = driver.supports("wait_for_response")
+    finally:
+        driver.terminate()
+
+    assert (offered, refused.value.code) == (False, Code.E0105)
+    assert "capture_responses: true" in str(refused.value)
+
+
+def test_a_run_on_the_users_tab_hands_it_back_without_its_debugger(bridge, user_tab):
+    driver = Chrome({"capabilities": {**NETWORK_CAPS, "tab": "active"}})
+    driver.launch_app()
+    try:
+        driver.execute_script("fetch('/user.html?again')")
+        assert driver.wait_for_response("/user.html?again", "GET", 200, 5)["status"] == 200
+        held = bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"]
+    finally:
+        driver.terminate()
+
+    assert len(held) == 1
+    assert bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"] == []
+    assert bridge.devtools.target(user_tab) is not None
+
+
+@pytest.fixture
+def orders_sdk(bridge, shop):
+    from optics_framework.optics import Optics
+
+    with Optics(_network_config(NETWORK_CAPS)) as sdk:
+        sdk.launch_app(f"{shop}/network.html")
+        yield sdk
+
+
+def test_sdk_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk):
+    network_checks.check_root_body_check_distinguishes_json_null_from_an_omitted_body(orders_sdk)
+
+
+def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
+    network_checks.check_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk, SHOP_SEARCH)
+
+
+def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
+    network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, SHOP_SEARCH)
+
+
+@network_checks.decoded_sizes
+def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
+    network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
