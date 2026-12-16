@@ -19,6 +19,7 @@ def _isolate(monkeypatch):
     monkeypatch.delenv(rate_limit.ENV_READ_LIMIT, raising=False)
     monkeypatch.delenv(rate_limit.ENV_AUTH_FAIL_LIMIT, raising=False)
     monkeypatch.setattr(rate_limit, "_requests", rate_limit._Buckets())
+    monkeypatch.setattr(rate_limit, "_reads", rate_limit._Buckets())
     monkeypatch.setattr(rate_limit, "_failures", rate_limit._Buckets())
 
 
@@ -179,6 +180,18 @@ def test_polling_routes_count_against_their_own_limit_when_one_is_set(monkeypatc
     assert first_keyword_call.status_code == 200
     assert second_keyword_call.status_code == 429
     assert client.get("/v1/sessions/s1/screenshot", headers=BOB).status_code == 404
+
+
+def test_a_busy_request_budget_cannot_push_a_spent_read_budget_out_of_the_store(monkeypatch, client, callers):
+    monkeypatch.setattr(rate_limit, "_MAX_KEYS", 1)
+    monkeypatch.setenv(rate_limit.ENV_RATE_LIMIT, "1/min")
+    monkeypatch.setenv(rate_limit.ENV_READ_LIMIT, "1/min")
+
+    assert client.get("/v1/sessions/s1/screenshot", headers=ALICE).status_code == 404
+    assert client.get("/v1/sessions/s1/screenshot", headers=ALICE).status_code == 429
+    assert client.get("/v1/keywords", headers=BOB).status_code == 200
+
+    assert client.get("/v1/sessions/s1/screenshot", headers=ALICE).status_code == 429
 
 
 def test_without_a_read_limit_polling_routes_count_against_the_request_limit(monkeypatch, client, callers):

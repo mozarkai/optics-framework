@@ -109,6 +109,7 @@ class _Buckets:
 
 
 _requests = _Buckets()
+_reads = _Buckets()
 _failures = _Buckets()
 
 
@@ -136,8 +137,8 @@ class _LimitGuard:
         self.app = app
         self.open_paths = open_paths
 
-    def limit_for(self, scope: Any) -> Limit | None:
-        """The limit this request counts against; ``None`` while that limit is off."""
+    def limit_for(self, _scope: Any) -> Limit | None:
+        """The limit this request counts against; ``None`` while that limit is off. A subclass may choose by route."""
         return parse_limit(self.env)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -188,7 +189,8 @@ class RateLimit(_LimitGuard):
 
     The routes that only look at a session (``_READ_ROUTES``) count against ``OPTICS_RATE_LIMIT_READS`` once it is set,
     apart from every other request, so a screen that polls neither uses up ``OPTICS_RATE_LIMIT`` nor goes unlimited.
-    Without it they count against ``OPTICS_RATE_LIMIT`` like any request.
+    Each budget keeps its own store, so callers of one cannot push the other's spent balances out. Without the read
+    limit, those routes count against ``OPTICS_RATE_LIMIT`` like any request.
     """
 
     env = ENV_RATE_LIMIT
@@ -204,8 +206,7 @@ class RateLimit(_LimitGuard):
     async def limited(self, scope: Any, receive: Any, send: Any, limit: Limit) -> None:
         name = self.caller()
         who = f"caller:{name}" if name else f"address:{_client_address(scope)}"
-        key = f"{limit.bucket}:{who}" if limit.bucket else who
-        wait_s = _requests.take(key, limit, _now())
+        wait_s = (_reads if limit.bucket == "reads" else _requests).take(who, limit, _now())
         if wait_s is not None:
             await _too_many(wait_s)(scope, receive, send)
             return
