@@ -401,3 +401,29 @@ def parse_api_data(content: Any, source: str, hint: Optional[str] = None) -> Api
     except ValidationError as e:
         # Not chained: pydantic's error repeats every field's value, headers included.
         raise OpticsError(Code.E0501, message=f"{source}: {invalid_fields(e, content)}", hint=hint) from None
+
+
+def parse_error_definitions(source: Any) -> ErrorDefinitions:
+    """Validate and convert ``ErrorDefinitions`` or ``{code: rule | [rule, ...]}`` into ``ErrorDefinitions``."""
+    if isinstance(source, ErrorDefinitions):
+        return ErrorDefinitions(errors={code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()})
+    if not isinstance(source, dict):
+        raise OpticsError(Code.E0501, message="error_definitions must be a mapping of error codes to definitions")
+    definitions = ErrorDefinitions()
+    for code, raw_rows in source.items():
+        if not isinstance(code, str) or not code.strip():
+            raise OpticsError(Code.E0501, message="error_definitions keys must be non-empty error code strings")
+        rows = raw_rows if isinstance(raw_rows, list) else [raw_rows]
+        for meta in rows:
+            if not isinstance(meta, dict):
+                raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] must map to a rule dict or list of rule dicts")
+            match_string = str(meta.get("match_string", ""))
+            if not match_string.strip():
+                raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] requires a non-empty 'match_string'")
+            definitions.add_match(
+                code,
+                match_string=match_string,
+                description=str(meta.get("description", "")),
+                severity=str(meta.get("severity", "")),
+            )
+    return definitions
