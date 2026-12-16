@@ -53,6 +53,14 @@ def test_a_batched_miss_stays_batched_to_the_timeout():
     assert webdriver.find_calls == 0
 
 
+def test_an_unevaluated_query_falls_back_instead_of_certifying_absence():
+    # error=True: a query failed to evaluate in-page, which is not a miss — probe per query.
+    webdriver = FakeWebDriver(batched={"found": None, "counts": [], "error": True}, elements=["first"], flags=[True])
+
+    assert find(driver_with(webdriver), "Pay") == "first"
+    assert webdriver.find_calls > 0
+
+
 def test_a_script_refusal_falls_back_to_the_per_query_probe():
     webdriver = FakeWebDriver(refusal=JavascriptException("boom"), elements=["first", "second"], flags=[True, False])
 

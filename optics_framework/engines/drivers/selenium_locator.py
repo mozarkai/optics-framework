@@ -23,28 +23,39 @@ _POLL_INTERVAL_S = 0.25
 _BATCH_PROBE_JS = (
     "const [specs, onScreen, fileInputs, wanted, visibleOnly] = arguments;"
     "const els = Array.from(document.querySelectorAll('*'));"
-    f"const rects = ({VISIBLE_RECTS_JS})(els, onScreen);"
     r"""
+    // XPath normalize-space: collapse XML whitespace (space/tab/CR/LF only, so a nonbreaking
+    // space stays itself) and trim, applied to node text only; the locator literal stays raw,
+    // as in the text() queries this replaces.
+    const xpathNorm = (s) => String(s).replace(/[ \t\n\r]+/g, ' ').replace(/^ | $/g, '');
     const norm = (s) => (s == null ? '' : String(s).replace(/\s+/g, ' ').trim());
     const rendered = (el) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName);
-    const textNodes = (el) => Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => norm(n.textContent));
+    const textNodes = (el) => Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent);
     const linkTextOf = (el) => norm(el.innerText !== undefined ? el.innerText : el.textContent);
     const byIndex = (fn) => els.map((el, i) => (fn(el, i) ? i : -1)).filter((i) => i >= 0);
+    const isSyntaxError = (e) => e && (e.name === 'SyntaxError' || String(e.name || '').includes('INVALID_EXPRESSION')
+        || String(e.message || '').includes('not a valid selector') || String(e.message || '').includes('not a valid XPath'));
     const matchSpec = (spec) => {
         const v = spec.value;
         const needle = norm(v);
         switch (spec.kind) {
-            case 'textExact': return byIndex((el) => rendered(el) && textNodes(el).some((t) => t === needle));
-            case 'textContains': return byIndex((el) => rendered(el) && textNodes(el).some((t) => t.includes(needle)));
+            case 'textExact': return byIndex((el) => rendered(el) && textNodes(el).some((t) => xpathNorm(t) === v));
+            case 'textContains': return byIndex((el) => rendered(el) && textNodes(el).some((t) => t.includes(v)));
             case 'id': return byIndex((el) => el.getAttribute('id') === v);
             case 'name': return byIndex((el) => el.getAttribute('name') === v);
             case 'class': return (!v || /\s/.test(v)) ? [] : byIndex((el) => el.classList.contains(v));
             case 'tag': return byIndex((el) => el.tagName.toLowerCase() === String(v).toLowerCase());
             case 'linkText': return byIndex((el) => el.tagName === 'A' && linkTextOf(el) === needle);
             case 'linkPartial': return byIndex((el) => el.tagName === 'A' && linkTextOf(el).includes(needle));
-            case 'css': return byIndex((el) => el.matches(v));
+            case 'css': {
+                let selected;
+                try { selected = new Set(document.querySelectorAll(v)); } catch (e) { if (isSyntaxError(e)) return []; throw e; }
+                return byIndex((el) => selected.has(el));
+            }
             case 'xpath': {
-                const snap = document.evaluate(v, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                let snap;
+                try { snap = document.evaluate(v, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); }
+                catch (e) { if (isSyntaxError(e)) return []; throw e; }
                 const found = [];
                 for (let i = 0; i < snap.snapshotLength; i++) {
                     const n = snap.snapshotItem(i);
@@ -55,18 +66,30 @@ _BATCH_PROBE_JS = (
             default: return [];
         }
     };
-    const counts = [];
-    let found = null;
+    const matchedPerSpec = [];
+    let errored = false;
     for (const spec of specs) {
         let matched = [];
-        try { matched = matchSpec(spec); } catch (e) { matched = []; }
+        try { matched = matchSpec(spec); } catch (e) { errored = true; }
+        matchedPerSpec.push(matched);
+    }
+    if (errored) return {found: null, counts: [], error: true};
+    let rectByIndex = new Map();
+    if (visibleOnly) {
+        const union = [...new Set(matchedPerSpec.flat())].sort((a, b) => a - b);
+        const rects = (""" + VISIBLE_RECTS_JS + r""")(union.map((i) => els[i]), onScreen);
+        rectByIndex = new Map(union.map((elIndex, k) => [elIndex, rects[k]]));
+    }
+    const counts = [];
+    let found = null;
+    for (const matched of matchedPerSpec) {
         const visible = visibleOnly
-            ? matched.filter((i) => rects[i] !== null || (fileInputs && els[i].matches('input[type="file"]')))
+            ? matched.filter((i) => rectByIndex.get(i) !== null || (fileInputs && els[i].matches('input[type="file"]')))
             : matched;
         counts.push(visible.length);
         if (found === null && visible.length > wanted) found = els[visible[wanted]];
     }
-    return {found: found, counts: counts};
+    return {found: found, counts: counts, error: false};
     """
 )
 _FALLBACK = object()  # the batched script refused: probe per query, as before
@@ -119,9 +142,11 @@ def _batched_specs(element: str, strict: bool) -> list[dict] | None:
 def _batched_once(webdriver: Any, specs: list[dict], index: int, visible_only: bool, on_screen: bool, file_inputs: bool) -> Any:
     """One batched probe: ``{"found": element-or-None, "counts": [...]}``, or ``_FALLBACK`` when the page refuses the script."""
     try:
-        return webdriver.execute_script(_BATCH_PROBE_JS, specs, on_screen, file_inputs, index, visible_only)
+        result = webdriver.execute_script(_BATCH_PROBE_JS, specs, on_screen, file_inputs, index, visible_only)
     except (InvalidSelectorException, StaleElementReferenceException, JavascriptException):
         return _FALLBACK
+    # A query that could not be evaluated is not a miss: probe per query rather than certify absence.
+    return _FALLBACK if not isinstance(result, dict) or result.get("error") else result
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
