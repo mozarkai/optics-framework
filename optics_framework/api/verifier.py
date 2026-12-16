@@ -332,25 +332,24 @@ class Verifier:
     def _assert_common(self, elements: str, timeout: int, rule: str, event_name: Optional[str], method_name: str) -> bool:
         """True once the rule is met; a miss raises."""
         grouped_elements = self._group_elements_by_type(utils.split_locators(elements))
+        if not grouped_elements:
+            raise ElementNotFound(elements)
         timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
         self._capture_success_event(timestamps, event_name=event_name)
         return True
 
     def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by their type (Text, XPath, Image, Class).
+        """Group elements by the element type the strategies are chosen by, Text, XPath, Image, Class first.
 
-        A group's key is the element type the strategies are chosen by, so CSS joins Text (one source
-        lookup for both, and OCR skips a selector) while Class keeps its own: only a source's own class
-        lookup answers it, and OCR must not read a class name as text on the screen. Text takes every
-        other type too, so no locator goes unlooked for: an assertion that looked for nothing would pass.
+        CSS joins Text (one source lookup for both, and OCR skips a selector) while Class keeps its own:
+        only a source's own class lookup answers it, and OCR must not read a class name as text on the
+        screen. Any other type keeps its own group, so its own strategies look for it, never OCR.
         """
-        types = {el: utils.determine_element_type(el) for el in elements_list}
-        return {
-            'Text': [el for el in elements_list if types[el] not in ('XPath', 'Image', 'Class')],
-            'XPath': [el for el in elements_list if types[el] == 'XPath'],
-            'Image': [el for el in elements_list if types[el] == 'Image'],
-            'Class': [el for el in elements_list if types[el] == 'Class'],
-        }
+        groups: dict[str, list] = {'Text': [], 'XPath': [], 'Image': [], 'Class': []}
+        for el in elements_list:
+            element_type = utils.determine_element_type(el)
+            groups.setdefault('Text' if element_type == 'CSS' else element_type, []).append(el)
+        return {element_type: group for element_type, group in groups.items() if group}
 
     def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
         """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
@@ -358,8 +357,6 @@ class Verifier:
         deadline = time.monotonic() + timeout
 
         for elem_type, elem_group in grouped_elements.items():
-            if not elem_group:
-                continue
             try:
                 timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
