@@ -109,3 +109,49 @@ def test_a_suite_turns_capture_responses_on_only_where_its_steps_wait_for_a_resp
     # Appium reads responses on Android alone, and a capture_responses of the config stays as it is.
     assert captured == {"phone": True, "tv": None, "iphone": None, "web": True, "kiosk": False}
     assert "capture_responses" not in config.devices["phone"].driver_sources[0]["appium"].capabilities
+
+
+def _captured_on(tmp_path, steps, modules, **caps):
+    """capture_responses on each Android phone of ``steps`` once a session starts that runs a module on each."""
+    config = Config(execution_output_path=str(tmp_path), devices={
+        name: {"driver_sources": [{"appium": {"enabled": True, "capabilities": {"platformName": "Android", "udid": name, **caps}}}]}
+        for name in steps
+    })
+    modules = ModuleData(modules=modules)
+    cases = {"Shop": [DeviceStep(step, device) for device, step in steps.items()]}
+    manager = SessionManager()
+    session_id = manager.create_session(
+        config, build_linked_list(cases, modules), modules, None, None, open_devices=False, devices=list(steps))
+    try:
+        return {name: device.config.driver_sources[0]["appium"].capabilities.get("capture_responses")
+                for name, device in manager.get_session(session_id).devices.items()}
+    finally:
+        manager.terminate_session(session_id)
+
+
+CHECKOUT = [("Press Element", ["Pay"]), ("Wait For Response", ["/api/orders"])]
+BROWSE = [("Press Element", ["Home"])]
+
+
+@pytest.mark.parametrize(("step", "captured"), [
+    (("Condition", ["${paid} == 0", "Checkout"]), True),
+    (("Condition", ["${paid} == 1", "Browse", "Checkout"]), True),
+    (("Condition", ["!Checkout", "Browse"]), True),
+    (("Run Loop", ["Checkout", "2"]), True),
+    (("Execute Module", ["Checkout"]), True),
+    (("Condition", ["${paid} == 0", "Browse"]), None),
+], ids=["a Condition target", "a Condition's else target", "a module a Condition runs as its condition",
+        "a Run Loop target", "an Execute Module module", "a Condition whose modules wait for none"])
+def test_a_module_that_a_flow_control_step_runs_waits_for_what_that_module_waits_for(tmp_path, step, captured):
+    modules = {"Checkout": CHECKOUT, "Browse": BROWSE, "Order": [("Launch App", []), step]}
+    assert _captured_on(tmp_path, {"PH1": "Order"}, modules) == {"PH1": captured}
+
+
+def test_a_module_that_runs_one_which_runs_it_again_waits_for_what_either_waits_for(tmp_path):
+    # Checkout retries through Retry Payment, which runs Checkout again: each waits for the response Checkout waits for.
+    modules = {
+        "Checkout": [("Press Element", ["Pay"]), ("Condition", ["!Paid", "Retry Payment"]), ("Wait For Response", ["/api/orders"])],
+        "Retry Payment": [("Press Element", ["Retry"]), ("Checkout", [])],
+        "Paid": [("Assert Presence", ["Thank you"])],
+    }
+    assert _captured_on(tmp_path, {"PH1": "Checkout", "PH2": "Retry Payment"}, modules) == {"PH1": True, "PH2": True}
