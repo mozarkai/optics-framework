@@ -6,6 +6,7 @@ from optics_framework.common.runner.data_reader import (
     parse_module_step,
 )
 from optics_framework.common.ai_self_heal import HealRecord
+from optics_framework.common.error import OpticsError
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.printers import NullResultPrinter
 from optics_framework.common.runner.test_runnner import TestRunner as _TestRunner
@@ -89,34 +90,21 @@ class TestYAMLDataReader:
         assert names == {"Caller", "Sleep Well"}
         assert self.reader.read_modules(caller, names) == {"Caller": [("Sleep Well", [])]}
 
-    @pytest.mark.parametrize(("key", "collection", "base_urls"), [
-        pytest.param("api", "shop", {"shop": "http://new"}, id="api_naming_a_top_level_collection"),
-        pytest.param("api", "orders", {"orders": "http://new"}, id="api_beside_another_top_level_collection"),
-        pytest.param("apis", "orders", {"shop": "http://old", "orders": "http://new"}, id="apis_beside_top_level_collections"),
-    ])
-    def test_read_api_data_reads_an_exact_api_key_alone_beside_top_level_definitions(self, tmp_path, key, collection, base_urls):
-        path = _write(tmp_path, "api.yaml", _TOP_LEVEL_SHOP + _under(key, collection))
+    @pytest.mark.parametrize("key", ["api", "apis"])
+    def test_read_api_data_merges_an_api_key_with_top_level_definitions(self, tmp_path, key):
+        path = _write(tmp_path, "api.yaml", _TOP_LEVEL_SHOP + _under(key, "orders"))
         read = self.reader.read_api_data(path).collections
-        assert {name: found.base_url for name, found in read.items()} == base_urls
+        assert {name: found.base_url for name, found in read.items()} == {"shop": "http://old", "orders": "http://new"}
 
     @pytest.mark.parametrize("content", [
         pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "X-Tenant: us"), id="the_same_name_under_apis"),
         pytest.param(_under("api", "shop", "X-Tenant: eu") + _under("apis", "shop", "x-tenant: us"), id="another_case_under_apis"),
         pytest.param(_under("apis", "shop", "x-tenant: us") + _under("api", "shop", "X-Tenant: eu"), id="apis_written_before_api"),
     ])
-    def test_read_api_data_keeps_the_global_headers_of_an_exact_api_key(self, tmp_path, content):
-        read = self.reader.read_api_data(_write(tmp_path, "api.yaml", content)).collections["shop"]
-        assert read.global_headers == {"X-Tenant": "eu"}
-
-    def test_read_api_data_keeps_the_defaults_and_extracts_of_an_exact_api_key(self, tmp_path):
-        def section(key: str, timeout: int, extract: str) -> str:
-            return (f"{key}:\n  global_defaults:\n    timeout: {timeout}\n  collections:\n    shop:\n      name: Shop\n"
-                    "      base_url: http://new\n      apis:\n        order:\n          name: Order\n          endpoint: /o\n"
-                    f"          request:\n            method: GET\n          expected_result:\n            extract:\n{extract}")
-        content = section("apis", 9, "              id: $.other\n              total: $.total\n") + section("api", 5, "              id: $.id\n")
-        read = self.reader.read_api_data(_write(tmp_path, "api.yaml", content))
-        extract = read.collections["shop"].apis["order"].expected_result.extract
-        assert (read.global_defaults, extract) == ({"timeout": 5}, {"id": "$.id", "total": "$.total"})
+    def test_read_api_data_refuses_two_values_of_a_global_header_under_two_api_keys(self, tmp_path, content):
+        path = _write(tmp_path, "api.yaml", content)
+        with pytest.raises(OpticsError, match="to different values in '(api|apis):' and '(api|apis):'"):
+            self.reader.read_api_data(path)
 
     @pytest.mark.parametrize("key", ["apis", "API"])
     def test_read_api_data_reads_every_key_an_api_file_is_found_by(self, tmp_path, key):

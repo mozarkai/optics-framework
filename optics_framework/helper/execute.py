@@ -902,7 +902,7 @@ class BaseRunner:
 
     def _load_api_data(self, api_files):
         try:
-            self.api_data: ApiData = read_api_files(api_files)
+            self.api_data: ApiData = read_api_files(api_files, self.folder_path)
         except OpticsError as e:
             _abort_unreadable(e)
 
