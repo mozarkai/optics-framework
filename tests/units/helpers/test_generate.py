@@ -628,6 +628,18 @@ class TestResponseCapture:
         assert {name: devices[name]["driver_sources"][0]["appium"]["capabilities"].get("capture_responses")
                 for name in devices} == {"PH1": True, "PH2": None}
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_a_generated_suite_turns_capture_on_for_its_one_device_when_the_config_has_no_devices_block(self, tmp_path, framework):
+        # Without a devices block a step's device means nothing: the suite runs every step on the config's one device.
+        cases = "test_case,test_step,device\nLogin Test,Login Module,PH1\nLogin Test,Verify Module,PH1\n"
+        _waiting_project(tmp_path, _appium("{platformName: Android}") + FIND_ELEMENT, cases)
+        generate_test_file(str(tmp_path), framework=framework)
+
+        output = _generated_output(tmp_path, framework)
+        assert ("capture_responses_on(CONFIG)" if framework == "pytest" else "capture_responses_on("
+                "optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON)))    ") in output
+        assert "PH1" not in output
+
     def test_a_generated_robot_suite_turns_capture_on_once_it_has_resolved_its_config(self, tmp_path):
         _waiting_project(tmp_path, _appium("{platformName: Android}") + FIND_ELEMENT)
         generate_test_file(str(tmp_path), framework="robot")

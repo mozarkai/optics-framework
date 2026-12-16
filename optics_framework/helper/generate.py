@@ -213,9 +213,11 @@ Elements = Dict[str, str | List[str]]
 Config = Dict
 
 
-def _capture_call(function: str, config: str, test_cases: TestCases, modules: Modules) -> Optional[str]:
-    """The call that turns capture_responses on in ``config`` for the devices whose steps wait for a response, if any do."""
-    waiting = sorted(waiting_devices(((getattr(step, "device", None), str(step)) for steps in test_cases.values() for step in steps), modules))
+def _capture_call(function: str, config: str, test_cases: TestCases, modules: Modules, devices: bool) -> Optional[str]:
+    """The call that turns capture_responses on in ``config`` for the devices whose steps wait for a response, if any do.
+    Without a ``devices`` block a suite runs every step on the config's one device, whatever device a step names."""
+    steps = ((getattr(step, "device", None) if devices else None, str(step)) for steps in test_cases.values() for step in steps)
+    waiting = sorted(waiting_devices(steps, modules))
     if not waiting:
         return None
     return f"{function}({config})" if waiting == [""] else f"{function}({config}, {_python_literal(waiting)})"
@@ -224,10 +226,10 @@ def _capture_call(function: str, config: str, test_cases: TestCases, modules: Mo
 _ROBOT_CONFIG = "optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))"
 
 
-def _robot_config_line(test_cases: TestCases, modules: Modules) -> str:
+def _robot_config_line(test_cases: TestCases, modules: Modules, devices: bool) -> str:
     """Setup Optics' first line: the config as the suite reads it when it runs, with capture_responses turned on for the
     devices whose steps wait for a response, which Appium on Android and Selenium read only with it."""
-    capture = _capture_call("optics_framework.common.response_capture.capture_responses_on", _ROBOT_CONFIG, test_cases, modules)
+    capture = _capture_call("optics_framework.common.response_capture.capture_responses_on", _ROBOT_CONFIG, test_cases, modules, devices)
     if capture is None:
         return f"    ${{config}}=    BuiltIn.Evaluate    {_ROBOT_CONFIG}    modules=json,optics_framework.common.config_handler"
     return (f"    ${{config}}=    BuiltIn.Evaluate    {capture}"
@@ -540,7 +542,7 @@ class PytestGenerator(TestFrameworkGenerator):
         runtime_names = _runtime_names(modules)
         self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
-        capture = _capture_call("capture_responses_on", "CONFIG", test_cases, modules)
+        capture = _capture_call("capture_responses_on", "CONFIG", test_cases, modules, bool(_devices(config)))
         code_parts = [
             _PYTEST_HEADER + (_PYTEST_CAPTURE_IMPORT if capture else ""),
             self._generate_config(elements, config, capture),
@@ -667,7 +669,7 @@ class RobotGenerator(TestFrameworkGenerator):
             self._generate_header(),
             self._generate_variables(elements, keys, config, session),
             self._generate_test_cases(test_cases, bool(_devices(config))),
-            self._generate_keywords(modules, keys, session, runtime_names, test_cases),
+            self._generate_keywords(modules, keys, session, runtime_names, test_cases, bool(_devices(config))),
         ]
         return "\n".join(code_parts)
 
@@ -792,11 +794,12 @@ class RobotGenerator(TestFrameworkGenerator):
 
     def _generate_keywords(
         self, modules: Modules, keys: dict[str, str], session: Dict[str, Any], runtime_names: set[str], test_cases: TestCases,
+        devices: bool,
     ) -> str:
         lines = [
             "*** Keywords ***",
             "Setup Optics",
-            _robot_config_line(test_cases, modules),
+            _robot_config_line(test_cases, modules, devices),
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._session_setup() if session else []),
