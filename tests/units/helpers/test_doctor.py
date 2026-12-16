@@ -116,9 +116,11 @@ class TestValidateProject:
         assert (row.status, detail in row.detail) == (status, True)
 
     @pytest.mark.parametrize("driver", ["appium", "selenium"])
-    def test_a_settings_row_names_capabilities_that_are_not_a_mapping(self, tmp_path, driver):
+    def test_doctor_names_capabilities_that_are_not_a_mapping_and_keeps_its_report(self, tmp_path, monkeypatch, driver):
+        monkeypatch.setenv("OPTICS_NO_UPDATE_CHECK", "1")
         raw = APPIUM_CONFIG.format(caps="").replace("capabilities: {}", "capabilities: [chrome]").replace("appium", driver)
-        rows = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=raw))}
+        # The whole doctor: its machine checks read the capabilities too, before the project's rows.
+        rows = {row.name: row for _, section in doctor.diagnose(_write_config(tmp_path, raw=raw)).sections for row in section}
         row = rows[f"config: {driver} settings"]
         assert (row.status, "capabilities must be a mapping" in row.detail) == ("fail", True)
 
