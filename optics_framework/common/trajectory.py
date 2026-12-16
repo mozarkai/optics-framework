@@ -14,12 +14,10 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
 from optics_framework.common import safe_fs
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, mask_secrets
@@ -47,31 +45,6 @@ CONTENT_NOTE = {
 # How an image a keyword returns starts: base64 of the PNG or JPEG signature, or a data URL.
 _IMAGE_STARTS = ("iVBORw0KGgo", "/9j/", "data:image/")
 _SCREENSHOT_LEFT_OUT = "<screenshot left out>"
-
-_heals: ContextVar[list[dict[str, Any]] | None] = ContextVar("trajectory_heals", default=None)
-
-
-@contextmanager
-def collecting_heals() -> Iterator[list[dict[str, Any]]]:
-    """Collect the self-heal trajectories of the keywords run inside; ``asyncio.to_thread`` carries the sink."""
-    sink: list[dict[str, Any]] = []
-    token = _heals.set(sink)
-    try:
-        yield sink
-    finally:
-        _heals.reset(token)
-
-
-def collecting() -> bool:
-    """Whether a surface collects heals here, so a heal builds its trajectory only when one will be kept."""
-    return _heals.get() is not None
-
-
-def report_heal(document: dict[str, Any]) -> None:
-    """Hand one self-heal trajectory to the surface that collects them; without one it is dropped."""
-    sink = _heals.get()
-    if sink is not None:
-        sink.append(document)
 
 
 def timestamp(at: float) -> str:

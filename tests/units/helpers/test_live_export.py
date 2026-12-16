@@ -8,6 +8,7 @@ import pytest
 
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, Call, Focus, Prepared, Step
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.common.nl_agent import AgentResult, AgentStep, NaturalLanguageAgent
@@ -36,6 +37,7 @@ def _controller(tmp_path, keyword_map, elements=None):
     ctrl = LiveController.__new__(LiveController)
     ctrl.keyword_map = keyword_map
     ctrl._action_keyword = None
+    ctrl._heals = HealRecord(keep_trajectories=True)
     ctrl.recorded, ctrl.saved = [], True
     ctrl.trace = trajectory.Builder()
     ctrl._focus = Focus()
@@ -80,7 +82,7 @@ def test_every_typed_keyword_passed_or_failed_is_exported_as_run_without_a_model
 
 def test_a_heal_inside_a_typed_keyword_is_embedded_under_it(tmp_path):
     def heals(element):
-        trajectory.report_heal(trajectory.heal_document(f"press_element {element}", True, "Healed.", [], 1.0))
+        ctrl._heals.add_trajectory(trajectory.heal_document(f"press_element {element}", True, "Healed.", [], 1.0))
     ctrl = _controller(tmp_path, {"press_element": heals})
     ctrl.run_keyword("press_element //button")
 

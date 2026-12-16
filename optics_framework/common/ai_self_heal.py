@@ -144,10 +144,13 @@ class HealResult:
 
 
 class HealRecord:
-    """The last heal of a keyword call, kept until whoever runs the keywords reads it."""
+    """what self-heal did in the keywords that share this record, until whoever runs them reads it: the last success,
+    and with ``keep_trajectories`` every heal as a trajectory, a failed one too."""
 
-    def __init__(self) -> None:
+    def __init__(self, keep_trajectories: bool = False) -> None:
+        self.keep_trajectories = keep_trajectories
         self._last: Optional[Dict[str, Any]] = None
+        self._trajectories: List[Dict[str, Any]] = []
 
     def put(self, heal: Optional[Dict[str, Any]]) -> None:
         self._last = heal
@@ -155,6 +158,13 @@ class HealRecord:
     def pop(self) -> Optional[Dict[str, Any]]:
         heal, self._last = self._last, None
         return heal
+
+    def add_trajectory(self, document: Dict[str, Any]) -> None:
+        self._trajectories.append(document)
+
+    def take_trajectories(self) -> List[Dict[str, Any]]:
+        taken, self._trajectories = self._trajectories, []
+        return taken
 
 
 @dataclass
@@ -453,8 +463,14 @@ class AISelfHealHandler:
         screenshot_provider: ScreenshotProvider,
         pagesource_provider: PagesourceProvider,
         snapshot_provider: SnapshotProvider | None = None,
+        *,
+        read_last_screen: bool = False,
     ) -> HealResult:
-        """Attempt to recover the failed keyword. Never raises — returns ok=False on any problem."""
+        """Attempt to recover the failed keyword. Never raises — returns ok=False on any problem.
+
+        ``read_last_screen`` is for a heal kept as a trajectory: one more read, of the screen the last keyword left.
+        """
+        last_screen = snapshot_provider if read_last_screen else None
         catalog = self.keyword_catalog()
         attempted: List[str] = []
         succeeded: List[Tuple[str, List[str]]] = []
@@ -470,7 +486,7 @@ class AISelfHealHandler:
             if result is not None:
                 result.steps_taken = list(attempted)
                 result.suggested_steps = self._finalize_suggested(ctx, result, succeeded)
-                result.turns = self._with_screen_left(turns, refs, snapshot_provider)
+                result.turns = self._with_screen_left(turns, refs, last_screen)
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
@@ -479,17 +495,17 @@ class AISelfHealHandler:
             message=f"Self-heal step budget exhausted. Tried: {tried}",
             steps_taken=list(attempted),
             suggested_steps=list(succeeded),
-            turns=self._with_screen_left(turns, refs, snapshot_provider),
+            turns=self._with_screen_left(turns, refs, last_screen),
         )
 
     def _with_screen_left(
         self, turns: List[trajectory.HealTurn], refs: screen_snapshot.RefTable, snapshot_provider: SnapshotProvider | None,
     ) -> List[trajectory.HealTurn]:
-        """The turns, the last one holding the screen its keyword left, read only when a surface keeps this heal.
+        """The turns, the last one holding the screen its keyword left, read only when given a ``snapshot_provider``.
 
         Each earlier keyword's screen is the one the next turn decided on, so only the last keyword needs a read.
         """
-        if not turns or not turns[-1].keyword or snapshot_provider is None or not trajectory.collecting():
+        if not turns or not turns[-1].keyword or snapshot_provider is None:
             return turns
         rows = self._safe_call(snapshot_provider)
         left = screen_snapshot.render_rows(refs.snapshot(rows)) if rows is not None else "screen: unreadable"

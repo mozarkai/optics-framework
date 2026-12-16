@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import yaml
 
 from optics_framework.common import fallback, keyword_outcome, test_context, trajectory, utils
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -385,6 +386,7 @@ class LiveController:
 
         self.keyword_map: Dict[str, Callable[..., Any]] = {}
         self._action_keyword: Optional[ActionKeyword] = None
+        self._heals = HealRecord(keep_trajectories=True)
         try:
             if devices:
                 session.connect()
@@ -472,7 +474,8 @@ class LiveController:
 
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
-        keywords = build_keywords(self.session, device=self.session.driver is not None)
+        self._heals = HealRecord(keep_trajectories=True)
+        keywords = build_keywords(self.session, device=self.session.driver is not None, heals=self._heals)
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
@@ -614,9 +617,10 @@ class LiveController:
             typing, secret = self._typing_and_secret(method, func_name, call_params)
         except OpticsError as unread:
             return self._never_ran(raw, func_name, params, unread, start, hidden=self._typed_value(method, func_name, call_params))
-        with trajectory.collecting_heals() as heals:
-            result = self._attempt_combos(method, param_candidates, raw, func_name, params, start, store_as=store_as)
-        self._trace_typed(raw, func_name, params, result, heals, start, secret=secret)
+        # an interrupted keyword can leave heals behind, which are not this one's
+        self._heals.take_trajectories()
+        result = self._attempt_combos(method, param_candidates, raw, func_name, params, start, store_as=store_as)
+        self._trace_typed(raw, func_name, params, result, self._heals.take_trajectories(), start, secret=secret)
         if result.status is ActionStatus.PASS:
             self._focus.moved(func_name, typing[1])
             self._keep_stores(result.stored)

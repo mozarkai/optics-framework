@@ -3,9 +3,11 @@ import json
 import time
 from datetime import datetime
 
+import pytest
 
 from optics_framework.common import trajectory
 from optics_framework.common.agent_core import Action, AgentSession, keyword_catalog
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper import mcp_server
 
@@ -18,6 +20,7 @@ class _Screen:
     """A screen of rows; ``outcome`` decides what each keyword does, so a step can fail or heal inside its keyword."""
 
     def __init__(self):
+        self.heals = HealRecord(keep_trajectories=True)
         self.rows = [_row("Calendar", "window"), _row("Add Event", "button")]
         self.outcome = None
 
@@ -31,7 +34,8 @@ class _Screen:
 
 
 def _session(screen):
-    return AgentSession(screen.read, screen.run, keyword_catalog(mcp_server._keyword_functions(), coordinates=True))
+    keywords = keyword_catalog(mcp_server._keyword_functions(), coordinates=True)
+    return AgentSession(screen.read, screen.run, keywords, take_heals=screen.heals.take_trajectories)
 
 
 def _heal(intent="press_element Login", ok=True):
@@ -39,17 +43,29 @@ def _heal(intent="press_element Login", ok=True):
     return trajectory.heal_document(intent, ok, "Healed." if ok else "Model gave up.", [turn], time.time())
 
 
-def test_a_heal_that_runs_on_a_worker_thread_still_reaches_its_step():
+def test_a_heal_reaches_its_own_step_and_not_the_one_after_a_cancelled_call():
     screen = _Screen()
     session = _session(screen)
 
-    async def heals_in_a_thread(_keyword):
-        await asyncio.to_thread(trajectory.report_heal, _heal())
-    screen.outcome = heals_in_a_thread
+    async def heals_then_is_cancelled(_keyword):
+        screen.heals.add_trajectory(_heal("press_element Cancelled"))
+        raise asyncio.CancelledError
 
-    asyncio.run(session.act(Action("tap", target="Add Event")))
+    async def heals(_keyword):
+        screen.heals.add_trajectory(_heal("press_element Add Event"))
 
-    assert len(session.steps[0].heals) == 1
+    async def go():
+        add = Action("tap", target="Add Event")
+        screen.outcome = heals_then_is_cancelled
+        with pytest.raises(asyncio.CancelledError):
+            await session.act(add)
+        screen.outcome = heals
+        await session.act(add)
+        screen.outcome = None
+        await session.act(Action("tap", target="Calendar"))
+    asyncio.run(go())
+
+    assert [[heal["extra"]["intent"] for heal in step.heals] for step in session.steps] == [["press_element Add Event"], []]
 
 
 def test_each_heal_turn_shows_what_its_action_left_on_the_screen():
@@ -97,7 +113,7 @@ def test_the_written_document_keeps_the_atif_rules(tmp_path):
     session = _session(screen)
 
     async def heals(_keyword):
-        trajectory.report_heal(_heal(ok=False))
+        screen.heals.add_trajectory(_heal(ok=False))
     screen.outcome = heals
     asyncio.run(session.act(Action("tap", target="Add Event")))
     asyncio.run(session.check(["Calendar"]))

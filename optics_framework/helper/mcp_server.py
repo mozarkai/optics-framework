@@ -29,6 +29,7 @@ from starlette.routing import Match, Route
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES, _humanize_keyword
 from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
+from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
@@ -777,11 +778,11 @@ def _result(response: expose_api.ExecutionResponse) -> Any:
     return data if "healed" in data else data.get(_RESULT_KEY, data)
 
 
-async def _run(sid: str, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
+async def _run(sid: str, heals: HealRecord, keyword: str, params: dict[str, Value]) -> tuple[Any, str | None]:
     """Run one keyword; returns its result and the winning strategy, and raises E0401 for a silent error."""
     request = expose_api.ExecuteRequest(mode=expose_api.MODE_KEYWORD, keyword=keyword, params=params)
     with keyword_outcome.capture() as outcome:
-        response = await expose_api.execute_keyword(sid, request)
+        response = await expose_api.run_session_keyword(sid, request, heals)
     if outcome.silent:
         raise OpticsError(Code.E0401, message=outcome.silent)
     return _result(response), outcome.strategy
@@ -799,9 +800,10 @@ async def _new_slot(sid: str) -> _Slot:
         if runs_on(fn, lambda method: any(d.supports(method) for d in drivers)) and has_sound_for(fn, audio)
     }
     read = partial(_driver_read, session, read_screen, observer)
+    heals = HealRecord(keep_trajectories=True)
     agent = AgentSession(
-        read, partial(_run, sid), keywords, loop_limit=_LOOP_LIMIT,
-        protected_elements=session.elements.elements,
+        read, partial(_run, sid, heals), keywords, loop_limit=_LOOP_LIMIT,
+        protected_elements=session.elements.elements, take_heals=heals.take_trajectories,
     )
     # The names the session holds: a typed ${name} of one of them is recorded as it was written.
     agent.recorder.existing = session.elements.elements
