@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.rate_limit import AuthThrottle, RateLimit, validate as validate_rate_limits
+from optics_framework.common.utils import parse_json
 
 ENV_CORS_ORIGINS = "OPTICS_CORS_ORIGINS"
 ENV_ALLOWED_HOSTS = "OPTICS_ALLOWED_HOSTS"
@@ -283,6 +284,51 @@ class BodySizeGuard:
             await _too_large_response(limit)(scope, receive, send)
 
 
+def _repeated_key(body: bytes) -> Optional[OpticsError]:
+    """The refusal of a JSON body that writes a key twice in one object; None for any other body, JSON or not."""
+    try:
+        parse_json(body.decode("utf-8"), "The request body", code=Code.E0403)
+    except OpticsError as error:
+        return error
+    except (ValueError, RecursionError):
+        return None
+    return None
+
+
+class RepeatedKeyGuard:
+    """Refuse a JSON request body that writes a key twice in one object, which FastAPI and MCP would read as its last.
+
+    Runs inside ``BodySizeGuard``, so the body it reads whole is bounded. A body that is not JSON goes on to the app,
+    which answers it as before.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        content_type = Headers(scope=scope).get("content-type", "") if scope["type"] == "http" else ""
+        if not content_type.split(";")[0].strip().lower().endswith(("/json", "+json")):
+            await self.app(scope, receive, send)
+            return
+        messages = []
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message.get("type") != "http.request" or not message.get("more_body"):
+                break
+        error = _repeated_key(b"".join(m.get("body", b"") for m in messages))
+        if error:
+            await JSONResponse({"detail": error.to_payload(include_status=True)}, status_code=error.status_code)(
+                scope, receive, send
+            )
+            return
+
+        async def replay() -> dict[str, Any]:
+            return messages.pop(0) if messages else await receive()
+
+        await self.app(scope, replay, send)
+
+
 class CorsGuard:
     """The ``OPTICS_CORS_ORIGINS`` allowlist, read at the app's first request, after its lifespan has checked it.
 
@@ -318,7 +364,8 @@ def check_http_guards() -> None:
 
 
 def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
-    """The Host check, the CORS allowlist, the bearer token, the rate limits and the body size limit, outermost first.
+    """The Host check, the CORS allowlist, the bearer token, the rate limits, the body size limit and the repeated-key
+    check, outermost first.
 
     Building the list reads no variable: other commands import the app of ``optics serve``. The guards read them when
     the app runs, and a server calls ``check_http_guards`` as it starts.
@@ -332,6 +379,7 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
         Middleware(TokenGuard, open_paths=open_paths),
         Middleware(RateLimit, caller=current_caller, open_paths=open_paths),
         Middleware(BodySizeGuard),
+        Middleware(RepeatedKeyGuard),
     ]
 
 

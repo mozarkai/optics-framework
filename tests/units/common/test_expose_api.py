@@ -616,3 +616,15 @@ def test_a_json_list_param_is_read_and_one_with_a_repeated_key_is_refused(monkey
         assert "the JSON list of 'source'" in refused.json()["detail"]["message"]
         assert "'name'" not in refused.json()["detail"]["message"]
         client.delete(f"/v1/sessions/{session_id}/stop")
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/v1/sessions/start", '{"driver_sources": ["appium"], "driver_sources": ["playwright"]}'),
+    ("/v1/sessions/any/action", '{"mode": "keyword", "keyword": "Press Element", "keyword": "Clear Element Text"}'),
+], ids=["session start", "keyword step"])
+def test_a_request_body_that_writes_a_field_twice_is_refused(client, path, body):
+    before = set(expose_api.session_manager.sessions)
+    resp = client.post(path, content=body, headers={"Content-Type": "application/json"})
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (400, str(Code.E0403))
+    assert resp.json()["detail"]["message"].startswith("The request body: '")
+    assert set(expose_api.session_manager.sessions) == before
