@@ -720,11 +720,7 @@ class UIHelper:
 
         for strategy in strategies:
             for elem, attr_value in strategy_values(tree, strategy):
-                bounds = elem.attrib.get("bounds", "")
-                position = self.parse_bounds(bounds)
-                all_elements.append(
-                    {"strategy": strategy, "value": attr_value, "position": position, "node": elem}
-                )
+                all_elements.append({"strategy": strategy, "value": attr_value, "node": elem})
 
         matches = self._index_matches(tree, all_elements, element, strict)
 
@@ -744,6 +740,8 @@ class UIHelper:
 
         strategy = desired_match["strategy"]
         locator = desired_match["value"]
+        if desired_match["loose"]:
+            execution_logger.warning(f"'{element}' is not on the screen as written; using '{locator}'.")
         same_value = [tree.getpath(n) for n in self._nodes_with(strategy, locator)]
         node_path = tree.getpath(desired_match["node"])
         occurrence = same_value.index(node_path) + 1 if node_path in same_value else 1
@@ -753,40 +751,23 @@ class UIHelper:
 
     @staticmethod
     def _index_matches(tree, all_elements: list, element: str, strict: bool) -> list:
-        """Exact (or ``pkg/name`` suffix) matches, else loose ones, one per node."""
-        exact_matches = []
-        loose_matches = []
-        for idx, elem in enumerate(all_elements):
-            val = elem.get("value", "")
-            match = {
-                "index": idx,
-                "strategy": elem["strategy"],
-                "value": val,
-                "position": elem["position"],
-                "node": elem["node"],
-            }
-            if val == element or _suffix_match(elem["strategy"], val, element):
-                exact_matches.append(match)
-            elif not strict and utils.compare_text(val, element):
-                loose_matches.append(match)
-        # A node matched through two attributes (text and content-desc) is one element.
-        unique: dict = {}
-        for match in exact_matches or loose_matches:
-            unique.setdefault(tree.getpath(match["node"]), match)
-        return list(unique.values())
-
-    def parse_bounds(self, bounds):
-        """Parse a ``"[x1,y1][x2,y2]"`` bounds string into ``{"x1", "y1", "x2", "y2"}`` (all zeros if unparseable)."""
-        try:
-            numbers = re.findall(r"-?\d+", bounds)  # A TV node partly off screen has a negative edge
-            if len(numbers) == 4:
-                x1, y1, x2, y2 = map(int, numbers)
-                return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-            else:
-                raise ValueError(f"Unexpected bounds format: {bounds}")
-        except Exception as e:
-            internal_logger.debug(f"Error parsing bounds: {bounds} - {e}")
-            return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
+        """One match per node: exact (or ``pkg/name`` suffix), else, unless ``strict``, the same label once normalized,
+        else with typos. Like a press without an index, never a label that only holds the words."""
+        rules: list[Callable[[str, str], bool]] = [lambda strategy, value: value == element or _suffix_match(strategy, value, element)]
+        if not strict:
+            rules += [lambda _, value: same_label(value, element), lambda _, value: close_label(value, element)]
+        for loose, rule in enumerate(rules):
+            # A node matched through two attributes (text and content-desc) is one element.
+            unique: dict = {}
+            for elem in all_elements:
+                if (value := elem.get("value") or "") and rule(elem["strategy"], value):
+                    unique.setdefault(
+                        tree.getpath(elem["node"]),
+                        {"strategy": elem["strategy"], "value": value, "node": elem["node"], "loose": bool(loose)},
+                    )
+            if unique:
+                return list(unique.values())
+        return []
 
     @staticmethod
     def _class_of(node: etree.Element) -> str:
