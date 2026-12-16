@@ -79,7 +79,13 @@ class TestValidateProject:
          "project: test cases", "[E0503] Test case 'Login' is defined in smoke/test_cases.csv and test_cases.csv."),
         ({"more.yaml": "modules:\n  Open:\n    - Sleep 1\n  Open:\n    - Sleep 2\n"},
          "project: more.yaml", "'Open' is written on line 2 and again on line 4"),
-    ], ids=["runnable", "a test case in two files", "a key written twice in one mapping"])
+        ({"config.yaml": project_config.render_project_config(IOS_ANSWERS) + "test_cases:\n  Login:\n    - Open\n"},
+         "project: test cases", "[E0503] Test case 'Login' is defined in config.yaml and test_cases.csv."),
+        ({"notes.yaml": "a: [1, 2\n"}, None, None),
+        ({"more.csv": "module_name,module_step,param_1\nBig,Sleep," + "1" * 200_000 + "\n"},
+         "project: modules", "could not read them"),
+    ], ids=["runnable", "a test case in two files", "a key written twice in one mapping",
+            "a test case in config.yaml and a CSV", "a YAML file a run skips", "a cell longer than CSV reads"])
     def test_doctor_refuses_the_project_files_a_run_refuses(self, tmp_path, files, row, detail):
         folder = _write_config(tmp_path)
         project = {"test_cases.csv": "test_case,test_step\nLogin,Open\n",
