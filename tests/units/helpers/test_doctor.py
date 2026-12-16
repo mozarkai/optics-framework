@@ -72,3 +72,23 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+    @pytest.mark.parametrize(("files", "row", "detail"), [
+        ({}, None, None),
+        ({"smoke/test_cases.csv": "test_case,test_step\nLogin,Open\n"},
+         "project: test cases", "[E0503] Test case 'Login' is defined in smoke/test_cases.csv and test_cases.csv."),
+        ({"more.yaml": "modules:\n  Open:\n    - Sleep 1\n  Open:\n    - Sleep 2\n"},
+         "project: more.yaml", "'Open' is written on line 2 and again on line 4"),
+    ], ids=["runnable", "a test case in two files", "a key written twice in one mapping"])
+    def test_doctor_refuses_the_project_files_a_run_refuses(self, tmp_path, files, row, detail):
+        folder = _write_config(tmp_path)
+        project = {"test_cases.csv": "test_case,test_step\nLogin,Open\n",
+                   "modules.csv": "module_name,module_step,param_1\nOpen,Sleep,1\n", **files}
+        for name, text in project.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, name)), exist_ok=True)
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        failed = {shown.name: shown.detail for shown in doctor.validate_project(folder) if shown.status == "fail"}
+        assert {name: detail in shown for name, shown in failed.items()} == ({row: True} if row else {})
+        assert doctor.diagnose(folder).failed is bool(row)
