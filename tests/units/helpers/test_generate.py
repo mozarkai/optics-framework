@@ -185,8 +185,11 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
-    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
-    def test_an_element_in_two_files_keeps_the_locators_of_both(self, csv_project, framework, extension):
+    @pytest.mark.parametrize("framework,extension,element_lines", [
+        ("pytest", "py", ["    'n': ['1', '5'],"]),
+        ("robot", "robot", ["@{LOCATORS_1}=    1    5", "...    n=${LOCATORS_1}"]),
+    ])
+    def test_an_element_in_two_files_keeps_the_locators_of_both(self, csv_project, framework, extension, element_lines):
         if framework == "robot":
             pytest.importorskip("robot")
         pytest.importorskip("playwright.async_api")
@@ -202,8 +205,8 @@ class TestGenerateTestFile:
 
         result = self._run_generated(csv_project, framework, extension)
         assert result.returncode == 0, result.stdout + result.stderr
-        # Pytest writes the store as a Python literal, Robot as compact JSON.
-        assert "'n':['1','5']" in _generated_output(csv_project, framework).replace('"', "'").replace(" ", "")
+        generated = _generated_output(csv_project, framework).splitlines()
+        assert all(line in generated for line in element_lines)
 
     @staticmethod
     def _run_generated(csv_project, framework, extension):
