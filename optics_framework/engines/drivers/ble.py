@@ -1022,13 +1022,20 @@ def _direction(direction: str) -> tuple[int, int]:
 
 
 def _dongle_key(written: str) -> str:
-    """The dongle's name for a written key: each part of a chord stripped, and a key name in any case, with or
-    without ``<...>``, ``_``, an Android ``KEYCODE_`` prefix or a common synonym; any other name as written."""
-    parts = [part.strip() for part in written.strip().split("+")]
-    if len(parts) > 1 and all(parts):
-        return "+".join([*(part.lower() for part in parts[:-1]), _dongle_key(parts[-1])])
-    key = written_key(written.strip())
-    return key.value if isinstance(key, utils.SpecialKey) else written.strip().lower()
+    """The dongle's name for a written key or chord (``ctrl+a``, ``<ctrl> + <enter>``, ``ctrl++``): each part stripped
+    and read by ``written_key``, so a key name may be in any case, with or without ``<...>``, ``_``, an Android
+    ``KEYCODE_`` prefix or a common synonym; a part it does not know goes to the dongle as written, to refuse."""
+    text = written.strip()
+    *modifiers, key = [*text[:-2].split("+"), "+"] if text.endswith("++") else text.split("+")
+    parts = [part.strip() for part in (*modifiers, key)]
+    if not all(parts):
+        return text.lower()
+    return "+".join([*(part.strip("<>").lower() for part in parts[:-1]), _dongle_name(parts[-1])])
+
+
+def _dongle_name(written: str) -> str:
+    key = written_key(written)
+    return key.value if isinstance(key, utils.SpecialKey) else written.lower()
 
 
 def _key(text: str) -> str:

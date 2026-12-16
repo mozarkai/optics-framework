@@ -56,7 +56,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers.appium_failure_recording import AndroidFailureRecording
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
-from optics_framework.engines.drivers.web_keys import key_names, written_key
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 from optics_framework.engines.drivers.appium_network import (
     AppiumNetwork, TRANSPORT_TIMEOUTS, can_keep_chromedriver, command_deadline, enable_performance_log,
     execute_cdp, network_action, remaining_command_time, UNSUPPORTED_CAPTURE,
@@ -124,6 +124,18 @@ _ANDROID_KEYS: dict[SpecialKey, int] = {
     SpecialKey.PAGE_UP: AndroidKey.PAGE_UP, SpecialKey.PAGE_DOWN: AndroidKey.PAGE_DOWN,
     **{SpecialKey(f"f{n}"): getattr(AndroidKey, f"F{n}") for n in range(1, 13)},
 }
+
+
+def _android_key(name: str) -> int | None:
+    """``AndroidKey``'s code for an upper-case key name, with or without ``KEYCODE_`` (a few constants keep it)."""
+    bare = name.removeprefix("KEYCODE_")
+    for attr in (bare, f"KEYCODE_{bare}"):
+        code = getattr(AndroidKey, attr, None)
+        if isinstance(code, int):
+            return code
+    return None
+
+
 _WEB_RECT_JS = "const r = arguments[0].getBoundingClientRect(); return [r.left, r.top, r.width, r.height];"
 # An invisible, untouchable box over the visual viewport: its native rect maps the page's CSS pixels to the screen.
 # It goes inside an open modal, because WebKit hides everything outside one from accessibility.
@@ -1801,24 +1813,31 @@ class Appium(DriverInterface):
             driver.press_keycode(self._android_keycode(keycode))
 
     def _android_keycode(self, keycode: str) -> int:
-        """The Android keycode ``keycode`` names: a number, an Android key name with or without ``KEYCODE_`` or ``<...>``,
-        a key name ``written_key`` reads, or one character."""
-        written = utils.strip_sensitive_prefix(str(keycode)).strip()
+        """The Android keycode ``keycode`` names: a number, a ``KEYCODE_`` name as Android reads it, a key name
+        ``written_key`` reads (so ``del`` is the delete key, as on the other drivers), an Android key name without its
+        prefix, or one character; each with or without ``<...>``."""
+        unmarked = utils.strip_sensitive_prefix(str(keycode))
+        written = unmarked.strip()
         if written.isdigit():
             return int(written)
-        named = getattr(AndroidKey, written.strip("<>").upper().removeprefix("KEYCODE_"), None)
-        if isinstance(named, int):
-            return named
-        key = written_key(written)
-        if isinstance(key, SpecialKey):
-            code = self.KEYCODE_MAP.get(key, _ANDROID_KEYS.get(key))
-        else:
-            code = self.get_char_as_keycode(key) if key else None
+        name = written.strip("<>").upper()
+        code = _android_key(name) if name.startswith("KEYCODE_") else None
         if code is None:
+            key = written_key(written)
+            if isinstance(key, SpecialKey):
+                code = self.KEYCODE_MAP.get(key, _ANDROID_KEYS.get(key))
+            elif key:
+                code = self.get_char_as_keycode(key)
+        if code is None:
+            code = _android_key(name)
+        if code is None:
+            # A value marked secret is not echoed: only its exact text is masked, and this one was trimmed.
+            shown = "" if unmarked != str(keycode) else f" '{written}'"
+            android_only = ", ".join(special.value for special in self.KEYCODE_MAP if special not in WEB_KEYS)
             raise OpticsError(
                 Code.E0403,
-                message=f"Unknown Android key '{written}'. Use a keycode number, an Android key name such as "
-                        f"KEYCODE_ENTER, one character or a key name: {key_names()}.",
+                message=f"Unknown Android key{shown}. Use a keycode number, an Android key name such as "
+                        f"KEYCODE_ENTER, one character or a key name: {key_names()}, {android_only}.",
             )
         return code
 
