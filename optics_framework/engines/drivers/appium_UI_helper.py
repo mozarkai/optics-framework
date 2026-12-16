@@ -5,11 +5,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
 from lxml import etree
+from rapidfuzz import fuzz
 from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
-from optics_framework.common.text_match import holds_words, same_label
+from optics_framework.common.text_match import close_label, holds_words, same_label
 from optics_framework.common.xpath_index import XPathIndex
 
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
@@ -384,17 +385,23 @@ def _suffix_match(strategy: str, value: str, element: str) -> bool:
 
 
 def _same_app(package: str, other: str) -> bool:
-    """The same package, or a build of it that adds one last part, as ``com.app`` and ``com.app.debug``."""
-    return package == other or package.rsplit(".", 1)[0] == other or other.rsplit(".", 1)[0] == package
+    """The same package, a build of it that adds one last part (``com.app.debug``), or one that scores 80 (``.uat``, ``.sit``)."""
+    extends = package.rsplit(".", 1)[0] == other or other.rsplit(".", 1)[0] == package
+    return package == other or extends or round(fuzz.ratio(package, other)) >= 80
 
 
 def _same_attribute(attr: str, have: str, wanted: str) -> bool:
-    """A label that reads the same, or a resource-id with the same name in the same app or another build of it."""
+    """A label that reads the same or has typos, or a resource-id with the same name in the same app or a build of it."""
     if attr != "resource-id":
-        return same_label(have, wanted)
+        return same_label(have, wanted) or close_label(have, wanted)
     package, _, name = wanted.rpartition(":")
     have_package, _, have_name = have.rpartition(":")
     return name == have_name and _same_app(package, have_package)
+
+
+def _holds(attr: str, have: str, wanted: str) -> bool:
+    """A resource-id holds ``wanted`` anywhere, as ``btn_login`` in ``btn_login2``; a label holds its whole words."""
+    return wanted in have if attr == "resource-id" else holds_words(have, wanted, ignore_case=False)
 
 
 class XPathUniquenessIndex(XPathIndex):
@@ -566,7 +573,8 @@ class UIHelper:
         return "/".join(simplified)
 
     def find_partial(self, xpath):
-        """The first element the XPath finds once each label must only hold the written words, whole, side by side and in the same case."""
+        """The first element the XPath finds once each label must only hold the written words, whole, side by side and in the same case,
+        and each resource-id the written one."""
         wanted, loose = {}, xpath
         for attribute in ("content-desc", "resource-id", "name", "value", "label", "text"):
             value = self.extract_attribute(xpath, attribute)
@@ -579,13 +587,13 @@ class UIHelper:
             return None
         for element in self.root.xpath(loose):
             if isinstance(element, etree._Element) and all(
-                holds_words(element.get(attr, ""), value, ignore_case=False) for attr, value in wanted.items()
+                _holds(attr, element.get(attr, ""), value) for attr, value in wanted.items()
             ):
                 return self.simplify_xpath(element)
         return None
 
     def find_attribute_match(self, xpath):
-        """The first element with an attribute of the XPath that reads the same, a resource-id in another build of the app included."""
+        """The first element with an attribute of the XPath that reads the same or has typos, a resource-id in another build of the app included."""
         wanted = {
             attr: value
             for attr in ("resource-id", "content-desc", "text", "value", "name", "label")
@@ -643,7 +651,7 @@ class UIHelper:
         return None
 
     def get_locator_and_strategy(self, element, strict: bool = False):
-        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized."""
+        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized, else with typos."""
         _, time_stamp = self.get_page_source()
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
         exact = self._first_match(
@@ -651,7 +659,9 @@ class UIHelper:
         )
         if exact is not None or strict:
             return exact
-        near = self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element))
+        near = self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element)) or self._first_match(
+            strategies, time_stamp, lambda _, value: close_label(value, element)
+        )
         if near is not None:
             execution_logger.warning(f"'{element}' is not on the screen as written; using '{near['locator']}'.")
         return near
