@@ -51,6 +51,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     use_secrets,
 )
+from optics_framework.common.http_secrets import LEARNED_SECRET_MIN_LENGTH
 from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
@@ -412,8 +413,8 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
-        # Values secret only because a ${name} filled them into a secret field: /save keeps them as written in other steps.
-        self._filled_secrets: set[str] = set()
+        # Values this session typed as written into a secret field or gave as a secret prompt answer: /save moves them in every step.
+        self._typed_secrets: set[str] = set()
         # A value that store_as kept is read again in each run, so /save does not write it as an element.
         self._stored_names: set[str] = set()
         # What the store held under a name before the steps not yet saved stored into it (None: nothing), for a discard.
@@ -759,15 +760,14 @@ class LiveController:
         """The step's typing, and the raw value it types into a secret field or gives as a secret prompt answer.
 
         That value, and each value held by a ``${name}`` it fills into a secret field, is masked in every later log
-        line and everywhere in the trajectory; the step itself keeps the reference. A value that only this fill makes
-        secret is noted, so /save leaves it as written in other steps (``_saved_as_secret``); a value typed as written
-        into a secret field later, here or in an agent run, is moved in every step.
+        line and everywhere in the trajectory; the step itself keeps the reference. A value typed as written is noted, so
+        /save moves it in every step (``_saved_as_secret``); one a ``${name}`` filled is not.
         """
         typing = self._typing(method, func_name, params)
         secret = self._typed_secret(func_name, typing)
         referenced = self._referenced_secrets(func_name, typing)
-        self._filled_secrets.update(value for value in referenced if not is_secret_value(value))
-        self._filled_secrets.discard(utils.strip_sensitive_prefix(secret))
+        if secret:
+            self._typed_secrets.add(utils.strip_sensitive_prefix(secret))
         for value in filter(None, (utils.strip_sensitive_prefix(secret), *referenced)):
             mask_typed_secret(value)
             self.trace.typed_secrets.add(value)
@@ -888,14 +888,19 @@ class LiveController:
         return any(self._saved_as_secret(str(value)) for value in values)
 
     def _saved_as_secret(self, text: str) -> bool:
-        """Whether ``text`` is a secret (``is_secret_value``: marked ``@:``, or registered, as an API call's token is)
-        that /save moves. A value that is one only because a ``${name}`` filled it into a secret field is the app's or
-        the project's text, which a step written elsewhere, such as an assertion of what the app shows, must replay as
-        written; the step that filled it keeps the reference. A whole ``${name}`` is never one, even when a step typed
-        it as written because the name was not yet defined."""
-        if utils.whole_var_name(text) or (text in self._filled_secrets and text not in self._session_elements().secrets):
+        """Whether /save moves ``text``: it is marked ``@:``, or it is or holds a secret of this session (a token its
+        API calls learned, a value of a secret element, or one it typed as written into a secret field), a longer one
+        anywhere inside it, as in ``Bearer <token>``.
+
+        Only this session's own secrets count. The process masks more in its logs, such as a value a ``${name}`` filled
+        into a secret field, which is the app's or the project's text that a step written elsewhere, such as an
+        assertion of what the app shows, must replay as written. A whole ``${name}`` is never one."""
+        if utils.whole_var_name(text):
             return False
-        return is_secret_value(text)
+        if text.startswith(SENSITIVE_PREFIX):
+            return True
+        secrets = self._typed_secrets | self._secret_values()
+        return text in secrets or any(len(secret) >= LEARNED_SECRET_MIN_LENGTH and secret in text for secret in secrets)
 
     def _secret_reference(self, value: str, hint: str) -> str:
         """``${name}`` of the secret element that holds ``value``, written ``<redacted>`` by /save."""
@@ -907,8 +912,11 @@ class LiveController:
         return RefTable().snapshot(self.session.on_device(read_screen, self._action_keyword) or [])
 
     def _use_session_secrets(self) -> None:
-        """Mask the session's secrets on this thread, as the SDK does per call: a command can run on another thread than the one that learned them."""
-        use_secrets(self._session_elements().secrets)
+        """Mask the session's secrets on this thread, as the SDK does per call: a command can run on another thread than
+        the one that learned them. Elements not loaded yet hold none, and loading them here would fail the command
+        before its own step reports a refused elements file."""
+        if self.session.elements is not None:
+            use_secrets(self.session.elements.secrets)
 
     def _session_elements(self) -> ElementData:
         self.ensure_elements_loaded()
@@ -1500,7 +1508,6 @@ class LiveController:
             self._agent_elements.add(new)
             if name in result.secrets:
                 self._secret_names.add(new)
-                self._filled_secrets.difference_update(values)
         # Curation can drop the step that stored a value and keep one that reads it: /save then writes that value as an element.
         self._keep_stores(self._run_stores, {
             utils.store_name(token.partition("=")[2]) for _keyword, tokens in steps for token in tokens
@@ -1583,7 +1590,7 @@ class LiveController:
             if name.strip().lower() not in present and name not in self._stored_names and (only is None or name in only):
                 # A recorded step that stored over an element read it first: the file keeps what that step read.
                 kept = self._unsaved_stores.get(name) or values
-                yield from ((name, REDACTED if name in self._secret_names else value) for value in kept)
+                yield from ((name, REDACTED if name in self._secret_names or self._saved_as_secret(value) else value) for value in kept)
 
     def teardown(self) -> None:
         """Terminate the live session and remove ``_artifacts_dir`` only if empty so captured screenshots survive ``/quit``."""

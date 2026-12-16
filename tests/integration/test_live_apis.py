@@ -137,3 +137,27 @@ def test_live_never_saves_a_token_an_api_call_returned(controller, server, tmp_p
     assert [re.sub(r"secret_value\w*", "s", loop) for loop in loops] == [
         "${code},${s},store_as=${runs}", "store_as=${first},${code},${s}"], modules
     assert re.search(r"^Check Order,Assert Equality,\$\{access_token\},\$\{secret_value\w*\},store_as=same,*$", modules, re.MULTILINE), modules
+
+
+def test_live_saves_no_token_inside_a_param_or_in_an_element_an_api_call_overwrote(tmp_path, server):
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    (tmp_path / "elements.yaml").write_text("elements:\n  access_token: placeholder\n")
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nPause,Sleep,0\n")
+    (tmp_path / "api.yaml").write_text(
+        f"api:\n  collections:\n    shop:\n      name: Shop\n      base_url: {server}\n"
+        "      apis:\n        order:\n          name: Read order\n          endpoint: /orders/1\n"
+        "          request:\n            method: GET\n"
+        "          expected_result:\n            extract:\n              access_token: $.access_token\n"
+    )
+    controller = LiveController(str(tmp_path))
+    try:
+        for command in (f"launch_app {server}/", "invoke_api shop.order", f"enter_text css=#coupon 'Bearer {ACCESS_TOKEN}'"):
+            assert controller.run_keyword(command).status is ActionStatus.PASS
+        controller.save("Order ships", "Check Order")
+        assert controller.run_keyword("sleep 0").status is ActionStatus.PASS
+        controller.save("Order ships again", "Check Order Again")
+    finally:
+        controller.teardown()
+    saved = {path.name: path.read_text() for path in tmp_path.rglob("*.csv")}
+    assert {name for name, text in saved.items() if ACCESS_TOKEN in text} == set(), saved

@@ -19,6 +19,7 @@ class _Controller(LiveController):
         self._elements_loaded = True
         self._agent_elements = set()
         self._secret_names = set()
+        self._typed_secrets = set()
         self._stored_names = set()
         self._unsaved_stores = {}
         self.session = session
