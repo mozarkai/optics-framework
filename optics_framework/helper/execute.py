@@ -1,3 +1,4 @@
+import codecs
 import csv
 import inspect
 import os
@@ -328,6 +329,24 @@ def identify_file_content(file_path: str) -> Set[str]:
         return set()
 
 
+def _bom_csv_headers(file_path: str) -> Optional[Set[str]]:
+    """Decode a BOM-marked UTF-16 or UTF-32 CSV header for project-file classification."""
+    with open(file_path, "rb") as raw:
+        prefix = raw.read(4)
+    encodings = (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    )
+    encoding = next((name for bom, name in encodings if prefix.startswith(bom)), None)
+    if encoding is None:
+        return None
+    with open(file_path, "r", encoding=encoding, newline="") as f:
+        header = next(csv.reader(f), ())
+    return {h.strip().lower() for h in header}
+
+
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
     """Return lowercased CSV header names as a set, or ``None`` if reading the file fails."""
     try:
@@ -336,12 +355,14 @@ def read_csv_headers(file_path: str) -> Optional[Set[str]]:
             return {h.strip().lower() for h in header}
     except UnicodeDecodeError as e:
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
-                header = next(csv.reader(f), ())
-        except (OSError, csv.Error) as read_error:
+            headers = _bom_csv_headers(file_path)
+            if headers is None:
+                with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+                    header = next(csv.reader(f), ())
+                headers = {h.strip().lower() for h in header}
+        except (OSError, UnicodeError, csv.Error) as read_error:
             internal_logger.exception(f"Error reading {file_path}: {read_error}")
             return None
-        headers = {h.strip().lower() for h in header}
         if _is_project_csv_header(headers):
             raise csv_encoding_error(file_path, e) from e
         return headers

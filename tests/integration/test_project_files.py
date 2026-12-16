@@ -126,11 +126,13 @@ def test_a_project_file_the_run_cannot_read_as_written_stops_it(project, dry_run
     ("export.csv", b"\xff\xfe\x00binary"),
     ("periodic.yaml", b"elements: [Hydrogen, Helium]\napis: [users, orders]\n"),
     ("reports/export.csv", b"customer,city\nRen\xe9e,K\xf6ln\n"),
+    ("reports/utf16-export.csv", "customer,city\nRenée,Köln\n".encode("utf-16")),
 ], ids=[
     "data_file_with_element_name",
     "binary_csv",
     "yaml_data_file_with_section_words",
     "non_utf8_report",
+    "utf16_report",
 ])
 def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name, content):
     (project / "elements.csv").write_text("Element_Name,Element_ID\nSeven,//button[@id='Seven']\n")
@@ -143,7 +145,8 @@ def test_an_elements_file_resolves_beside_other_csv_files(project, dry_run, name
 @pytest.mark.parametrize("content", [
     b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n",
     b"Element_Name,Element_ID\nSeven," + b"A" * 20000 + b"\xe9\n",
-], ids=["invalid_header", "invalid_body_after_read_ahead"])
+    "Element_Name,Element_ID\nSeven,//button[@id='Seven']\n".encode("utf-16"),
+], ids=["invalid_header", "invalid_body_after_read_ahead", "utf16_bom"])
 def test_a_non_utf8_project_csv_stops_with_file_and_encoding_guidance(project, dry_run, content):
     (project / "elements.csv").write_bytes(content)
 
