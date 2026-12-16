@@ -1743,10 +1743,10 @@ class Playwright(DriverInterface):
     async def _use_virtual_authenticator_async(self) -> None:
         if self._context is None or self.page is None or self.page.is_closed():
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        self._virtual_auth_enabled = True
-        for page in list(self._context.pages):
+        for page in self._context.pages:
             if not page.is_closed():
                 await self._attach_virtual_authenticator(page)
+        self._virtual_auth_enabled = True
 
     @staticmethod
     def _virtual_auth_tasks_track(task: asyncio.Task[None]) -> None:

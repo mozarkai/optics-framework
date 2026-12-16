@@ -394,24 +394,29 @@ def _start_capturing_selenium(monkeypatch, browser_name="chrome"):
     authenticators = []
 
     class _Browser:
-        session_id = "s1"
         current_window_handle = "window"
-        window_handles = ["window"]
         capabilities = {"browserName": browser_name, "webSocketUrl": "ws://127.0.0.1:9515/s1"}
 
         def __init__(self):
+            self.session_id = "s1"
+            self.window_handles = ["window", "tab2"]
             self.network = _Network()
             self.browsing_context = _Contexts()
-            self.removed = False
+            self.removed = []
+            self.switch_to = SimpleNamespace(window=self._switch)
+
+        def _switch(self, handle):
+            self.current_window_handle = handle
 
         def execute_script(self, script):
             return time.time() * 1000
 
         def add_virtual_authenticator(self, options):
-            authenticators.append(options.to_dict())
+            self._authenticator_id = f"auth-{self.current_window_handle}"
+            authenticators.append((self.current_window_handle, options.to_dict()))
 
         def remove_virtual_authenticator(self):
-            self.removed = True
+            self.removed.append((self.current_window_handle, getattr(self, "_authenticator_id", None)))
 
         def quit(self):
             pass
@@ -509,23 +514,26 @@ def test_selenium_mock_requires_capture_responses_and_session():
 
 
 @pytest.mark.parametrize("browser_name", ["chrome", "microsoftedge", "firefox"])
-def test_selenium_virtual_authenticator_adds_ctap2_device_once_and_cleans_up(monkeypatch, browser_name):
+def test_selenium_virtual_authenticator_adds_ctap2_device_once_per_window_and_cleans_up(monkeypatch, browser_name):
     driver, browser, authenticators = _start_capturing_selenium(monkeypatch, browser_name=browser_name)
     assert driver.supports("use_virtual_authenticator") is True
+    expected_opts = {
+        "protocol": "ctap2",
+        "transport": "internal",
+        "hasResidentKey": True,
+        "hasUserVerification": True,
+        "isUserConsenting": True,
+        "isUserVerified": True,
+    }
     try:
         driver.use_virtual_authenticator()
         driver.use_virtual_authenticator()
-        assert authenticators == [{
-            "protocol": "ctap2",
-            "transport": "internal",
-            "hasResidentKey": True,
-            "hasUserVerification": True,
-            "isUserConsenting": True,
-            "isUserVerified": True,
-        }]
+        browser.switch_to.window("tab2")
+        driver.use_virtual_authenticator()
+        assert authenticators == [("window", expected_opts), ("tab2", expected_opts)]
     finally:
         driver.terminate()
-    assert browser.removed is True
+    assert browser.removed == [("window", "auth-window"), ("tab2", "auth-tab2")]
 
 
 def test_selenium_virtual_authenticator_rejects_unsupported_browsers_and_errors(monkeypatch):

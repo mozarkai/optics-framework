@@ -14,6 +14,8 @@ from typing import Any, Optional
 
 import selenium
 
+from selenium.common.exceptions import WebDriverException
+
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, url_matches
@@ -33,6 +35,7 @@ _CAPTURED_INITIATORS = frozenset({"fetch", "xmlhttprequest"})
 _PARKED_LIMIT = 200
 # Every action waits for one BiDi round trip, whose reply Selenium polls for this often (its default is 0.1 s).
 _BIDI_POLL_S = 0.005
+_NO_SESSION = "No Selenium session has started"
 
 
 if sys.platform == "win32" and time.get_clock_info("time").resolution > 0.001:
@@ -118,9 +121,39 @@ def _mock_reply(
         extra = [
             ("Access-Control-Allow-Methods", req_headers["access-control-request-method"]),
             ("Access-Control-Allow-Headers", req_headers.get("access-control-request-headers", "")),
+            ("Access-Control-Max-Age", "0"),
         ]
         return 204, [*cors, *extra], None, True
     return mock["status"], [("Content-Type", mock["content_type"]), *cors], {"type": "base64", "value": mock["body_b64"]}, False
+
+
+def _decode_remote_value(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    kind, inner = value.get("type"), value.get("value")
+    if kind in ("null", "undefined"):
+        return None
+    if kind in ("boolean", "number", "string"):
+        return inner
+    if kind == "array":
+        return [_decode_remote_value(item) for item in (inner or ())]
+    if kind == "object":
+        return {str(k): _decode_remote_value(v) for k, v in (inner or ())}
+    return inner
+
+
+def bidi_execute(driver: Any, script: str) -> Any:
+    """Run ``script`` via WebDriver BiDi so ChromeDriver does not block network intercepts."""
+    fn = f"() => (function() {{\n{script}\n}})()"
+    if (run := getattr(driver.script, "execute", None)) is not None:
+        return run(fn)
+    reply = driver.script.call_function(
+        function_declaration=fn, await_promise=True, target={"context": driver.current_window_handle},
+    )
+    if isinstance(reply, dict) and reply.get("type") == "exception":
+        details = reply.get("exceptionDetails") or {}
+        raise WebDriverException(details.get("text") or str(details))
+    return _decode_remote_value(reply.get("result") if isinstance(reply, dict) else reply)
 
 
 class BidiNetworkSource:
@@ -152,7 +185,7 @@ class BidiNetworkSource:
         self._clock_offset_ms: Optional[float] = None
         self._clock_error_ms = 0.0
         self._action_ms = float("-inf")
-        self.unavailable: Optional[str] = "No Selenium session has started"
+        self.unavailable: Optional[str] = _NO_SESSION
 
     def attach(self, driver: Any, refuse_endpoint: Callable[[str], Any] = lambda _url: None) -> None:
         """Capture the responses of ``driver``'s session, or record why its WebDriver server cannot report them.
@@ -233,12 +266,16 @@ class BidiNetworkSource:
         self._run(self.capture.open_scope, scope)
         return asyncio.run_coroutine_threadsafe(self.capture.wait(scope, url, method, status, timeout_s), loop).result()
 
+    def has_mocks(self) -> bool:
+        """Whether any response mocks are currently active on the session."""
+        return bool(self._mocks)
+
     def set_mock(self, url: str, status: int, body: str, content_type: str) -> None:
         """Register ``url`` to be answered with the given response over WebDriver BiDi."""
         self._require_ready()
         network = self._network
         if network is None:
-            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+            raise OpticsError(Code.E0105, message=self.unavailable or _NO_SESSION)
         if self._intercept_id is None:
             created = network.add_intercept(phases=["beforeRequestSent"])
             self._intercept_id = created.get("intercept") if isinstance(created, dict) else getattr(created, "intercept", None)
@@ -255,16 +292,18 @@ class BidiNetworkSource:
         """Remove all BiDi mocks and their intercept so subsequent requests hit the server."""
         self._require_ready()
         network = self._network
-        intercept_id, self._intercept_id = self._intercept_id, None
         self._run(self._drop_mocks)
-        if intercept_id is not None and network is not None:
-            with suppress(Exception):
-                network.remove_intercept(intercept_id)
+        if self._intercept_id is not None and network is not None:
+            try:
+                network.remove_intercept(self._intercept_id)
+            except Exception as e:
+                raise OpticsError(Code.E0401, message=f"Could not clear Selenium network mocks: {e}", cause=e) from e
+            self._intercept_id = None
 
     def _require_ready(self) -> asyncio.AbstractEventLoop:
         loop = self._loop
         if self.unavailable is not None or loop is None:
-            raise OpticsError(Code.E0105, message=self.unavailable or "No Selenium session has started")
+            raise OpticsError(Code.E0105, message=self.unavailable or _NO_SESSION)
         return loop
 
     def _store_mock(self, url: str, entry: dict[str, Any]) -> None:
@@ -455,6 +494,9 @@ class BidiNetworkSource:
         asyncio.get_running_loop().create_task(self._finish(start, request, response, redirected))
 
     def _drop_response(self, event: Any) -> None:
+        request_id = (_field(event, "request") or {}).get("request")
+        if isinstance(request_id, str):
+            self._mocked_bodies.pop(request_id, None)
         if (_field(event, "response") or {}).get("status") not in _REDIRECT_STATUSES:
             self._drop_body(self._key(event)[0])
 
