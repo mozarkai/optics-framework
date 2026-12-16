@@ -10,7 +10,7 @@ import ssl
 import time
 from typing import Any, Callable, Optional, Protocol
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, NotActed, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 _MODEL_SIZES: dict[str, tuple[int, int, str]] = {
@@ -110,8 +110,8 @@ class Transport(Protocol):
     def erase_eof(self) -> None: ...
     def send_local_key(self, name: str) -> None: ...
     def send_aid(self, name: str) -> None: ...
-    def write_at(self, row: int, col: int, text: str, *, erase: bool = True, strict_overflow: bool = True) -> None: ...
-    def erase_at(self, row: int, col: int) -> None: ...
+    def write_at(self, row: int, col: int, text: str, *, erase: bool = True, strict_overflow: bool = True, field_data_addr: int | None = None) -> None: ...
+    def erase_at(self, row: int, col: int, field_data_addr: int | None = None) -> None: ...
     def drain(self, timeout_s: float = 0.05) -> None: ...
 
 
@@ -164,6 +164,25 @@ def _assert_writable_cursor(client: Any) -> tuple[int, int]:
     return addr0, faddr
 
 
+NO_FIELD = -1
+"""The field address of a cursor on a screen with no field attributes, as ``tnz``'s ``field()`` reports it."""
+
+
+def _require_same_field(client: Any, expected_data_addr: int | None) -> None:
+    """Refuse when the host replaced the screen while the step waited for the keyboard, so the field moved.
+
+    ``expected_data_addr`` is the first data address of the field the step resolved before the wait (its field
+    attribute sits one cell before, wrapping at the buffer end), or ``NO_FIELD`` when that screen had none.
+    Nothing has been typed yet, so the step may locate the field again.
+    """
+    if expected_data_addr is None:
+        return
+    faddr, _ = client.field(client.curadd)
+    expected = NO_FIELD if expected_data_addr == NO_FIELD else (expected_data_addr - 1) % client.buffer_size
+    if faddr != expected:
+        raise NotActed("The host changed the screen while the step waited; the field that was resolved is gone.")
+
+
 def _field_capacity(client: Any, addr0: int, faddr: int) -> int:
     if faddr < 0:
         return client.maxcol - (addr0 % client.maxcol)
@@ -202,10 +221,23 @@ def _require_text_fits(client: Any, text: str, *, strict_overflow: bool = True) 
         ) from exc
 
 
+def _key_data_in_worker(client: Any, text: str) -> None:
+    """Type ``text`` at the cursor; on a screen with no field, tnz would set the MDT bit on the last cell."""
+    _, faddr = _assert_writable_cursor(client)
+    if faddr >= 0:
+        client.key_data(text)
+        return
+    last = client.plane_fa[-1]
+    try:
+        client.key_data(text)
+    finally:
+        client.plane_fa[-1] = last
+
+
 def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
     _require_text_fits(client, text, strict_overflow=strict_overflow)
     if text:
-        client.key_data(text)
+        _key_data_in_worker(client, text)
 
 
 class TnzTransport:
@@ -423,24 +455,27 @@ class TnzTransport:
         *,
         erase: bool = True,
         strict_overflow: bool = True,
+        field_data_addr: int | None = None,
     ) -> None:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_same_field(client, field_data_addr)
             _require_text_fits(client, text, strict_overflow=strict_overflow)
             if erase:
                 _erase_eof_in_worker(client)
             if text:
-                client.key_data(text)
+                _key_data_in_worker(client, text)
 
         self._run(_do)
 
-    def erase_at(self, row: int, col: int) -> None:
+    def erase_at(self, row: int, col: int, field_data_addr: int | None = None) -> None:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_same_field(client, field_data_addr)
             _erase_eof_in_worker(client)
 
         self._run(_do)
