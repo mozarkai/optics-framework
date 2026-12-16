@@ -113,3 +113,23 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.parametrize("name,body", [
+    ("flows/login.csv", "module_name,module_step,param_1\nLogin,Press Element,ok\n"),
+    ("flows/login.yaml", "modules:\n  Login:\n    - Press Element ok\n"),
+])
+def test_a_module_another_file_defines_is_not_saved_again(c, name, body):
+    path = os.path.join(c.folder_path, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save("TC", "Login", allow_append=True)
+    assert exc.value.code == Code.E0503
+    assert exc.value.message == f"Module 'Login' is defined in {name}; saving it to modules/modules.csv would define it twice."
+    assert c.recorded == [("launch_app", [])]
+    assert not os.path.exists(os.path.join(c.folder_path, "modules", "modules.csv"))
+    c.save("TC", "Login again")
+    assert [row["module_name"] for row in _rows(os.path.join(c.folder_path, "modules", "modules.csv"))] == ["Login again"]

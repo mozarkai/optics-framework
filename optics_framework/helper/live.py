@@ -17,6 +17,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -959,6 +960,7 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
+        self._refuse_module_defined_elsewhere(mod, modules_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -1004,6 +1006,18 @@ class LiveController:
         value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
         self._use_session_secrets()
         self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
+
+    def _refuse_module_defined_elsewhere(self, mod: str, modules_path: str) -> None:
+        """E0503 when another project file defines ``mod``: saving it would make the next run refuse the project."""
+        _, module_files, _, _, _, _ = find_files(self.folder_path)
+        for path in module_files:
+            if os.path.abspath(path) != os.path.abspath(modules_path) and mod in load_modules([path]).modules:
+                where = Path(os.path.relpath(path, self.folder_path)).as_posix()
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"Module '{mod}' is defined in {where}; saving it to modules/modules.csv would define it twice.",
+                    hint="Save under another module name.",
+                )
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:
