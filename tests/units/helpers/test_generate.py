@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -184,6 +185,31 @@ class TestGenerateTestFile:
         result = self._run_generated(csv_project, framework, extension)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
+
+    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
+    def test_both_suites_apply_session_env_variables_and_refuse_a_repeated_key(
+        self, csv_project, monkeypatch, framework, extension,
+    ):
+        if framework == "robot":
+            pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml", "driver_sources: [{appium: {enabled: true, url: 'http://127.0.0.1:9'}}]\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Check\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\nCheck,Assert Equality,1,1\n")
+
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", '{"udid": "phone-one", "udid": "phone-two"}')
+        refused = self._run_generated(csv_project, framework, extension)
+        assert refused.returncode != 0
+        assert "TEST_SESSION_ENV_VARIABLES: 'udid' is written twice" in refused.stdout + refused.stderr
+
+        # The suite passes only on the driver the variable gives, and the CI token in it reaches no output.
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", json.dumps({
+            "driver_sources": [{"playwright": {"enabled": True}}], "elements_sources": [], "ci_token": "tok-3f9a1c",
+        }))
+        result = self._run_generated(csv_project, framework, extension)
+        assert result.returncode == 0, result.stdout + result.stderr
+        written = [path.read_text(errors="ignore") for path in csv_project.rglob("*") if path.is_file()]
+        assert not any("tok-3f9a1c" in text for text in [result.stdout, result.stderr, *written])
 
     @staticmethod
     def _run_generated(csv_project, framework, extension):
