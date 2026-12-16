@@ -552,30 +552,16 @@ class UIHelper:
         return "/".join(simplified)
 
     def make_partial_match(self, xpath):
-        """Rewrite exact attribute predicates into ``contains()`` terms, dropping stop words."""
+        """Rewrite exact attribute predicates into ``contains()`` terms that every word must meet."""
         attributes = ["content-desc", "resource-id", "name", "value", "label", "text"]
-
-        stop_words = {"a", "an", "the", "for", "in", "on", "with", "of", "and", "or"}
-
         for attribute in attributes:
-            attr_placeholder = f"@{attribute}="
-            if attr_placeholder in xpath:
-                attr_value = self.extract_attribute(xpath, attribute)
-                if attr_value:
-                    terms = attr_value.split()
-                    filtered_terms = [
-                        term for term in terms if term.lower() not in stop_words
-                    ]
-                    if filtered_terms:
-                        conditions = " or ".join(
-                            [
-                                f"contains(@{attribute}, {utils.xpath_literal(term)})"
-                                for term in filtered_terms
-                            ]
-                        )
-                        for quote in "\"'":
-                            xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
-
+            attr_value = self.extract_attribute(xpath, attribute) or ""
+            terms = attr_value.split()
+            if not terms:
+                continue
+            conditions = " and ".join(f"contains(@{attribute}, {utils.xpath_literal(term)})" for term in terms)
+            for quote in "\"'":
+                xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
         return xpath
 
     def find_partial(self, xpath):
