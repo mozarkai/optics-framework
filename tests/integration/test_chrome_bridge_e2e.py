@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from optics_framework.common import utils
+from optics_framework.common.driver_interface import ScreenChange
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import PopupDetect
 from optics_framework.common.utils import SpecialKey
@@ -915,8 +916,9 @@ def test_drag_element_moves_card_to_drop_zone(bridge, below_the_fold):
 
 
 def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
-    driver, _ = chrome("form.html")
+    driver, token = chrome("form.html")
     driver.handle_dialogs(True)
+    driver.set_network("offline")
     late, late_url = Chrome({"capabilities": CAPS}), bridge.url("form.html")[0]
     bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
     try:
@@ -929,6 +931,7 @@ def test_control_toggle_blocks_and_resumes_commands(bridge, chrome, cli):
         with pytest.raises(OpticsError, match="Allow Optics") as blocked:
             driver.execute_script("document.title")
         assert blocked.value.code == Code.E0106
+        assert bridge.value(token, "fetch(location.href, {cache: 'no-store'}).then(r => r.ok)") is True
         with pytest.raises(OpticsError, match="Allow Optics") as paused:
             late.launch_app(late_url)
         assert paused.value.code == Code.E0102
@@ -1203,6 +1206,7 @@ def test_a_run_on_the_users_tab_hands_it_back_without_its_debugger(bridge, user_
     try:
         driver.execute_script("fetch('/user.html?again')")
         assert driver.wait_for_response("/user.html?again", "GET", 200, 5)["status"] == 200
+        driver.set_network("offline")
         held = bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"]
     finally:
         driver.terminate()
@@ -1210,6 +1214,7 @@ def test_a_run_on_the_users_tab_hands_it_back_without_its_debugger(bridge, user_
     assert len(held) == 1
     assert bridge.client.request("cdp.health", {}, timeout_s=5.0)["pinnedTabs"] == []
     assert bridge.devtools.target(user_tab) is not None
+    assert bridge.value(user_tab, "fetch(location.href, {cache: 'no-store'}).then(r => r.ok)") is True
 
 
 def _network_pinned(bridge: Bridge) -> bool:
@@ -1346,6 +1351,39 @@ def test_sdk_invalid_jsonpath_keeps_the_registered_operator_private(orders_sdk):
 
 def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
     network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, SHOP_SEARCH)
+
+
+# The page tells what it sees itself: a second debugger on the tab would end what the run holds on it.
+REACHES_ITS_SERVER = "fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"
+DARK = "return matchMedia('(prefers-color-scheme: dark)').matches"
+
+
+def test_a_run_goes_offline_and_changes_its_screen(bridge, other_site, user_tab):
+    driver = Chrome({"capabilities": CAPS})
+    driver.launch_app(f"{other_site}/scroll.html")
+    try:
+        driver.set_network("offline")
+        offline = driver.execute_script(f"return {REACHES_ITS_SERVER}"), bridge.value(user_tab, REACHES_ITS_SERVER)
+        driver.set_network("online")
+        online = driver.execute_script(f"return {REACHES_ITS_SERVER}")
+
+        size, dark = driver.get_window_size(), driver.execute_script(DARK)
+        seen = []
+        for change, look in (
+            (ScreenChange.VIEWPORT, driver.get_window_size),
+            (ScreenChange.COLOR_SCHEME, lambda: driver.execute_script(DARK)),
+            (ScreenChange.SCROLL, lambda: driver.execute_script("return scrollY > 0")),
+        ):
+            undo = driver.vary_screen(change, (500, 700))
+            seen.append(look())
+            undo()
+        restored = driver.get_window_size(), driver.execute_script(DARK), driver.execute_script("return scrollY")
+    finally:
+        driver.terminate()
+
+    assert (offline, online) == ((False, True), True)
+    assert seen == [{"width": 500, "height": 700}, not dark, True]
+    assert restored == (size, dark, 0)
 
 
 @network_checks.decoded_sizes
