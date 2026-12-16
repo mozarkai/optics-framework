@@ -242,7 +242,7 @@ class Verifier:
         """The element's text and where it was found, or the miss that kept it from being read."""
         try:
             # Wait through the assertion loop, which keeps to the timeout; a locate waits as long as the driver does.
-            self.strategy_manager.assert_presence([element], utils.determine_element_type(element), timeout=timeout)
+            self.strategy_manager.assert_presence([element], timeout=timeout)
             result = next(iter(self.strategy_manager.locate(element)), None)
         except OpticsError as e:
             if not is_element_not_found(e.code):
@@ -333,63 +333,20 @@ class Verifier:
 
     def _assert_common(self, elements: str, timeout: int, rule: str, event_name: Optional[str], method_name: str) -> bool:
         """True once the rule is met; a miss raises."""
-        grouped_elements = self._group_elements_by_type(utils.split_locators(elements))
-        if not grouped_elements:
+        elements_list = utils.split_locators(elements)
+        if not elements_list:
             raise ElementNotFound(elements)
-        timestamps = self._process_element_groups(grouped_elements, timeout, rule, method_name)
-        self._capture_success_event(timestamps, event_name=event_name)
-        return True
-
-    def _group_elements_by_type(self, elements_list: list) -> dict:
-        """Group elements by the element type the strategies are chosen by, Text, XPath, Image, Class first.
-
-        CSS joins Text (one source lookup for both, and OCR skips a selector) while Class keeps its own:
-        only a source's own class lookup answers it, and OCR must not read a class name as text on the
-        screen. Any other type keeps its own group, so its own strategies look for it, never OCR.
-        """
-        groups: dict[str, list] = {'Text': [], 'XPath': [], 'Image': [], 'Class': []}
-        for el in elements_list:
-            element_type = utils.determine_element_type(el)
-            groups.setdefault('Text' if element_type == 'CSS' else element_type, []).append(el)
-        return {element_type: group for element_type, group in groups.items() if group}
-
-    def _process_element_groups(self, grouped_elements: dict, timeout: int, rule: str, method_name: str) -> list:
-        """Look for each group within one shared deadline; under ``any`` a group's miss lets the next group look."""
-        timestamps, misses = [], []
-        deadline = time.monotonic() + timeout
-
-        for elem_type, elem_group in grouped_elements.items():
-            try:
-                timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
-            except OpticsError as e:
-                if rule != "any" or not _is_miss(e):
-                    keyword_outcome.clear_found()
-                    raise
-                misses.append(e)
-                continue
-            if timestamp:
-                timestamps.append(timestamp)
-            if rule == "any":
-                return timestamps
-
-        if misses:
-            raise misses[0]
-        return timestamps
-
-    def _look_for_group(self, elements: list, element_type: str, deadline: float, rule: str, method_name: str):
-        """The time the group was found; the lookup raises when it is not."""
-        _, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(
-            elements, element_type, max(0.0, deadline - time.monotonic()), rule)
+        try:
+            _, timestamp, annotated_frame, found_by = getattr(self.strategy_manager, method_name)(elements_list, timeout, rule)
+        except OpticsError:
+            keyword_outcome.clear_found()
+            raise
         if annotated_frame is not None and self.capture_output_dir is not None:
             lookup = "image" if _is_vision(found_by) else "element"
             utils.save_screenshot(annotated_frame, f"assert_elements_{lookup}_detection_result", self.capture_output_dir)
-        return timestamp
-
-    def _capture_success_event(self, timestamps: list, event_name: Optional[str]):
-        """Capture success event with the earliest timestamp."""
-        if event_name and timestamps:
-            earliest_timestamp = min(timestamps)
-            self.event_sdk.capture_event_with_time_input(event_name, earliest_timestamp)
+        if event_name and timestamp:
+            self.event_sdk.capture_event_with_time_input(event_name, timestamp)
+        return True
 
 
     def validate_screen(self, elements: str, timeout: str = "30", rule: str = 'any', event_name: Optional[str] = None) -> bool:

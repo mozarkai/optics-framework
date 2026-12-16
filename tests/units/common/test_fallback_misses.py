@@ -1,4 +1,6 @@
 """Which value of a step's element the fallback ladder reports as missed when a later value passes."""
+from types import SimpleNamespace
+
 import pytest
 
 from optics_framework.common import fallback, keyword_outcome, locator_health, test_context
@@ -213,20 +215,13 @@ def test_validate_screen_rule_all_does_not_credit_failed_non_miss_or_exception(t
     assert outcome.locators == []
 
     def boom(*_args, **_kwargs):
-        raise RuntimeError("transient read error")
+        raise RuntimeError("transient event error")
 
-    original = verifier._look_for_group
-
-    def fail_second_group(elements, element_type, deadline, rule_name, method_name):
-        if element_type == "XPath":
-            return boom()
-        return original(elements, element_type, deadline, rule_name, method_name)
-
-    verifier._look_for_group = fail_second_group
+    verifier.event_sdk = SimpleNamespace(capture_event_with_time_input=boom)
     with keyword_outcome.capture() as outcome:
         result = fallback.run(
-            [["Missing", "Login|//div"]],
-            lambda combo: verifier.validate_screen(combo[0], "0", "all"),
+            [["Missing", "Login"]],
+            lambda combo: verifier.validate_screen(combo[0], "0", "all", event_name="seen"),
             "keyword 'validate_screen'",
         )
     assert result is False
