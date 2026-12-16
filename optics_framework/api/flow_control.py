@@ -609,7 +609,7 @@ class FlowControl:
         if first is not None:
             self._check_condition_syntax(first)
         for target in [target for _, target in pairs] + [else_target]:
-            if target is not None:
+            if target:  # a blank target is a branch a run takes as nothing to run
                 self._warn_of_a_missing_target(target)
 
     def _check_condition_syntax(self, cond: str) -> None:
