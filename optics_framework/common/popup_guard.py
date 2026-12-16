@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupRule
@@ -286,6 +287,7 @@ class PopupGuard:
         so a step of the module is not stopped by the popup the module is there to dismiss, and the rule cannot start itself."""
         step, counts = self._step, self._step_counts
         self._running.add(rule.name)
+        working = test_context.popup_working.set(True)
         try:
             self._io.run_module(rule.action.target or "")
         except Exception as e:  # noqa: BLE001 - a module that fails leaves the popup up and the caller reports that
@@ -294,6 +296,7 @@ class PopupGuard:
             internal_logger.info("Popup guard: '%s' module failed: %s", rule.name, e)
             return None
         finally:
+            test_context.popup_working.reset(working)
             self._running.discard(rule.name)
             self._step, self._step_counts, self._screen = step, counts, None
         return self._describe(rule)

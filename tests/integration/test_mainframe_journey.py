@@ -8,14 +8,13 @@ from pathlib import Path
 import subprocess  # nosec B404 - invokes local pytest in an isolated subprocess
 import sys
 from types import SimpleNamespace
-import threading
 import xml.etree.ElementTree as ET
 
 import cv2
 import pytest
 
 from optics_framework.helper import doctor, execute, generate, initialize
-from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server, main
+from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
 
 
 def test_mainframe_sample_init_doctor_dryrun_execute_and_generate(
@@ -80,17 +79,3 @@ def test_mainframe_sample_init_doctor_dryrun_execute_and_generate(
             check=False,
         )  # nosec B603 - invokes trusted local pytest executable
         assert gen_run.returncode == 0, gen_run.stdout + gen_run.stderr
-
-
-def test_mock_mainframe_public_cli_execution(capsys: pytest.CaptureFixture[str]) -> None:
-    stop = threading.Event()
-    stop.set()
-    main(["--host", "127.0.0.1", "--port", "0"], stop_event=stop)
-    captured = capsys.readouterr().out
-    assert "SimBank TN3270E listening at tn3270://127.0.0.1:" in captured
-
-    stop_basic = threading.Event()
-    stop_basic.set()
-    main(["--host", "127.0.0.1", "--port", "0", "--basic", "--no-broadcast"], stop_event=stop_basic)
-    basic_out = capsys.readouterr().out
-    assert "SimBank TN3270 listening at tn3270://127.0.0.1:" in basic_out

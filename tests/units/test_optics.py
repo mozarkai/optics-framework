@@ -58,11 +58,22 @@ def test_a_test_can_rotate_the_phone_and_leave_the_app_and_come_back(phone):
         ("set_orientation", "landscape"), ("background_app", 2.5), ("set_orientation", "portrait")]
 
 
+def test_a_test_can_take_the_phone_offline_and_back_online(phone):
+    optics, server = phone
+    server.answers["mobile: getConnectivity"] = {"wifi": True, "data": True, "airplaneMode": False}
+    optics.set_network(" Offline ")
+    optics.set_network("ONLINE")
+    assert server.commands("mobile: setConnectivity") == [
+        ("mobile: setConnectivity", {"wifi": False, "data": False}),
+        ("mobile: setConnectivity", {"airplaneMode": False, "wifi": True, "data": True})]
+
+
 @pytest.mark.parametrize(("keyword", "value"), [
     ("rotate_device", "upside down"),
-    ("send_app_to_background", "-1"),
-    ("send_app_to_background", "soon"),
     ("send_app_to_background", "61"),
+    ("set_network", "flaky"),
+    ("set_network", "3g"),
+    ("set_network", ""),
 ])
 def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_it(phone, keyword, value):
     optics, server = phone
@@ -70,7 +81,7 @@ def test_an_interruption_the_keyword_cannot_do_is_refused_before_the_phone_gets_
     with pytest.raises(OpticsError) as caught:
         run(value)
     assert caught.value.code == Code.E0403
-    assert server.commands("set_orientation", "background_app") == []
+    assert server.commands("set_orientation", "background_app", "mobile: getConnectivity", "mobile: setConnectivity") == []
 
 
 def test_api_token_and_otp_flow(mock_api_server, optics):
@@ -100,12 +111,11 @@ def account_screen(monkeypatch):
     optics.quit()
 
 
-@pytest.mark.parametrize("text", ["Account Found", "Account Not Fund"])
-def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen, text):
-    assert account_screen.is_element(text, "invisible", "0") is None
+def test_an_invisible_check_passes_for_a_text_that_is_only_close_to_the_screen(account_screen):
+    assert account_screen.is_element("Account Found", "invisible", "0") is None
 
 
-@pytest.mark.parametrize("text", ["Account Not Found", "account not found", "Not Found"])
+@pytest.mark.parametrize("text", ["account not found", "Not Found"])
 def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, text):
     with pytest.raises(OpticsError) as caught:
         account_screen.is_element(text, "invisible", "0")

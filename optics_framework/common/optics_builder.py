@@ -1,5 +1,8 @@
+from functools import partial
 from typing import List, Dict, Optional, Type, TypeVar, Any
 from pydantic import BaseModel
+from optics_framework.common.config_handler import Config, Sources
+from optics_framework.common.decision_model import Decider, decider_from_config
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.driver_interface import DriverInterface
 from optics_framework.common.elementsource_interface import ElementSourceInterface
@@ -16,6 +19,23 @@ from optics_framework.common.factories import (
 )
 
 T = TypeVar("T")  # Generic type for the build method
+
+
+def engine_llm(sources: Sources, engine: str, model: str) -> LLMInterface:
+    """A new instance of the enabled ``llm_models`` entry ``engine``, with ``model`` in place of its own when given."""
+    details = next((details for source in sources for name, details in source.items()
+                    if name == engine and details.enabled), None)
+    if details is None:
+        raise OpticsError(Code.E0501, message=f"'{engine}' is not an enabled entry in the llm_models")
+    config = details.model_dump()
+    if model:
+        config["capabilities"] = {**config["capabilities"], "model": model}
+    return LLMFactory.create_instance_dynamic({engine: config}, LLMInterface, LLMFactory.DEFAULT_PACKAGE)
+
+
+def session_decider(config: Config) -> Decider:
+    """The Decider of a session with ``config``: one decision model for each feature of its ``decision_models``."""
+    return decider_from_config(config.decision_models, partial(engine_llm, config.llm_models))
 
 
 class OpticsConfig(BaseModel):
@@ -36,6 +56,7 @@ class OpticsBuilder:
     def __init__(self, session) -> None:
         self.config: OpticsConfig = OpticsConfig()
         self._instances: Dict[str, Any] = {}
+        self._decider: Optional[Decider] = None
         self.session = session
         self.event_sdk = session.event_sdk
         self.session_config = session.config
@@ -88,6 +109,7 @@ class OpticsBuilder:
                 if isinstance(item[key], dict):
                     item[key]["project_path"] = project_path
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
                     if templates is not None:
                         item[key]["templates"] = templates
         self.config.image_config = normalized
@@ -101,6 +123,7 @@ class OpticsBuilder:
             for key in item:
                 if isinstance(item[key], dict):
                     item[key]["execution_output_path"] = self.session_config.capture_dir
+                    item[key]["remote_caller"] = self.session_config.remote_caller
         self.config.text_config = normalized
         return self
 
@@ -142,6 +165,11 @@ class OpticsBuilder:
             close = getattr(source, "close", None)
             if close is not None:
                 close()
+
+    def drop_engines(self) -> None:
+        """Close every fallback this builder made: keywords a caller still holds cannot keep the engines alive, and a call through them raises E0106."""
+        for built in self._instances.values():
+            built.end_session()
 
     def instantiate_image_detection(self) -> Optional[InstanceFallback[ImageInterface]]:
         if not self.config.image_config:
@@ -197,13 +225,13 @@ class OpticsBuilder:
             self.instantiate_llm()
         return self._instances.get("llm", None)
 
-    def build(self, cls: Type[T]) -> T:
-        """
-        Build an instance of the specified class using the stored configurations.
+    def get_decider(self) -> Decider:
+        """The session's Decider, so its decision budget and its answers last the whole run."""
+        if self._decider is None:
+            self._decider = session_decider(self.session_config)
+        return self._decider
 
-        :param cls: The class to instantiate (e.g., ActionKeyword, AppManagement, Verifier).
-        :return: An instance of the specified class.
-        :raises OpticsError: If required configurations are missing for the specified class.
-        """
+    def build(self, cls: Type[T]) -> T:
+        """Build an instance of the specified class using the stored configurations; raises ``OpticsError`` if required configurations are missing."""
         instance: T = cls(self)  # type: ignore
         return instance
