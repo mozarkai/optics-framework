@@ -346,41 +346,16 @@ class UIHelper:
         return "/".join(simplified)
 
     def make_partial_match(self, xpath):
-        """
-        Converts the XPath for partial matching using `contains()` for specified attributes,
-        while ignoring common stop words.
-        """
-        # List of attributes to support for partial matching
+        """Rewrite exact attribute predicates into ``contains()`` terms that every word must meet."""
         attributes = ["content-desc", "resource-id", "name", "value", "label", "text"]
-
-        # List of common stop words to ignore
-        stop_words = {"a", "an", "the", "for", "in", "on", "with", "of", "and", "or"}
-
-        # Loop through each supported attribute and process it
         for attribute in attributes:
-            attr_placeholder = f"@{attribute}="
-            if attr_placeholder in xpath:
-                # Extract the attribute value
-                attr_value = self.extract_attribute(xpath, attribute)
-                if attr_value:
-                    # Split the attribute value into terms
-                    terms = attr_value.split()
-                    # Filter out stop words
-                    filtered_terms = [
-                        term for term in terms if term.lower() not in stop_words
-                    ]
-                    if filtered_terms:
-                        # Construct conditions using `contains()` for each filtered term
-                        conditions = " or ".join(
-                            [
-                                f"contains(@{attribute}, {utils.xpath_literal(term)})"
-                                for term in filtered_terms
-                            ]
-                        )
-                        # Replace the exact match in the XPath with the partial match conditions
-                        for quote in "\"'":
-                            xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
-
+            attr_value = self.extract_attribute(xpath, attribute) or ""
+            terms = attr_value.split()
+            if not terms:
+                continue
+            conditions = " and ".join(f"contains(@{attribute}, {utils.xpath_literal(term)})" for term in terms)
+            for quote in "\"'":
+                xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
         return xpath
 
     def find_partial(self, xpath):
