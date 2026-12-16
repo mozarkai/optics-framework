@@ -37,6 +37,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.common.response_capture import appium_platform_name
 from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
@@ -1099,7 +1100,8 @@ def _capture_problems(caps: dict) -> tuple[list[str], bool]:
     problems, stops = _capture_flag_problems(caps)
     if stops or not caps.get("capture_responses", False):
         return problems, stops
-    platform = str(_cap(caps, "platformName") or "android").strip()
+    # The platform as the driver reads it before it turns capture on, in any letter case.
+    platform = appium_platform_name(caps) or str(_cap(caps, "platformName") or "android").strip()
     if platform.lower() != "android":
         return [f"capture_responses: true does nothing on {platform}: Wait For Response needs Android"], False
     if not _keeps_chromedriver(caps):

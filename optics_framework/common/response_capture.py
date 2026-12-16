@@ -13,17 +13,19 @@ _WAIT_FOR_RESPONSE = "wait_for_response"
 _MODULE_PARAMS = {"execute_module": "module_name", "run_loop": "target"}
 
 
+def appium_platform_name(capabilities: Mapping[str, Any]) -> str:
+    """platformName as the Appium driver reads it: the two standard keys first, then the key in any letter case."""
+    caps = promote_appium_options(dict(capabilities))
+    platform = caps.get("platformName") or caps.get("appium:platformName") or next(
+        (value for key, value in caps.items() if key.lower() == "platformname"), None)
+    return str(platform or "").strip()
+
+
 def reads_responses_when_asked(driver: str, capabilities: Mapping[str, Any]) -> bool:
     """Whether ``capture_responses: true`` lets ``driver`` read responses: Selenium, and Appium on Android."""
     if driver == "selenium":
         return True
-    if driver != "appium":
-        return False
-    caps = promote_appium_options(dict(capabilities))
-    # platformName as the Appium driver reads it: the two standard keys first, then the key in any letter case.
-    platform = caps.get("platformName") or caps.get("appium:platformName") or next(
-        (value for key, value in caps.items() if key.lower() == "platformname"), None)
-    return str(platform or "").strip().lower() == "android"
+    return driver == "appium" and appium_platform_name(capabilities).lower() == "android"
 
 
 def _keyword(name: str) -> str:
