@@ -1360,10 +1360,16 @@ def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
 # The page tells what it sees itself: a second debugger on the tab would end what the run holds on it.
 REACHES_ITS_SERVER = "fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"
 DARK = "return matchMedia('(prefers-color-scheme: dark)').matches"
+PASSKEY = """const key = {challenge: new Uint8Array(16), userVerification: 'required'};
+const made = await navigator.credentials.create({publicKey: {...key, rp: {name: 'Shop'},
+  user: {id: new Uint8Array(8), name: 'ada', displayName: 'Ada'}, pubKeyCredParams: [{type: 'public-key', alg: -7}],
+  authenticatorSelection: {residentKey: 'required'}}});
+return (await navigator.credentials.get({publicKey: key})).id === made.id;"""
 
 
-def test_a_run_goes_offline_and_changes_its_screen(bridge, other_site, user_tab):
+def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridge, other_site, user_tab):
     driver = Chrome({"capabilities": CAPS})
+    # Chrome gives no passkey to a page whose host is an IP address, so the run is on the localhost site.
     driver.launch_app(f"{other_site}/scroll.html")
     try:
         driver.set_network("offline")
@@ -1382,12 +1388,16 @@ def test_a_run_goes_offline_and_changes_its_screen(bridge, other_site, user_tab)
             seen.append(look())
             undo()
         restored = driver.get_window_size(), driver.execute_script(DARK), driver.execute_script("return scrollY")
+
+        driver.use_virtual_authenticator()
+        signed_in = driver.execute_script(f"return (async () => {{ {PASSKEY} }})()")
     finally:
         driver.terminate()
 
     assert (offline, online) == ((False, True), True)
     assert seen == [{"width": 500, "height": 700}, not dark, True]
     assert restored == (size, dark, 0)
+    assert signed_in is True
 
 
 @network_checks.decoded_sizes

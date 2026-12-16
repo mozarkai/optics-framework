@@ -45,6 +45,8 @@ const HELD_METHODS = new Set([
   'Emulation.setEmulatedMedia',
   'Fetch.enable',
   'Fetch.disable',
+  'WebAuthn.enable',
+  'WebAuthn.addVirtualAuthenticator',
 ]);
 const MAX_CLOSED_TABS = 50;
 // The press keywords take a repeat of up to 100.

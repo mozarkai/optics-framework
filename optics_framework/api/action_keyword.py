@@ -1687,6 +1687,17 @@ class ActionKeyword:
         """
         self.driver.clear_mocks()
 
+    def use_virtual_authenticator(self) -> None:
+        """
+        Create and use passkeys with a made-up device, as a person who approves each passkey prompt with a
+        fingerprint.
+
+        From this step on, the session's tabs register a passkey and sign in with it, and no system dialog
+        opens. A passkey stays in the tab that made it and ends with the session. Supported on the chrome
+        driver; other drivers raise E0105.
+        """
+        self.driver.use_virtual_authenticator()
+
     def get_clipboard_text(self) -> str:
         """
         Read plaintext text from the device clipboard.

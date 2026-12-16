@@ -280,6 +280,10 @@ class DriverInterface(ABC):
         """Let every request reach its server again."""
         self._unsupported("clear_mocks")
 
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+        self._unsupported("use_virtual_authenticator")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 
