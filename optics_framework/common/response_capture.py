@@ -22,20 +22,60 @@ def reads_responses_when_asked(driver: str, capabilities: Mapping[str, Any]) -> 
     return str(platform or "").strip().lower() == "android"
 
 
+def _keyword(name: str) -> str:
+    return "_".join(name.split()).lower()
+
+
+def _modules_a_step_runs(keyword: str, params: Sequence[Any]) -> list[str]:
+    """The names of the modules a flow-control step may run: an Execute Module or Run Loop module, a Condition's
+    targets and else target, and a condition that names a module, which a ``!`` before it inverts."""
+    texts = [str(param) for param in params]
+    if keyword in ("execute_module", "run_loop"):
+        return texts[:1]
+    if keyword != "condition":
+        return []
+    paired = len(texts) - len(texts) % 2
+    conditions = [text[1:].strip() if text.startswith("!") else text for text in texts[0:paired:2]]
+    return conditions + texts[1:paired:2] + texts[paired:]
+
+
+def _waits(name: str, runs: Mapping[str, Collection[str]]) -> bool:
+    """Whether the step ``name`` waits for a response, itself or in a module it runs at any depth."""
+    seen: set[str] = set()
+    todo = [name]
+    while todo:
+        current = todo.pop()
+        if _keyword(current) == _WAIT_FOR_RESPONSE:
+            return True
+        if current not in seen:
+            seen.add(current)
+            todo.extend(runs.get(current, ()))
+    return False
+
+
+def _runs(rows: Sequence[Sequence[Any]]) -> set[str]:
+    """What the steps of a module run: each step's keyword, a module when it names one, and the modules a flow-control
+    step runs."""
+    return {
+        run
+        for row in rows
+        for run in (str(row[0]), *_modules_a_step_runs(_keyword(str(row[0])), row[1] if len(row) > 1 else ()))
+    }
+
+
 def waiting_devices(steps: Iterable[tuple[Optional[str], str]], modules: Mapping[str, Sequence[Sequence[Any]]]) -> frozenset[str]:
     """The devices of the ``(device, step)`` pairs whose step waits for a response, itself or in a module it runs at any
-    depth; ``""`` stands for a step that names no device. ``modules`` maps a module's name to its ``(keyword, params)``."""
-    waits: dict[str, bool] = {}
+    depth, as a step or through a flow-control step; ``""`` stands for a step that names no device.
+    ``modules`` maps a module's name to its ``(keyword, params)``."""
+    runs = {name: _runs(rows or ()) for name, rows in modules.items()}
+    known: dict[str, bool] = {}
 
-    def waited(name: str) -> bool:
-        if "_".join(name.split()).lower() == _WAIT_FOR_RESPONSE:
-            return True
-        if name not in waits:
-            waits[name] = False  # a module that runs itself waits only if one of its other steps does
-            waits[name] = any(waited(str(step[0])) for step in modules.get(name) or ())
-        return waits[name]
+    def waits(step: str) -> bool:
+        if step not in known:
+            known[step] = _waits(step, runs)
+        return known[step]
 
-    return frozenset(device or "" for device, step in steps if waited(step))
+    return frozenset(device or "" for device, step in steps if waits(step))
 
 
 def _captured(driver: str, capabilities: Mapping[str, Any]) -> Optional[dict[str, Any]]:
