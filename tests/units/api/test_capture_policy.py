@@ -171,3 +171,12 @@ def test_drag_fallback_does_not_save_intermediate_miss(tmp_path, fake_time):
 
     assert phone.drags == [((20, 20), (80, 80))]
     assert not list(tmp_path.glob("*drag_element_failure.jpg"))
+
+def test_drag_target_fallback_does_not_save_intermediate_miss(tmp_path, fake_time):
+    phone = Phone([Node("Source", (20, 20)), Node("Target", (80, 80))])
+    action = phone_keywords(phone, tmp_path, capture_policy="on_failure", save_captures=True).action_keyword
+
+    fallback.run([["Missing", "Target"]], lambda combo: action.drag_element("Source", combo[0]), "drag")
+
+    assert phone.drags == [((20, 20), (80, 80))]
+    assert not list(tmp_path.glob("*failure.jpg"))
