@@ -75,9 +75,14 @@ class PlaywrightFindElement(ElementSourceInterface):
         result: List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]] = []
         self._require_page()
         for element in elements:
+            handle = None
             try:
-                handle = playwright_locator.find(self.driver, element, exact=utils.strict_element_match(self.driver))
-            except Exception:
+                handle = playwright_locator.find(
+                    self.driver, element, exact=utils.strict_element_match(self.driver)
+                )
+                result.append(self.get_bbox_for_element(handle))
+            except Exception as exc:
+                raise_if_session_dead(exc)
                 result.append(None)
         return result
 

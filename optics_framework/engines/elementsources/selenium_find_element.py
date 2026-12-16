@@ -34,7 +34,11 @@ class SeleniumFindElement(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: list
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        return utils.bboxes_from_webelements(lambda element: selenium_locator.find(self.driver, element), elements)
+        return utils.bboxes_from_webelements(
+            lambda element: selenium_locator.find(self.driver, element),
+            elements,
+            on_error=raise_if_session_dead,
+        )
 
     def get_bbox_for_element(
         self, element: Any

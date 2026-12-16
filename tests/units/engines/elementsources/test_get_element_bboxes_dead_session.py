@@ -142,7 +142,8 @@ def test_playwright_find_element_keeps_none_for_missing_elements(monkeypatch):
         return _FakePlaywrightHandle(rect=[10, 20, 30, 40])
 
     monkeypatch.setattr(playwright_locator, "find", fake_find)
-    assert source.get_element_bboxes(["missing", "present"]) == [
+    assert source.get_element_bboxes(["present", "missing", "present"]) == [
+        ((10, 20), (40, 60)),
         None,
         ((10, 20), (40, 60)),
     ]

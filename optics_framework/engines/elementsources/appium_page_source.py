@@ -126,13 +126,9 @@ class AppiumPageSource(ElementSourceInterface):
     def get_element_bboxes(
         self, elements: List[str]
     ) -> List[Optional[Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        def locate_safe(element: str) -> Any:
-            try:
-                return self.locate(element)
-            except Exception:
-                return None
-
-        return utils.bboxes_from_webelements(locate_safe, elements)
+        return utils.bboxes_from_webelements(
+            self.locate, elements, on_error=raise_if_session_dead
+        )
 
     def get_bbox_for_element(
         self, element: Any
