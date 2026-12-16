@@ -1,6 +1,7 @@
 """The shared accept mutex proxy for Windows workers (``optics_framework/helper/serve_accept.py``)."""
 import asyncio
 import contextlib
+import select
 import socket
 import threading
 import time
@@ -42,6 +43,49 @@ class _ImmediateMutex:
 
     def release(self):
         self.events.append("release")
+
+
+class _AcceptedConnection:
+    def __init__(self):
+        self.closed = threading.Event()
+
+    def close(self):
+        self.closed.set()
+
+
+class _FeedListener:
+    def __init__(self, count):
+        self._ready, self._feeder = socket.socketpair()
+        self._feeder.sendall(b"\0" * count)
+        self._accepted = [threading.Event() for _ in range(count)]
+        self.connections: list[_AcceptedConnection] = []
+        self.closed = threading.Event()
+
+    def fileno(self):
+        return self._ready.fileno()
+
+    def setblocking(self, flag):
+        pass
+
+    def accept(self):
+        self._ready.recv(1)
+        conn = _AcceptedConnection()
+        self.connections.append(conn)
+        self._accepted[len(self.connections) - 1].set()
+        return conn, ("127.0.0.1", 40000 + len(self.connections))
+
+    def close(self):
+        self.closed.set()
+        self._ready.close()
+        self._feeder.close()
+
+    def wait_accepted(self, index, timeout=5):
+        return self._accepted[index].wait(timeout)
+
+
+def _readable(sock):
+    readable, _, _ = select.select([sock], [], [], 5)
+    assert readable
 
 
 def test_accept_hands_over_a_connection_and_forwards_socket_operations():
@@ -113,6 +157,45 @@ def test_accept_releases_the_mutex_when_no_connection_is_pending():
         sock.close()
         closer.close()
     assert events[:3] == ["acquire", "accept", "release"]
+
+
+def test_accept_handoff_is_bounded_and_resumes_without_losing_connections():
+    listener = _FeedListener(3)
+    sock = LockedAcceptSocket(listener, _ImmediateMutex())
+    try:
+        assert listener.wait_accepted(0)
+        _readable(sock)
+        assert not listener.wait_accepted(1, 0.1)
+        first, _ = sock.accept()
+        assert listener.wait_accepted(1)
+        assert not listener.wait_accepted(2, 0.1)
+        second, _ = _poll_accept(sock)
+        assert listener.wait_accepted(2)
+        third, _ = _poll_accept(sock)
+        assert [first, second, third] == listener.connections
+        assert not any(conn.closed.is_set() for conn in listener.connections)
+    finally:
+        sock.close()
+
+
+def test_close_interrupts_a_full_handoff_and_closes_the_retained_connection():
+    listener = _FeedListener(2)
+    sock = LockedAcceptSocket(listener, _ImmediateMutex())
+    closer = None
+    try:
+        assert listener.wait_accepted(0)
+        _readable(sock)
+        assert not listener.wait_accepted(1, 0.1)
+        closer = threading.Thread(target=sock.close, daemon=True)
+        closer.start()
+        closer.join(5)
+        assert not closer.is_alive()
+        assert listener.closed.is_set()
+        assert listener.connections[0].closed.is_set()
+        assert not listener.wait_accepted(1, 0.05)
+    finally:
+        if closer is None or not closer.is_alive():
+            sock.close()
 
 
 def test_a_held_mutex_does_not_block_the_event_loop_and_accepts_once_released():

@@ -3,8 +3,9 @@
 Windows' select() wakes every worker when a connection arrives, and a worker that loses the race can wait in accept()
 on the shared socket although it is non-blocking, stopping its event loop meanwhile. A mutex named with a random
 part the supervisor hands to its workers lets one worker call accept() at a time. A helper thread takes the mutex,
-accepts the connection and hands it to the event loop through a private socketpair, so a busy or paused mutex holder
-never blocks the event loop; a timeout is retried later instead of spinning in the loop.
+accepts one connection and hands it to the event loop through a private socketpair, waiting while the event loop has
+not taken it yet, so a busy or paused mutex holder never blocks the event loop and a delayed event loop leaves new
+connections in the kernel backlog; a timeout is retried later instead of spinning in the loop.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ _WAIT_TIMEOUT = 0x00000102
 
 _LOCK_WAIT_S = 0.05
 _RETRY_DELAY_S = 0.01
+_HANDOFF_CAPACITY = 1
 
 _kernel32: Any = None
 
@@ -113,7 +115,7 @@ class LockedAcceptSocket:
         self._gate, self._wake = socket.socketpair()
         self._gate.setblocking(False)
         self._wake.setblocking(False)
-        self._state = threading.Lock()
+        self._state = threading.Condition()
         self._results: deque[tuple[bool, Any]] = deque()
         self._stopping = threading.Event()
         self._closed = False
@@ -131,11 +133,12 @@ class LockedAcceptSocket:
 
     def accept(self) -> Any:
         with self._state:
-            if self._results:
-                ok, value = self._results.popleft()
-            else:
+            if not self._results:
                 self._drain_gate()
                 raise BlockingIOError
+            ok, value = self._results.popleft()
+            self._drain_gate()
+            self._state.notify_all()
         if not ok:
             raise value
         return value
@@ -146,6 +149,7 @@ class LockedAcceptSocket:
             if self._closed:
                 return
             self._closed = True
+            self._state.notify_all()
             try:
                 self._gate.send(b"\0")  # wakes the helper thread if it is waiting for socket readiness
             except OSError:
@@ -165,7 +169,7 @@ class LockedAcceptSocket:
         return getattr(self._sock, name)
 
     def _accept_loop(self) -> None:
-        while not self._stopping.is_set() and self._wait_for_listener():
+        while self._wait_for_space() and self._wait_for_listener():
             acquired = self._acquire()
             if acquired is None:
                 return
@@ -174,6 +178,12 @@ class LockedAcceptSocket:
                 continue
             if not self._accept_under_mutex():
                 return
+
+    def _wait_for_space(self) -> bool:
+        with self._state:
+            while not self._stopping.is_set() and len(self._results) >= _HANDOFF_CAPACITY:
+                self._state.wait()
+            return not self._stopping.is_set()
 
     def _wait_for_listener(self) -> bool:
         try:
