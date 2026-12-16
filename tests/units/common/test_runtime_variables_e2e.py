@@ -154,11 +154,14 @@ def test_evaluate_and_condition_substitute_a_stored_value_themselves(run, device
     assert ("press_element", "#hit") in device.calls
 
 
-@pytest.mark.parametrize("condition", ["not ${over}", "not ${empty}", "${one} + ${two} == 3", "-${two} < 0", '${one} + "px" == "1px"'])
+@pytest.mark.parametrize("condition", [
+    "not ${over}", "not ${empty}", "${one} + ${two} == 3", "-${two} < 0", '${one} + "px" == "1px"',
+    "${over} == False", "${nothing} == None", "${ok} == True",
+])
 def test_a_stored_value_inside_a_condition_reads_as_it_does_on_its_own(run, device, condition):
     results = run({"Pay": [("Press Element", "#pay")], "Skip": [("Press Element", "#skip")],
-                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${empty}", "[]"),
-                         ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
+                   "M": [("Evaluate", "${over}", "50 > 100"), ("Evaluate", "${empty}", "[]"), ("Evaluate", "${nothing}", "None"),
+                         ("Evaluate", "${ok}", "5 > 3"), ("Evaluate", "${one}", "1"), ("Evaluate", "${two}", "2"),
                          ("Condition", condition, "Pay", "Skip")]},
                   {"TC": ["M"]})
 

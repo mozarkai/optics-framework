@@ -88,6 +88,8 @@ def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
 _NUMBER = re.compile(r"[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?")
 # How Evaluate stores a false result it does not store as a number.
 _FALSE_TEXTS = frozenset({"", "False", "None", "[]", "{}", "()"})
+# How Evaluate stores True, False and None.
+_CONSTANTS: dict[str, bool | None] = {"True": True, "False": False, "None": None}
 
 
 def _as_number(text: str) -> int | float | None:
@@ -129,13 +131,19 @@ def _by_number_with_numbers(compare: Callable[[Any, Any], bool]) -> Callable[[st
     def method(self: str, other: Any) -> bool:
         if isinstance(other, _Stored):
             other = _as_number(other) if _as_number(self) is not None and _as_number(other) is not None else str(other)
+        if (other is None or isinstance(other, bool)) and (text := str(self)) in _CONSTANTS:
+            return compare(_CONSTANTS[text], other)
         number = _as_number(self) if isinstance(other, (int, float)) and not isinstance(other, bool) else None
         return compare(str(self) if number is None else number, other)
     return method
 
 
 class _Stored(str):
-    """A session value in a condition: text, which compares and computes with a number, or with another value that reads as one, as the number it reads as."""
+    """A session value in a condition: text that compares as the value it stores.
+
+    With a number, or another value that reads as one, it compares and computes as the number it reads as.
+    With True, False or None it compares as the constant its text names.
+    """
 
     __hash__ = str.__hash__
     __eq__ = _by_number_with_numbers(operator.eq)
