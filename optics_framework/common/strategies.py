@@ -501,7 +501,7 @@ class TextDetectionStrategy(_VisionLocatorStrategy):
         return utils.strict_element_match(self.element_source.driver)
 
     def can_assert(self, element: str) -> bool:
-        # The Verifier groups css= with text; OCR must not search the screen for selectors or TN3270 structured prefixes.
+        # A TEXT_ONLY: value reaches OCR as written; OCR must not search the screen for selectors or TN3270 structured prefixes.
         return utils.determine_element_type(element) != "CSS" and not self._skip_terminal_ocr(element)
 
     def check_elements(
@@ -590,6 +590,11 @@ def _assert_miss(
     if refused := _refused_locator(state.last_exception):
         return refused
     missing = [i for i, looked in enumerate(effective) if not state.found.get(looked)] or list(range(len(elements)))
+    if _is_blind(state.last_exception) and any(
+        not any(effective[i] in looked for s, looked in state.looks.items() if not _is_vision(s)) for i in missing
+    ):
+        # Only the camera could have seen one of them, and it saw nothing: say so, as no retry would show it.
+        return state.last_exception
     invalid = ((i, _invalid_xpath(parsed[i][0], effective[i], parsed[i][1])) for i in missing)
     first = next(((i, note) for i, note in invalid if note), None)
     if first is not None:
@@ -703,6 +708,7 @@ class _AssertState:
     elements: list[str]
     found: dict[str, bool]
     strategies: list[LocatorStrategy]
+    looks: dict[LocatorStrategy, list[str]]
     visible: bool
     rule: str
     deadline: float
@@ -717,6 +723,11 @@ class _AssertState:
     def failed(self, error: Exception) -> None:
         """Record ``error`` as the miss to report, unless a source already refused the locator."""
         self.last_exception = _refused_locator(self.last_exception) or error
+
+    def lost(self, lookers: list[LocatorStrategy]) -> bool:
+        """Whether the rule can no longer be met by the pending elements that ``lookers`` still look for."""
+        left = [any(e in self.looks[s] for s in lookers) for e, hit in self.found.items() if not hit]
+        return not all(left) if self.rule == "all" else not any(left)
 
 
 def _supplements_screen_elements(element_source: Any) -> bool:
@@ -1173,16 +1184,20 @@ class StrategyManager:
         )
         return OCR_NOT_TRIED_MSG if skipped else None
 
-    def assert_presence(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
+    def assert_presence(self, elements: list, timeout: int = 30, rule: str = 'any'):
         """Assert elements are present -- possibly off-screen, anywhere in the page/DOM."""
-        return self._assert(elements, element_type, timeout, rule, method_name="assert_elements")
+        return self._assert(elements, timeout, rule, method_name="assert_elements")
 
-    def assert_visibility(self, elements: list, element_type: str, timeout: int = 30, rule: str = 'any'):
+    def assert_visibility(self, elements: list, timeout: int = 30, rule: str = 'any'):
         """Assert elements are actually rendered/visible on screen right now, not merely present."""
-        return self._assert(elements, element_type, timeout, rule, method_name="assert_elements_visible")
+        return self._assert(elements, timeout, rule, method_name="assert_elements_visible")
 
-    def _assert(self, elements: list, element_type: str, timeout: int, rule: str, method_name: str):
-        """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out."""
+    def _assert(self, elements: list, timeout: int, rule: str, method_name: str):
+        """Poll every applicable strategy once per round until the rule is met or ``timeout`` runs out.
+
+        Elements of every kind (text, XPath, image) are looked for in the same rounds, each by the strategies its kind
+        takes, so an element that shows only for a moment is not missed while another kind's wait runs.
+        """
         self.require_screen()
         rule = checked_rule(rule)
         execution_logger.info(
@@ -1191,11 +1206,13 @@ class StrategyManager:
         parsed = [utils.parse_text_only_prefix(el) for el in elements]
         effective_elements = [element if text_only else utils.resolve_locator(element) for element, text_only in parsed]
         text_only = any(flag for _, flag in parsed)
-        strategies = [
-            s for s in self._assertion_strategies(element_type, method_name, text_only)
-            if any(s.can_assert(e) for e in effective_elements)
-        ]
-        covered = [e for e in effective_elements if any(s.can_assert(e) for s in strategies)]
+        kinds = [utils.determine_element_type(element) for element in elements]
+        looks = {
+            s: self._locators_for(s, effective_elements, kinds, parsed)
+            for s in self._assertion_strategies(set(kinds), method_name)
+        }
+        strategies = [s for s, looked_for in looks.items() if looked_for]
+        covered = [e for e in effective_elements if any(e in looks[s] for s in strategies)]
         if not covered or (rule == "all" and len(covered) < len(effective_elements)):
             raise NoLocatorSource(
                 Code.E0201,
@@ -1209,10 +1226,10 @@ class StrategyManager:
             strategies = native
 
         state = _AssertState(
-            elements, dict.fromkeys(effective_elements, False), strategies,
+            elements, dict.fromkeys(effective_elements, False), strategies, looks,
             visible=method_name == "assert_elements_visible", rule=rule, deadline=time.monotonic() + timeout,
         )
-        while state.strategies:
+        while not state.lost(state.strategies):
             round_start = time.monotonic()
             result = self._assert_round(state)
             if result is not None:
@@ -1228,12 +1245,21 @@ class StrategyManager:
             execution_tracer.log_attempt(strategy, str(elements), "fail", error="Elements not found.")
         raise _assert_miss(elements, parsed, effective_elements, state, rule, ocr_skipped)
 
-    def _assertion_strategies(self, element_type: str, method_name: str, text_only: bool) -> list[LocatorStrategy]:
+    @staticmethod
+    def _locators_for(strategy: LocatorStrategy, effective_elements: list[str], kinds: list[str], parsed: list) -> list[str]:
+        """The locators ``strategy`` looks for: those of a kind it takes; a ``TEXT_ONLY:`` one never by the source's text
+        lookup or a system alert."""
+        return list(dict.fromkeys(
+            e for e, kind, (_, text_only) in zip(effective_elements, kinds, parsed)
+            if strategy.supports(kind, strategy.element_source) and strategy.can_assert(e)
+            and not (text_only and isinstance(strategy, (TextElementStrategy, SystemAlertStrategy)))
+        ))
+
+    def _assertion_strategies(self, kinds: set[str], method_name: str) -> list[LocatorStrategy]:
         """Locator strategies in config order, then one vision strategy per kind: they all read the same frame."""
         usable = [
             s for s in self.locator_strategies
-            if self._can_strategy_assert_elements(s, element_type, method_name)
-            and not (text_only and isinstance(s, (TextElementStrategy, SystemAlertStrategy)))
+            if any(self._can_strategy_assert_elements(s, kind, method_name) for kind in kinds)
         ]
         vision: dict[type, LocatorStrategy] = {}
         for strategy in usable:
@@ -1266,7 +1292,7 @@ class StrategyManager:
     def _due_pending(strategy: LocatorStrategy, state: _AssertState) -> list[str]:
         if _is_vision(strategy) and not state.vision_due:
             return []
-        return [e for e, hit in state.found.items() if not hit and strategy.can_assert(e)]
+        return [e for e in state.looks[strategy] if not state.found[e]]
 
     @staticmethod
     def _vision_due(state: _AssertState) -> bool:
@@ -1274,7 +1300,7 @@ class StrategyManager:
         if state.last_vision is None or time.monotonic() - state.last_vision >= _VISION_INTERVAL_S:
             return True
         cheap = [s for s in state.strategies if not _is_vision(s)]
-        return any(not any(s.can_assert(e) for s in cheap) for e, hit in state.found.items() if not hit)
+        return any(not any(e in state.looks[s] for s in cheap) for e, hit in state.found.items() if not hit)
 
     def _round_frame(self, state: _AssertState) -> np.ndarray | None:
         """The screenshot all vision strategies share this round; None when it cannot be taken or was already read."""
@@ -1284,7 +1310,7 @@ class StrategyManager:
                 frame = self._vision_frame()
             except OpticsError as e:
                 # A camera that sees nothing ends the wait only when no other lookup is left to pass it.
-                if not _is_blind(e) or all(_is_vision(s) for s in state.strategies):
+                if not _is_blind(e) or state.lost([s for s in state.strategies if not _is_vision(s)]):
                     raise
                 state.failed(e)
                 frame = None
