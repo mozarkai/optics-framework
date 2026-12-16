@@ -3,6 +3,7 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import csv
 import errno
 import importlib
 import importlib.util
@@ -495,7 +496,7 @@ def validate_project(folder: str) -> list[Check]:
     if stacks and all(row.status == "ok" for row in rows):
         rows.append(Check("config: project", "ok",
                           "driver, element sources and settings look runnable"))
-    return rows + shared
+    return rows + shared + _project_read_rows(folder)
 
 
 def _named(identifier: str, row: Check) -> Check:
@@ -1114,6 +1115,58 @@ def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
         if row.name in required and row.status == "warn" and row.hint and row.hint not in hints:
             hints.append(row.hint)
     return hints
+
+
+_PROJECT_FILES = "project: files"
+_FIX_PROJECT_FILE = "Fix the project file, then run doctor again."
+
+
+def _file_failure(detail: str, hint: str = "") -> Check:
+    return Check(_PROJECT_FILES, "fail", detail, hint)
+
+
+def _yaml_read_problem(path: str) -> tuple[Check | None, bool]:
+    """The failing row for a YAML file the reader refuses, and whether the file holds modules."""
+    from optics_framework.helper.execute import identify_file_content
+
+    try:
+        Path(path).read_text(encoding="utf-8")
+        return None, "modules" in identify_file_content(path)
+    except OpticsError as exc:
+        return _file_failure(exc.message, exc.hint), False
+    except (OSError, UnicodeDecodeError) as exc:
+        return _file_failure(f"could not read {path}: {exc}", _FIX_PROJECT_FILE), False
+
+
+def _module_load_rows(module_files: list[str]) -> list[Check]:
+    from optics_framework.helper.execute import load_modules
+
+    try:
+        load_modules(module_files)
+    except OpticsError as exc:
+        return [_file_failure(exc.message, exc.hint)]
+    except (OSError, ValueError, csv.Error, yaml.YAMLError) as exc:
+        return [_file_failure(str(exc), _FIX_PROJECT_FILE)]
+    return []
+
+
+def _project_read_rows(folder: str) -> list[Check]:
+    """A project file the reader refuses is a failing row, not a project that does not speak."""
+    module_files: list[str] = []
+    rows: list[Check] = []
+    for root, _dirs, names in walk_project(folder):
+        for name in names:
+            path = os.path.join(root, name)
+            lowered = name.lower()
+            if lowered.endswith((".yaml", ".yml")):
+                problem, is_module = _yaml_read_problem(path)
+                if problem:
+                    rows.append(problem)
+                elif is_module:
+                    module_files.append(path)
+            elif lowered.endswith(".csv") and _is_module_file(path):
+                module_files.append(path)
+    return rows or _module_load_rows(module_files)
 
 
 def _is_module_file(path: str) -> bool:

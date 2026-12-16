@@ -4,6 +4,7 @@ import sys
 from collections.abc import Callable
 from typing import NoReturn
 
+from optics_framework.common.error import OpticsError
 from optics_framework.helper.abort import MissingExtraError, abort_with_panel, reinstall_guidance
 
 
@@ -112,13 +113,18 @@ class GenerateCommand(Command):
         output_file = args.output
         if output_file is None:
             output_file = "test_generated.robot" if args.framework == "robot" else "test_generated.py"
-        generate_framework_code(
-            args.project_path,
-            args.framework,
-            output_file,
-            keep_secrets=args.keep_secrets,
-            on=args.on,
-        )
+        try:
+            generate_framework_code(
+                args.project_path,
+                args.framework,
+                output_file,
+                keep_secrets=args.keep_secrets,
+                on=args.on,
+            )
+        except OpticsError as e:
+            from optics_framework.helper.execute import _abort_unreadable
+
+            _abort_unreadable(e)
 
 
 def _run_server(run: Callable[..., None], **options: object) -> None:
