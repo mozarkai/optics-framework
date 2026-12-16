@@ -93,6 +93,50 @@ class TestReadData:
         flow_control.session.elements.add_element("target", "BBB")
         assert flow_control.read_data("e", "d.csv", "serial == '${target}';select=pkg") == ["com.b"]
 
+    @pytest.mark.parametrize("query, elements", [
+        pytest.param("region == 'east' or region == 'west';status == 'active';select=account", {}, id="or-first"),
+        pytest.param("status == 'active';region == 'east' or region == 'west';select=account", {}, id="or-last"),
+        pytest.param("region == 'west';${flag} == 'on';status == 'active';select=account", {"flag": "on"}, id="toggle"),
+        pytest.param("site == 'North; HQ';select=account", {}, id="semicolon-in-value"),
+        pytest.param('site == "North; HQ";select=account', {}, id="semicolon-in-double-quoted-value"),
+        pytest.param("site == 'North; HQ' or region == 'east';status == 'active';select=account", {},
+                     id="semicolon-in-value-of-an-or"),
+        pytest.param("`site; label` == 'North; HQ';select=account", {}, id="semicolon-in-column-name"),
+        pytest.param("select=account;site == 'North; HQ'", {}, id="select-first"),
+        pytest.param("select=owner's account;site == 'North; HQ'", {}, id="apostrophe-in-selected-column"),
+        pytest.param("site == '${hq}';select=account", {"hq": "North; HQ"}, id="semicolon-in-variable-value"),
+        pytest.param("site == ${o'hq};select=account", {"o'hq": "North; HQ"}, id="apostrophe-in-variable-name"),
+        pytest.param("site == ${hq;site};select=account", {"hq;site": "North; HQ"}, id="semicolon-in-variable-name"),
+        pytest.param("site == 'x${y' or region == 'west';status == 'active' or status == '}';select=account", {},
+                     id="dollar-brace-in-a-quoted-value"),
+    ])
+    def test_a_query_keeps_only_the_rows_its_filters_match(self, flow_control, query, elements):
+        accounts = [
+            ["account", "region", "status", "site", "site; label", "owner's account"],
+            ["east-inactive", "east", "inactive", "South", "South", "east-inactive"],
+            ["west-active", "west", "active", "North; HQ", "North; HQ", "west-active"],
+            ["west-inactive", "west", "inactive", "North", "North", "west-inactive"],
+            ["north-active", "north", "active", "North", "North", "north-active"],
+        ]
+        for name, value in elements.items():
+            flow_control.session.elements.add_element(name, value)
+        assert flow_control.read_data("${accounts}", accounts, query) == ["west-active"]
+
+    @pytest.mark.parametrize("query, elements, code, words", [
+        pytest.param("region == 'west';" * (MAX_CHARS // 17 + 1), {}, Code.E0406, "longer than", id="too-long"),
+        pytest.param("site == '${big}';site == '${big}'", {"big": "N" * (MAX_CHARS // 2)}, Code.E0406, "longer than",
+                     id="too-long-once-filled-in"),
+        pytest.param("region == 'west';" * 400, {}, Code.E0406, "more than 2000 parts", id="too-many-parts"),
+        pytest.param("region == 'west';region", {}, Code.E0403, "Invalid query expression: region.", id="names-the-filter"),
+    ])
+    def test_a_query_the_evaluator_cannot_take_is_refused(self, flow_control, query, elements, code, words):
+        accounts = [["account", "region", "site"], ["west-active", "west", "North; HQ"]]
+        for name, value in elements.items():
+            flow_control.session.elements.add_element(name, value)
+        with pytest.raises(OpticsError) as refused:
+            flow_control.read_data("${accounts}", accounts, query)
+        assert (refused.value.code, words in refused.value.message) == (code, True)
+
     @pytest.mark.parametrize("source", ["csv", "env_csv", "json", "env_json"])
     @pytest.mark.parametrize(
         "query, expected",
@@ -119,6 +163,32 @@ class TestReadData:
         flow_control.session.config_handler.config.project_path = str(tmp_path)
         path = {"csv": "people.csv", "env_csv": "ENV:PEOPLE_CSV", "json": "people.json", "env_json": "ENV:PEOPLE_JSON"}[source]
         assert flow_control.read_data("e", path, query) == [expected]
+
+
+_ROW_TWICE = '[{"user": "asha", "pin": "0042", "pin": "9999"}]'
+
+
+@pytest.mark.parametrize("source, label, key, code", [
+    ("file", "people.json", "'pin'", Code.E0501),
+    ("env", "ENV:PEOPLE_JSON", "'pin'", Code.E0501),
+    ("loop", "the values of '${row}'", "a key", Code.E0403),
+], ids=["Read Data file", "Read Data ENV", "Run Loop values"])
+def test_a_key_written_twice_in_json_fails_the_step(tmp_path, flow_control, monkeypatch, source, label, key, code):
+    (tmp_path / "people.json").write_text(_ROW_TWICE)
+    monkeypatch.setenv("PEOPLE_JSON", _ROW_TWICE)
+    flow_control.session.config_handler.config.project_path = str(tmp_path)
+    run = _module_runner({"Body": [None]})
+    _register(flow_control, run, "Body")
+    step = {
+        "file": lambda: flow_control.read_data("e", "people.json", "user == 'asha';select=pin"),
+        "env": lambda: flow_control.read_data("e", "ENV:PEOPLE_JSON", "user == 'asha';select=pin"),
+        "loop": lambda: flow_control.run_loop("Body", "${row}", _ROW_TWICE),
+    }[source]
+    with pytest.raises(OpticsError) as caught:
+        step()
+    assert caught.value.code == code
+    assert f"{label}: {key} is written twice in one object" in caught.value.message
+    assert run.calls == []
 
 
 def _api(flow_control, monkeypatch, fake_response, *, extract=None, jsonpath=None, resp):
@@ -159,7 +229,7 @@ class TestInvokeApi:
         flow_control.session.elements.add_element("resource", "orders")
         calls = []
 
-        def request(_self, _method, url, *, headers, json, timeout, allow_redirects=False):
+        def request(_self, _method, url, *, timeout, **_):
             calls.append((url, timeout))
             return response
 
@@ -256,8 +326,9 @@ class TestDateEvaluate:
         ('[{"a":"1"},{"a":"2"}]', ["1", "2"]),
         ("a,b\n1,2\n3,4", [["1", "2"], ["3", "4"]]),
         ('"quoted"', ["quoted"]),
+        ('{"a":"1","a":"2"} note', ['{"a":"1","a":"2"} note']),
     ],
-    ids=["json_rows", "csv_rows", "quoted_json_string"],
+    ids=["json_rows", "csv_rows", "quoted_json_string", "text_after_a_json_object"],
 )
 def test_read_data_env_without_query_keeps_json_and_csv_parsing(flow_control, monkeypatch, raw_val, expected_default):
     monkeypatch.setenv("PARSED_ENV_VAR", raw_val)
@@ -273,3 +344,16 @@ def test_read_data_env_with_raw_query_preserves_value_verbatim(flow_control, mon
     monkeypatch.setenv("RAW_SECRET_VAR", secret_value)
     assert flow_control.read_data("${secret_pw}", "ENV:RAW_SECRET_VAR", "raw") == [secret_value]
     assert flow_control.session.elements.get_first("secret_pw") == secret_value
+
+
+@pytest.mark.parametrize(("value", "condition"), [
+    (True, "$ == true"),
+    (False, "$ == false"),
+    (None, "$ == null"),
+    ("true", "$ != true"),
+], ids=["true", "false", "null", "text_true_is_not_true"])
+def test_a_jsonpath_condition_reads_json_literals(flow_control, monkeypatch, fake_response, value, condition):
+    _api(flow_control, monkeypatch, fake_response,
+         jsonpath=[{"path": "$.data.value", "condition": condition}],
+         resp=fake_response(json_data={"data": {"value": value}}))
+    assert flow_control.invoke_api("testcol.bar")["body"] == {"data": {"value": value}}

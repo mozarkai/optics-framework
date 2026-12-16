@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 import yaml
-from optics_framework.common.utils import walk_project
+from optics_framework.common.utils import parse_json, walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
 from optics_framework.common import fallback
 from optics_framework.common.error import Code, ConfigFileError, OpticsError
@@ -26,11 +26,11 @@ from optics_framework.common.config_handler import (
     ConfigHandler,
     config_from,
     is_devices_block,
-    load_project_yaml,
     parse_yaml,
     resolve_config_file,
 )
 from optics_framework.common.idle_devices import IdleDevices
+from optics_framework.common.runner.data_reader import load_api_yaml
 from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.session_manager import Session, SessionManager
@@ -196,6 +196,19 @@ class _MaskSecretsInRobot:
         result.message = mask_secrets(result.message)
 
 
+def _definition_rows(source: Any) -> Dict[str, List[Dict[str, str]]]:
+    """Each code's definitions, from an ``ErrorDefinitions`` or a dict of one definition or a list of them per code."""
+    if isinstance(source, ErrorDefinitions):
+        return {code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()}
+    if not isinstance(source, dict):
+        raise TypeError("add_error_definitions: source must be a dict or ErrorDefinitions instance")
+    return {
+        code: [{field: meta.get(field, "") for field in ("match_string", "description", "severity")}
+               for meta in (rows if isinstance(rows, list) else [rows])]
+        for code, rows in source.items()
+    }
+
+
 @library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
@@ -293,7 +306,7 @@ class Optics:
         config_string = config_string.strip()
         try:
             if config_string.startswith(("{", "[")):
-                return json.loads(config_string)
+                return parse_json(config_string, "the config string")
             else:
                 return parse_yaml(config_string, source if source is not None else "the config string")
         except (json.JSONDecodeError, yaml.YAMLError) as e:
@@ -539,7 +552,7 @@ class Optics:
             if not os.path.exists(api_data):
                 raise FileNotFoundError(f"API YAML file not found: {api_data}")
             try:
-                data = load_project_yaml(api_data)
+                data = load_api_yaml(api_data)
             except yaml.YAMLError as e:
                 raise ValueError(f"Failed to parse API YAML file: {e}") from e
         elif isinstance(api_data, dict):
@@ -575,13 +588,14 @@ class Optics:
     @keyword("Add Error Definitions")
     def add_error_definitions(
         self,
-        source: Dict[str, Dict[str, str]] | ErrorDefinitions,
+        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | ErrorDefinitions,
     ) -> None:
         """Load user-defined error strings onto the active session and each of its devices.
 
-        Accepts a raw dict ``{code: {match_string, description, severity}}`` or
-        an :class:`ErrorDefinitions` model.  Repeated calls merge into the
-        existing set (later additions overwrite same-code earlier entries).
+        Accepts a raw dict ``{code: {match_string, description, severity}}``, or
+        ``{code: [{...}, {...}]}`` for several match strings per code, or an
+        :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
+        overwrite same-code earlier entries).
 
         ``match_string`` is matched against on-screen text as a case-insensitive
         substring (not a regex).
@@ -594,6 +608,7 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
+        rows = _definition_rows(source)
         sessions = self._sessions()
         definitions = sessions[0].error_definitions
         if definitions is None:
@@ -601,21 +616,7 @@ class Optics:
             for session in sessions:
                 session.error_definitions = definitions
 
-        if isinstance(source, ErrorDefinitions):
-            raw = source.get_all()
-        elif isinstance(source, dict):
-            raw = source
-        else:
-            raise TypeError(
-                "add_error_definitions: source must be a dict or ErrorDefinitions instance"
-            )
-        for code, meta in raw.items():
-            definitions.add_error(
-                code,
-                match_string=meta.get("match_string", ""),
-                description=meta.get("description", ""),
-                severity=meta.get("severity", ""),
-            )
+        definitions.errors.update(rows)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
@@ -1075,6 +1076,21 @@ class Optics:
     @_forwards("action_keyword")
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """Cut the network (offline) or give it back (online)."""
+
+    @keyword("Mock Response")
+    @_forwards("action_keyword")
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """Answer the app's fetch and XHR requests to a URL with a made-up response."""
+
+    @keyword("Clear Mocks")
+    @_forwards("action_keyword")
+    def clear_mocks(self) -> None:
+        """Remove every mock of Mock Response."""
+
+    @keyword("Use Virtual Authenticator")
+    @_forwards("action_keyword")
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
 
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")

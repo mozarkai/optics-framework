@@ -26,6 +26,7 @@ from optics_framework.common.runner.data_reader import (
     YAMLDataReader,
     is_elements_header,
     merge_dicts,
+    read_api_files,
     read_popup_rules,
     yaml_section_kinds,
 )
@@ -864,10 +865,27 @@ class BaseRunner:
         self.yaml_reader = YAMLDataReader()
 
     def _load_test_cases(self, test_case_files):
+        self.test_cases_data: Dict[str, Any] = {}
+        defined_in: Dict[str, str] = {}
         try:
-            self.test_cases_data: Dict[str, Any] = load_test_cases(test_case_files)
+            for file_path in test_case_files:
+                for name, steps in _reader_for(file_path).read_test_cases(file_path).items():
+                    if name in defined_in:
+                        self._exit_duplicate_test_case(name, defined_in[name], file_path)
+                    defined_in[name] = file_path
+                    self.test_cases_data[name] = steps
         except OpticsError as e:
             _abort_unreadable(e)
+
+    def _exit_duplicate_test_case(self, name: str, first: str, second: str) -> NoReturn:
+        """One of the two would silently not run, and which one depends on the order the files are read in."""
+        first, second = sorted(Path(os.path.relpath(path, self.folder_path)).as_posix() for path in (first, second))
+        error = OpticsError(Code.E0503, message=(
+            f"Test case '{name}' is defined in {first} and {second}.\n"
+            "Rename one, or move its steps into the other."
+        ))
+        internal_logger.error(error.message)
+        abort_with_panel(error.message.splitlines(), error.code.value)
 
     def _load_modules(self, module_files):
         try:
@@ -876,20 +894,21 @@ class BaseRunner:
             _abort_unreadable(e)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        try:
+            self.elements_data: ElementData = load_elements(element_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
-        self.api_data: ApiData = ApiData()
-        for file_path in api_files:
-            reader = self.yaml_reader
-            self.api_data = reader.read_api_data(file_path, existing_api_data=self.api_data)
+        self.api_data: ApiData = read_api_files(api_files)
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
         for file_path in error_definition_files:
             raw = self.csv_reader.read_error_definitions(file_path)
-            for code, meta in raw.items():
-                self.error_definitions_data.add_error(code, **meta)
+            for code, definitions in raw.items():
+                for meta in definitions:
+                    self.error_definitions_data.add_match(code, **meta)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""

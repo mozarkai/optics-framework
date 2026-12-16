@@ -37,7 +37,7 @@ from optics_framework.common.driver_interface import DriverInterface, ScreenChan
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action
+from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.session_liveness import raise_if_session_dead, restarting
@@ -263,6 +263,7 @@ class Playwright(DriverInterface):
         self._trace_dir: pathlib.Path | None = None
         self._tracing = False
         self._network = NetworkCapture()
+        self._mocks: dict[str, dict[str, Any]] = {}
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
@@ -1704,6 +1705,26 @@ class Playwright(DriverInterface):
             raise_if_session_dead(e)
             raise OpticsError(Code.E0401, f"Could not set the network {state}: {plain(e)}", cause=e) from e
 
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        self.run(self._mock_async(url, {"status": status, "body": body, "content_type": content_type}))
+
+    async def _mock_async(self, url: str, response: dict[str, Any]) -> None:
+        if self._context is None:
+            raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        if not self._mocks:
+            await self._context.route("**/*", self._answer_mock)
+        self._mocks = {url: response, **{mocked: kept for mocked, kept in self._mocks.items() if mocked != url}}
+
+    async def _answer_mock(self, route: Any) -> None:
+        fits = (response for mocked, response in self._mocks.items() if url_matches(mocked, route.request.url))
+        response = next(fits, None) if route.request.resource_type in ("fetch", "xhr") else None
+        await (route.fulfill(**response) if response else route.fallback())
+
+    def clear_mocks(self) -> None:
+        if self._mocks:
+            self._mocks = {}
+            self.run(self._context.unroute("**/*", self._answer_mock))
+
     def uses_host_clipboard(self) -> bool:
         # A headless browser Optics launches keeps a clipboard of its own; a headed one or an Electron app uses the
         # computer's. A browser reached by url ignores the headless setting, so it counts as the computer's too.
@@ -1936,6 +1957,7 @@ class Playwright(DriverInterface):
 
     def _reset_context_state(self) -> None:
         self._blocked_navigation = None
+        self._mocks = {}
         self._downloads.clear()
         self._network.clear()
         self._started.clear()
