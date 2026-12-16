@@ -20,7 +20,7 @@ from pathlib import Path
 import yaml
 from optics_framework.common.utils import walk_project
 from optics_framework.common.logging_config import holding_logs_for_secret, internal_logger, mask_secrets, use_secrets
-from optics_framework.common import fallback
+from optics_framework.common import fallback, locator_service
 from optics_framework.common.error import Code, ConfigFileError, OpticsError
 from optics_framework.common.config_handler import (
     ConfigHandler,
@@ -1451,6 +1451,35 @@ class Optics:
     @_forwards("verifier")
     def get_screen_elements(self) -> dict:
         """Capture a screenshot and retrieve interactive elements for API response."""
+
+    @keyword("Check Locators")
+    def check_locators(
+        self,
+        locator: Optional[str] = None,
+        element: Optional[str] = None,
+        at: Optional[tuple[float, float] | list[float] | str] = None,
+        looks: Optional[List[str | Dict[str, Any]] | str] = None,
+        timeout_s: float = 30.0,
+        secret: bool = False,
+    ) -> Dict[str, Any]:
+        """Measure candidate locators for one element across screen variations.
+
+        Provide exactly one of ``locator``, ``element`` (a session element name), or ``at``
+        (window coordinates ``(x, y)`` or ``"x,y"``). Returns the same ranked report dictionary
+        served by ``POST /v1/sessions/{id}/locators``.
+        """
+        target = self._target()
+        if target is None:
+            raise ValueError(INVALID_SETUP)
+        body = locator_service.build_request(
+            at=at,
+            locator=locator,
+            element=element,
+            looks=looks,
+            timeout_s=timeout_s,
+            secret=secret,
+        )
+        return target.session.on_device(locator_service.check, target.session, body)
 
     @keyword("Invoke API")
     @renamed_params(api="api_identifier")
