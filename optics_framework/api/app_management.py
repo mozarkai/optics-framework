@@ -41,6 +41,7 @@ class AppManagement:
         self.driver: InstanceFallback = builder.get_driver()
         self._config = builder.session_config
         self._event_sdk = builder.event_sdk
+        self._session = getattr(builder, "session", None)
         if self.driver is None:
             internal_logger.error("Driver could not be initialized due to not being provided.")
             # Optionally raise an exception if this should halt execution
@@ -120,6 +121,9 @@ class AppManagement:
         EventSDK events are flushed when the owning Optics session ends.
         """
         self.driver.terminate()
+        mock_urls = getattr(self._session, "mock_urls", None)
+        if isinstance(mock_urls, set):
+            mock_urls.clear()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """

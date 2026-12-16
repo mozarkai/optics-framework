@@ -1698,7 +1698,21 @@ class ActionKeyword:
         """
         Remove every mock of Mock Response, so each request reaches its server again.
         """
-        self.driver.clear_mocks()
+        cleared = 0
+        last_unsupported: Optional[OpticsError] = None
+        for driver in getattr(self.driver, "instances", [self.driver]):
+            try:
+                driver.clear_mocks()
+                cleared += 1
+            except OpticsError as err:
+                if err.code == Code.E0105:
+                    last_unsupported = err
+                    continue
+                raise
+        if cleared == 0:
+            if last_unsupported is not None:
+                raise last_unsupported
+            self.driver.clear_mocks()
         self._remote_mock_urls.clear()
 
     def use_virtual_authenticator(self) -> None:

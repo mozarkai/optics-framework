@@ -104,3 +104,40 @@ def test_local_caller_mock_response_has_no_remote_limits(facade):
         sdk.mock_response(f"https://api.example.com/{i}", "200", "{}")
 
     assert len(driver.mocks) == REMOTE_MOCK_MAX_RULES + 6
+
+
+def test_clear_mocks_reaches_second_driver_and_terminate_resets_session_quota(monkeypatch):
+    from optics_framework.api.keywords import build_keywords
+    from optics_framework.common.config_handler import Config
+    from optics_framework.common.instance_fallback import InstanceFallback
+    from optics_framework.common.models import ElementData, ModuleData, TemplateData, TestCaseNode
+    from optics_framework.common.session_manager import Session
+
+    class _UnsupportedDriver(DriverInterface):
+        def clear_mocks(self) -> None:
+            raise OpticsError(Code.E0105, message="unsupported")
+
+    _UnsupportedDriver.__abstractmethods__ = frozenset()
+    first = _UnsupportedDriver()
+    second = _MockDriver()
+    second.terminate = lambda: None
+    first.terminate = lambda: None
+
+    config = Config(remote_caller=True, driver_sources=[], elements_sources=[])
+    session = Session("mock-fb", config, TestCaseNode(name="root"), ModuleData(), ElementData(), None, TemplateData(), open_devices=False)
+    monkeypatch.setattr(session.optics, "get_driver", lambda: InstanceFallback([first, second]))
+    monkeypatch.setattr(session.optics, "get_element_source", lambda: InstanceFallback([]))
+
+    keywords = build_keywords(session)
+    for i in range(REMOTE_MOCK_MAX_RULES):
+        keywords.action_keyword.mock_response(f"https://api.example.com/fb/{i}", "200", "{}")
+    assert len(second.mocks) == REMOTE_MOCK_MAX_RULES
+
+    keywords.action_keyword.clear_mocks()
+    assert second.mocks == {}
+    assert session.mock_urls == set()
+
+    for i in range(REMOTE_MOCK_MAX_RULES):
+        keywords.action_keyword.mock_response(f"https://api.example.com/re/{i}", "200", "{}")
+    keywords.app_management.close_and_terminate_app()
+    assert session.mock_urls == set()
