@@ -212,7 +212,7 @@ async def _drain_worker(worker: asyncio.Task) -> None:
     while not worker.done():
         try:
             await asyncio.wait({worker})
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # NOSONAR S7497 - repeats absorbed here are acknowledged with uncancel(); the caller re-raises
             asyncio.current_task().uncancel()
             continue
 
