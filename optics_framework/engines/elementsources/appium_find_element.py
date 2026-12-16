@@ -180,7 +180,8 @@ class AppiumFindElement(ElementSourceInterface):
                 return False
             (x1, y1), (x2, y2) = bbox
             return largest_part({"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}, self.driver.app_areas()) is not None
-        except (OpticsError, WebDriverException):
+        except (OpticsError, WebDriverException) as e:
+            raise_if_session_dead(e)
             return False
 
     def _is_located_and_displayed(self, element: str) -> bool:
