@@ -910,7 +910,10 @@ class BaseRunner:
             _abort_unreadable(e)
 
     def _load_elements(self, element_files):
-        self.elements_data: ElementData = load_elements(element_files)
+        try:
+            self.elements_data: ElementData = load_elements(element_files)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_api_data(self, api_files):
         self.api_data: ApiData = ApiData()
