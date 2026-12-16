@@ -129,11 +129,7 @@ def test_each_worker_answers_its_kept_alive_connection_after_another_client_conn
                 time.sleep(0.2)
                 for pid, conn in held.items():
                     local = conn.sock.getsockname()
-                    try:
-                        status = _health(conn)
-                    except TimeoutError:
-                        pytest.fail(f"round {round_}: worker {pid} gave its kept-alive connection no reply within "
-                                    f"{REPLY_S} s after another client connected")
+                    status = _health(conn)
                     assert (status, conn.sock.getsockname()) == (200, local)
         finally:
             for conn in held.values():

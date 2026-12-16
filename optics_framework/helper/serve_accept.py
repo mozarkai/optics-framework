@@ -2,21 +2,30 @@
 
 Windows' select() wakes every worker when a connection arrives, and a worker that loses the race can wait in accept()
 on the shared socket although it is non-blocking, stopping its event loop meanwhile. A mutex named with a random
-part the supervisor hands to its workers lets one worker call accept() at a time.
+part the supervisor hands to its workers lets one worker call accept() at a time. A helper thread takes the mutex,
+accepts the connection and hands it to the event loop through a private socketpair, so a busy or paused mutex holder
+never blocks the event loop; a timeout is retried later instead of spinning in the loop.
 """
 from __future__ import annotations
 
 import ctypes
+import select
 import secrets
+import socket
 import sys
+import threading
+from collections import deque
 from typing import Any, Optional
 
 _NAME_PREFIX = "Local\\optics-serve-accept-"
 _MUTEX_MODIFY_STATE = 0x0001
 _SYNCHRONIZE = 0x00100000
-_INFINITE = 0xFFFFFFFF
 _WAIT_OBJECT_0 = 0x00000000
 _WAIT_ABANDONED = 0x00000080
+_WAIT_TIMEOUT = 0x00000102
+
+_LOCK_WAIT_S = 0.05
+_RETRY_DELAY_S = 0.01
 
 _kernel32: Any = None
 
@@ -68,12 +77,16 @@ class AcceptMutex:
             raise _win_error()
         return cls(handle, name)
 
-    def acquire(self) -> None:
+    def acquire(self, timeout_s: float = _LOCK_WAIT_S) -> bool:
         handle = self._require_open()
-        result = _win32().WaitForSingleObject(handle, _INFINITE)
+        timeout_ms = max(0, min(round(timeout_s * 1000), 0xFFFFFFFE))
+        result = _win32().WaitForSingleObject(handle, timeout_ms)
+        if result == _WAIT_TIMEOUT:
+            return False
         # A killed worker that held the mutex leaves it abandoned; Windows still hands us ownership, to release later.
         if result not in (_WAIT_OBJECT_0, _WAIT_ABANDONED):
             raise _win_error()
+        return True
 
     def release(self) -> None:
         handle = self._require_open()
@@ -92,21 +105,132 @@ class AcceptMutex:
 
 
 class LockedAcceptSocket:
-    """A listening socket proxy whose accept() takes the shared mutex, so Windows workers do not race in accept()."""
+    """A listening socket proxy that accepts on a helper thread under the shared mutex and wakes the event loop."""
 
-    def __init__(self, sock: Any, mutex: AcceptMutex) -> None:
+    def __init__(self, sock: Any, mutex: Any) -> None:
         self._sock = sock
         self._mutex = mutex
+        self._gate, self._wake = socket.socketpair()
+        self._gate.setblocking(False)
+        self._wake.setblocking(False)
+        self._state = threading.Lock()
+        self._results: deque[tuple[bool, Any]] = deque()
+        self._stopping = threading.Event()
+        self._closed = False
+        try:
+            sock.setblocking(False)
+        except Exception:
+            self._gate.close()
+            self._wake.close()
+            raise
+        self._thread = threading.Thread(target=self._accept_loop, name="optics-accept", daemon=True)
+        self._thread.start()
+
+    def fileno(self) -> int:
+        return self._gate.fileno()
 
     def accept(self) -> Any:
-        self._mutex.acquire()
-        try:
-            return self._sock.accept()
-        finally:
-            self._mutex.release()
+        with self._state:
+            if self._results:
+                ok, value = self._results.popleft()
+            else:
+                self._drain_gate()
+                raise BlockingIOError
+        if not ok:
+            raise value
+        return value
 
     def close(self) -> None:
+        self._stopping.set()
+        with self._state:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._gate.send(b"\0")  # wakes the helper thread if it is waiting for socket readiness
+            except OSError:
+                pass
+        self._thread.join()
+        with self._state:
+            results = list(self._results)
+            self._results.clear()
+        for ok, value in results:
+            if ok:
+                value[0].close()
         self._sock.close()
+        self._gate.close()
+        self._wake.close()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._sock, name)
+
+    def _accept_loop(self) -> None:
+        while not self._stopping.is_set() and self._wait_for_listener():
+            acquired = self._acquire()
+            if acquired is None:
+                return
+            if not acquired:
+                self._stopping.wait(_RETRY_DELAY_S)
+                continue
+            if not self._accept_under_mutex():
+                return
+
+    def _wait_for_listener(self) -> bool:
+        try:
+            readable, _, _ = select.select([self._sock, self._wake], [], [])
+        except (OSError, ValueError):
+            return False
+        if self._stopping.is_set() or self._wake in readable:
+            return False
+        return self._sock in readable
+
+    def _acquire(self) -> Optional[bool]:
+        try:
+            return self._mutex.acquire(_LOCK_WAIT_S)
+        except (OSError, ValueError) as exc:
+            if not self._stopping.is_set():
+                self._post(False, exc)
+            return None
+
+    def _accept_under_mutex(self) -> bool:
+        ok = False
+        value: Any = None
+        try:
+            value = self._sock.accept()
+            ok = True
+        except (BlockingIOError, InterruptedError):
+            pass
+        except OSError as exc:
+            if not self._stopping.is_set():
+                value = exc
+        try:
+            self._mutex.release()
+        except (OSError, ValueError) as exc:
+            if ok:
+                value[0].close()
+            if not self._stopping.is_set():
+                self._post(False, exc)
+            return False
+        if ok or value is not None:
+            self._post(ok, value)
+        return True
+
+    def _post(self, ok: bool, value: Any) -> None:
+        with self._state:
+            if self._closed:
+                if ok:
+                    value[0].close()
+                return
+            self._results.append((ok, value))
+            try:
+                self._wake.send(b"\0")
+            except OSError:
+                pass
+
+    def _drain_gate(self) -> None:
+        while True:
+            try:
+                if not self._gate.recv(4096):
+                    return
+            except OSError:
+                return

@@ -208,3 +208,23 @@ def test_a_worker_of_a_multi_worker_serve_writes_each_uvicorn_line_once(monkeypa
     out = subprocess.run([sys.executable, "-c", worker, json.dumps(given["log_config"])],
                          capture_output=True, text=True, check=True).stdout
     assert (out.count("Started server process [7]"), out.count("GET /health 200")) == (1, 1)
+
+
+@pytest.mark.parametrize(("platform", "workers", "called"), [
+    ("win32", 2, ("workers", 2)),
+    ("linux", 2, ("workers", 2)),
+    ("win32", 1, ("one", 1)),
+], ids=["workers on Windows", "workers elsewhere", "one process on Windows"])
+def test_serve_no_longer_warns_that_windows_workers_can_leave_a_request_waiting(monkeypatch, platform, workers, called):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(serve.updates, "refresh_in_background", lambda *args, **kwargs: None)
+    served = []
+    monkeypatch.setattr(serve, "_serve_workers", lambda options, count: served.append(("workers", count)))
+    monkeypatch.setattr(serve, "_serve_one_process", lambda options: served.append(("one", 1)))
+    logged: list[str] = []
+    monkeypatch.setattr(serve.internal_logger, "warning", lambda message, *args: logged.append(message % args))
+
+    serve.run_uvicorn_server(port=0, workers=workers)
+
+    assert [line.split(":")[0] for line in logged if "issues/2013" in line] == []
+    assert served == [called]
