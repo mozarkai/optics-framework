@@ -659,7 +659,11 @@ def _parse_bool(value: Any, default: bool, field: str) -> bool:
     raise OpticsError(Code.E0501, f"tn3270: invalid boolean value for '{field}'.", hint=f"Set {field} to true or false.")
 
 
-def _split_pattern(pattern: str) -> tuple[str, int | None]:
+_Pattern = tuple[str, int | None]
+"""One OPTICS_TN3270_ALLOWED_HOSTS entry: a host, wildcard or network, and the port it allows (None for any)."""
+
+
+def _split_pattern(pattern: str) -> _Pattern:
     pat = pattern.strip()
     if not pat:
         return "", None
@@ -676,40 +680,25 @@ def _is_ip_pattern(pat_host: str) -> bool:
 
 
 def _host_matches_pattern(host: str, pat_host: str) -> bool:
-    host_norm = host.rstrip(".")
-    pat_norm = pat_host.rstrip(".")
-    if not host_norm or not pat_norm:
-        return False
+    host = host.rstrip(".")
     try:
-        address = ipaddress.ip_address(host_norm)
-        network = ipaddress.ip_network(pat_norm, strict=False)
+        return ipaddress.ip_address(host) in ipaddress.ip_network(pat_host, strict=False)
     except ValueError:
-        return fnmatch.fnmatchcase(host_norm.casefold(), pat_norm.casefold())
-    # A v4 address and a v6 network raise on membership, so a rule of the other family simply does not match.
-    return address.version == network.version and address in network
+        return fnmatch.fnmatchcase(host.casefold(), pat_host.casefold())
 
 
-def _pattern_matches_target(host: str, port: int, pattern: str) -> bool:
-    pat_host, pat_port = _split_pattern(pattern)
+def _pattern_matches_target(host: str, port: int, pattern: _Pattern) -> bool:
+    pat_host, pat_port = pattern
     if not pat_host or (pat_port is not None and pat_port != port):
         return False
     return _host_matches_pattern(host, pat_host)
 
 
-def _ip_in_pattern(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, pat_host: str) -> bool:
-    try:
-        network = ipaddress.ip_network(pat_host, strict=False)
-    except ValueError:
-        return False
-    return ip.version == network.version and ip in network
-
-
-def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int, patterns: list[str]) -> bool:
-    for pat in patterns:
-        pat_host, pat_port = _split_pattern(pat)
+def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int, patterns: list[_Pattern]) -> bool:
+    for pat_host, pat_port in patterns:
         if pat_port is not None and pat_port != port:
             continue
-        if _ip_in_pattern(ip, pat_host):
+        if _is_ip_pattern(pat_host) and ip in ipaddress.ip_network(pat_host, strict=False):
             return True
         if ip.is_loopback and pat_host.casefold() == "localhost":
             return True
@@ -717,13 +706,13 @@ def _ip_explicitly_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, po
 
 
 def _validate_resolved_ip(
-    raw_addr: str, host: str, port: int, patterns: list[str], ip_only_allowlist: bool
+    raw_addr: str, host: str, port: int, patterns: list[_Pattern], ip_only_allowlist: bool
 ) -> None:
     original = ipaddress.ip_address(raw_addr.split("%", 1)[0])
     ip = _ipv4_inside(original)
     # An operator may write the same address in either form (::ffff:192.0.2.10 or 192.0.2.10), so both are matched.
     forms = (ip,) if ip == original else (ip, original)
-    is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified or ip.is_multicast
+    is_restricted = ip.is_link_local or ip.is_loopback or ip.is_unspecified
     if ip.is_multicast or (is_restricted and not any(_ip_explicitly_allowed(form, port, patterns) for form in forms)):
         raise OpticsError(
             Code.E0501, f"tn3270: resolved address '{raw_addr}' for '{host}' is blocked for remote callers.", hint=_ALLOWED_HOSTS_HINT
@@ -734,7 +723,7 @@ def _validate_resolved_ip(
         )
 
 
-def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
+def _resolve_and_pin_ip(host: str, port: int, patterns: list[_Pattern]) -> str:
     try:
         infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except OSError as exc:
@@ -742,18 +731,14 @@ def _resolve_and_pin_ip(host: str, port: int, patterns: list[str]) -> str:
     addrs = [info[4][0] for info in infos if info[4]]
     if not addrs:
         raise OpticsError(Code.E0102, f"tn3270: host '{host}' resolved to no addresses.")
-    ip_only_allowlist = all(_is_ip_pattern(_split_pattern(p)[0]) for p in patterns)
+    ip_only_allowlist = all(_is_ip_pattern(pat_host) for pat_host, _ in patterns)
     for raw_addr in addrs:
         _validate_resolved_ip(raw_addr, host, port, patterns, ip_only_allowlist)
     return addrs[0]
 
 
 def _parse_tn3270_port(port: Any) -> int:
-    if isinstance(port, (bool, float)):
-        raise OpticsError(
-            Code.E0501, f"tn3270 port must be an integer between 1 and 65535, got {port!r}.", hint=_URL_HINT
-        )
-    if isinstance(port, int):
+    if isinstance(port, int) and not isinstance(port, bool):
         resolved = port
     elif isinstance(port, str) and port.strip().isascii() and port.strip().isdigit():
         resolved = int(port.strip())
@@ -813,7 +798,8 @@ def refuse_tn3270_remote_target(
             hint="Leave out ca_cert, client_cert and client_key; the server checks the host with its own trusted certificates.",
         )
     raw_allowed = os.environ.get(ENV_TN3270_ALLOWED_HOSTS, "")
-    patterns = [tok.strip() for tok in raw_allowed.split(",") if tok.strip()]
+    # Every entry is parsed before any is matched, so a malformed one fails the start instead of hiding behind a match.
+    patterns = [_split_pattern(tok) for tok in raw_allowed.split(",") if tok.strip()]
     if not patterns:
         raise OpticsError(
             Code.E0501, f"tn3270: remote sessions require {ENV_TN3270_ALLOWED_HOSTS} to allow target hosts", hint=_ALLOWED_HOSTS_HINT
