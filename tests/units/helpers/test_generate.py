@@ -176,6 +176,86 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("steps", [
+        "Read,Enter Text,${username_field},${label}\nRead,Evaluate,${label},7",
+        "Read,Enter Text,${username_field},${label}\nRead,Get Text,${login_button},store_as=label",
+        "Read,Evaluate,param1=${label},param2=label + 1",
+        "Read,Assert Equality,output=hello ${label},expression=hello\nUnused,Evaluate,${label},7",
+    ], ids=["evaluate", "store_as", "self reference", "unused setter"])
+    def test_generation_rejects_a_read_before_its_setter(self, csv_project, framework, steps):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nCheck,Read\nOther,Idle\n")
+        _write(csv_project, "modules.csv", f"module_name,module_step,param_1,param_2\n{steps}\nIdle,Sleep,0\n")
+
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="label"):
+            generate_test_file(folder, framework=framework)
+
+    @pytest.mark.parametrize("setter", [
+        "Evaluate,${label},7",
+        "Get Text,${login_button},store_as=label",
+    ], ids=["evaluate", "store_as"])
+    def test_robot_rejects_a_value_set_only_in_an_earlier_test(self, csv_project, setter):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nFirst,Save\nSecond,Read\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               f"Save,{setter}\n"
+               "Read,Enter Text,${username_field},${label}\n")
+
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="label"):
+            generate_test_file(folder, framework="robot")
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    @pytest.mark.parametrize("seeded", [False, True], ids=["after setter", "seeded before setter"])
+    def test_generation_reads_the_current_value_of_a_runtime_name(self, csv_project, framework, seeded):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nCheck,Update\n")
+        read = "Update,Enter Text,${username_field},${label}\n"
+        if seeded:
+            _write(csv_project, "elements.csv", CSV_ELEMENTS + "label,initial\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               + (read if seeded else "") + "Update,Evaluate,${label},7\n" + read)
+
+        generate_test_file(str(csv_project), framework=framework)
+        lookup = "optics.get_element_value('label')" if framework == "pytest" else "Get Element Value    label"
+        assert _generated_output(csv_project, framework).count(lookup) == (2 if seeded else 1)
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_generation_accepts_a_guarded_read_in_a_shared_module(self, csv_project, framework, caplog):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\n"
+               "Without label,Skip\nWithout label,Shared\nWith label,Save\nWith label,Shared\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Skip,Evaluate,${enabled},0\n"
+               "Save,Evaluate,${enabled},1\n"
+               "Save,Evaluate,${label},7\n"
+               "Shared,Condition,${enabled} == 1,Read\n"
+               "Read,Enter Text,${username_field},${label}\n")
+
+        generate_test_file(str(csv_project), framework=framework)
+        lookup = "optics.get_element_value('label')" if framework == "pytest" else "Get Element Value    label"
+        assert lookup in _generated_output(csv_project, framework)
+        assert "may read" in caplog.text
+        assert "${label}" in caplog.text
+
+    @pytest.mark.parametrize("cases", ["First,Save\nSecond,Read", "First,Read\nSecond,Save"])
+    def test_pytest_warns_when_only_another_test_sets_a_name(self, csv_project, caplog, cases):
+        _write(csv_project, "test_cases.csv", f"test_case,test_step\n{cases}\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Save,Evaluate,${label},7\nRead,Assert Equality,${label},7\n")
+
+        generate_test_file(str(csv_project), framework="pytest")
+        assert "may read" in caplog.text
+        assert "${label}" in caplog.text
+
+    @pytest.mark.parametrize("framework", ["pytest", "robot"])
+    def test_conditional_setter_warns_without_rejecting_the_read(self, csv_project, framework, caplog):
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nCheck,Choose\nCheck,Read\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Choose,Condition,1 == 1,Save\nSave,Evaluate,${label},7\nRead,Assert Equality,${label},7\n")
+
+        generate_test_file(str(csv_project), framework=framework)
+        assert "may read" in caplog.text
+        assert "${label}" in caplog.text
+
     def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
         # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
         # unescaped "=".
