@@ -655,10 +655,12 @@ class Playwright(DriverInterface):
                 self._started.pop(request, None)
         if page is not self.page or self._context is None:
             return
+        opener = await page.opener()
+        if page is not self.page or self._context is None:
+            return
         open_pages = [p for p in self._context.pages if not p.is_closed()]
         if not open_pages:
             return
-        opener = await page.opener()
         self.page = opener if opener in open_pages else open_pages[-1]
         await self.page.bring_to_front()
 
