@@ -617,8 +617,6 @@ class ActionKeyword:
                 raise
             error = miss
         self._popup_before_self_heal()
-        if self._capture_policy == "on_failure":
-            self._save_screenshot_if_available(self._capture_screenshot_safe(), f"{func_name}_failure")
         raise _not_located(element, error)
 
     def _drives(self, owner: Any) -> bool:
