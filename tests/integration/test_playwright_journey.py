@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import functools
 import csv
+import http.client
 import http.server
 import io
 import json
@@ -804,6 +805,18 @@ def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cann
     assert "headless" not in received[-1]["user-agent"].lower()
 
 
+def _has_a_tab(port: int) -> bool:
+    """Whether the browser on port lists a tab: Chromium opens its debugging port before its first tab."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/json/list")
+        return any(target.get("type") == "page" for target in json.loads(connection.getresponse().read()))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
 @pytest.fixture
 def remote_headless_chromium(tmp_path, full_chromium):
     """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
@@ -821,14 +834,13 @@ def remote_headless_chromium(tmp_path, full_chromium):
     )
     try:
         for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
+            if _has_a_tab(port):
+                break
             time.sleep(0.1)
         else:
             if os.environ.get("CI"):
-                pytest.fail("a headless Chromium would not open its debugging port")
-            pytest.skip("a headless Chromium would not open its debugging port")
+                pytest.fail("a headless Chromium would not open its debugging port and first tab")
+            pytest.skip("a headless Chromium would not open its debugging port and first tab")
         yield f"http://127.0.0.1:{port}"
     finally:
         browser.terminate()
