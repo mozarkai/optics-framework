@@ -70,9 +70,9 @@ When a change breaks a test, either the test found a regression (fix the code) o
 
 The package is layered, and `scripts/check_layers.py` refuses an import from a lower layer to a higher one (a function-local import included). Layers, lowest first:
 
-Run context → kernel → `utils` → project model → event contract → report → drivers → locator pipeline → agent kernel → session assembly → recovery → keyword API → project reader → execution engine → front ends.
+Run context → kernel → `utils` → project model → event contract → report → drivers → locator pipeline → agent kernel → session assembly → recovery → keyword API → session service → project reader → execution engine → front ends.
 
-- Run context is `optics_framework/common/test_context.py`; the event contract is `optics_framework/common/events.py`. A lower layer that needs a higher one at run time is handed a callable (for example `PopupIO` or `KeywordExecutor`).
+- Run context is `optics_framework/common/test_context.py`; the event contract is `optics_framework/common/events.py`. A lower layer that needs a higher one at run time is handed a callable (for example `PopupIO` or `KeywordExecutor`). Session service is work on a live session that needs the keyword API but belongs to no front end, so several front ends can share it: `optics_framework/common/locator_service.py`, which `optics serve` and `optics mcp` reach the locator check through.
 - Main paths: `optics_framework/helper/cli.py` (commands) → `optics_framework/helper/execute.py` (`run_project`) → `optics_framework/common/execution.py` (`ExecutionEngine`). Keywords are the API classes in `optics_framework/api/`, registered by `optics_framework/api/keywords.py`. The SDK facade is `optics_framework/optics.py`, the HTTP API `optics_framework/common/expose_api.py`, MCP `optics_framework/helper/mcp_server.py`, live mode `optics_framework/helper/live.py`.
 - Engines are chosen by module filename = config key through `optics_framework/common/factories.py`: drivers in `optics_framework/engines/drivers/`, element sources in `optics_framework/engines/elementsources/`, OCR/image detectors in `optics_framework/engines/vision_models/`, LLMs in `optics_framework/engines/llm_models/`.
 - One keyword run can fall through four layers; the `Code` tells which ladder raised:
