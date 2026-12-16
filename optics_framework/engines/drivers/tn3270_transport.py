@@ -251,11 +251,16 @@ class TnzTransport:
         self._tnz: Any = None
         self._connected = False
         self._closed = False
-        # A close arrives while the worker waits on the host: the waits of a connect stop at once instead.
+        # Set by close() from another thread, so a wait on the host ends within one 0.25 s slice.
         self._cancel = threading.Event()
 
     def _run(self, fn: Callable[[], Any]) -> Any:
         return self._executor.submit(fn).result()
+
+    def _stop_if_closing(self) -> None:
+        if self._cancel.is_set():
+            self._connected = False
+            raise Tn3270SessionLost("The TN3270 transport was closed while it waited on the host.")
 
     def _init_worker_loop(self) -> None:
         if self._loop is None:
@@ -300,6 +305,7 @@ class TnzTransport:
 
     def connect(self) -> None:
         def _do() -> None:
+            self._stop_if_closing()
             self._init_worker_loop()
             client = self._create_tnz()
             orig_create = (
@@ -339,7 +345,8 @@ class TnzTransport:
 
     def _wait_initial_banner(self, client: Any) -> None:
         deadline = time.monotonic() + self.spec.connect_timeout_s
-        while time.monotonic() < deadline and not self._cancel.is_set():
+        while time.monotonic() < deadline:
+            self._stop_if_closing()
             if client.seslost:
                 cause = client.seslost[1] if isinstance(client.seslost, tuple) and len(client.seslost) > 1 else None
                 self.close_in_worker()
@@ -352,8 +359,6 @@ class TnzTransport:
                 self._settle_in_worker(client)
                 return
             client.wait(timeout=max(0.02, min(0.25, deadline - time.monotonic())))
-        if self._cancel.is_set():
-            return  # close() has already queued the shutdown of this transport behind this connect
         self.close_in_worker()
         raise OpticsError(
             Code.E0102,
@@ -367,16 +372,17 @@ class TnzTransport:
         if client is not None:
             try:
                 client.shutdown()
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:  # tnz cancels its own tasks on shutdown
                 internal_logger.debug("TN3270 shutdown error ignored: %s", exc)
         if self._loop is not None:
             try:
                 if not self._loop.is_closed():
                     self._loop.run_until_complete(asyncio.sleep(0))
                     self._loop.close()
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 internal_logger.debug("TN3270 loop close error ignored: %s", exc)
-            self._loop = None
+            finally:
+                self._loop = None
 
     def close(self) -> None:
         if self._closed:
@@ -516,6 +522,7 @@ class TnzTransport:
     def _wait_unlocked_in_worker(self, client: Any, timeout_s: float, setting: str = "aid_timeout_ms") -> None:
         deadline = time.monotonic() + timeout_s
         while client.pwait or client.system_lock_wait:
+            self._stop_if_closing()
             if client.seslost:
                 self._connected = False
                 raise Tn3270SessionLost("TN3270 host disconnected while waiting for keyboard restore.")
@@ -536,8 +543,9 @@ class TnzTransport:
         deadline = time.monotonic() + self.spec.settle_timeout_s
         sig = (bytes(client.plane_fa), bytes(client.plane_dc), client.curadd)
         stable_since = time.monotonic()
-        while time.monotonic() < deadline and not self._cancel.is_set():
-            remaining = min(quiet_s, max(0.01, deadline - time.monotonic()))
+        while time.monotonic() < deadline:
+            self._stop_if_closing()
+            remaining = min(quiet_s, 0.25, max(0.01, deadline - time.monotonic()))
             client.wait(timeout=remaining)
             if client.seslost:
                 self._connected = False
