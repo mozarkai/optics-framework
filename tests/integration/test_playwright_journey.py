@@ -1638,6 +1638,31 @@ def test_optics_live_saves_and_exports_a_marked_prompt_answer_only_as_a_secret(t
     assert ran == [ActionStatus.PASS] * 3
 
 
+def test_optics_live_passes_and_saves_quotes_and_backslashes_inside_a_param_as_typed(tmp_path):
+    from optics_framework.helper.live import ActionStatus, LiveController
+
+    (tmp_path / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    live = LiveController(str(tmp_path))
+    try:
+        ran = [live.run_keyword(step) for step in (
+            f"launch_app {(FIXTURE / 'fields.html').as_uri()}",
+            r"enter_text css=input[aria-label^='First Name'] C:\Users\ava",
+            "enter_text //input[starts-with(@aria-label,'Last Name')] 'Lee Ann'",
+            "get_text css=#typed",
+        )]
+        saved = live.save("Fields", "Fill_Names")
+    finally:
+        live.teardown()
+    with open(saved.modules_path, newline="", encoding="utf-8") as modules:
+        rows = list(csv.reader(modules))
+
+    assert [result.status for result in ran] == [ActionStatus.PASS] * 4
+    assert ran[-1].value == r"/C:\Users\ava/Lee Ann"
+    # /save doubles a backslash, which the project reader reads back as one.
+    assert ["Fill_Names", "Enter Text", "css=input[aria-label^='First Name']", r"C:\\Users\\ava"] in rows
+    assert ["Fill_Names", "Enter Text", "//input[starts-with(@aria-label,'Last Name')]", "Lee Ann"] in rows
+
+
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
 def test_get_logs_reads_the_console_of_each_page_and_frame(tmp_path, engine):
     from datetime import datetime

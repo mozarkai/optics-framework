@@ -306,6 +306,30 @@ def _compose_config(folder_path: Optional[str]) -> Config:
     return config
 
 
+# A word: unquoted characters and quoted runs, so a quoted space does not split it.
+_WORD = re.compile(r"""(?:[^\s'"]|'[^']*'|"(?:[^"\\]|\\.)*")+""")
+
+
+def _split_input(raw: str) -> List[str]:
+    """The words of a typed call; with an unclosed quote, every space splits and quotes stay."""
+    if _WORD.sub("", raw).strip():
+        return raw.split()
+    return [_unquote(word) for word in _WORD.findall(raw)]
+
+
+def _unquote(word: str) -> str:
+    """Unquote only a word or ``name=`` value that starts with a quote, so an XPath's quotes and a path's backslashes stay as typed."""
+    name, sep, value = word.partition("=")
+    if sep and name.isidentifier() and value[:1] in ("'", '"'):
+        return f"{name}={_unquote(value)}"
+    if word[0] not in "'\"":
+        return word
+    try:
+        return shlex.split(word)[0]
+    except ValueError:
+        return word
+
+
 def _mask_typed(param: str, secret: str) -> str:
     """``param`` with the value typed into a secret field masked, whether given alone or as ``name=value``."""
     if param == secret:
@@ -554,10 +578,7 @@ class LiveController:
         """Execute and record one keyword call with runner-style ``${element}``, ``key=value``, and ``store_as`` handling (blocking)."""
         raw = raw.strip()
         start = time.time()
-        try:
-            tokens = shlex.split(raw, posix=True)
-        except ValueError:
-            tokens = raw.split()
+        tokens = _split_input(raw)
         if not tokens:
             return ActionResult(raw=raw, status=ActionStatus.FAIL, message="Empty input")
 
