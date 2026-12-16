@@ -18,10 +18,13 @@ from optics_framework.api.verifier import Verifier
 from optics_framework.common import expose_api, http_guard, session_manager
 from optics_framework.common.config_handler import Config
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.engines.drivers.appium import Appium
 from optics_framework.common.logging_config import register_secret, use_secrets
 from optics_framework.common.models import ElementData
 from tests.units.fake_appium import AppiumServer
+from tests.units.fakes import Phone, PhoneDriver
 
 
 def test_make_dependency_entry_refuses_a_storage_state_path():
@@ -593,3 +596,23 @@ def test_concurrent_workspace_snapshots_for_one_session_do_not_overlap(monkeypat
     results = asyncio.run(gather_both())
     assert max_active == 1
     assert [r[expose_api.KEY_ELEMENTS] for r in results] == [[{"name": "btn"}], [{"name": "btn"}]]
+
+
+def test_a_json_list_param_is_read_and_one_with_a_repeated_key_is_refused(monkeypatch):
+    monkeypatch.setattr(OpticsBuilder, "instantiate_driver",
+                        lambda self: self._instances.setdefault("driver", InstanceFallback([PhoneDriver(Phone([]))])))
+    with TestClient(expose_api.app) as client:
+        start = {"driver_sources": [{"appium": {"capabilities": {"platformName": "Android"}}}], "elements_sources": []}
+        session_id = client.post("/v1/sessions/start", json=start).json()["session_id"]
+
+        def read(source):
+            step = {"mode": "keyword", "keyword": "Read Data", "params": {"input_element": "${rows}", "source": source}}
+            return client.post(f"/v1/sessions/{session_id}/action", json=step)
+
+        read_rows = read('[["name"], ["alice"]]')
+        assert (read_rows.status_code, read_rows.json()["data"]["result"]) == (200, ["alice"])
+        refused = read('[["name", "pin"], {"name": "alice", "name": "bob"}]')
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, str(Code.E0403))
+        assert "the JSON list of 'source'" in refused.json()["detail"]["message"]
+        assert "'name'" not in refused.json()["detail"]["message"]
+        client.delete(f"/v1/sessions/{session_id}/stop")
