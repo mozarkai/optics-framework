@@ -2,7 +2,7 @@
 import pytest
 
 from optics_framework.common.error import ElementNotFound
-from tests.units.fakes import Node, Phone, phone_keywords
+from tests.units.fakes import Layer, Node, Phone, phone_keywords
 
 
 def _images(output):
@@ -100,7 +100,46 @@ def test_off_reads_no_screen_for_an_assertion(tmp_path):
     phone = Phone([Node("Submit", (10, 20))])
     keywords = phone_keywords(phone, tmp_path, save_captures="off")
 
-    keywords.verifier.assert_presence("Submit", "0")
+    assert keywords.verifier.assert_presence("Submit", "0") is True
+    assert "Submit" in phone.lookups
+    assert phone.captures == 0
+    assert _images(tmp_path) == []
+
+
+def test_a_failing_step_leaves_one_pre_frame_when_captures_are_always(tmp_path):
+    keywords = phone_keywords(Phone([Node("Submit", (10, 20))]), tmp_path, save_captures=True)
+
+    with pytest.raises(ElementNotFound):
+        keywords.action_keyword.press_element("Not on the screen")
+
+    assert len([name for name in _images(tmp_path) if "pre_press_element" in name]) == 1
+
+
+def test_a_passing_press_by_coordinates_saves_no_image_when_captures_are_kept_for_failures(tmp_path):
+    phone = Phone([Node("Submit", (10, 20))])
+    keywords = phone_keywords(phone, tmp_path, save_captures="on_failure")
+
+    keywords.action_keyword.press_by_coordinates("10", "20")
+
+    assert phone.captures == 0
+    assert _images(tmp_path) == []
+
+
+def test_a_press_by_coordinates_that_fails_keeps_its_frame(tmp_path):
+    phone = Phone([Node("Submit", (10, 20))], Layer([Node("Popup", (50, 50))]))
+    keywords = phone_keywords(phone, tmp_path, save_captures="on_failure")
+
+    with pytest.raises(RuntimeError):
+        keywords.action_keyword.press_by_coordinates("10", "20")
+
+    assert [name for name in _images(tmp_path) if "press_by_coordinates" in name]
+
+
+def test_off_reads_no_screen_for_a_press_by_coordinates(tmp_path):
+    phone = Phone([Node("Submit", (10, 20))])
+    keywords = phone_keywords(phone, tmp_path, save_captures="off")
+
+    keywords.action_keyword.press_by_coordinates("10", "20")
 
     assert phone.captures == 0
     assert _images(tmp_path) == []

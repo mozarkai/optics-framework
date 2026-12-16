@@ -541,6 +541,19 @@ class ActionKeyword:
             return
         self._held_frame = (screenshot_np, name)
 
+    def _run_with_evidence(self, name: str, act: Callable[[], Any]) -> Any:
+        """Run a keyword that looks nothing up: ``always`` writes its frame first, ``on_failure`` only when it raises."""
+        if self.capture_policy == "off":
+            return act()
+        if self.capture_policy == "always":
+            self._save_screenshot_if_available(self._capture_screenshot_safe(), name)
+            return act()
+        try:
+            return act()
+        except Exception:
+            self._save_screenshot_if_available(self._capture_screenshot_safe(), name)
+            raise
+
     def _frame_for_heal(self, screenshot_np: Any) -> Any:
         """The frame a heal starts from: the one this step took, or a fresh one when the policy took none."""
         if screenshot_np is not None:
@@ -549,7 +562,7 @@ class ActionKeyword:
 
     def _flush_held_frame(self, name: str) -> None:
         """Write the frame held for a step that failed, capturing one now if the step never took a frame."""
-        if self.capture_output_dir is None:
+        if self.capture_output_dir is None or self.capture_policy != "on_failure":
             return
         if self._held_frame is None:
             frame = self._capture_screenshot_safe()
@@ -1078,8 +1091,9 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y, count = _percent(percent_x, "percent_x"), _percent(percent_y, "percent_y"), _repeat(repeat)
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_percentage")
-        self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
+        self._run_with_evidence(
+            "press_by_percentage", lambda: self.driver.press_percentage_coordinates(x, y, count, event_name=event_name)
+        )
 
     def press_by_coordinates(self, coor_x: str, coor_y: str, repeat: str = "1", event_name: Optional[str] = None) -> None:  # NOSONAR repeat is part of the keyword's CSV signature
         """
@@ -1091,9 +1105,8 @@ class ActionKeyword:
         :param event_name: The event triggering the press.
         """
         x, y = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y")
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "press_by_coordinates")
         internal_logger.info(f'Pressing by coordinates: ({x}, {y})')
-        self.driver.press_coordinates(x, y, event_name=event_name)
+        self._run_with_evidence("press_by_coordinates", lambda: self.driver.press_coordinates(x, y, event_name=event_name))
 
 
     def detect_and_press(self, element: str, timeout: str = "30", event_name: Optional[str] = None) -> None:
@@ -1333,9 +1346,8 @@ class ActionKeyword:
         """
         direction = self._direction(direction)
         x, y, length = _pixel(coor_x, "coor_x"), _pixel(coor_y, "coor_y"), _pixel(swipe_length, "swipe_length")
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe(x, y, direction, length, event_name=event_name)
+        self._run_with_evidence("swipe", lambda: self.driver.swipe(x, y, direction, length, event_name=event_name))
 
     def swipe_by_percentage(self, percent_x: str, percent_y: str, direction: str = 'right', swipe_length: str = "50", event_name: Optional[str] = None) -> None:
         """
@@ -1353,9 +1365,10 @@ class ActionKeyword:
         direction = self._direction(direction)
         x, y = _percent(percent_x, "percent_x", int), _percent(percent_y, "percent_y", int)
         length = _percent(swipe_length, "swipe_length", int)
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_percentage")
         internal_logger.info(f'Swiping from ({x}, {y}) to the {direction} with length {length}')
-        self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
+        self._run_with_evidence(
+            "swipe_percentage", lambda: self.driver.swipe_percentage(x, y, direction, length, event_name=event_name)
+        )
 
     def swipe_seekbar_to_right_android(self, element: str, event_name: Optional[str] = None) -> None:
         """
@@ -1369,9 +1382,10 @@ class ActionKeyword:
         internal_logger.warning(
             "'Swipe Seekbar To Right Android' is deprecated; use 'Swipe From Element' instead."
         )
-        self._save_screenshot_if_available(self._capture_screenshot_safe(), "swipe_seekbar_to_right_android")
         internal_logger.info(f'Swiping seekbar element: {element} to the right')
-        self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        self._run_with_evidence(
+            "swipe_seekbar_to_right_android", lambda: self.driver.swipe_element(element, 'right', 50, event_name=event_name)
+        )
 
     def swipe_until_element_appears(self, element: str, direction: str, timeout: str, event_name: Optional[str] = None) -> None:
         """
