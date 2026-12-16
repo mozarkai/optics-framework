@@ -48,7 +48,7 @@ class _Backend(BaseHTTPRequestHandler):
             self.end_headers()
             return
         status = 500 if self.path == "/v1/error" else 200
-        payload = json.dumps({"status": "PENDING"}).encode("utf-8")
+        payload = json.dumps(None if self.path == "/v1/null" else {"status": "PENDING"}).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
@@ -132,6 +132,30 @@ def test_api_assertion_and_definition_failures_report_junit_code(tmp_path, backe
     failure = case.find("failure")
     assert failure is not None
     assert failure.get("code") == expected_code
+
+
+@pytest.mark.parametrize(
+    ("path", "condition", "failure_message"),
+    [
+        pytest.param("$.status", "$ == 'PAID'", "JSONPath '$.status' found no match.", id="missing field"),
+        pytest.param("$", "$ != None", "JSONPath assertion failed", id="root fails condition"),
+        pytest.param("$", "$ == None", None, id="root matches null"),
+    ],
+)
+def test_api_jsonpath_assertions_on_null_body(tmp_path, backend, path, condition, failure_message):
+    case = _run_api_project(tmp_path, backend, {
+        "name": "Check null response",
+        "endpoint": "/null",
+        "request": {"method": "GET"},
+        "expected_result": {"jsonpath_assertions": [{"path": path, "condition": condition}]},
+    })
+    if failure_message is None:
+        assert case.get("status") == "PASS"
+    else:
+        failure = case.find("failure")
+        assert failure is not None
+        assert failure.get("code") == "E0410"
+        assert failure_message in failure.get("message", "")
 
 
 @pytest.mark.parametrize("endpoint", ["/late", "/hop"], ids=["slow answer", "slow redirect hop"])

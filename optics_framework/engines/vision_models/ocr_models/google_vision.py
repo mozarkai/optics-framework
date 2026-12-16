@@ -1,7 +1,4 @@
-"""Compatibility shim for google_vision -> googlevision.
-
-Allows both 'google_vision' and 'googlevision' to be used in configuration and imports.
-"""
+"""Compatibility shim re-exporting ``GoogleVisionHelper`` as ``google_vision``."""
 from optics_framework.engines.vision_models.ocr_models.googlevision import (
     GoogleVisionHelper,
 )

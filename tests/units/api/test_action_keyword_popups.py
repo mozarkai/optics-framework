@@ -3,7 +3,6 @@ import os
 
 import pytest
 
-from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
@@ -23,10 +22,7 @@ def rate_us(hides=True):
 
 @pytest.fixture
 def run():
-    popups = PopupRun(id="run1")
-    bound = test_context.popup_run.set(popups)
-    yield popups
-    test_context.popup_run.reset(bound)
+    return PopupRun(id="run1")
 
 
 @pytest.fixture
@@ -35,9 +31,9 @@ def model():
 
 
 @pytest.fixture
-def keywords(tmp_path, model, fake_time):
+def keywords(tmp_path, model, fake_time, run):
     def build(phone, *rules, modules=None):
-        return phone_keywords(phone, tmp_path, rules, modules, model)
+        return phone_keywords(phone, tmp_path, rules, modules, model, popups=run)
     return build
 
 

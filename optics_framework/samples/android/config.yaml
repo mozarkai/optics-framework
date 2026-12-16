@@ -36,3 +36,15 @@ llm_models:
 
 # When every locate strategy fails, an enabled llm_models entry above takes one corrective action.
 ai_self_heal: false
+
+# Decision models (opt-in): a feature that makes a closed choice asks the engine named here, which must be enabled
+# above, with its own model if you name one. Without this block, nothing changes. recording_cleanup keeps the steps a
+# self-heal or an optics live instruction needs; any failure keeps every step.
+# decision_models:
+#   timeout_s: 10            # per decision; a later reply is dropped
+#   max_decisions: 50        # per run; an identical situation reuses its answer and costs nothing
+#   max_context_chars: 20000 # what a model reads is cut to this, after secret values are masked
+#   features:
+#     recording_cleanup:
+#       engine: gemini
+#       model: gemini-2.5-flash

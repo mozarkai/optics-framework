@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import subprocess  # nosec B404
 import sys
+import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from prompt_toolkit.application import create_app_session
@@ -46,6 +49,8 @@ def chromium():
 @pytest.fixture
 def cli(monkeypatch, capfd):
     """Run the optics CLI in this process, as a shell would: arguments in, exit code and output back."""
+    monkeypatch.setenv("COLUMNS", "300")
+
     def run(*args: str) -> subprocess.CompletedProcess:
         monkeypatch.setattr(sys, "argv", ["optics", *args])
         monkeypatch.setenv("OPTICS_NO_UPDATE_CHECK", "1")
@@ -76,6 +81,17 @@ def _no_secrets_from_other_tests(monkeypatch):
     logging_config._active_secrets.set(None)
 
 
+@pytest.fixture(autouse=True)
+def _reset_sse_shutdown_flag():
+    # sse-starlette 3.4.11 sets AppStatus.should_exit process-wide when any uvicorn.Server exits,
+    # cancelling later SSE streams in the same xdist worker.
+    from sse_starlette.sse import AppStatus
+
+    AppStatus.should_exit = False
+    yield
+    AppStatus.should_exit = False
+
+
 def set_home(monkeypatch, path) -> None:
     """Point the user's home directory at ``path`` on every platform.
 
@@ -84,6 +100,18 @@ def set_home(monkeypatch, path) -> None:
     play and tests silently assert against it."""
     monkeypatch.setenv("HOME", str(path))
     monkeypatch.setenv("USERPROFILE", str(path))
+
+
+def wait_until(check: Callable[[], Any], *, timeout: float = 5.0, what: str = "condition") -> Any:
+    """Poll ``check`` until it returns a truthy value; fail with ``what`` after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            pytest.fail(f"timed out after {timeout:g}s waiting for {what}")
+        time.sleep(0.05)
 
 
 @pytest.fixture

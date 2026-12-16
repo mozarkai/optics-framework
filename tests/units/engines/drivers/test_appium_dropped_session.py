@@ -77,10 +77,13 @@ class _HubHandler(BaseHTTPRequestHandler):
     commands: list[str] = []
     reply: tuple[int, Any] = (200, {"value": None})
     live_for: float = 0
+    refuses_new = False
 
     def _route(self):
         cls = type(self)
         if self.command == "POST" and self.path == "/session":
+            if cls.refuses_new and cls.sessions:
+                return 500, {"value": {"error": "session not created", "message": "No device is free", "stacktrace": ""}}
             cls.sessions += 1
             return 200, {"value": {"sessionId": f"s{cls.sessions}", "capabilities": {"platformName": "Android"}}}
         if self.command == "DELETE":
@@ -107,10 +110,11 @@ class _HubHandler(BaseHTTPRequestHandler):
         pass
 
 
-def _hub(reply, live_for=0):
+def _hub(reply, live_for=0, refuses_new=False):
     """A hub whose first session answers ``live_for`` commands as a live session does and every later one with
-    ``reply`` (an HTTP status and a body); a session started after it stays live."""
-    return type("Hub", (_HubHandler,), {"sessions": 0, "commands": [], "reply": reply, "live_for": live_for})
+    ``reply`` (an HTTP status and a body); a session started after it stays live, or is refused if ``refuses_new``."""
+    return type("Hub", (_HubHandler,), {"sessions": 0, "commands": [], "reply": reply, "live_for": live_for,
+                                        "refuses_new": refuses_new})
 
 
 @pytest.fixture
@@ -122,8 +126,8 @@ def step_on_hub(tmp_path, monkeypatch):
     # A screenshot that failed is tried again after a pause, for hubs that send a cut payload; no pause is needed here.
     monkeypatch.setattr(utils, "BASE64_SCREENSHOT_RETRY_BACKOFF_S", 0)
 
-    def run(step, reply, live_for=0, captures=True, extra_caps=""):
-        hub = _hub(reply, live_for)
+    def run(step, reply, live_for=0, captures=True, extra_caps="", refuses_new=False):
+        hub = _hub(reply, live_for, refuses_new)
         with ThreadingHTTPServer(("127.0.0.1", 0), hub) as server:
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             (tmp_path / "config.yaml").write_text(
@@ -167,8 +171,10 @@ def test_a_step_errors_as_a_lost_device_whichever_of_its_commands_the_hub_drops_
                         for n, command in outcomes}
 
 
-def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub):
-    assert step_on_hub("Launch App", BROWSERSTACK_DROP)[:3] == (True, "PASS", 2)
+@pytest.mark.parametrize(("refuses_new", "outcome"), [(False, (True, "PASS", 2)), (True, (False, "ERROR", 1))],
+                         ids=["the hub starts another", "the hub starts none, so the device is lost"])
+def test_launch_app_on_a_session_the_hub_no_longer_has_starts_another(step_on_hub, refuses_new, outcome):
+    assert step_on_hub("Launch App", BROWSERSTACK_DROP, refuses_new=refuses_new)[:3] == outcome
 
 
 @pytest.mark.parametrize("reply", SESSION_KEPT.values(), ids=SESSION_KEPT)

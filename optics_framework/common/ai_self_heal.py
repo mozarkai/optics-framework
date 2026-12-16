@@ -21,12 +21,13 @@ from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from optics_framework.common import screen_snapshot
+from optics_framework.common import screen_snapshot, trajectory
 from optics_framework.common.agent_core import NON_VERIFYING_KEYWORDS, TYPED_VALUE_PARAMS, keyword_line
+from optics_framework.common.decision_model import Decider
 from optics_framework.common.error import OpticsError
 from optics_framework.common.llm_interface import LLMInterface
 from optics_framework.common.logging_config import internal_logger
-from optics_framework.common.step_curation import curate_steps, curation_prompt
+from optics_framework.common.step_curation import curate
 
 # Provider callables (best-effort; may return None when unavailable).
 ScreenshotProvider = Callable[[], Optional[bytes]]
@@ -94,6 +95,12 @@ class HealContext:
         typed = [VALUE_PLACEHOLDER] if self.value is not None else []
         return " ".join([self.intent_keyword, *map(str, self.intent_params), *typed])
 
+    def target(self) -> str:
+        """The failed keyword as a person reads it: its element, the suite's name for it, never the value it types."""
+        named = f" ({self.element_name})" if self.element_name else ""
+        typed = f" {VALUE_PLACEHOLDER}" if self.value is not None else ""
+        return f"{self.intent_keyword} {self.element}{named}{typed}"
+
     def types_value(self, action: "HealAction") -> bool:
         """Whether ``action`` is the typing that recovers this keyword, so it types the original value."""
         return action.keyword in TYPED_VALUE_PARAMS and self.value is not None and action.params[1:2] in ([], [""], [VALUE_PLACEHOLDER])
@@ -133,6 +140,21 @@ class HealResult:
     message: str = ""
     steps_taken: List[str] = field(default_factory=list)
     suggested_steps: List[Tuple[str, List[str]]] = field(default_factory=list)
+    turns: List[trajectory.HealTurn] = field(default_factory=list)
+
+
+class HealRecord:
+    """The last heal of a keyword call, kept until whoever runs the keywords reads it."""
+
+    def __init__(self) -> None:
+        self._last: Optional[Dict[str, Any]] = None
+
+    def put(self, heal: Optional[Dict[str, Any]]) -> None:
+        self._last = heal
+
+    def pop(self) -> Optional[Dict[str, Any]]:
+        heal, self._last = self._last, None
+        return heal
 
 
 @dataclass
@@ -145,6 +167,7 @@ class _DispatchOutcome:
 
     ok: bool
     done: bool
+    message: str = ""
 
 
 # Structured-output schema. Mirrors the NL agent's schema pattern (flat, no anyOf).
@@ -312,9 +335,11 @@ class AISelfHealHandler:
         max_steps: int = 5,
         curate: bool = False,
         guide: HealGuide = HealGuide(),
+        decider: Optional[Decider] = None,
     ) -> None:
         """``curate`` is off by default (each curation is an extra LLM call);
         ActionKeyword enables it to keep the surfaced suggested_steps minimal.
+        A ``decider`` with a ``recording_cleanup`` model curates in place of ``llm``.
         """
         self.llm = llm
         self.keyword_executor = keyword_executor
@@ -322,6 +347,7 @@ class AISelfHealHandler:
         self.max_steps = max_steps
         self.curate = curate
         self.guide = guide
+        self.decider = decider
 
     def _ask(self, prompt: str, png: bytes, system: str) -> HealAction | HealResult:
         try:
@@ -334,16 +360,19 @@ class AISelfHealHandler:
 
     def _run_action(
         self, action: HealAction, ctx: HealContext, attempted: list[str], succeeded: list[tuple[str, list[str]]],
-        heal_log: list[str],
+        heal_log: list[str], turns: list[trajectory.HealTurn] | None = None, screen: str = "",
     ) -> HealResult | None:
+        turn = _turn(action, screen)
         try:
             outcome = self._dispatch(action, ctx)
         except Exception as exc:  # noqa: BLE001 - a keyword error ends the heal cleanly
+            _keep(turns, replace(turn, ok=False, note=f"Keyword failed: {exc}"))
             return HealResult(False, action=action, message=f"Keyword failed: {exc}")
 
         line = keyword_line(action.keyword, action.params)
         attempted.append(line)
         heal_log.append(f"{line} -> {'PASS' if outcome.ok else 'FAIL'}")
+        _keep(turns, replace(turn, ok=outcome.ok, note=outcome.message))
         if outcome.ok:
             succeeded.append((action.keyword, list(action.record_params or action.params)))
         if outcome.done:
@@ -362,6 +391,7 @@ class AISelfHealHandler:
         heal_log: List[str],
         refs: screen_snapshot.RefTable,
         snapshot_provider: SnapshotProvider | None = None,
+        turns: List[trajectory.HealTurn] | None = None,
     ) -> Optional[HealResult]:
         """Execute one self-heal iteration; return a terminal HealResult or None to continue.
 
@@ -384,20 +414,27 @@ class AISelfHealHandler:
             action.keyword, action.params, action.reason[:_MAX_THOUGHT_CHARS],
         )
 
+        screen = screen_snapshot.render_rows(snap)
         if action.action == "give_up":
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="gave up", screen=screen))
             return HealResult(False, action=action, message=action.reason or "Model gave up.")
         if action.action == "done":
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), note="done", screen=screen))
             return HealResult(True, action=action, message=action.reason or "Goal reached.")
 
         try:
             action = self._bound(action, ctx, refs, catalog)
         except screen_snapshot.TargetError as exc:
-            line = keyword_line(action.keyword, [action.target, *action.params] if action.target else action.params)
+            params = [action.target, *action.params] if action.target else action.params
+            line = keyword_line(action.keyword, params)
             attempted.append(line)
             heal_log.append(f"{line} -> FAIL: {exc}")
+            _keep(turns, trajectory.HealTurn(action.reason, time.time(), ok=False, note=f"{line} not run: {exc}", screen=screen))
             return None
 
-        return self._run_action(complete_on_target(action, ctx, refs, catalog), ctx, attempted, succeeded, heal_log)
+        return self._run_action(
+            complete_on_target(action, ctx, refs, catalog), ctx, attempted, succeeded, heal_log, turns, screen,
+        )
 
     def _bound(
         self, action: HealAction, ctx: HealContext, refs: screen_snapshot.RefTable, catalog: List[HealKeywordSpec],
@@ -422,16 +459,18 @@ class AISelfHealHandler:
         attempted: List[str] = []
         succeeded: List[Tuple[str, List[str]]] = []
         heal_log: List[str] = []
+        turns: List[trajectory.HealTurn] = []
         refs = screen_snapshot.RefTable()
 
         for step in range(self.max_steps):
             result = self._execute_single_step(
                 step, ctx, screenshot_provider, pagesource_provider, catalog, attempted,
-                succeeded, heal_log, refs, snapshot_provider,
+                succeeded, heal_log, refs, snapshot_provider, turns,
             )
             if result is not None:
                 result.steps_taken = list(attempted)
                 result.suggested_steps = self._finalize_suggested(ctx, result, succeeded)
+                result.turns = self._with_screen_left(turns, refs, snapshot_provider)
                 return result
 
         tried = "; ".join(attempted) if attempted else "no actions attempted"
@@ -440,7 +479,21 @@ class AISelfHealHandler:
             message=f"Self-heal step budget exhausted. Tried: {tried}",
             steps_taken=list(attempted),
             suggested_steps=list(succeeded),
+            turns=self._with_screen_left(turns, refs, snapshot_provider),
         )
+
+    def _with_screen_left(
+        self, turns: List[trajectory.HealTurn], refs: screen_snapshot.RefTable, snapshot_provider: SnapshotProvider | None,
+    ) -> List[trajectory.HealTurn]:
+        """The turns, the last one holding the screen its keyword left, read only when a surface keeps this heal.
+
+        Each earlier keyword's screen is the one the next turn decided on, so only the last keyword needs a read.
+        """
+        if not turns or not turns[-1].keyword or snapshot_provider is None or not trajectory.collecting():
+            return turns
+        rows = self._safe_call(snapshot_provider)
+        left = screen_snapshot.render_rows(refs.snapshot(rows)) if rows is not None else "screen: unreadable"
+        return [*turns[:-1], replace(turns[-1], left=left)]
 
     def _finalize_suggested(
         self, ctx: HealContext, result: HealResult, succeeded: List[Tuple[str, List[str]]],
@@ -454,11 +507,12 @@ class AISelfHealHandler:
         """
         if not result.ok or not self.curate or len(succeeded) <= 1:
             return list(succeeded)
-        prompt = curation_prompt(
+        indices = curate(
+            self.llm,
             f"INSTRUCTION (goal that was achieved by self-heal): {ctx.intent()}",
             ((True, f"{keyword} {params}") for keyword, params in succeeded),
+            self.decider,
         )
-        indices = curate_steps(self.llm, prompt, len(succeeded))
         if indices is None:
             return list(succeeded)
         return [succeeded[i] for i in indices]
@@ -524,7 +578,7 @@ class AISelfHealHandler:
             # Don't abort the whole heal on a single keyword failure — the LLM can
             # try a different approach on the next step, so let the UI settle first.
             time.sleep(_SETTLE_SECONDS)
-            return _DispatchOutcome(ok=False, done=False)
+            return _DispatchOutcome(ok=False, done=False, message=result.message)
 
         # A completing keyword with completed=True means the goal is done — return
         # immediately without waiting, since there's no next screenshot to settle for.
@@ -607,3 +661,14 @@ class AISelfHealHandler:
         lines.append("The attached image is the CURRENT screen. Decide the SINGLE next action as JSON.")
         lines += row_aids(snap, ctx)
         return "\n".join(lines)
+
+
+def _turn(action: HealAction, screen: str) -> trajectory.HealTurn:
+    """A turn for ``action`` as a recording keeps it: a typed value stays the placeholder the model saw."""
+    params = action.record_params or action.params
+    return trajectory.HealTurn(action.reason, time.time(), action.keyword, tuple(map(str, params)), screen=screen)
+
+
+def _keep(turns: List[trajectory.HealTurn] | None, turn: trajectory.HealTurn) -> None:
+    if turns is not None:
+        turns.append(turn)

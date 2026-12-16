@@ -84,6 +84,7 @@ class IdleDevices:
         deadline = time.monotonic() + STOP_WAIT_S
         for thread in self._threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self._drivers = {}
 
     def _watch(self, identifier: str) -> None:
         answers, left = True, False
@@ -109,7 +110,7 @@ class IdleDevices:
 
     def _answers(self, identifier: str) -> bool:
         try:
-            for driver in self._drivers[identifier]:
+            for driver in self._drivers.get(identifier, ()):
                 driver.keep_alive()
         except Exception as error:  # NOSONAR - a driver raises its backend's own errors
             # A session that is gone, or a server with no such command: the next command would fail the same way.

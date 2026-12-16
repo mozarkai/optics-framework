@@ -31,6 +31,7 @@ _PHYSICAL_THING = {
     "ble": ("serial", "port"),
     "usb_screenshot": ("serial",),
     "camera_screenshot": ("camera_index", "url"),
+    "chrome": ("profile",),
 }
 # Only a phone has a udid: an Appium desktop or TV is the machine at the server's url.
 _PHONE_PLATFORMS = frozenset({"android", "ios"})
@@ -300,6 +301,28 @@ class NLAgentConfig(BaseModel):
 Sources = List[Dict[str, DependencyConfig]]
 
 
+class DecisionFeatureConfig(BaseModel):
+    """The model one feature asks for its decisions: an enabled ``llm_models`` engine, and a model other than its own."""
+    engine: str
+    model: str = ""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DecisionModelsConfig(BaseModel):
+    """Decision models, chosen per feature; a feature with no entry decides as it does without one."""
+    timeout_s: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    max_decisions: int = Field(default=50, ge=1)
+    max_context_chars: int = Field(default=20000, ge=1)
+    features: Dict[str, DecisionFeatureConfig] = Field(default_factory=dict)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _enabled_engine(sources: Sources, engine: str) -> bool:
+    return any(name == engine and details.enabled for source in sources for name, details in source.items())
+
+
 def _quoted_text(value: Any) -> str:
     if not isinstance(value, str):
         # YAML reads 0123 as 83 and 12:30 as 750, so a value that is not text may not be what the file shows.
@@ -310,6 +333,8 @@ def _quoted_text(value: Any) -> str:
 LEASE_PROVIDER = re.compile(r"[a-z][a-z0-9_]*")
 # A pool device leased from an entry is the entry's identifier with this and its number: galaxy-1, galaxy-2.
 LEASED_SEPARATOR = "-"
+# The drivers whose session a provider's WebDriver hub can grant; each provider names those it serves.
+WEBDRIVER_DRIVERS = ("appium", "selenium")
 
 
 def _validate_http_url(url: str, label: str) -> str:
@@ -354,6 +379,9 @@ class DeviceEntry(BaseModel):
     text_detection: Optional[Sources] = None
     image_detection: Optional[Sources] = None
     llm_models: Optional[Sources] = None
+    audio_sources: Optional[Sources] = None
+    speech_to_text: Optional[Sources] = None
+    text_to_speech: Optional[Sources] = None
     permissions: Optional[Permissions] = None
     popup_rules: Optional[List[PopupRule]] = None
     values: Dict[str, Annotated[str, BeforeValidator(_quoted_text)]] = Field(default_factory=dict)
@@ -374,15 +402,16 @@ class DeviceEntry(BaseModel):
         if self.lease is not None:
             enabled = [name for source in self.driver_sources for name, details in source.items() if details.enabled]
             driver = self.leased_driver()
-            if enabled != ["appium"] or driver is None or driver.url is None:
-                raise ValueError("leases its devices, so it needs one enabled appium driver with the provider's hub URL")
-            _validate_http_url(driver.url, "appium.url")
+            if len(enabled) != 1 or driver is None or driver.url is None:
+                raise ValueError(
+                    f"leases its devices, so it needs one enabled {' or '.join(WEBDRIVER_DRIVERS)} driver with the provider's hub URL")
+            _validate_http_url(driver.url, f"{enabled[0]}.url")
         return self
 
-    def leased_driver(self) -> Optional[DependencyConfig]:
-        """The driver a leased device connects with: the provider grants a session on its WebDriver hub."""
+    def leased_driver(self, drivers: tuple[str, ...] = WEBDRIVER_DRIVERS) -> Optional[DependencyConfig]:
+        """The driver a leased device connects with, one of ``drivers``: the provider grants a session on its WebDriver hub."""
         return next((details for source in self.driver_sources for name, details in source.items()
-                     if name == "appium" and details.enabled and details.url), None)
+                     if name in drivers and details.enabled and details.url), None)
 
 
 def _comparable(identifier: str) -> str:
@@ -395,13 +424,17 @@ def _phone_platform(caps: Dict[str, Any]) -> bool:
 
 
 def _server_of(kind: str, details: DependencyConfig) -> Optional[str]:
-    """Only a phone is at its server's url; a camera or a dongle is on this machine."""
-    return server_address(details.url or DEFAULT_APPIUM_URL) if kind == "appium" else None
+    """A phone is at its server's url and a browser profile in its browser; None is this machine, or any browser."""
+    if kind == "appium":
+        return server_address(details.url or DEFAULT_APPIUM_URL)
+    if kind == "chrome":
+        return str(details.capabilities.get("browser") or "").strip().casefold() or None
+    return None
 
 
 def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, List[DependencyConfig]]) -> None:
     """Refuse a device that does not name its own ``kind``, and one that names the ``kind`` of another device."""
-    taken: Dict[tuple, str] = {}
+    taken: Dict[tuple[str, str], List[tuple[Optional[str], str]]] = {}
     for identifier, details in ((identifier, details) for identifier, found in users.items() for details in found):
         caps = promote_appium_options(details.capabilities)
         key = next((key for key in keys if caps.get(key) is not None), None)
@@ -415,11 +448,14 @@ def _refuse_shared_hardware(kind: str, keys: tuple[str, ...], users: Dict[str, L
                 f" set {keys[0]} in the own entry of each device")
         name = key.removeprefix("appium:")
         # 0 and "0" are one camera.
-        thing = (_server_of(kind, details), name, str(caps[key]))
-        if taken.setdefault(thing, identifier) != identifier:
+        where, value = _server_of(kind, details), str(caps[key])
+        holders = taken.setdefault((name, value), [])
+        other = next((who for place, who in holders if who != identifier and (place == where or None in (place, where))), None)
+        if other is not None:
             raise ValueError(
-                f"devices: {taken[thing]} and {identifier} both name {name} {thing[2]} for {kind};"
+                f"devices: {other} and {identifier} both name {name} {value} for {kind};"
                 f" set a different {name} in the own entry of each device")
+        holders.append((where, identifier))
 
 
 class Config(BaseModel):
@@ -430,6 +466,12 @@ class Config(BaseModel):
     text_detection: Sources = Field(default_factory=list)
     image_detection: Sources = Field(default_factory=list)
     llm_models: Sources = Field(default_factory=list)
+    audio_sources: Sources = Field(default_factory=list)
+    audio_buffer_s: float = Field(default=120, gt=0, le=600, allow_inf_nan=False)
+    speech_to_text: Sources = Field(default_factory=list)
+    text_to_speech: Sources = Field(default_factory=list)
+    speech_match: Literal["near", "exact"] = "near"
+    speech_audio_to_llm: bool = False
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
@@ -443,11 +485,13 @@ class Config(BaseModel):
     include: Optional[List[str]] = None
     exclude: Optional[List[str]] = None
     event_attributes_json: Optional[str] = None
-    halt_duration: float = 0.1
     ai_self_heal: bool = False
     strict_element_match: bool = False
+    case_isolation: bool = Field(default=False, strict=True)
     ocr_while_waiting: bool = True
+    fallbacks_while_waiting: bool = True
     nl_agent: NLAgentConfig = Field(default_factory=NLAgentConfig)
+    decision_models: DecisionModelsConfig = Field(default_factory=DecisionModelsConfig)
     popup_rules: List[PopupRule] = Field(default_factory=list)
     permissions: Permissions = Field(default_factory=dict)
     devices: Dict[str, DeviceEntry] = Field(default_factory=dict)
@@ -505,6 +549,21 @@ class Config(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _decision_engines_are_enabled(self) -> "Config":
+        # A device with its own llm_models decides with those.
+        stacks = {identifier: entry.llm_models if entry.llm_models is not None else self.llm_models
+                  for identifier, entry in self.devices.items()} or {"": self.llm_models}
+        for feature, entry in self.decision_models.features.items():
+            for identifier, sources in stacks.items():
+                if not _enabled_engine(sources, entry.engine):
+                    device = f" of device {identifier}" if identifier else ""
+                    raise ValueError(
+                        f"decision_models.features.{feature}.engine: '{entry.engine}' is not an enabled entry"
+                        f" in the llm_models{device}"
+                    )
+        return self
+
+    @model_validator(mode="after")
     def _each_device_has_its_own_hardware(self) -> "Config":
         for kind, keys in _PHYSICAL_THING.items():
             users = {identifier: found for identifier in self.devices if (found := self._hardware(identifier, kind))}
@@ -515,7 +574,7 @@ class Config(BaseModel):
     def _hardware(self, identifier: str, kind: str) -> List[DependencyConfig]:
         """Each enabled ``kind`` source of a device that is hardware one device alone can use."""
         entry = self.devices[identifier]
-        elements = entry.elements_sources if entry.elements_sources is not None else self._shared_element_sources(identifier)
+        elements = entry.elements_sources if entry.elements_sources is not None else self._shared_sources(self.elements_sources, identifier)
         found = [source[kind] for source in [*entry.driver_sources, *elements] if kind in source and source[kind].enabled]
         if kind != "appium":
             return found
@@ -547,6 +606,7 @@ class Config(BaseModel):
         if not self.text_detection:
             self.text_detection = [
                 {"apple_vision": DependencyConfig(enabled=False, url=None, capabilities={})},
+                {"windows_ocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"rapidocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"easyocr": DependencyConfig(enabled=False, url=None, capabilities={})},
                 {"pytesseract": DependencyConfig(enabled=False, url=None, capabilities={})},
@@ -571,7 +631,8 @@ class Config(BaseModel):
         """The config of one device of the ``devices`` block: its entry laid over the top-level settings."""
         own = {field: value for field, value in self.devices[identifier]
                if field not in ("values", "lease") and value is not None}
-        own.setdefault("elements_sources", self._shared_element_sources(identifier))
+        own.setdefault("elements_sources", self._shared_sources(self.elements_sources, identifier))
+        own.setdefault("audio_sources", self._shared_sources(self.audio_sources, identifier))
         if "popup_rules" in own:
             # The first rule that matches wins, so the device's rules come before the shared ones.
             names = {rule.name for rule in own["popup_rules"]}
@@ -594,13 +655,13 @@ class Config(BaseModel):
         ]
         self.devices = {**self.devices, device: own.model_copy(update={"driver_sources": sources, "lease": None})}
 
-    def _shared_element_sources(self, identifier: str) -> Sources:
-        """The top-level element sources, without those of a driver that only another device has."""
+    def _shared_sources(self, sources: Sources, identifier: str) -> Sources:
+        """Top-level ``sources``, without those of a driver that only another device has."""
         drivers = {
             device: {name for source in entry.driver_sources for name, details in source.items() if details.enabled}
             for device, entry in self.devices.items()
         }
-        return sources_of_device(self.elements_sources, drivers, identifier)
+        return sources_of_device(sources, drivers, identifier)
 
     @property
     def capture_dir(self) -> Optional[str]:
@@ -614,12 +675,16 @@ class Config(BaseModel):
         return getattr(self, key, default)
 
 
+_SOURCE_DRIVERS = {"airhand": "ble"}
+
+
 def sources_of_device(sources: list, drivers: dict[str, set[str]], identifier: str) -> list:
-    """``sources`` without the element sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
+    """``sources`` without the sources of a driver that only another device has; ``drivers`` holds each device's enabled drivers."""
     of_others = set().union(*drivers.values()) - drivers[identifier]
-    # An element source is named after its driver: appium_find_element is for the appium driver.
+    # An element source is named after its driver (appium_find_element -> appium); airhand uses the ble board.
     return [kept for source in sources
-            if (kept := {name: details for name, details in source.items() if name.split("_")[0] not in of_others})]
+            if (kept := {name: details for name, details in source.items()
+                         if _SOURCE_DRIVERS.get(name, name.split("_")[0]) not in of_others})]
 
 
 def config_from(data: Mapping[str, Any]) -> Config:
@@ -628,35 +693,6 @@ def config_from(data: Mapping[str, Any]) -> Config:
         return Config(**data)
     except ValidationError as e:
         raise OpticsError(Code.E0501, message=invalid_fields(e, data)) from e
-
-
-def deep_merge(c1: Config, c2: Config) -> Config:
-    """
-    Recursively merge two Config objects, giving priority to c2.
-
-    Note on list-valued keys: a list in ``c2`` REPLACES the one in ``c1``
-    wholesale — it is not merged item-by-item. This matters for a project's
-    ``driver_sources``/``elements_sources`` etc.: a project that lists its
-    sources overrides the defaults' source list rather than appending to it.
-    """
-    d1 = c1.model_dump()
-    d2 = c2.model_dump()
-
-    def _merge_dicts(d1, d2):
-        merged = d1.copy()
-        for key, value in d2.items():
-            if (
-                isinstance(value, Mapping)
-                and key in merged
-                and isinstance(merged[key], Mapping)
-            ):
-                merged[key] = _merge_dicts(dict(merged[key]), dict(value))
-            else:
-                merged[key] = value
-        return merged
-
-    merged_dict = _merge_dicts(d1, d2)
-    return Config(**merged_dict)
 
 
 class ConfigHandler:
@@ -673,11 +709,13 @@ class ConfigHandler:
         "elements_sources",
         "text_detection",
         "image_detection",
-        "llm_models"
+        "llm_models",
+        "audio_sources",
+        "speech_to_text",
+        "text_to_speech",
     ]
 
     def __init__(self, config: Config):
-        self.project_name: Optional[str] = None
         if config.execution_output_path is None:
             if config.project_path is not None:
                 config.execution_output_path = os.path.join(
@@ -694,25 +732,6 @@ class ConfigHandler:
         self._precompute_enabled_configs()
         initialize_handlers(self.config)
 
-    def set_project(self, project_name: str) -> None:
-        self.project_name = project_name
-
-    def update_config(self, new_config: dict) -> None:
-        """
-        Update the current configuration with a new configuration dictionary or Config object.
-        This will merge the new configuration into the existing one.
-        """
-        current_config = self.config
-        if isinstance(new_config, dict):
-            new_config_obj = Config(**new_config)
-        elif isinstance(new_config, Config):
-            new_config_obj = new_config
-        else:
-            raise OpticsError(Code.E0503, message="new_config must be a dict or Config object")
-        merged_config = deep_merge(current_config, new_config_obj)
-        self.config = merged_config
-        self._precompute_enabled_configs()
-
     def _is_enabled(self, details: Any) -> bool:
         """Check if a configuration is enabled."""
         return details.enabled
@@ -726,15 +745,6 @@ class ConfigHandler:
                 for name, details in item.items()
                 if self._is_enabled(details)
             ]
-
-    def get_dependency_config(self, dependency_type: str, name: str) -> Optional[Dict[str, Any]]:
-        for item in getattr(self.config, dependency_type):
-            if name in item and item[name].enabled:
-                return {
-                    "url": item[name].url,
-                    "capabilities": item[name].capabilities
-                }
-        return None
 
     def get(self, key: str, default: Any = None) -> Any:
         if key in self.DEPENDENCY_KEYS:
