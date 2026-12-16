@@ -45,7 +45,7 @@ from optics_framework.common.caller_policy import (
 )
 from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows
 from optics_framework.common.runner.keyword_register import keyword_not_found
-from optics_framework.common.runner.step_params import public_params, split_store_as_params
+from optics_framework.common.runner.step_params import split_store_as_params
 from optics_framework.common import utils
 from optics_framework.common.utils import encode_numpy_to_base64, env_number, redact_url
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MOVED

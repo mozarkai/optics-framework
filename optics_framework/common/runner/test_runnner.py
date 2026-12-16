@@ -1307,7 +1307,6 @@ class TestRunner(Runner):
 
 def _fail(reason: str) -> NoReturn:
     """Fail the pytest case with the reason alone: its frames add nothing and would print their arguments unmasked."""
-    import pytest
 
     pytest.fail(mask_secrets(reason), pytrace=False)
 
@@ -1355,7 +1354,6 @@ class PytestRunner(TestRunner):
         pass
 
     async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
-        import pytest
 
         with test_context.case_scope(test_case):
             node = self._cases.get(test_case) or TestCaseNode(name=test_case)
@@ -1377,7 +1375,6 @@ class PytestRunner(TestRunner):
     def execute_test_case_sync(
         self, test_case: str, dry_run: bool = False
     ) -> TestCaseResult:
-        import pytest
 
         coro = self._run_case(test_case, dry_run)
         with self._loop_lock:
@@ -1412,7 +1409,6 @@ class PytestRunner(TestRunner):
 
     async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> int:
         """Run a test suite using pytest, generating test files and handling results; returns pytest's exit code."""
-        import pytest
 
         self._guard = SetupGuard()
         self._stop = None

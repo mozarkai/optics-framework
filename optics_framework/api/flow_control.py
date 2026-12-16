@@ -11,7 +11,6 @@ import os.path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 import json
-import csv
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
