@@ -84,9 +84,10 @@ class Tn3270Capabilities(BaseModel):
     @field_validator("back_key")
     @classmethod
     def _validate_back_key(cls, value: str) -> str:
-        if not value.strip():
+        key = _normalize_key(value)
+        if not key:
             raise ValueError("back_key must name a terminal key, such as PF3")
-        if _normalize_key(value) == "BACK":
+        if key == "BACK":
             raise ValueError("back_key must name a terminal key, such as PF3; BACK itself means go back")
         return value
 

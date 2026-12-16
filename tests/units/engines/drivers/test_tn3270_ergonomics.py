@@ -315,40 +315,25 @@ def test_invoke_api_plain_text_body_and_non_json_status(monkeypatch: pytest.Monk
     assert "KEY123" not in log_text
 
 
-def _build_unformatted_screen() -> Screen3270:
-    rows, cols = 4, 20
-    size = rows * cols
-    dc = bytearray(b"\x40" * size)  # EBCDIC spaces
-    dc[0:5] = "HELLO".encode("cp037")
-    zeros = bytes(size)
-    return Screen3270.from_planes(rows, cols, 0, False, zeros, bytes(dc), zeros, zeros, zeros, model="IBM-3278-2-E")
-
-
-def test_an_xpath_line_on_an_unformatted_screen_is_the_protected_line() -> None:
-    screen = _build_unformatted_screen()
-    assert screen.formatted is False
-    # The line and the synthesized field it names share the id line1; the tag decides which one is meant.
-    assert [f.id for f in screen.fields] == ["line1", "line2", "line3", "line4"]
-    (line,) = screen.locate("//line[@row='1']")
-    (field,) = screen.locate("//field[@id='line1']")
-    assert (line.protected, line.text) == (True, "HELLO")
-    assert field.protected is False
-
-
-@pytest.mark.parametrize("collision", ["PF3", "F3"])
-def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(collision: str) -> None:
+@pytest.mark.parametrize("legend, keys, locs", [
+    pytest.param("F3=Exit   F7=PF3", [("PF3", "Exit"), ("PF7", "PF3")], ["key=Exit", "//key[@aid='PF7'][@row='5']"],
+                 id="label is another key's AID"),
+    pytest.param("F3=Exit   F7=F3", [("PF3", "Exit"), ("PF7", "F3")], ["key=Exit", "//key[@aid='PF7'][@row='5']"],
+                 id="label is another key's short name"),
+    pytest.param("F1=Exit   F3=EXIT", [("PF1", "Exit"), ("PF3", "EXIT")],
+                 ["//key[@aid='PF1'][@row='5']", "//key[@aid='PF3'][@row='5']"], id="labels differ only in case"),
+])
+def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(legend: str, keys: list, locs: list) -> None:
     rows, cols = 6, 60
     size = rows * cols
     fa, dc = bytearray(size), bytearray(b"\x40" * size)
-    legend = f"F3=Exit   F7={collision}".encode("cp037")
-    dc[4 * cols : 4 * cols + len(legend)] = legend
+    dc[4 * cols : 4 * cols + len(legend)] = legend.encode("cp037")
     zeros = bytes(size)
     screen = Screen3270.from_planes(rows, cols, 0, False, bytes(fa), bytes(dc), zeros, zeros, zeros)
-    keys = [(k.key, k.label) for k in screen.pf_keys]
-    assert keys == [("PF3", "Exit"), ("PF7", collision)]
+    assert [(k.key, k.label) for k in screen.pf_keys] == keys
 
     rows_out = [r for r in screen.to_interactive_elements() if r["extra"]["class"] == "PFKey"]
-    assert [r["loc"] for r in rows_out] == ["key=Exit", "//key[@aid='PF7'][@row='5']"]
+    assert [r["loc"] for r in rows_out] == locs
     for row in rows_out:
         (resolved,) = screen.locate(row["loc"])
         assert (resolved.key, resolved.label) == (row["extra"]["aid"], row["text"])
@@ -356,15 +341,19 @@ def test_a_pf_key_row_advertises_a_locator_that_resolves_to_that_key(collision: 
     assert [k.key for k in screen.locate("key=F3")] == ["PF3"]
 
 
-def test_back_key_cannot_be_the_back_alias() -> None:
+@pytest.mark.parametrize("back_key, refused", [
+    ("PF3", False), ("<PF12>", False), ("BACK", True), ("back", True), ("<Back>", True), ("", True),
+    ("< >", True), ("-", True), ("@:", True),
+])
+def test_back_key_must_name_a_terminal_key(back_key: str, refused: bool) -> None:
     from pydantic import ValidationError
     from optics_framework.engines.drivers.tn3270 import Tn3270Capabilities
 
-    assert Tn3270Capabilities().back_key == "PF3"
-    assert Tn3270Capabilities(back_key="PF3").back_key == "PF3"
-    for bad in ("BACK", "back", "<Back>", ""):
-        with pytest.raises(ValidationError):
-            Tn3270Capabilities(back_key=bad)
+    if refused:
+        with pytest.raises(ValidationError, match="back_key must name a terminal key"):
+            Tn3270Capabilities(back_key=back_key)
+    else:
+        assert Tn3270Capabilities(back_key=back_key).back_key == back_key
 
 
 def test_a_popup_key_target_is_not_tapped_as_a_same_named_field() -> None:

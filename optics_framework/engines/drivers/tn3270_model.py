@@ -163,13 +163,12 @@ def _normalize_aid(target: str) -> str:
 def _pfkey_to_row(pf_key: PFKey, keys: tuple[PFKey, ...], cols: int, cell_w: int, cell_h: int) -> dict:
     (x1, y1), (x2, y2) = pf_key.bbox(cols, cell_w, cell_h)
     # ``key=<label>`` resolves by AID first, so a label another key uses as its AID must not be advertised that way.
-    label_counts: dict[str, int] = {}
-    for k in keys:
-        label_counts[k.label] = label_counts.get(k.label, 0) + 1
+    label = pf_key.label.casefold()
+    label_is_unique = sum(k.label.casefold() == label for k in keys) == 1
     label_is_other_aid = any(k is not pf_key and k.key == _normalize_aid(pf_key.label) for k in keys)
     loc = (
         f"key={pf_key.label}"
-        if label_counts.get(pf_key.label, 0) == 1 and not label_is_other_aid
+        if label_is_unique and not label_is_other_aid
         else f"//key[@aid='{pf_key.key}'][@row='{pf_key.row}']"
     )
     return {
@@ -465,6 +464,9 @@ class Screen3270:
         return next((f for f in self.fields if f.id == field_id), None)
 
     def resolve_input_field(self, field: Field3270) -> Optional[Field3270]:
+        if field.protected and not field.paired_id:
+            # A protected line or label with no input beside it; a same-id field on this screen is another target.
+            return None
         fresh = self.field_by_id(field.id) or field
         if not fresh.protected:
             return fresh
