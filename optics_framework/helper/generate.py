@@ -36,6 +36,7 @@ from optics_framework.helper.execute import device_problems, merge_project_popup
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 _ERROR_DEFS_KEY = "error_definitions"
 _ROBOT_END = "    END"
+_TEARDOWN_KEYWORDS = frozenset({"quit", "close_and_terminate_app"})
 # The texts that the config's bool reads as false.
 _OFF = frozenset({"0", "off", "f", "false", "n", "no"})
 
@@ -131,7 +132,8 @@ _CONFIG_SECTIONS = {
 _KEPT_SETTINGS = ("llm_models", "audio_sources", "speech_to_text", "text_to_speech", "audio_buffer_s", "speech_match", "speech_audio_to_llm")
 _PYTEST_RESERVED = frozenset(
     {"str", "os", "pytest", "Optics", "load_config", "resolve_config_file", "optics", "CONFIG", "ELEMENTS",
-     "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH"}
+     "POPUP_MODULES", "SESSION_DATA", "PROJECT_PATH", "EXECUTION_OUTPUT_PATH",
+     "detected", "_ERROR_CHECKED", "_check_on_screen_errors"}
 )
 _ROBOT_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _ROBOT_CONTROL_WORDS = frozenset(
@@ -531,23 +533,25 @@ def _pytest_detect_expr(devices: Mapping[str, Any]) -> str:
     return "optics.capture_and_detect(raise_on_error=True)"
 
 
-def _step_calls_quit(step_name: str, modules: Modules, seen: Optional[set[str]] = None) -> bool:
-    if "_".join(step_name.lower().split()) == "quit":
-        return True
-    visited = seen if seen is not None else set()
-    if step_name in visited or step_name not in modules:
-        return False
-    visited.add(step_name)
-    return any(_step_calls_quit(keyword, modules, visited) for keyword, _ in modules[step_name])
-
-
-def _pytest_error_teardown(devices: Mapping[str, Any]) -> str:
+def _pytest_error_helper(devices: Mapping[str, Any]) -> str:
     detect_expr = _pytest_detect_expr(devices)
+    return (
+        "_ERROR_CHECKED = [False]\n\n\n"
+        "def _check_on_screen_errors(optics: Optics) -> None:\n"
+        "    if _ERROR_CHECKED[0]:\n"
+        "        return\n"
+        "    _ERROR_CHECKED[0] = True\n"
+        f"    _found = {detect_expr}\n"
+        "    assert not _found, f\"On-screen errors detected: {_found}\"\n"
+    )
+
+
+def _pytest_error_teardown() -> str:
     return (
         "    try:\n"
         "        yield optics\n"
-        f"        detected = {detect_expr}\n"
-        "        assert not detected, f\"On-screen errors detected: {detected}\"\n"
+        "        if not _ERROR_CHECKED[0]:\n"
+        "            _check_on_screen_errors(optics)\n"
         "    finally:\n"
         "        optics.quit()\n"
     )
@@ -569,57 +573,37 @@ class PytestGenerator(TestFrameworkGenerator):
         devices = _devices(config)
         session = _session_data(modules, elements, config, error_definitions)
         has_errors = bool(session.get(_ERROR_DEFS_KEY))
-        quit_in_tests = self._any_quit_in_tests(test_cases, modules)
         session_setup = self._session_setup_code(session, has_errors)
-        teardown = _pytest_error_teardown(devices) if has_errors and not quit_in_tests else _PYTEST_DEFAULT_TEARDOWN
+        teardown = _pytest_error_teardown() if has_errors else _PYTEST_DEFAULT_TEARDOWN
         module_funcs = {name: names.module(name) for name in modules}
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(elements, config),
             self._generate_elements(elements),
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
+            *([_pytest_error_helper(devices)] if has_errors else []),
             _PYTEST_SETUP.format(session=session_setup, teardown=teardown),
             "# Module functions\n",
             *(
-                self._generate_module_function(module_funcs[name], steps, elements, module_funcs, runtime_names)
+                self._generate_module_function(module_funcs[name], steps, elements, module_funcs, runtime_names, has_errors)
                 for name, steps in modules.items()
             ),
             "# Test functions\n",
-            *self._generate_test_functions(test_cases, modules, module_funcs, names, devices, has_errors, quit_in_tests),
+            *(
+                self._generate_test_function(
+                    names.test(test_case_name),
+                    [(module_funcs[step], getattr(step, "device", None) if devices else None) for step in steps],
+                )
+                for test_case_name, steps in test_cases.items()
+            ),
         ]
         return "\n".join(code_parts)
 
     @staticmethod
-    def _any_quit_in_tests(test_cases: TestCases, modules: Modules) -> bool:
-        return any(_step_calls_quit(str(step), modules) for steps in test_cases.values() for step in steps)
-
-    @staticmethod
     def _session_setup_code(session: Dict[str, Any], has_errors: bool) -> str:
         base = _PYTEST_SESSION_SETUP if session else ""
-        return base + (_PYTEST_ERROR_SETUP if has_errors else "")
-
-    def _generate_test_functions(
-        self,
-        test_cases: TestCases,
-        modules: Modules,
-        module_funcs: Mapping[str, str],
-        names: _Identifiers,
-        devices: Mapping[str, Any],
-        has_errors: bool,
-        quit_in_tests: bool,
-    ) -> list[str]:
-        detect_expr = _pytest_detect_expr(devices) if has_errors and quit_in_tests else ""
-        return [
-            self._generate_test_function(
-                names.test(test_case_name),
-                [
-                    (module_funcs[step], getattr(step, "device", None) if devices else None, _step_calls_quit(str(step), modules))
-                    for step in steps
-                ],
-                detect_expr=detect_expr,
-            )
-            for test_case_name, steps in test_cases.items()
-        ]
+        reset = "    _ERROR_CHECKED[0] = False\n" if has_errors else ""
+        return base + (_PYTEST_ERROR_SETUP if has_errors else "") + reset
 
     def _generate_config(self, elements: Elements, config: Config) -> str:
         sections = _written_sections(elements, self._sanitize_config(config))
@@ -678,6 +662,7 @@ class PytestGenerator(TestFrameworkGenerator):
         elements: Elements,
         module_funcs: Mapping[str, str],
         runtime_names: set[str],
+        has_errors: bool = False,
     ) -> str:
         lines = [f"def {func_name}(optics: Optics) -> None:"]
         for keyword, params in steps:
@@ -685,6 +670,8 @@ class PytestGenerator(TestFrameworkGenerator):
                 lines.append(f"    {module_funcs[keyword]}(optics)")
                 continue
             method_name = self._method_name(keyword)
+            if has_errors and method_name in _TEARDOWN_KEYWORDS:
+                lines.append("    _check_on_screen_errors(optics)")
             clean_params, store_as = split_store_as(params)
             param_str = ", ".join(self._resolve_params(clean_params, elements, method_name, runtime_names))
             call = f"optics.{method_name}({param_str})"
@@ -693,21 +680,13 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         return "\n".join(lines) + "\n"
 
-    def _generate_test_function(
-        self,
-        func_name: str,
-        calls: list[tuple[str, Optional[str], bool]],
-        detect_expr: str = "",
-    ) -> str:
+    def _generate_test_function(self, func_name: str, calls: list[tuple[str, Optional[str]]]) -> str:
         """One test function; a module of a step that names a device gets the handle of that device."""
         lines = [f"def {func_name}(optics):"]
-        for module_func, device, calls_quit in calls:
-            if detect_expr and calls_quit:
-                lines.append(f"    detected = {detect_expr}")
-                lines.append("    assert not detected, f\"On-screen errors detected: {detected}\"")
-            lines.append(
-                f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
-            )
+        lines.extend(
+            f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
+            for module_func, device in calls
+        )
         return "\n".join(lines) + "\n"
 
 
@@ -863,7 +842,7 @@ class RobotGenerator(TestFrameworkGenerator):
         for module_name, steps in modules.items():
             lines.append(_robot_cell(str(module_name)))
             for keyword, params in steps:
-                self._append_robot_step(lines, keyword, params, modules, keys, runtime_names)
+                self._append_robot_step(lines, keyword, params, modules, keys, runtime_names, has_errors)
             lines.append("")
         return "\n".join(lines)
 
@@ -875,9 +854,12 @@ class RobotGenerator(TestFrameworkGenerator):
         modules: Modules,
         keys: dict[str, str],
         runtime_names: set[str],
+        has_errors: bool = False,
     ) -> None:
         method = self._method_name(keyword)
         name = " ".join(keyword.split())
+        if has_errors and keyword not in modules and method in _TEARDOWN_KEYWORDS:
+            lines.append("    Check On Screen Errors")
         if method == "evaluate" and keyword not in modules:
             # Robot also has a built-in Evaluate with a different signature.
             name = "optics_framework.optics.Optics.Evaluate"
@@ -896,6 +878,7 @@ class RobotGenerator(TestFrameworkGenerator):
         lines.append("    " + "    ".join(cells))
 
     def _robot_setup_lines(self, session: Dict[str, Any], has_errors: bool) -> List[str]:
+        reset = ["    BuiltIn.Set Suite Variable    ${OPTICS_ERROR_CHECKED}    ${False}"] if has_errors else []
         return [
             "*** Keywords ***",
             "Setup Optics",
@@ -903,6 +886,7 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Set To Dictionary    ${config}    project_path=${EXECDIR}",
             "    Setup    config=${config}",
             *(self._session_setup(has_errors=has_errors) if session else []),
+            *reset,
             "",
         ]
 
@@ -923,9 +907,14 @@ class RobotGenerator(TestFrameworkGenerator):
                 _ROBOT_END,
             ]
         return [
-            "Quit Optics",
+            "Check On Screen Errors",
+            "    BuiltIn.Return From Keyword If    ${OPTICS_ERROR_CHECKED}",
+            "    BuiltIn.Set Suite Variable    ${OPTICS_ERROR_CHECKED}    ${True}",
             *detect,
             "    BuiltIn.Run Keyword And Continue On Failure    BuiltIn.Should Be Empty    ${detected}    On-screen errors detected: ${detected}",
+            "",
+            "Quit Optics",
+            "    Check On Screen Errors",
             "    Quit",
         ]
 

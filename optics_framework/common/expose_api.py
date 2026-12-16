@@ -14,7 +14,7 @@ import hashlib
 import threading
 import wave
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
@@ -1354,10 +1354,19 @@ async def replace_error_definitions(session_id: str, body: ErrorDefinitionsUpdat
     """
     session = _require_session(session_id)
     with _as_http():
-        definitions = parse_error_definitions(body.error_definitions)
-    for sharing in _sharing(session):
-        sharing.error_definitions = definitions
-    return {"error_definitions": len(definitions.get_all())}
+        parsed = parse_error_definitions(body.error_definitions)
+    group = getattr(session, "group", session)
+    lock = getattr(group, "_error_lock", None) or nullcontext()
+    with lock:
+        shared = _sharing(session)
+        store = next((s.error_definitions for s in shared if s.error_definitions is not None), None)
+        if store is None:
+            store = ErrorDefinitions()
+        store.errors.clear()
+        store.errors.update(parsed.get_all())
+        for sharing in shared:
+            sharing.error_definitions = store
+    return {"error_definitions": len(store.get_all())}
 
 
 @app.put(

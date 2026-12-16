@@ -611,20 +611,22 @@ class Verifier:
                 raise OpticsError(Code.E0501, message=f"Invalid JSON in add_error_definitions: {e}") from e
         parsed = parse_error_definitions(raw)
         group = getattr(self.session, "group", None) or self.session
-        devices = getattr(group, "devices", None) or {}
-        sessions = [group, *devices.values()]
-        definitions = getattr(sessions[0], "error_definitions", None)
-        if not isinstance(definitions, ErrorDefinitions):
-            definitions = ErrorDefinitions()
-            for session in sessions:
-                session.error_definitions = definitions
-        definitions.errors.update(parsed.get_all())
+        lock = getattr(group, "_error_lock", None) or nullcontext()
+        with lock:
+            devices = getattr(group, "devices", None) or {}
+            sessions = [group, *devices.values()]
+            definitions = getattr(sessions[0], "error_definitions", None)
+            if not isinstance(definitions, ErrorDefinitions):
+                definitions = ErrorDefinitions()
+                for session in sessions:
+                    session.error_definitions = definitions
+            definitions.errors.update(parsed.get_all())
 
     def capture_and_detect(
         self,
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
-        raise_on_error: bool = False,
+        raise_on_error: bool | str = False,
     ) -> List[dict[str, Any]]:
         """Capture visible screen text (page source or OCR fallback) and match configured error definitions."""
         error_defs = getattr(self.session, "error_definitions", None)
@@ -640,6 +642,6 @@ class Verifier:
             )
         except Exception as e:
             internal_logger.warning("capture_and_detect failed: %s", e)
-            if raise_on_error:
+            if utils.to_bool(raise_on_error, False):
                 raise
             return []

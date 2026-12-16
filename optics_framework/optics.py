@@ -630,7 +630,7 @@ class Optics:
         self,
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
-        raise_on_error: bool = False,
+        raise_on_error: bool | str = False,
     ) -> List[Dict[str, Any]]:
         """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 

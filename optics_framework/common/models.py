@@ -411,12 +411,12 @@ def _add_code_definitions(definitions: ErrorDefinitions, code: str, raw_rows: An
     for meta in rows:
         if not isinstance(meta, dict):
             raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] must map to a rule dict or list of rule dicts")
-        match_string = str(meta.get("match_string", ""))
-        if not match_string.strip():
+        raw_match = meta.get("match_string", "")
+        if raw_match is None or not str(raw_match).strip():
             raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] requires a non-empty 'match_string'")
         definitions.add_match(
             code,
-            match_string=match_string,
+            match_string=str(raw_match),
             description=str(meta.get("description", "")),
             severity=str(meta.get("severity", "")),
         )

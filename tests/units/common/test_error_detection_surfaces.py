@@ -85,7 +85,7 @@ def test_verifier_error_definitions_and_capture_across_device_group():
     assert (found[0]["error_code"], found[0]["detected_at"], found[0]["test_case"]) == ("E500", "mcp_check", "Checkout")
 
 
-@pytest.mark.parametrize("bad_input", ["{bad json", {"": {_MATCH: "x"}}, {"E1": {_MATCH: ""}}])
+@pytest.mark.parametrize("bad_input", ["{bad json", {"": {_MATCH: "x"}}, {"E1": {_MATCH: ""}}, {"E1": {_MATCH: None}}])
 def test_verifier_rejects_invalid_error_definitions(bad_input):
     verifier = _fake_verifier(SimpleNamespace(devices={}, error_definitions=None))
     with pytest.raises(OpticsError) as exc:
@@ -106,8 +106,11 @@ def test_verifier_capture_and_detect_returns_empty_when_unconfigured_or_screen_f
     verifier.add_error_definitions({"E500": {_MATCH: _ERR_TEXT}})
     verifier.strategy_manager.read_screen_text.side_effect = RuntimeError("driver lost")
     assert verifier.capture_and_detect() == []
+    assert verifier.capture_and_detect(raise_on_error="False") == []
     with pytest.raises(RuntimeError):
         verifier.capture_and_detect(raise_on_error=True)
+    with pytest.raises(RuntimeError):
+        verifier.capture_and_detect(raise_on_error="True")
 
 
 def test_pytest_runner_detects_end_of_run_screen_error(tmp_path, monkeypatch):
@@ -292,14 +295,28 @@ def test_generate_pytest_single_device_and_quit_teardown_order(tmp_path):
     assert "in ['phone']" in single_dev
 
     (tmp_path / "modules.csv").write_text(
-        "module_name,module_step,param_1,param_2\nPassMod,Evaluate,${ok},1\nCloseMod,Quit,,\n",
+        "module_name,module_step,param_1,param_2\n"
+        "PassMod,Evaluate,${ok},1\n"
+        "Quit,Evaluate,${dismissed},1\n"
+        "detected,Evaluate,${hit},1\n"
+        "CloseMod,Close And Terminate App,,\n",
         encoding="utf-8",
     )
     (tmp_path / "test_cases.csv").write_text(
-        "test_case,test_step\nCheckout,PassMod\nSuite Teardown,CloseMod\n",
+        "test_case,test_step\nCheckout,PassMod\nCheckout,Quit\nCheckout,detected\nSuite Teardown,CloseMod\n",
         encoding="utf-8",
     )
     generate_test_file(str(tmp_path), framework="pytest", on=["phone"])
     with_quit = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
     ast.parse(with_quit)
-    assert with_quit.index("capture_and_detect(raise_on_error=True)") < with_quit.index("closemod(optics.device('phone'))")
+    close_start = with_quit.index("def closemod(optics: Optics)")
+    close_body = with_quit[close_start:]
+    assert close_body.index("_check_on_screen_errors(optics)") < close_body.index("optics.close_and_terminate_app()")
+    assert "def quit(optics: Optics)" in with_quit
+    assert "_check_on_screen_errors(optics)" not in with_quit[with_quit.index("def quit(optics: Optics)"):close_start]
+    assert "def detected_2(optics: Optics)" in with_quit
+
+    generate_test_file(str(tmp_path), framework="robot", on=["phone"])
+    robot_quit = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.robot").read_text(encoding="utf-8")
+    close_robot = robot_quit[robot_quit.index("\nCloseMod\n"):]
+    assert close_robot.index("Check On Screen Errors") < close_robot.index("Close And Terminate App")
