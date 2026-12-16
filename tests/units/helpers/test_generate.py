@@ -202,7 +202,8 @@ class TestGenerateTestFile:
 
         result = self._run_generated(csv_project, framework, extension)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "'n': ['1', '5']" in _generated_output(csv_project, framework).replace('"', "'")
+        # Pytest writes the store as a Python literal, Robot as compact JSON.
+        assert "'n':['1','5']" in _generated_output(csv_project, framework).replace('"', "'").replace(" ", "")
 
     @staticmethod
     def _run_generated(csv_project, framework, extension):
