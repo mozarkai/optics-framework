@@ -41,10 +41,90 @@ _FRAME_BOX_JS = """el => {
 _ALIASES = {"loc=css:": "css=", "loc=role:": "role=", "testid=": "data-testid="}
 _SEMANTIC_PREFIXES = {"text=": "text", "label=": "label", "placeholder=": "placeholder", "alt=": "alt", "title=": "title"}
 _POLL_INTERVAL_S = 0.25
+# One in-page pass over every element answering, per candidate spec, the visible match indexes
+# the per-candidate probe would find. Visibility is the shared rule (VISIBLE_RECTS_JS); text
+# matches are innermost-only, as Playwright's text engine returns them.
+_BATCH_PROBE_JS = r"""(els, arg) => {
+    const rects = (""" + VISIBLE_RECTS_JS + r""")(els, arg.onScreen);
+    const norm = (s) => (s == null ? "" : String(s).replace(/\s+/g, " ").trim());
+    const fullText = (el) => norm(el.innerText !== undefined ? el.innerText : el.textContent);
+    const labelledByText = (el) => {
+        const labelledby = el.getAttribute("aria-labelledby");
+        if (!labelledby) return "";
+        return labelledby.split(/\s+/).filter(Boolean).map((id) => {
+            const ref = el.ownerDocument.getElementById(id);
+            return ref ? ref.textContent : "";
+        }).join(" ");
+    };
+    const labelText = (el) => {
+        if (el.tagName === "LABEL") return "";  // get_by_label returns the labelled control, never the label
+        const aria = el.getAttribute("aria-label");
+        if (aria) return aria;
+        const by = labelledByText(el);
+        if (norm(by)) return by;
+        if (el.id) for (const lab of el.ownerDocument.querySelectorAll("label")) if (lab.htmlFor === el.id) return lab.textContent;
+        const wrap = el.closest("label");
+        return wrap ? wrap.textContent : "";
+    };
+    const accName = (el) => {
+        const aria = el.getAttribute("aria-label");
+        if (aria) return aria;
+        const by = labelledByText(el);
+        if (norm(by)) return by;
+        if (el.tagName === "INPUT") return el.value || el.getAttribute("alt") || el.getAttribute("title") || "";
+        const own = el.innerText !== undefined ? el.innerText : el.textContent || "";
+        const alts = Array.from(el.querySelectorAll("img")).map((img) => img.getAttribute("alt") || "").join(" ");
+        return norm(own + " " + alts) ? own + " " + alts : el.getAttribute("title") || "";
+    };
+    const textCache = new Map();
+    const fullTextOf = (i) => {
+        if (!textCache.has(i)) textCache.set(i, fullText(els[i]));
+        return textCache.get(i);
+    };
+    const valueOf = (el, kind, i) => {
+        if (kind === "text") return fullTextOf(i);
+        if (kind === "label") return labelText(el);
+        if (kind === "placeholder") return el.getAttribute("placeholder") || "";
+        if (kind === "alt") return el.getAttribute("alt") || "";
+        if (kind === "title") return el.getAttribute("title") || "";
+        return accName(el);
+    };
+    const roleOk = (el, kind) => {
+        if (kind !== "button" && kind !== "link") return true;
+        if (el.closest('[aria-hidden="true"]')) return false;  // get_by_role skips the hidden subtree
+        const role = el.getAttribute("role");
+        if (role) return role === kind;  // an explicit role replaces the native one
+        if (kind === "button") return el.tagName === "BUTTON"
+            || (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase()));
+        return el.tagName === "A" && el.hasAttribute("href");
+    };
+    const isMatch = (el, spec, i) => {
+        if (!roleOk(el, spec.kind)) return false;
+        const v = norm(valueOf(el, spec.kind, i));
+        const needle = norm(spec.value);
+        if (!needle) return false;
+        return spec.exact ? v === needle : v.toLowerCase().includes(needle.toLowerCase());
+    };
+    return arg.specs.map((spec) => {
+        // Innermost first, then visibility: a clipped innermost match must not let its
+        // visible ancestor stand in for it, as the text engine returns only the innermost.
+        const matched = els.map((el, i) => (isMatch(el, spec, i) ? i : -1)).filter((i) => i >= 0);
+        const innermost = spec.kind === "text"
+            ? matched.filter((i) => !matched.some((j) => j !== i && els[i].contains(els[j])))
+            : matched;
+        // Positions within this candidate's full match list: the indexes locator.nth() picks by
+        // (a hidden match before a visible one still occupies its position, as in probing).
+        const positions = [];
+        innermost.forEach((elIndex, position) => { if (rects[elIndex] !== null) positions.push(position); });
+        return positions;
+    });
+}"""
 
 
-def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
-    # Exact matches of every kind come before partial ones.
+def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[tuple[Any, dict]]:
+    # Exact matches of every kind come before partial ones. Each locator carries the spec the
+    # batched probe (below) matches in the page, so probing costs one round trip per frame
+    # instead of one per candidate per poll.
     builders = {
         "text": lambda e: page.get_by_text(value, exact=e),
         "label": lambda e: page.get_by_label(value, exact=e),
@@ -55,17 +135,20 @@ def _semantic(page: Any, value: str, kinds: tuple, exact: bool) -> list[Any]:
         "link": lambda e: page.get_by_role("link", name=value, exact=e),
     }
     passes = (True,) if exact else (True, False)
-    return [builders[kind](e) for e in passes for kind in kinds]
+    return [
+        (builders[kind](e), {"kind": kind, "value": value, "exact": e})
+        for e in passes for kind in kinds
+    ]
 
 
-def _prefixed(page: Any, element: str, exact: bool) -> list[Any] | None:
+def _prefixed(page: Any, element: str, exact: bool) -> list[tuple[Any, dict | None]] | None:
     """The locators a prefixed ``element`` names, or ``None`` when it has no known prefix."""
     if (value := utils.strip_prefix(element, "xpath=")) is not None:
-        return [page.locator(f"xpath={value}")]
+        return [(page.locator(f"xpath={value}"), None)]
     if (value := utils.strip_prefix(element, "css=")) is not None:
-        return [page.locator(value)]
+        return [(page.locator(value), None)]
     if (value := utils.strip_prefix(element, "loc=href:")) is not None:
-        return [page.locator(f"[href={json.dumps(value, ensure_ascii=False)}]")]
+        return [(page.locator(f"[href={json.dumps(value, ensure_ascii=False)}]"), None)]
     for prefix, kind in _SEMANTIC_PREFIXES.items():
         if (value := utils.strip_prefix(element, prefix)) is not None:
             inner = utils.unquote(value)
@@ -83,6 +166,11 @@ def _framed(scope: Any, element: str) -> tuple[Any, str]:
 
 def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
     """The locators ``element`` may mean, most specific first; ``page`` may also be a frame."""
+    return [locator for locator, _spec in _candidates_and_specs(page, element, exact=exact)]
+
+
+def _candidates_and_specs(page: Any, element: str, *, exact: bool = False) -> list[tuple[Any, dict | None]]:
+    """``element``'s locators paired with their batched-probe spec (``None`` where not batchable)."""
     page, element = _framed(page, element.strip())
     for alias, prefix in _ALIASES.items():
         if (value := utils.strip_prefix(element, alias)) is not None:
@@ -90,14 +178,14 @@ def candidates(page: Any, element: str, *, exact: bool = False) -> list[Any]:
     if (found := _prefixed(page, element, exact)) is not None:
         return found
     if element.lower().startswith(_ENGINE_PREFIXES):
-        return [page.locator(element)]
+        return [(page.locator(element), None)]
     element_type = utils.determine_element_type(element)
     if element_type == "XPath":
-        return [page.locator(f"xpath={element}")]
+        return [(page.locator(f"xpath={element}"), None)]
     text_kinds = ("text", "label", "placeholder", "button", "link")
     if element_type == "CSS":
         # Values like "#Trending" or "p.m." look like CSS but are often visible text.
-        return [page.locator(element), *_semantic(page, element, text_kinds, exact)]
+        return [(page.locator(element), None), *_semantic(page, element, text_kinds, exact)]
     return _semantic(page, element, text_kinds, exact)
 
 
@@ -194,12 +282,40 @@ def _first_in_frames(
     for scope in _frames(page, element, visible_only, run):
         # A frame found here has a rendered iframe; a named one is checked, and on screen any frame is clipped by its iframes.
         framed = named or (on_screen and scope is not page)
-        options = candidates(scope, element, exact=exact)
-        match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
+        pairs = _candidates_and_specs(scope, element, exact=exact)
+        options = [locator for locator, _spec in pairs]
+        specs = [spec for _locator, spec in pairs]
+        if visible_only and not framed and all(spec is not None for spec in specs):
+            match, count = _first_match_batched(scope, options, specs, index - seen, on_screen, run)
+        else:
+            match, count = _first_match(options, index - seen, visible_only, on_screen, run, framed)
         if match is not None:
             return match, seen + count
         seen += count
     return None, seen
+
+
+def _first_match_batched(
+    scope: Any, options: list[Any], specs: list[dict], index: int, on_screen: bool, run: Callable,
+) -> tuple[Any | None, int]:
+    """``_first_match`` with every candidate probed in one in-page pass; same winner and counts."""
+    try:
+        hits_per_candidate = run(
+            scope.locator("*").evaluate_all(_BATCH_PROBE_JS, {"specs": specs, "onScreen": on_screen})
+        )
+    except PlaywrightError as e:
+        if Playwright.is_dead_session_error(e):
+            raise
+        return _first_match(options, index, True, on_screen, run)  # the page refused the batch: probe as before
+    counted = 0
+    for locator, hits in zip(options, hits_per_candidate):
+        if not hits:
+            continue
+        if not counted:
+            counted = len(hits)  # the most specific candidate that matches is what the document holds
+        if len(hits) > index:
+            return locator.nth(hits[index]), len(hits)
+    return None, counted
 
 
 def _first_match(
