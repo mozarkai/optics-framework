@@ -1353,6 +1353,10 @@ def test_sdk_failed_conversion_keeps_the_matched_value_private(orders_sdk):
     network_checks.check_failed_conversion_keeps_the_matched_value_private(orders_sdk, SHOP_SEARCH)
 
 
+def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
+    network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
+
+
 # The page tells what it sees itself: a second debugger on the tab would end what the run holds on it.
 REACHES_ITS_SERVER = "fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"
 DARK = "return matchMedia('(prefers-color-scheme: dark)').matches"

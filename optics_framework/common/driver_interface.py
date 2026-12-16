@@ -272,6 +272,14 @@ class DriverInterface(ABC):
         """Claim the first completed matching response whose request began after the last action."""
         self._unsupported("wait_for_response")
 
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        """Answer each fetch or XHR request that fits ``url`` with this response; the newest mock that fits wins."""
+        self._unsupported("mock_response")
+
+    def clear_mocks(self) -> None:
+        """Let every request reach its server again."""
+        self._unsupported("clear_mocks")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 
