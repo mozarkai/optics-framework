@@ -62,6 +62,10 @@ LOCKED_METHODS = frozenset({
     "cdp.uploadFiles",
     "dialog.arm",
     "dialog.disarm",
+    # A tab's response capture is the run's that holds it: another run neither resets nor reads it.
+    "network.arm",
+    "network.take",
+    "network.body",
 })
 IDLE_EXIT_S = 600.0
 _IDLE_CHECK_S = 30.0

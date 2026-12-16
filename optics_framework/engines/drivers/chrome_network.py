@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from math import isfinite
+from time import monotonic
 from typing import Any
 
 from optics_framework.common.error import Code, OpticsError
@@ -20,6 +22,10 @@ _READ_TIMEOUT_MS = 5_000
 Rpc = Callable[..., Any]
 
 
+class _OutOfTime(Exception):
+    """The wait's time ran out before a body was read: its event waits for the next read."""
+
+
 class ChromeNetwork:
     """The fetch and XHR responses of the tab a chrome session last armed.
 
@@ -33,6 +39,8 @@ class ChromeNetwork:
         self._responses = CdpResponses(self._capture)
         self.tab: int | None = None
         self._next_seq = 0
+        # Events taken from the extension that no read has yet had time for, oldest first.
+        self._backlog: deque[dict[str, Any]] = deque()
         self._refusal: str | None = None
 
     def arm(self, tab_id: int) -> None:
@@ -91,24 +99,47 @@ class ChromeNetwork:
         if tab_id != self.tab:
             # No action armed the tab, so no request on it counts: the wait times out at once.
             return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
-        return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=lambda: self._read_events(tab_id))
+        # Even a zero-second wait reads the tab's events once, in the time one read may take.
+        deadline = monotonic() + (timeout_s or _READ_TIMEOUT_MS / 1000)
 
-    def _read_events(self, tab_id: int) -> None:
+        def poll() -> None:
+            self._read_events(tab_id, deadline)
+
+        if not timeout_s:
+            poll()
+            return self._capture.wait_sync(tab_id, url, method, status, timeout_s)
+        return self._capture.wait_sync(tab_id, url, method, status, timeout_s, poll=poll, deadline=deadline)
+
+    def _read_events(self, tab_id: int, deadline: float) -> None:
+        """Take the tab's new events and record them in order, until a body read finds the wait's time is up: that
+        event and the ones after it wait for the next read."""
         taken = self._rpc("network.take", {"tabId": tab_id, "sinceSeq": self._next_seq}, timeout_ms=_READ_TIMEOUT_MS)
-        if not isinstance(taken, dict):
-            return
-        for event in taken.get("events") or ():
-            if isinstance(event, dict) and isinstance(event.get("method"), str) and isinstance(event.get("params"), dict):
-                self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id))
-        next_seq = taken.get("nextSeq")
-        if isinstance(next_seq, int) and not isinstance(next_seq, bool):
-            self._next_seq = next_seq
+        if isinstance(taken, dict):
+            self._backlog.extend(
+                event for event in taken.get("events") or ()
+                if isinstance(event, dict) and isinstance(event.get("method"), str) and isinstance(event.get("params"), dict)
+            )
+            next_seq = taken.get("nextSeq")
+            if isinstance(next_seq, int) and not isinstance(next_seq, bool):
+                self._next_seq = next_seq
+        while self._backlog:
+            event = self._backlog[0]
+            try:
+                self._responses.event(tab_id, event["method"], event["params"], lambda request_id: self._read_body(tab_id, request_id, deadline))
+            except _OutOfTime:
+                return
+            self._backlog.popleft()
 
-    def _read_body(self, tab_id: int, request_id: str) -> bytes | None:
+    def _read_body(self, tab_id: int, request_id: str, deadline: float) -> bytes | None:
+        left_ms = int((deadline - monotonic()) * 1000)
+        if left_ms <= 0:
+            raise _OutOfTime
         try:
-            body = self._rpc("network.body", {"tabId": tab_id, "requestId": request_id}, timeout_ms=_READ_TIMEOUT_MS)
+            body = self._rpc("network.body", {"tabId": tab_id, "requestId": request_id}, timeout_ms=min(_READ_TIMEOUT_MS, left_ms))
         except OpticsError as error:
             raise_if_session_dead(error)
+            if monotonic() >= deadline:
+                raise _OutOfTime from error
             # Chrome evicts old bodies and does not keep every response.
             return None
         return decode_body(body)
