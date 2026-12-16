@@ -13,6 +13,8 @@ import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit, urlunsplit
@@ -24,7 +26,7 @@ from optics_framework.common.logging_config import (
     mask_secret_values, register_marked_secret,
 )
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.text_match import holds_words, same_label
+from optics_framework.common.text_match import close_label, holds_words, same_label
 
 OUTPUT_PATH_NOT_SET_MSG = "output_dir is required. Pass it from the session's execution_output_path."
 
@@ -626,9 +628,22 @@ def warn_if_ambiguous(element: str, count: int, index: int) -> None:
         )
 
 
+_absence_check: ContextVar[bool] = ContextVar("absence_check", default=False)
+
+
+@contextmanager
+def absence_check() -> Iterator[None]:
+    """Inside, compare_text takes no typo: a check that a text is gone must not see it in a text spelled close to it."""
+    token = _absence_check.set(True)
+    try:
+        yield
+    finally:
+        _absence_check.reset(token)
+
+
 def compare_text(given_text, target_text, strict: bool = False):
     """Whether ``given_text`` shows ``target_text``: the same text ignoring case, else, unless ``strict``,
-    the same label once normalized or its words, whole and side by side."""
+    the same label once normalized, its words whole and side by side, or, outside an absence check, the label with typos."""
     given, target = given_text.strip().lower(), target_text.strip().lower()
     if not given or not target:
         return False
@@ -636,7 +651,9 @@ def compare_text(given_text, target_text, strict: bool = False):
         return True
     if strict:
         return False
-    return same_label(given_text, target_text) or holds_words(given_text, target_text)
+    if same_label(given_text, target_text) or holds_words(given_text, target_text):
+        return True
+    return not _absence_check.get() and close_label(given_text, target_text)
 
 
 _stamp_lock = threading.Lock()
