@@ -88,6 +88,9 @@ def _give_up(interval: float, deadline: float) -> bool:
     left = deadline - time.monotonic()
     if left <= 0 or _seen_elsewhere():
         return True
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return True
     waiter = _waiter.get()
     if waiter is None:
         time.sleep(min(interval, left))
