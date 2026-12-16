@@ -1168,6 +1168,21 @@ class Optics:
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """Cut the network (offline) or give it back (online)."""
 
+    @keyword("Mock Response")
+    @_forwards("action_keyword")
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """Answer the app's fetch and XHR requests to a URL with a made-up response."""
+
+    @keyword("Clear Mocks")
+    @_forwards("action_keyword")
+    def clear_mocks(self) -> None:
+        """Remove every mock of Mock Response."""
+
+    @keyword("Use Virtual Authenticator")
+    @_forwards("action_keyword")
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:

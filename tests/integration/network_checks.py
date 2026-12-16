@@ -87,3 +87,31 @@ def check_decoded_size_controls_response_capture(sdk, route, expected):
     response = sdk.wait_for_response(route)
     assert response["status"] == 200
     assert response.get("reason", response["body"]) == expected
+
+
+def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
+    sdk.mock_response("**/api/*", "200", "late")
+    sdk.mock_response("/api/orders", "503", '{"error": "down"}')
+    sdk.mock_response("/api/orders", "503", '{"error": "newest"}')
+    sdk.launch_app(sdk.execute_script("return location.href"))
+    sdk.execute_script("fetch('/api/orders')")
+    mocked = sdk.wait_for_response("/api/orders")
+    assert (mocked["status"], mocked["body"]) == (503, {"error": "newest"})
+    sdk.execute_script("fetch('/api/fail')")
+    by_glob = sdk.wait_for_response("/api/fail")
+    assert (by_glob["status"], by_glob["body"]) == (200, "late")
+
+    # Cross-origin JSON POST sends a CORS preflight OPTIONS request that the fixture server refuses with 501.
+    other_origin = sdk.execute_script("return location.origin.replace('127.0.0.1', 'localhost')")
+    sdk.mock_response("**/api/cross", "201", '{"ok": true}')
+    cross = sdk.execute_script(
+        f"return fetch('{other_origin}/api/cross', "
+        "{method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})"
+        ".then(async r => [r.status, await r.json()])"
+    )
+    assert cross == [201, {"ok": True}]
+
+    sdk.clear_mocks()
+    sdk.execute_script("fetch('/api/orders')")
+    served = sdk.wait_for_response("/api/orders")
+    assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
