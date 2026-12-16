@@ -53,9 +53,13 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
                 contender.launch_app()
             assert locked.value.code == Code.E0401
             assert "lock-" not in locked.value.message
-            with pytest.raises(BridgeError) as taken:
-                client.request("tabs.disown", {"tabId": TAB["tab"]["id"]})
-            assert taken.value.code == "locked"
+            # Another run can neither take the tab nor reset, read or drain its response capture.
+            refused = []
+            for method in ("tabs.disown", "network.arm", "network.take", "network.body"):
+                with pytest.raises(BridgeError) as taken:
+                    client.request(method, {"tabId": TAB["tab"]["id"]})
+                refused.append(taken.value.code)
+            assert refused == ["locked"] * 4
         finally:
             if owner:
                 kill_pid(owner)
