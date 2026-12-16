@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
 from lxml import etree
-from optics_framework.common.logging_config import internal_logger
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
@@ -495,12 +495,12 @@ class UIHelper:
     def _try_xpath_match(name: str, matcher: Callable[[str], str | None], xpath: str) -> str | None:
         try:
             found = matcher(xpath)
-            if found:
-                internal_logger.debug(f"Xpath found using {name} match")
-                return found
         except Exception as e:
             internal_logger.debug(f"Error in {name} match for XPath '{xpath}': {e}")
-        return None
+            return None
+        if found and name != "exact":
+            execution_logger.warning(f"XPath '{xpath}' is not on the screen as written; using '{found}' ({name} match).")
+        return found or None
 
     def find_xpath(self, xpath, strict: bool = False):
         internal_logger.debug(f"Finding Xpath {xpath}...")
@@ -659,7 +659,10 @@ class UIHelper:
         )
         if exact is not None or strict:
             return exact
-        return self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element))
+        near = self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element))
+        if near is not None:
+            execution_logger.warning(f"'{element}' is not on the screen as written; using '{near['locator']}'.")
+        return near
 
     def get_view_locator(self, strategy, locator):
         """The full XPath of the first element whose ``strategy`` attribute equals ``locator``, as Appium accepts it."""
