@@ -1,7 +1,6 @@
 """The one place a session's keywords are built, so every entry point gets the same keywords wired the same way."""
 import functools
 import inspect
-import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MethodType
@@ -93,21 +92,24 @@ class Keywords:
 
 # One built keyword set per session: optics serve and MCP call execute_keyword per request, and
 # rebuilding every keyword object (constructors, strategy managers, registry) dominated fast
-# keywords. Weak keys, so a terminated session's set dies with it; hit refreshes popups/heals.
-_SESSION_KEYWORDS: "weakref.WeakKeyDictionary[Session, Dict[bool, Keywords]]" = weakref.WeakKeyDictionary()
+# keywords. The set is stored on the session itself, so it dies with the session; an external
+# weak-key map would never release it, because the set (FlowControl, _Acting) points back here.
+_CACHE_ATTR = "_built_keywords"
 
 
 def _cached_keywords(session: Session, device: bool) -> Optional[Keywords]:
-    try:
-        return _SESSION_KEYWORDS.get(session, {}).get(device)
-    except TypeError:  # a session stand-in that cannot be weak-referenced builds fresh, as before
-        return None
+    by_device = getattr(session, _CACHE_ATTR, None)
+    return by_device.get(device) if isinstance(by_device, dict) else None
 
 
 def _remember_keywords(session: Session, device: bool, keywords: Keywords) -> None:
     try:
-        _SESSION_KEYWORDS.setdefault(session, {})[device] = keywords
-    except TypeError:
+        by_device = getattr(session, _CACHE_ATTR, None)
+        if not isinstance(by_device, dict):
+            by_device = {}
+            setattr(session, _CACHE_ATTR, by_device)
+        by_device[device] = keywords
+    except (AttributeError, TypeError):  # a session stand-in that cannot hold it builds fresh, as before
         pass
 
 
@@ -118,7 +120,9 @@ def build_keywords(
 
     A runner passes its run's ``popups`` and ``heals`` records; without them the keywords keep their own.
     A session built before reuses its keyword objects; only the records are refreshed, and the
-    heal history starts empty again, as a fresh build would leave it.
+    heal history starts empty again, as a fresh build would leave it. That refresh assumes the
+    caller serializes execution on the session (execute_keyword builds inside request_lock);
+    the runner and live build once, before anything runs.
     """
     cached = _cached_keywords(session, device)
     if cached is not None:

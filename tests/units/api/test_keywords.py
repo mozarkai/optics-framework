@@ -1,5 +1,4 @@
 """The keyword listings a user reads offer only keywords a session can run."""
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -15,7 +14,7 @@ from tests.units.fakes import Phone, PhoneBuilder, phone_keywords
 
 
 class _CacheSession:
-    """A weak-referenceable stand-in for a serve/MCP session (SimpleNamespace cannot be one)."""
+    """A stand-in for a serve/MCP session, holding its built keywords like a real Session."""
 
     def __init__(self, tmp_path):
         config = Config(execution_output_path=str(tmp_path))
@@ -57,10 +56,18 @@ def test_build_keywords_keeps_sessions_and_the_device_assembly_apart(tmp_path):
 
 
 def test_a_session_that_cannot_be_cached_builds_fresh_each_time(tmp_path):
+    class FrozenSession:
+        __slots__ = ("optics", "modules", "elements", "config_handler")
+
+        def __init__(self, optics, config):
+            self.optics = optics
+            self.modules = ModuleData(modules={})
+            self.elements = ElementData()
+            self.config_handler = ConfigHandler(config)
+
     config = Config(execution_output_path=str(tmp_path))
     builder = PhoneBuilder(Phone([]), config)
-    session = SimpleNamespace(optics=builder, modules=ModuleData(modules={}), elements=ElementData(),
-                              config_handler=ConfigHandler(config))
+    session = FrozenSession(builder, config)
     builder.session = session
     first = build_keywords(session)
     second = build_keywords(session)
