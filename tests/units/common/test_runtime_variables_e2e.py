@@ -303,6 +303,25 @@ def test_a_dry_run_fails_an_undefined_name_where_every_run_resolves_it(run, tmp_
 READ = [("Get Text", "${price_label}", "store_as=price")]
 
 
+@pytest.mark.parametrize("steps, failure", [
+    ([("Evaluate", "${total}", "round(${price} * 1.18, 2)")], "refused: only these calls are allowed: none"),
+    ([("Evaluate", "${total}", "${price} x ${qty}")], "Invalid expression '10 x 3'"),
+    ([("Evaluate", "${total}", "param2=${price} x ${qty}")], "Invalid expression '10 x 3'"),
+    ([*READ, ("Evaluate", "${shown}", "'${price}' != ''")], None),
+], ids=["a call", "a typo", "named expression", "a value only the run knows"])
+def test_a_dry_run_fails_an_expression_every_run_refuses(run, steps, failure):
+    modules = {"M": steps}
+
+    dry = run(modules, {"TC": ["M"]}, elements=SHOP, dry=True)
+    real = run(modules, {"TC": ["M"]}, elements=SHOP)
+
+    status = "PASS" if failure is None else "FAIL"
+    assert (dry["TC"].status, real["TC"].status) == (status, status)
+    dry_reasons = _reasons(dry, "TC")
+    assert dry_reasons == _reasons(real, "TC")
+    assert [failure in reason for reason in dry_reasons] == ([] if failure is None else [True])
+
+
 @pytest.mark.parametrize("modules, status, reason", [
     ({"Read": READ, "M": [("Execute Module", "Read"), ("Evaluate", "${old}", "${price}")]}, "PASS", None),
     ({"Read": READ, "M": [("Run Loop", "Read", "2"), ("Press Element", "${price}")]}, "PASS", None),
