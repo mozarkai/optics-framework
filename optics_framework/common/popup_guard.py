@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from optics_framework.common import test_context
+from optics_framework.common import keyword_outcome, test_context
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import PopupRule
@@ -289,7 +289,8 @@ class PopupGuard:
         self._running.add(rule.name)
         working = test_context.popup_working.set(True)
         try:
-            self._io.run_module(rule.action.target or "")
+            with keyword_outcome.apart():
+                self._io.run_module(rule.action.target or "")
         except Exception as e:  # noqa: BLE001 - a module that fails leaves the popup up and the caller reports that
             if getattr(e, "code", None) == Code.E0601:
                 raise ModuleUnavailable from e
