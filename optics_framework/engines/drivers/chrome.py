@@ -249,6 +249,7 @@ class Chrome(DriverInterface):
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
         self._held: dict[str, dict[str, Any]] = {}
+        self._pending_releases: dict[str, tuple[list[Any], set[int]]] = {}
 
     @property
     def driver(self) -> BridgeClient | None:
@@ -458,13 +459,12 @@ class Chrome(DriverInterface):
         """Act on a popup from now on; one that closed before the run could take it is let go, and the run stays where it is."""
         try:
             self._take_tab(tab_id, owned=True, opener=opener)
+            # An action that moves to the popup as it looks for its element sends its requests from the popup.
+            self._arm_network()
         except OpticsError as exc:
             if not _tab_gone(exc, tab_id):
                 raise
             self._forget_tab(tab_id)
-            return
-        # An action that moves to the popup as it looks for its element sends its requests from the popup.
-        self._arm_network()
 
     def _record_notices(self, result: Any) -> None:
         if not isinstance(result, dict):
@@ -541,7 +541,7 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def _on_tabs(self, method: str, params: dict[str, Any]) -> None:
-        for tab_id in list(self._tabs):
+        for tab_id in list(self._tabs):  # NOSONAR: _forget_tab mutates _tabs
             try:
                 self._rpc(method, {"tabId": tab_id, **params})
             except OpticsError as exc:
@@ -554,6 +554,7 @@ class Chrome(DriverInterface):
     def _hold(self, key: str, commands: list[Any], undo: list[Any], data: Any = None) -> None:
         """Keep CDP ``commands`` in force on every tab of the run, and on each tab it takes later, until ``_release`` sends ``undo``."""
         self._bound_tab()
+        self._pending_releases.pop(key, None)
         self._held[key] = {"key": key, "commands": commands, "data": data, "undo": undo}
         try:
             self._on_tabs("cdp.hold", self._held[key])
@@ -561,10 +562,34 @@ class Chrome(DriverInterface):
             self._release(key)
             raise
 
+    def _release_tabs(self, key: str, undo: list[Any], tab_ids: list[int]) -> None:
+        failed: set[int] = set()
+        refusals: list[OpticsError] = []
+        for tab_id in tab_ids:
+            try:
+                self._rpc("cdp.release", {"tabId": tab_id, "key": key, "commands": undo})
+            except OpticsError as exc:
+                if _tab_gone(exc, tab_id):
+                    self._forget_tab(tab_id)
+                    continue
+                refusals.append(exc)
+                # Do not retry undo on a tab now held by another run.
+                if not (isinstance(exc.__cause__, BridgeError) and exc.__cause__.code == "locked"):
+                    failed.add(tab_id)
+        if failed:
+            self._pending_releases[key] = (undo, failed)
+        self._bound_tab()
+        if refusals:
+            raise refusals[0]
+
     def _release(self, key: str) -> None:
         held = self._held.pop(key, None)
+        pending = self._pending_releases.pop(key, None)
         if held is not None:
-            self._on_tabs("cdp.release", {"key": key, "commands": held["undo"]})
+            self._release_tabs(key, held["undo"], list(self._tabs))  # NOSONAR: _forget_tab mutates _tabs
+        elif pending is not None:
+            undo, tabs = pending
+            self._release_tabs(key, undo, [tab_id for tab_id in tabs if tab_id in self._tabs])
 
     @_network_action
     def set_network(self, state: str, event_name: str | None = None) -> None:
@@ -703,6 +728,7 @@ class Chrome(DriverInterface):
             self._tabs.clear()
             self._tab_id = None
             self._held.clear()
+            self._pending_releases.clear()
             if self._network is not None:
                 self._network.forget()
 
