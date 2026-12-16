@@ -81,6 +81,16 @@ class Tn3270Capabilities(BaseModel):
             raise ValueError(f"codepage '{value}' must end in a numeric codepage id (e.g. cp037, cp1047)")
         return cleaned
 
+    @field_validator("back_key")
+    @classmethod
+    def _validate_back_key(cls, value: str) -> str:
+        key = _normalize_key(value)
+        if not key:
+            raise ValueError("back_key must name a terminal key, such as PF3")
+        if key == "BACK":
+            raise ValueError("back_key must name a terminal key, such as PF3; BACK itself means go back")
+        return value
+
     @model_validator(mode="after")
     def _validate_scroll_keys(self) -> "Tn3270Capabilities":
         unknown = set(self.scroll_keys) - {"up", "down", "left", "right"}

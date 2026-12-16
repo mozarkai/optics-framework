@@ -3,6 +3,7 @@ import socket
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote_plus
 
 import pytest
 
@@ -26,6 +27,15 @@ LISTED_TOKEN = "the-listed-renewal-11"
 TYPED_TOKEN = "the-typed-renewal-12"
 # After an auth scheme a value is a credential, even under a key that only describes one.
 TYPED_SCHEME = "the-scheme-token-13"
+# Sent in a body the API file writes as JSON text.
+TEXT_BODY_TOKEN = "the-text-body-refresh-7"
+# As the text writes it, with the escaped slash JSON allows.
+ESCAPED_SLASH_PASSWORD = "the-slashed\\/password-4"
+# JSON sent under a text/plain Content-Type, as a beacon sends it.
+BEACON_PASSWORD = "the-beacon-password-9"
+# Sent in a form body, so it is only learned from the decoded field.
+FORM_PASSWORD = "the-form-pass+word-5"
+ENCODED_FORM_PASSWORD = quote_plus(FORM_PASSWORD)
 # Guessed from a secret-looking key, so each mixes in a digit, as a credential does.
 API_KEY = "the-api-key-2"
 CLIENT_SECRET = "cs-written-in-the-file-3"
@@ -44,8 +54,9 @@ QUOTED_COOKIE = "the-quoted-cookie"
 FOLDED_COOKIE = "the-second-folded-cookie"
 SECRETS = (
     PASSWORD, USER_TOKEN, ENCODED_USER_TOKEN, TOKEN, SHORT_OTP, NESTED, SESSION_TOKEN, FALLBACK_TOKEN, KEYED_TOKEN, LISTED_FALLBACK, LISTED_TOKEN,
-    TYPED_TOKEN, TYPED_SCHEME, API_KEY, CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN,
-    COOKIE, REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE,
+    TYPED_TOKEN, TYPED_SCHEME, TEXT_BODY_TOKEN, ESCAPED_SLASH_PASSWORD, BEACON_PASSWORD, FORM_PASSWORD, ENCODED_FORM_PASSWORD, API_KEY,
+    CLIENT_SECRET, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE, REFUSED_COOKIE, QUOTED_COOKIE,
+    FOLDED_COOKIE,
 )
 
 _CONFIG = """\
@@ -61,6 +72,7 @@ file_log: true
 json_log: true
 log_level: DEBUG
 """
+_FORM = "application/x-www-form-urlencoded"
 
 
 class _Server(ThreadingHTTPServer):
@@ -81,7 +93,8 @@ class _Backend(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        body = parse_qs(raw.decode()) if self.headers["Content-Type"] == _FORM else json.loads(raw)
         self.server.received.append((self.path, dict(self.headers), body))
         answer = {
             "grant": TOKEN, "token_type": "Bearer", "remember": "true", "auth": {"id_token": JWT, "issued_at": "2026-12-02T10:00:00Z"}, "code": SHORT_OTP, "user": {"id": 7},
@@ -130,6 +143,11 @@ def _project(tmp_path, port: int) -> None:
         "oauth": {"name": "OAuth", "endpoint": "/oauth", "request": {"method": "GET", "headers": {"Authorization": "Bearer ${access_token}"}}},
         # A stored response holds each secret JSON-escaped, and the request log prints the body escaped once more.
         "replay": {"name": "Replay", "endpoint": "/replay", "request": {"method": "POST", "body": {"previous": "${login_response}"}}},
+        "renew": {"name": "Renew", "endpoint": "/renew", "request": {"method": "POST", "body": f'{{"refresh_token": "{TEXT_BODY_TOKEN}", "password": "{ESCAPED_SLASH_PASSWORD}"}}'}},
+        "beacon": {"name": "Beacon", "endpoint": "/beacon",
+                   "request": {"method": "POST", "headers": {"Content-Type": "text/plain"}, "body": json.dumps({"password": BEACON_PASSWORD})}},
+        "signup": {"name": "Sign up", "endpoint": "/signup",
+                   "request": {"method": "POST", "headers": {"Content-Type": _FORM}, "body": f"user=asha&password={ENCODED_FORM_PASSWORD}"}},
     }
     collection = {"name": "Demo", "base_url": f"http://127.0.0.1:{port}", "apis": apis}
     # A call that cannot connect: its error names the URL as requests encoded it.
@@ -145,6 +163,9 @@ def _project(tmp_path, port: int) -> None:
         "Sign In,Invoke API,demo.login,store_as=login_response\n"
         "Sign In,Invoke API,demo.oauth,store_as=oauth_response\n"
         "Sign In,Invoke API,demo.replay\n"
+        "Sign In,Invoke API,demo.renew\n"
+        "Sign In,Invoke API,demo.beacon\n"
+        "Sign In,Invoke API,demo.signup\n"
         "Read Profile,Invoke API,gone.profile\n"
     )
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nSign in,Sign In\nOld host,Read Profile\n")
@@ -166,11 +187,13 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     failures = {case.get("name"): case.find("failure") for case in suite.findall("testcase")}
     assert {name: None if failure is None else failure.get("code") for name, failure in failures.items()} == {"Sign in": None, "Old host": "E0401"}
 
-    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (replay_path, _, replay_body) = backend.received
+    (login_path, login_headers, login_body), (oauth_path, oauth_headers, _), (replay_path, _, replay_body), (_, _, renew_body), (_, _, beacon_body), (_, _, signup_body) = backend.received
     assert (login_path, login_headers["X-Api-Key"], login_headers["Authorization"], login_body) == (
         "/login", API_KEY, f"Bearer {BEARER}", {"user": "asha", "p": PASSWORD, "client_secret": CLIENT_SECRET, "token_type": "Bearer", "pin": PIN, "token_type_hint": "refresh_token"})
     assert (oauth_path, oauth_headers["Authorization"]) == ("/oauth", f"Bearer {TOKEN}")
     assert (replay_path, json.loads(replay_body["previous"])["body"]["renewal"]) == ("/replay", {"value": NESTED})
+    assert (renew_body, beacon_body) == ({"refresh_token": TEXT_BODY_TOKEN, "password": "the-slashed/password-4"}, {"password": BEACON_PASSWORD})
+    assert signup_body == {"user": ["asha"], "password": [FORM_PASSWORD]}
     # api_details.log and api_details.har are masked by #1005; every other file a run writes is checked here.
     written = {
         path.name: path.read_text(errors="replace")

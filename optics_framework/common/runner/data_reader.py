@@ -6,7 +6,7 @@ import inspect
 from abc import ABC, abstractmethod
 from functools import lru_cache, partial
 from typing import Any, Callable, Iterable, Optional, Dict, Set, List, Tuple, cast
-from optics_framework.common.config_handler import load_project_yaml
+from optics_framework.common.config_handler import ANY_KEY, load_project_yaml
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import (
@@ -18,7 +18,7 @@ from optics_framework.common.models import (
     parse_popup_rules,
 )
 from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature
-from optics_framework.common.utils import STORE_AS_PATTERN, unescape_csv_value
+from optics_framework.common.utils import STORE_AS_PATTERN, parse_json, unescape_csv_value
 
 
 # A quoted run is one token. Applied to the whole step, so a locator keeps the quotes inside
@@ -337,16 +337,16 @@ def yaml_section_name(key: object) -> Optional[str]:
     return _YAML_SECTIONS.get(" ".join(words).casefold())
 
 
-def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
+def yaml_section(data: object, section: str, file_path: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
     if not isinstance(data, dict):
         return []
-    return [
+    return _named_once([
         entry
         for key, value in data.items()
         if yaml_section_name(key) == section
         for entry in named_entries(value)
-    ]
+    ], section, file_path)
 
 
 def yaml_items(written: object) -> list:
@@ -511,19 +511,20 @@ class CSVDataReader(DataReader):
         """Read error_code, match_string, description, severity columns from a CSV file.
 
         ``match_string`` is matched as a case-insensitive substring against
-        on-screen text (not a regex).
+        on-screen text (not a regex). Each row is one definition, so rows that
+        share a code give that code several match strings.
         """
-        result = {}
+        result: dict[str, list[dict[str, str]]] = {}
         rows = self.read_file(file_path)
         for row in rows:
             code = row.get("error_code", "").strip()
             match_string = row.get("match_string", "").strip()
             if code and match_string:
-                result[code] = {
+                result.setdefault(code, []).append({
                     "match_string": match_string,
                     "description": row.get("description", "").strip(),
                     "severity": row.get("severity", "").strip(),
-                }
+                })
         return result
 
 
@@ -545,6 +546,20 @@ def _test_case_step(step: Any, where: str) -> str:
         Code.E0503, message=f"{where} has the step {step!r}, which is not a module name or one 'module: device' pair.")
 
 
+# An API file's header maps, with and without its top-level ``api`` key.
+_API_HEADER_PATHS = frozenset(
+    prefix + path
+    for prefix in ((), ("api",))
+    for path in (("collections", ANY_KEY, "global_headers"), ("collections", ANY_KEY, "apis", ANY_KEY, "request", "headers"))
+)
+
+
+def load_api_yaml(path: str) -> Any:
+    """An API file's content. A header is text, so its headers keep the text written where YAML would read a number,
+    a boolean or a date: ``X-Version: 1.10`` goes as 1.10, not 1.1."""
+    return load_project_yaml(path, _API_HEADER_PATHS)
+
+
 class YAMLDataReader(DataReader):
     """Concrete implementation of DataReader for YAML files."""
 
@@ -561,7 +576,7 @@ class YAMLDataReader(DataReader):
         each test case to its list of test steps.
         """
         test_cases = {}
-        for name, written in yaml_section(self.read_file(file_path), "test_cases"):
+        for name, written in yaml_section(self.read_file(file_path), "test_cases", file_path):
             name = str(name).strip()
             named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in yaml_items(written))
             steps = [step for step in named if step]
@@ -596,7 +611,7 @@ class YAMLDataReader(DataReader):
         defined in another file (e.g., ``Sleep Well``) would be read as the keyword
         ``Sleep``.
         """
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
@@ -614,7 +629,7 @@ class YAMLDataReader(DataReader):
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
@@ -624,7 +639,7 @@ class YAMLDataReader(DataReader):
         if not file_path:
             return {}
         elements = {}
-        for name, value in yaml_section(self.read_file(file_path), "elements"):
+        for name, value in yaml_section(self.read_file(file_path), "elements", file_path):
             name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
@@ -639,7 +654,11 @@ class YAMLDataReader(DataReader):
 
     def read_api_data(self, file_path: str, existing_api_data: Optional[ApiData] = None) -> ApiData:
         """Reads a YAML file containing API definitions and merges it with existing ApiData."""
-        data = self.read_file(file_path)
+        try:
+            data = load_api_yaml(file_path) or {}
+        except yaml.YAMLError as e:
+            internal_logger.error(f"Error parsing YAML file {file_path}: {e}")
+            data = {}
         api_data_content = data.get("api", data)
         try:
             new_api_data = ApiData(**api_data_content)
@@ -713,11 +732,37 @@ def merge_dicts(dict1: Dict, dict2: Dict, data_type: str) -> Dict:
     return merged
 
 
+def read_api_files(file_paths: Iterable[str]) -> ApiData:
+    """The API definitions of every file in order, merged into one ``ApiData``: a later file adds to a collection."""
+    reader = YAMLDataReader()
+    api_data = ApiData()
+    for file_path in file_paths:
+        api_data = reader.read_api_data(file_path, existing_api_data=api_data)
+    return api_data
+
+
 def read_popup_rules(file_path: str) -> List[PopupRule]:
     """Rules from a ``popup_rules.json`` file; a file that cannot be read stops the run with E0501."""
     try:
         with open(file_path, encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = parse_json(f.read(), file_path)
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)
+
+
+def _named_once(entries: list[tuple[str, object]], section: str, file_path: str) -> list[tuple[str, object]]:
+    """The entries, unless a name is written twice: a dict would keep only the last, and the first would never run."""
+    seen: set[str] = set()
+    for name, _ in entries:
+        name = str(name).strip()
+        if name in seen:
+            kind = section.removesuffix("s").replace("_", " ")
+            raise OpticsError(
+                Code.E0501,
+                message=f"{file_path}: {kind} '{name}' is written twice; only the last would be read.",
+                hint="Rename one, or merge them into one entry.",
+            )
+        if name:
+            seen.add(name)
+    return entries

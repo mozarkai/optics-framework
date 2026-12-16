@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from optics_framework.common.error import Code, OpticsError
 from optics_framework.helper.generate import (
     _mask_url_secrets,
     generate_test_file,
@@ -176,6 +177,14 @@ class TestGenerateTestFile:
         with pytest.raises(ValueError, match="Element 'missing' not found in elements"):
             generate_test_file(folder, framework="pytest")
 
+    def test_generation_refuses_a_test_case_listed_twice_in_one_file(self, csv_project):
+        (csv_project / "test_cases.csv").unlink()
+        _write(csv_project, "test_cases.yaml", YAML_TEST_CASES + "  - Login Test:\n      - Verify Module\n")
+        folder = str(csv_project)
+        with pytest.raises(ValueError, match="Cannot generate: .*test case 'Login Test' is written twice"):
+            generate_test_file(folder, framework="pytest")
+        assert not (csv_project / "generated").exists()
+
     def test_robot_stores_through_optics_run_and_store_with_every_equals_sign_escaped(self, csv_project):
         # A project module named Run And Store must not take the call, and Robot splits a free-named cell on its first
         # unescaped "=".
@@ -294,6 +303,30 @@ elements_sources:
         exec(compile(prefix, "<generated>", "exec"), namespace)  # nosec B102
         assert namespace["CONFIG"]["session_token"] == "p@ss$UNSET_DOLLAR"
 
+    @pytest.mark.parametrize("value, expected", [
+        ('{"udid": "phone-one", "udid": "phone-two"}', "TEST_SESSION_ENV_VARIABLES: 'udid' is written twice"),
+        ('{"udid": "phone-one",}', "TEST_SESSION_ENV_VARIABLES is not JSON: "),
+        ("udid=phone-one", "TEST_SESSION_ENV_VARIABLES is not JSON: "),
+        ('["phone-one"]', "TEST_SESSION_ENV_VARIABLES is not a JSON object but a JSON list"),
+        ('{"build": ' + "1" * 4301 + "}", "TEST_SESSION_ENV_VARIABLES holds a number with more digits than Python reads"),
+        ('{"build": ' + "[" * 20_000, "TEST_SESSION_ENV_VARIABLES nests JSON deeper than Python reads"),
+    ], ids=["key twice", "trailing comma", "not JSON", "not an object", "number too long", "nested too deep"])
+    def test_generated_pytest_refuses_unusable_session_env_variables(self, tmp_path, monkeypatch, value, expected):
+        _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
+        _write(tmp_path, "modules.yaml", YAML_MODULES)
+        _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
+        _write(tmp_path, "config.yaml", "driver_sources:\n  - appium:\n      enabled: true\n")
+        monkeypatch.setenv("TEST_SESSION_ENV_VARIABLES", value)
+        generate_test_file(str(tmp_path), framework="pytest")
+        prefix = _generated_output(tmp_path, "pytest").split("@pytest.fixture", 1)[0]
+        namespace = {"__file__": str(tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py")}
+        setup = compile(prefix, "<generated>", "exec")
+        with pytest.raises(OpticsError) as refused:
+            exec(setup, namespace)  # nosec B102
+        assert refused.value.code == Code.E0501
+        assert expected in refused.value.message
+        assert "phone-" not in refused.value.message
+
     def test_keep_secrets_retains_literals_when_opted_out(self, tmp_path, caplog):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
@@ -372,26 +405,30 @@ elements_sources:
             assert marker in code
         assert "Redacted secret" in caplog.text
 
-    def test_refuses_env_fallback_in_from_key(self, tmp_path):
+    @pytest.mark.parametrize(("from_value", "error"), [
+        pytest.param('${CAPS_ENV:-{"secret":"raw"}}', "Unsupported env fallback", id="an env fallback"),
+        pytest.param('{"secret": "raw", "secret": "raw2"}', "a key is written twice", id="a key written twice"),
+    ])
+    def test_refuses_a_from_json_map_it_cannot_redact(self, tmp_path, from_value, error):
         _write(tmp_path, "test_cases.yaml", YAML_TEST_CASES)
         _write(tmp_path, "modules.yaml", YAML_MODULES)
         _write(tmp_path, "elements.yaml", YAML_ELEMENTS)
         _write(
             tmp_path,
             "config.yaml",
-            """\
+            f"""\
 driver_sources:
   - appium:
       enabled: true
       capabilities:
-        $from: '${CAPS_ENV:-{"secret":"raw"}}'
+        $from: '{from_value}'
 elements_sources:
   - appium_find_element:
       enabled: true
 """,
         )
         project = str(tmp_path)
-        with pytest.raises(ValueError, match="Unsupported env fallback"):
+        with pytest.raises(ValueError, match=error):
             generate_test_file(project, framework="pytest")
 
 
