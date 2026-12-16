@@ -63,3 +63,35 @@ def test_custom_waiter_receives_clamped_budget_and_ends_lookup(monkeypatch):
     waiter.assert_called_once()
     assert waiter.call_args.args == pytest.approx((0.05, 0.05))
     assert clock.sleeps == []
+
+@pytest.mark.parametrize("use_waiter", [False, True])
+@pytest.mark.parametrize("elapsed", [0.02, 0.05, 0.08])
+def test_alternate_lookup_consumes_polling_budget(monkeypatch, use_waiter, elapsed):
+    clock = Clock()
+    monkeypatch.setattr(poll_wait, "time", clock)
+    deadline = clock.monotonic() + 0.05
+    waiter = Mock(return_value=False)
+
+    def alternate_lookup():
+        clock.now += elapsed
+        return False
+
+    with poll_wait.ending_when(alternate_lookup):
+        if use_waiter:
+            with poll_wait.during(waiter):
+                over = poll_wait.Looks(0.3, deadline).over()
+        else:
+            over = poll_wait.Looks(0.3, deadline).over()
+
+    if elapsed >= 0.05:
+        assert over is True
+        waiter.assert_not_called()
+        assert clock.sleeps == []
+    elif use_waiter:
+        assert over is False
+        waiter.assert_called_once()
+        assert waiter.call_args.args == pytest.approx((0.03, 0.03))
+        assert clock.sleeps == []
+    else:
+        assert over is False
+        assert clock.sleeps == pytest.approx([0.03])
