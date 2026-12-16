@@ -96,7 +96,7 @@ def describe_detected_error(error: Dict) -> str:
 
 def detect_errors_in_text(
     searchable: str,
-    error_definitions: Dict[str, List[Dict[str, str]]],
+    error_definitions: Dict[str, Dict[str, str] | List[Dict[str, str]]],
     context_label: Optional[str] = None,
     test_case: Optional[str] = None,
 ) -> List[Dict]:
@@ -121,6 +121,8 @@ def detect_errors_in_text(
     searchable_lower = searchable.lower()
     found: List[tuple[str, str, Dict[str, str]]] = []
     for code, definitions in error_definitions.items():
+        if isinstance(definitions, dict):
+            definitions = [definitions]
         by_text = [meta for meta in definitions
                    if meta.get("match_string") and meta["match_string"].lower() in searchable_lower]
         if by_text:

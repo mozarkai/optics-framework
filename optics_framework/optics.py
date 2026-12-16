@@ -195,6 +195,19 @@ class _MaskSecretsInRobot:
         result.message = mask_secrets(result.message)
 
 
+def _definition_rows(source: Any) -> Dict[str, List[Dict[str, str]]]:
+    """Each code's definitions, from an ``ErrorDefinitions`` or a dict of one definition or a list of them per code."""
+    if isinstance(source, ErrorDefinitions):
+        return {code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()}
+    if not isinstance(source, dict):
+        raise TypeError("add_error_definitions: source must be a dict or ErrorDefinitions instance")
+    return {
+        code: [{field: meta.get(field, "") for field in ("match_string", "description", "severity")}
+               for meta in (rows if isinstance(rows, list) else [rows])]
+        for code, rows in source.items()
+    }
+
+
 @library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
@@ -575,13 +588,13 @@ class Optics:
     @keyword("Add Error Definitions")
     def add_error_definitions(
         self,
-        source: Dict[str, Dict[str, str]] | ErrorDefinitions,
+        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | ErrorDefinitions,
     ) -> None:
         """Load user-defined error strings onto the active session and each of its devices.
 
-        Accepts a raw dict ``{code: {match_string, description, severity}}`` or
-        an :class:`ErrorDefinitions` model, which can hold several match strings
-        per code.  Repeated calls merge into the existing set (later additions
+        Accepts a raw dict ``{code: {match_string, description, severity}}``, or
+        ``{code: [{...}, {...}]}`` for several match strings per code, or an
+        :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
         overwrite same-code earlier entries).
 
         ``match_string`` is matched against on-screen text as a case-insensitive
@@ -595,6 +608,7 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
+        rows = _definition_rows(source)
         sessions = self._sessions()
         definitions = sessions[0].error_definitions
         if definitions is None:
@@ -602,21 +616,7 @@ class Optics:
             for session in sessions:
                 session.error_definitions = definitions
 
-        if isinstance(source, ErrorDefinitions):
-            for code, rows in source.get_all().items():
-                definitions.errors[code] = [dict(meta) for meta in rows]
-        elif isinstance(source, dict):
-            for code, meta in source.items():
-                definitions.add_error(
-                    code,
-                    match_string=meta.get("match_string", ""),
-                    description=meta.get("description", ""),
-                    severity=meta.get("severity", ""),
-                )
-        else:
-            raise TypeError(
-                "add_error_definitions: source must be a dict or ErrorDefinitions instance"
-            )
+        definitions.errors.update(rows)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
