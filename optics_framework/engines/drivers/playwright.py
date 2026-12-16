@@ -443,6 +443,7 @@ class Playwright(DriverInterface):
         self._context.set_default_timeout(self.element_timeout_s() * 1000)
         if self._is_remote_caller():
             await self._context.route("**/*", self._guard_remote_route)
+            await self._guard_remote_websockets()
         await self._allow_page_copies()
         await self._record_streams()
         self._follow_pages()
@@ -480,8 +481,43 @@ class Playwright(DriverInterface):
             return
         await route.continue_()
 
+    async def _guard_remote_websockets(self) -> None:
+        """Route websocket handshakes through the same remote-caller refusal as HTTP requests.
+
+        ``route`` never sees websocket traffic, so without this a page in a remote session could
+        open ``ws://`` connections to loopback/private hosts the HTTP guard would abort (remote-CDP
+        contexts have no SOCKS5 guard behind this layer; locally launched browsers do). Playwright
+        gained websocket routing in 1.48 (the driver supports >= 1.40); older installs warn and
+        move on. A document loaded before registration (an adopted existing context) keeps its
+        native WebSocket — interception is installed per document at navigation.
+        """
+        route_web_socket = getattr(self._context, "route_web_socket", None)
+        if route_web_socket is None:
+            internal_logger.warning("[Playwright] remote websocket guard unavailable in this Playwright version")
+            return
+        await route_web_socket("**/*", self._guard_remote_websocket)
+
+    async def _guard_remote_websocket(self, ws) -> None:
+        """Close remote websocket connections to private/local hosts; forward the rest untouched."""
+        url = ws.url
+        config = self._session_config()
+        # refuse_private_navigation only checks http(s) schemes, so give it the http twin of the ws url.
+        lowered = url.lower()
+        check_url = url
+        if lowered.startswith("ws://"):
+            check_url = "http://" + url[5:]
+        elif lowered.startswith("wss://"):
+            check_url = "https://" + url[6:]
+        try:
+            refuse_local_resource(config, url)
+            await asyncio.to_thread(refuse_private_navigation, config, check_url)
+        except OpticsError:
+            await ws.close(code=1008, reason="blocked by optics remote-caller policy")
+            return
+        ws.connect_to_server()  # synchronous in the async API; forwards both ways by itself
+
     async def _guard_unguarded_redirect(self, route, url: str, config: Any) -> None:
-        """For WebKit and remote CDP/WS contexts without the SOCKS5 guard, verify 3xx redirect targets before fulfilling."""
+        """For remote CDP/WS contexts without the SOCKS5 guard, verify 3xx redirect targets before fulfilling."""
         try:
             response = await route.fetch(max_redirects=0, timeout=self._navigation_timeout_ms())
         except PlaywrightError:
@@ -734,9 +770,9 @@ class Playwright(DriverInterface):
         return bool(self._setting("headless", False)) and self._setting("browser", "chromium") == "chromium"
 
     async def _attach_network_guard(self, options: dict) -> dict:
-        """Route locally-launched remote Chromium/Firefox traffic through a SOCKS5 guard so redirects and DNS rebinding cannot reach private hosts."""
+        """Route locally-launched remote Chromium/Firefox/WebKit traffic through a SOCKS5 guard so redirects, DNS rebinding and websocket connections cannot reach private hosts."""
         browser_name = self._setting("browser", "chromium")
-        if not self._is_remote_caller() or browser_name not in ("chromium", "firefox"):
+        if not self._is_remote_caller() or browser_name not in ("chromium", "firefox", "webkit"):
             return options
         if self._network_guard is None:
             self._network_guard = BrowserNetworkGuard()
@@ -745,7 +781,7 @@ class Playwright(DriverInterface):
         guarded["proxy"] = {"server": self._network_guard.server_url}
         if browser_name == "chromium":
             guarded["args"] = [*guarded.get("args", []), "--proxy-bypass-list=<-loopback>"]
-        else:
+        elif browser_name == "firefox":
             prefs = dict(guarded.get("firefox_user_prefs") or {})
             prefs["network.proxy.allow_hijacking_localhost"] = True
             guarded["firefox_user_prefs"] = prefs
