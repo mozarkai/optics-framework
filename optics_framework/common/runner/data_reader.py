@@ -337,16 +337,16 @@ def yaml_section_name(key: object) -> Optional[str]:
     return _YAML_SECTIONS.get(" ".join(words).casefold())
 
 
-def yaml_section(data: object, section: str) -> list[tuple[str, object]]:
+def yaml_section(data: object, section: str, file_path: str) -> list[tuple[str, object]]:
     """The (name, value) entries of one section of a YAML file, from every key that names it, in file order."""
     if not isinstance(data, dict):
         return []
-    return [
+    return _named_once([
         entry
         for key, value in data.items()
         if yaml_section_name(key) == section
         for entry in named_entries(value)
-    ]
+    ], section, file_path)
 
 
 def yaml_items(written: object) -> list:
@@ -562,7 +562,7 @@ class YAMLDataReader(DataReader):
         each test case to its list of test steps.
         """
         test_cases = {}
-        for name, written in yaml_section(self.read_file(file_path), "test_cases"):
+        for name, written in yaml_section(self.read_file(file_path), "test_cases", file_path):
             name = str(name).strip()
             named = (_test_case_step(step, f"{file_path}: test case '{name}'") for step in yaml_items(written))
             steps = [step for step in named if step]
@@ -597,7 +597,7 @@ class YAMLDataReader(DataReader):
         defined in another file (e.g., ``Sleep Well``) would be read as the keyword
         ``Sleep``.
         """
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         # This file's own names as well, gathered before any step is parsed: a step may
         # reference a module defined below it.
         known_modules = set(module_names or ()) | {str(name).strip() for name, _ in entries if str(name).strip()}
@@ -615,7 +615,7 @@ class YAMLDataReader(DataReader):
     def read_module_names(self, file_path: str) -> Set[str]:
         """Read only the module keys, so the project-wide names pass does not parse, and
         warn about, every step that the parse pass reads again."""
-        entries = yaml_section(self.read_file(file_path), "modules")
+        entries = yaml_section(self.read_file(file_path), "modules", file_path)
         return {str(name).strip() for name, _ in entries if str(name).strip()}
 
     def read_elements(self, file_path: Optional[str]) -> dict:
@@ -625,7 +625,7 @@ class YAMLDataReader(DataReader):
         if not file_path:
             return {}
         elements = {}
-        for name, value in yaml_section(self.read_file(file_path), "elements"):
+        for name, value in yaml_section(self.read_file(file_path), "elements", file_path):
             name = str(name).strip()
             # Support both single value and list of values for fallback
             if isinstance(value, list):
@@ -722,3 +722,20 @@ def read_popup_rules(file_path: str) -> List[PopupRule]:
     except (OSError, json.JSONDecodeError) as e:
         raise OpticsError(Code.E0501, message=f"{file_path}: cannot read popup rules ({e})") from e
     return parse_popup_rules(raw, file_path)
+
+
+def _named_once(entries: list[tuple[str, object]], section: str, file_path: str) -> list[tuple[str, object]]:
+    """The entries, unless a name is written twice: a dict would keep only the last, and the first would never run."""
+    seen: set[str] = set()
+    for name, _ in entries:
+        name = str(name).strip()
+        if name in seen:
+            kind = section.removesuffix("s").replace("_", " ")
+            raise OpticsError(
+                Code.E0501,
+                message=f"{file_path}: {kind} '{name}' is written twice; only the last would be read.",
+                hint="Rename one, or merge them into one entry.",
+            )
+        if name:
+            seen.add(name)
+    return entries
