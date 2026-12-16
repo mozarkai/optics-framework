@@ -42,3 +42,20 @@ class ImageInterface(ABC):
     def assert_elements(self, input_data, elements, rule="any") -> Optional[Tuple[bool, Any]]:
         """Assert that elements are present in the input data based on ``rule`` (``"any"`` or ``"all"``)."""
         pass
+
+    def assert_each(self, input_data, elements) -> Tuple[list[bool], Any]:
+        """Per-element presence on one frame: ``(hits, annotated_frame)`` for the last hit, or ``None``.
+
+        The default probes each element alone; engines that derive frame artifacts can override
+        it to derive them once for the whole frame.
+        """
+        hits, annotated = [], None
+        for element in elements:
+            try:
+                found, marked = self.assert_elements(input_data.copy(), [element], "any")
+            except RuntimeError:  # TemplateMatch reports a miss by raising
+                found, marked = False, None
+            hits.append(bool(found))
+            if found and marked is not None:
+                annotated = marked
+        return hits, annotated
