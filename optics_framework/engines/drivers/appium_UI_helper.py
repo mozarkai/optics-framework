@@ -4,12 +4,12 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
-from fuzzywuzzy import fuzz
 from lxml import etree
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
+from optics_framework.common.text_match import same_label
 from optics_framework.common.xpath_index import XPathIndex
 
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
@@ -121,7 +121,7 @@ _EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:
 
 
 def _is_exact_only_xpath(xpath: str) -> bool:
-    """True for relational/anchored/function-predicate XPaths that must miss rather than fuzzy-match an anchor."""
+    """True for relational/anchored/function-predicate XPaths that must miss rather than loosely match an anchor."""
     return bool(_EXACT_ONLY_XPATH_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
 
 
@@ -383,6 +383,20 @@ def _suffix_match(strategy: str, value: str, element: str) -> bool:
     return strategy not in DOM_STRATEGIES and "/" in value and value.rsplit("/", 1)[-1] == element
 
 
+def _same_app(package: str, other: str) -> bool:
+    """The same package, or a build of it that adds one last part, as ``com.app`` and ``com.app.debug``."""
+    return package == other or package.rsplit(".", 1)[0] == other or other.rsplit(".", 1)[0] == package
+
+
+def _same_attribute(attr: str, have: str, wanted: str) -> bool:
+    """A label that reads the same, or a resource-id with the same name in the same app or another build of it."""
+    if attr != "resource-id":
+        return same_label(have, wanted)
+    package, _, name = wanted.rpartition(":")
+    have_package, _, have_name = have.rpartition(":")
+    return name == have_name and _same_app(package, have_package)
+
+
 class XPathUniquenessIndex(XPathIndex):
     """The shared XPath index over the attributes ``get_xpath`` probes."""
 
@@ -578,75 +592,19 @@ class UIHelper:
             internal_logger.debug(f"Partial match error: {e}")
         return None
 
-    def fuzzy_match_prefix(self, prefix1, prefix2):
-        return fuzz.ratio(prefix1, prefix2) >= 80
-
     def find_attribute_match(self, xpath):
-        """Attempts matching by focusing on resource-id (fuzzy for prefix, exact or fuzzy for suffix)."""
-        input_attributes = {
+        """The first element with an attribute of the XPath that reads the same, a resource-id in another build of the app included."""
+        wanted = {
             attr: value
             for attr in ("resource-id", "content-desc", "text", "value", "name", "label")
             if (value := self.extract_attribute(xpath, attr))
         }
-        if not input_attributes:
+        if not wanted or self.root is None:
             return None
-
-        best_match = None
-        best_fuzzy_score = 0
-
-        if not hasattr(self, "root") or self.root is None:
-            internal_logger.error("Root element is not initialized.")
-            return None
-
         for element in self.root.findall(".//*"):
-            if element is None:
-                continue
-            score = self._element_match(element, input_attributes)
-            if score is True:
+            if any((have := element.get(attr)) and _same_attribute(attr, have, value) for attr, value in wanted.items()):
                 return self.simplify_xpath(element)
-            if score > best_fuzzy_score:
-                best_fuzzy_score = score
-                best_match = element
-
-        if best_fuzzy_score >= 70:
-            internal_logger.debug(
-                f"Fuzzy match found with score {best_fuzzy_score}, element: {best_match}"
-            )
-            return self.simplify_xpath(best_match)
-
-        internal_logger.debug("No match found using attribute matching.")
         return None
-
-    def _element_match(self, element, input_attributes):
-        """True when one attribute matches, else the best suffix score among the attributes."""
-        best = 0
-        for attr, input_value in input_attributes.items():
-            elem_value = element.get(attr)
-            if not elem_value:
-                continue
-            match = self._attribute_match(attr, input_value, elem_value)
-            if match is True:
-                return True
-            if match is not None and match > best:
-                best = match
-        return best
-
-    def _attribute_match(self, attr, input_value, elem_value):
-        """True for a match to take at once, the suffix score when only the prefixes are close, else None."""
-        if input_value == elem_value:
-            internal_logger.debug(f"Exact match found for {attr}: {elem_value}")
-            return True
-        input_prefix, input_suffix = self.split_element(input_value)
-        elem_prefix, elem_suffix = self.split_element(elem_value)
-        if not self.fuzzy_match_prefix(input_prefix, elem_prefix):
-            return None
-        if input_suffix == elem_suffix:
-            internal_logger.debug(f"Attribute match found for {attr} with exact suffix match: {elem_value}")
-            return True
-        return fuzz.ratio(input_suffix or "", elem_suffix or "")
-
-    def split_element(self, element):
-        return element.rsplit(":", 1) if ":" in element else (element, "")
 
     def extract_attribute(self, xpath, attribute):
         marker = f"@{attribute}="
@@ -685,84 +643,23 @@ class UIHelper:
         attributes = {k: v for k, v in attributes.items() if v}
         return attributes
 
-    def _find_exact_or_suffix_match(
-        self, element: str, strategies: List[str], time_stamp: str
-    ) -> Optional[Dict]:
+    def _first_match(self, strategies: List[str], time_stamp: str, matches: Callable[[str, str], bool]) -> Optional[Dict]:
         for strategy_name in strategies:
             for elem, value in strategy_values(self.tree, strategy_name):
-                if not value:
-                    continue
-                if value == element:
-                    internal_logger.debug("Exact match found.")
-                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
-                    return {
-                        "strategy": strategy_name,
-                        "locator": value,
-                        "attributes": elem.attrib,
-                        "timestamp": time_stamp,
-                    }
-                if _suffix_match(strategy_name, value, element):
-                    internal_logger.debug("Exact suffix match found.")
-                    internal_logger.debug(f"Match found using '{strategy_name}' strategy: '{value}'")
-                    return {
-                        "strategy": strategy_name,
-                        "locator": value,
-                        "attributes": elem.attrib,
-                        "timestamp": time_stamp,
-                    }
+                if value and matches(strategy_name, value):
+                    return {"strategy": strategy_name, "locator": value, "attributes": elem.attrib, "timestamp": time_stamp}
         return None
 
     def get_locator_and_strategy(self, element, strict: bool = False):
-        """Find best strategy and locator; ``strict=True`` disables fuzzy fallback."""
+        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized."""
         _, time_stamp = self.get_page_source()
-
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
-
-        exact = self._find_exact_or_suffix_match(element, strategies, time_stamp)
-        if exact is not None:
-            return exact
-
-        if strict:
-            internal_logger.debug(f"Strict matching enabled; no exact match found for '{element}'.")
-            return None
-
-        return self._find_best_fuzzy_candidate(element, strategies, time_stamp)
-
-    @staticmethod
-    def _fuzzy_ratio(value: str, element: str) -> int:
-        try:
-            return fuzz.ratio(value.lower().strip(), element.lower().strip())
-        except Exception:
-            return 0
-
-    def _find_best_fuzzy_candidate(self, element, strategies, time_stamp):
-        best_candidate = None
-        best_score = 0
-        for strategy_name in strategies:
-            for elem, value in strategy_values(self.tree, strategy_name):
-                if not value:
-                    continue
-                score = self._fuzzy_ratio(value, element)
-                if score > best_score:
-                    best_score = score
-                    best_candidate = (strategy_name, value, elem.attrib)
-
-        if not best_candidate or best_score < 80:
-            internal_logger.debug(
-                f"No matching element found in any of the locator strategies for '{element}'."
-            )
-            return None
-
-        strategy_name, value, attributes = best_candidate
-        internal_logger.debug(
-            f"Fuzzy match selected (score={best_score}) using '{strategy_name}': '{value}'"
+        exact = self._first_match(
+            strategies, time_stamp, lambda strategy, value: value == element or _suffix_match(strategy, value, element)
         )
-        return {
-            "strategy": strategy_name,
-            "locator": value,
-            "attributes": attributes,
-            "timestamp": time_stamp,
-        }
+        if exact is not None or strict:
+            return exact
+        return self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element))
 
     def get_view_locator(self, strategy, locator):
         """The full XPath of the first element whose ``strategy`` attribute equals ``locator``, as Appium accepts it."""
@@ -792,7 +689,7 @@ class UIHelper:
 
         ``strategy`` limits the search to one attribute (default searches ``resource-id``, ``text``,
         ``content-desc``, ``name``, ``value``, ``label``, ``hint``, plus DOM strategies on a TV page);
-        ``strict=True`` disables fuzzy fallback and considers only exact or suffix matches.
+        ``strict=True`` disables the loose fallback and considers only exact or suffix matches.
         """
         self.get_page_source()
         tree = self.tree
@@ -851,9 +748,9 @@ class UIHelper:
 
     @staticmethod
     def _index_matches(tree, all_elements: list, element: str, strict: bool) -> list:
-        """Exact (or ``pkg/name`` suffix) matches, else fuzzy ones, one per node."""
+        """Exact (or ``pkg/name`` suffix) matches, else loose ones, one per node."""
         exact_matches = []
-        fuzzy_matches = []
+        loose_matches = []
         for idx, elem in enumerate(all_elements):
             val = elem.get("value", "")
             match = {
@@ -866,10 +763,10 @@ class UIHelper:
             if val == element or _suffix_match(elem["strategy"], val, element):
                 exact_matches.append(match)
             elif not strict and utils.compare_text(val, element):
-                fuzzy_matches.append(match)
+                loose_matches.append(match)
         # A node matched through two attributes (text and content-desc) is one element.
         unique: dict = {}
-        for match in exact_matches or fuzzy_matches:
+        for match in exact_matches or loose_matches:
             unique.setdefault(tree.getpath(match["node"]), match)
         return list(unique.values())
 
