@@ -18,8 +18,7 @@ class AppiumPageSource(ElementSourceInterface):
 
     def __init__(self, driver: Optional[Any] = None):
         super().__init__(driver)
-        self._snapshot_token: object | None = None
-        self._snapshot_value: Tuple[str, str, Any, Any] | None = None
+        self._snapshots: dict[object, Tuple[str, str, Any, Any]] = {}
 
     def _require_webdriver(self) -> WebDriver:
         if self.driver is None:
@@ -35,13 +34,14 @@ class AppiumPageSource(ElementSourceInterface):
 
     def get_page_source(self) -> Tuple[str, str]:
         token = poll_wait.current_snapshot()
-        if token is not None and token is self._snapshot_token and self._snapshot_value is not None:
-            html, timestamp, self.tree, self.root = self._snapshot_value
+        if token is not None and token in self._snapshots:
+            html, timestamp, self.tree, self.root = self._snapshots[token]
             return html, timestamp
         result = self._fetch_page_source()
         if token is not None:
-            self._snapshot_token = token
-            self._snapshot_value = (result[0], result[1], self.tree, self.root)
+            self._snapshots[token] = (result[0], result[1], self.tree, self.root)
+            while len(self._snapshots) > 4:
+                self._snapshots.pop(next(iter(self._snapshots)))
         return result
 
     def _fetch_page_source(self) -> Tuple[str, str]:

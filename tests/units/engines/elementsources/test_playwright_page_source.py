@@ -141,3 +141,19 @@ def test_reads_inside_one_snapshot_share_one_settle_and_fetch(monkeypatch):
 
     assert second == first == third
     assert len(settles) == 2  # one fetch for the whole snapshot look, one outside it
+
+
+def test_a_nested_snapshot_does_not_replace_the_outer_one(monkeypatch):
+    from optics_framework.common import poll_wait
+
+    src, page = _source("<html><body><p>Outer</p></body></html>", _uniform_rects)
+    with poll_wait.page_snapshot():
+        outer, _ = src.get_page_source()
+        page.html = "<html><body><p>Inner</p></body></html>"
+        with poll_wait.page_snapshot():
+            inner, _ = src.get_page_source()
+        again, _ = src.get_page_source()
+
+    assert "Outer" in outer
+    assert "Inner" in inner
+    assert again == outer

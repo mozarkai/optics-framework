@@ -24,8 +24,7 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
 
     def __init__(self, driver: Optional[Any] = None):
         super().__init__(driver)
-        self._snapshot_token: object | None = None
-        self._snapshot_value: Tuple[str, str, Any] | None = None
+        self._snapshots: dict[object, Tuple[str, str, Any]] = {}
 
     def _require_webdriver(self) -> Any:
         if self.driver is None:
@@ -36,14 +35,15 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     def get_page_source(self) -> Tuple[str, str]:
         """Return ``(page_source, timestamp)`` for the current page, shared within one snapshot look."""
         token = poll_wait.current_snapshot()
-        if token is not None and token is self._snapshot_token and self._snapshot_value is not None:
-            html, timestamp, self.tree = self._snapshot_value
+        if token is not None and token in self._snapshots:
+            html, timestamp, self.tree = self._snapshots[token]
             self.root = self.tree
             return html, timestamp
         result = self._fetch_page_source()
         if token is not None:
-            self._snapshot_token = token
-            self._snapshot_value = (result[0], result[1], self.tree)
+            self._snapshots[token] = (result[0], result[1], self.tree)
+            while len(self._snapshots) > 4:
+                self._snapshots.pop(next(iter(self._snapshots)))
         return result
 
     def _fetch_page_source(self) -> Tuple[str, str]:
