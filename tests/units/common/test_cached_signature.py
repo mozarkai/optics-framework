@@ -1,12 +1,14 @@
-"""cached_signature: same answer as inspect.signature, without keeping instances alive."""
+"""cached_signature: the same answer as inspect.signature, without keeping instances alive."""
 import functools
 import gc
 import inspect
 import weakref
+from types import SimpleNamespace
 
 import pytest
 
-from optics_framework.common.runner.step_params import readable_signature
+from optics_framework.api.keywords import _Acting
+from optics_framework.common.runner.step_params import renamed_params
 from optics_framework.common.utils import cached_signature
 
 pytestmark = pytest.mark.white_box
@@ -16,62 +18,76 @@ class Owner:
     def press(self, element, timeout=30):
         return element, timeout
 
+    @renamed_params(old="element")
+    def renamed(self, element, timeout=30):
+        return element, timeout
 
-def test_a_bound_method_reads_like_inspect_without_its_first_parameter():
-    owner = Owner()
+    def variadic(*args, **kwargs):
+        return args, kwargs
 
-    assert cached_signature(owner.press) == inspect.signature(owner.press)
-    assert cached_signature(Owner.press) == inspect.signature(Owner.press)
+    def keyword_only(*, element):
+        return element
+
+    def __call__(self, element):
+        return element
 
 
-def test_caching_a_bound_method_does_not_keep_its_instance_alive():
+class Unhashable:
+    __hash__ = None
+
+    def __call__(self, element):
+        return element
+
+
+def _reads(callable_: object) -> inspect.Signature | None:
+    try:
+        return inspect.signature(callable_)
+    except (TypeError, ValueError):
+        return None
+
+
+def _acting(owner: Owner) -> _Acting:
+    return _Acting(owner.press, SimpleNamespace())
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda owner: owner.press, id="bound method"),
+        pytest.param(lambda owner: Owner.press, id="function"),
+        pytest.param(lambda owner: owner.renamed, id="renamed_params method"),
+        pytest.param(_acting, id="audio session's acting wrapper"),
+        pytest.param(lambda owner: owner.variadic, id="*args-only bound method"),
+        pytest.param(lambda owner: owner.keyword_only, id="bound method with no receiver slot"),
+        pytest.param(lambda owner: functools.partial(owner.press, "x"), id="partial"),
+        pytest.param(lambda owner: owner, id="callable instance"),
+        pytest.param(lambda owner: Unhashable(), id="unhashable callable"),
+        pytest.param(lambda owner: len, id="builtin"),
+        pytest.param(lambda owner: [].append, id="bound builtin"),
+        pytest.param(lambda owner: max, id="unreadable builtin"),
+    ],
+)
+def test_reads_what_inspect_reads(make):
+    callable_ = make(Owner())
+
+    assert cached_signature(callable_) == _reads(callable_)
+    assert cached_signature(callable_) == _reads(callable_)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda owner: owner.press, id="bound method"),
+        pytest.param(_acting, id="audio session's acting wrapper"),
+        pytest.param(lambda owner: functools.partial(owner.press), id="partial"),
+    ],
+)
+def test_reading_does_not_keep_the_instance_alive(make):
     owner = Owner()
     alive = weakref.ref(owner)
 
-    cached_signature(owner.press)
+    cached_signature(make(owner))
     del owner
     gc.collect()
 
     assert alive() is None
-
-
-def test_an_unreadable_callable_reads_as_none():
-    assert readable_signature(max) is None
-    assert cached_signature(max) is None
-
-
-def test_a_bound_variadic_method_keeps_its_args_parameter():
-    class Variadic:
-        def keyword(self, *args, **kwargs):
-            return args
-
-    owner = Variadic()
-
-    assert cached_signature(owner.keyword) == inspect.signature(owner.keyword)
-
-
-def test_a_builtin_signature_is_not_adjusted_for_a_receiver_it_never_had():
-    assert cached_signature(len) == inspect.signature(len)
-    assert cached_signature([].append) == inspect.signature([].append)
-
-
-def test_caching_a_partial_does_not_keep_its_owner_alive():
-    owner = Owner()
-    alive = weakref.ref(owner)
-
-    cached_signature(functools.partial(owner.press))
-    del owner
-    gc.collect()
-
-    assert alive() is None
-
-
-def test_an_unhashable_callable_is_read_uncached():
-    class Unhashable:
-        def __hash__(self):
-            raise TypeError("unhashable")
-
-        def __call__(self, x):
-            return x
-
-    assert cached_signature(Unhashable()) == inspect.signature(Unhashable())

@@ -104,45 +104,41 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+_RECEIVER = object()
+
+
+def _stops_unwrap(function: Any) -> bool:
+    return hasattr(function, "__signature__") or isinstance(function, types.MethodType)
+
+
 @lru_cache(maxsize=1024)
-def _read_signature(function: Callable) -> Optional[inspect.Signature]:
+def _function_signature(function: types.FunctionType, bound: bool) -> Optional[inspect.Signature]:
+    return _read_signature(types.MethodType(function, _RECEIVER) if bound else function)
+
+
+def _read_signature(method: Callable) -> Optional[inspect.Signature]:
     try:
-        return inspect.signature(function)
+        return inspect.signature(method)
     except (TypeError, ValueError):
         return None
 
 
 def cached_signature(method: Callable) -> Optional[inspect.Signature]:
-    """``inspect.signature(method)``, remembered per function.
+    """``inspect.signature(method)``, remembered per plain function and whether it is bound.
 
-    Reading a signature walks the function and every wrapper, and one step asks for the same
-    keyword's signature several times, so a suite of thousands of steps repeats that walk.
-    A bound method is cached by its function, never by itself: it holds its instance, and a
-    cache entry keyed on it would keep a whole session alive after it ended.
+    One step asks for the same keyword's signature several times, and each read walks every wrapper.
+    The cache key is never the bound method or its wrapper: they hold the instance, so the cache would keep
+    a whole session alive. Builtins, partials and other callables are read uncached.
     """
-    function = getattr(method, "__func__", None)
-    bound = function is not None
-    if bound:
-        pass
-    elif inspect.isfunction(method):
-        function = method
-    else:
-        # Builtins, partials and callable objects can hold a receiver a cache key would retain
-        # (and inspect already adjusts builtins like len), so read them without caching.
-        return _read_signature.__wrapped__(method)
     try:
-        hash(function)
-    except TypeError:  # an unhashable callable is read as it is
-        return _read_signature.__wrapped__(function)
-    signature = _read_signature(function)
-    if signature is None or not bound:
-        return signature
-    # What inspect reads for a bound method: the function's signature without an explicit receiver.
-    # A leading *args is not a receiver: bound variadic methods keep it.
-    parameters = list(signature.parameters.values())
-    if parameters and parameters[0].kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
-        return signature.replace(parameters=parameters[1:])
-    return signature
+        target = inspect.unwrap(method, stop=_stops_unwrap)
+    except ValueError:
+        return None
+    if isinstance(target, types.MethodType) and isinstance(target.__func__, types.FunctionType):
+        return _function_signature(target.__func__, True)
+    if isinstance(target, types.FunctionType):
+        return _function_signature(target, False)
+    return _read_signature(method)
 
 
 class ElementStore(Protocol):
