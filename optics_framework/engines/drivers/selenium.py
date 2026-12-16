@@ -29,6 +29,7 @@ try:
 except ImportError:  # selenium < 4.25 (pyproject.toml allows >=4.10.0)
     _SeleniumClientConfig = None  # type: ignore[assignment, misc]
 from selenium.webdriver.common.actions.action_builder import ActionBuilder
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from typing import Any, Dict, Optional
@@ -51,6 +52,7 @@ from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers import mac_front
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -146,6 +148,33 @@ def _is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return host == "localhost"
+
+
+# Selenium's key for each name the web drivers share (web_keys.WEB_KEYS), and for each modifier a chord can hold.
+_SELENIUM_KEYS = {
+    "Enter": Keys.ENTER, "Tab": Keys.TAB, "Backspace": Keys.BACKSPACE, "Space": Keys.SPACE, "Escape": Keys.ESCAPE,
+    "ArrowLeft": Keys.ARROW_LEFT, "ArrowRight": Keys.ARROW_RIGHT, "ArrowUp": Keys.ARROW_UP, "ArrowDown": Keys.ARROW_DOWN,
+    "Insert": Keys.INSERT, "Delete": Keys.DELETE, "Home": Keys.HOME, "End": Keys.END,
+    "PageUp": Keys.PAGE_UP, "PageDown": Keys.PAGE_DOWN, **{f"F{n}": getattr(Keys, f"F{n}") for n in range(1, 13)},
+}
+_SELENIUM_MODIFIERS = {
+    "ctrl": Keys.CONTROL, "control": Keys.CONTROL, "shift": Keys.SHIFT, "alt": Keys.ALT, "option": Keys.ALT,
+    "meta": Keys.META, "cmd": Keys.META, "command": Keys.META,
+}
+
+
+def _selenium_key(raw: str) -> str:
+    key = written_key(raw)
+    if key is None or (not isinstance(key, str) and key not in WEB_KEYS):
+        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {key_names()}.")
+    return key if isinstance(key, str) else _SELENIUM_KEYS[WEB_KEYS[key]]
+
+
+def _selenium_modifier(name: str, keycode: str) -> str:
+    modifier = _SELENIUM_MODIFIERS.get(name.strip().lower())
+    if modifier is None:
+        raise OpticsError(Code.E0403, f"Unknown modifier '{name}' in '{keycode}'. Use ctrl, shift, alt or meta.")
+    return modifier
 
 
 class SeleniumDriver(DriverInterface):
@@ -767,6 +796,31 @@ class SeleniumDriver(DriverInterface):
         except Exception as e:
             internal_logger.error(f"Failed to enter text into element: {e}")
             raise
+
+    @_acting
+    def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
+        """Press a key or a chord such as ``ctrl+a``, named as on Playwright and Chrome, as W3C key actions that hold
+        each modifier while the key goes down."""
+        driver = self.require_webdriver()
+        raw = strip_sensitive_prefix(str(keycode))
+        raw = raw.strip() or raw[:1]
+        parts = [part.strip() for part in raw.split("+")]
+        chord = len(parts) > 1 and all(parts)
+        key = _selenium_key(parts[-1] if chord else raw)
+        modifiers = [_selenium_modifier(name, raw) for name in parts[:-1]] if chord else []
+        actions = ActionChains(driver)
+        for modifier in modifiers:
+            actions.key_down(modifier)
+        actions.send_keys(key)
+        for modifier in reversed(modifiers):
+            actions.key_up(modifier)
+        actions.perform()
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+
+    def get_driver_session_id(self) -> Optional[str]:
+        """The WebDriver session's id, or None before a session starts."""
+        return self.driver.session_id if self.driver is not None else None
 
     @_acting
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
