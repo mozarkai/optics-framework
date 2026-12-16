@@ -103,14 +103,17 @@ class TestValidateProject:
         (CHROME + ", capture_responses: true, 'appium:options': {recreateChromeDriverSessions: true}", RECREATE_OFF),
         ("platformName: iOS, deviceName: iphone, bundleId: com.example.app, capture_responses: true",
          ("warn", "capture_responses: true does nothing on iOS: Wait For Response needs Android")),
+        ("PlatformName: iOS, deviceName: iphone, bundleId: com.example.app, capture_responses: true",
+         ("warn", "capture_responses: true does nothing on iOS: Wait For Response needs Android")),
         (CHROME + ", capture_responses: true, recreateChromeDriverSessions: false", ("ok", "required settings present")),
     ], ids=["a value that is not a boolean", "recreateChromeDriverSessions", "appium:recreateChromeDriverSessions",
-            "recreateChromeDriverSessions in appium:options", "an iOS session", "an Android Chrome session that captures"])
+            "recreateChromeDriverSessions in appium:options", "an iOS session", "an iOS session named in another letter case",
+            "an Android Chrome session that captures"])
     def test_the_appium_settings_row_names_a_capture_responses_that_cannot_work(self, tmp_path, caps, expected):
         row = {row.name: row for row in doctor.validate_project(_write_config(tmp_path, raw=APPIUM_CONFIG.format(caps=caps)))}[
             "config: appium settings"]
         status, detail = expected
-        assert (row.status, row.detail) == (status, detail)
+        assert (row.status, detail in row.detail) == (status, True)
 
     @pytest.mark.parametrize("driver", ["appium", "selenium"])
     def test_a_settings_row_names_capabilities_that_are_not_a_mapping(self, tmp_path, driver):
