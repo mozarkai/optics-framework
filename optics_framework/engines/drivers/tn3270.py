@@ -120,8 +120,8 @@ def _normalize_key(raw: str | utils.SpecialKey) -> str:
     if match := _TOKEN_KEY_RE.match(token):
         token = match.group(1).strip()
     upper = token.upper().replace("-", "").replace("_", "")
-    if upper.startswith(("KEY", "AID")) and len(upper) > 3:
-        upper = upper[3:]
+    prefix = next((p for p in ("KEYCODE", "KEY", "AID") if upper.startswith(p) and len(upper) > len(p)), "")
+    upper = upper[len(prefix):]
     return _SPECIAL_ALIASES.get(upper, upper)
 
 
