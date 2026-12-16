@@ -3,6 +3,7 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import csv
 import errno
 import importlib
 import importlib.util
@@ -1160,32 +1161,32 @@ def _project_kind_files(folder: str) -> tuple[dict[str, list[str]], list[Check]]
     a run stops on."""
     found: dict[str, list[str]] = {kind: [] for _, kind in _PROJECT_KINDS}
     rows: list[Check] = []
-    config = os.path.join(folder, "config.yaml")  # its own rows report a config.yaml that cannot be read
+    config = os.path.join(folder, "config.yaml")
     paths = [os.path.join(root, name) for root, _, names in (walk_project(folder) if os.path.isdir(folder) else ())
              for name in names if name.lower().endswith((".csv", ".yml", ".yaml"))]
     for path in paths:
-        if path == config:
-            continue
         kinds, refused = _kinds(path, folder)
-        rows.extend([refused] if refused else [])
+        # A run also reads test cases, modules and elements from config.yaml; its own rows report one it cannot read.
+        rows.extend([refused] if refused and path != config else [])
         for kind in found.keys() & kinds:
             found[kind].append(path)
     return found, rows
 
 
 def _kinds(path: str, folder: str) -> tuple[set[str], Check | None]:
-    """What the file holds, or the failed row of a file a run stops on: ``optics execute`` reads every YAML file."""
+    """What the file holds, and the row of a YAML file a run cannot read: ``optics execute`` reads every YAML file,
+    stops on one it refuses (an OpticsError) and skips, with a logged error, one that is not YAML."""
     from optics_framework.helper.execute import identify_file_content
 
+    shown = f"project: {_shown(path, folder)}"
     try:
         if not path.lower().endswith(".csv"):
             load_project_yaml(path)
         return identify_file_content(path), None
     except OpticsError as error:
-        detail, hint = f"[{error.code.value}] {error.message}", error.hint
+        return set(), Check(shown, "fail", f"[{error.code.value}] {error.message}", error.hint or _FIX_FILE)
     except (OSError, ValueError, yaml.YAMLError) as exc:
-        detail, hint = f"could not read it: {exc}", ""
-    return set(), Check(f"project: {_shown(path, folder)}", "fail", detail, hint or _FIX_FILE)
+        return set(), Check(shown, "warn", f"a run skips it: {exc}", _FIX_FILE)
 
 
 def _read_kind(label: str, files: list[str], reader: Any) -> tuple[Check, Any]:
@@ -1193,7 +1194,7 @@ def _read_kind(label: str, files: list[str], reader: Any) -> tuple[Check, Any]:
         read = reader(files)
     except OpticsError as error:
         return Check(f"project: {label}", "fail", f"[{error.code.value}] {error.message}", error.hint or _FIX_FILE), {}
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, csv.Error, yaml.YAMLError) as exc:
         return Check(f"project: {label}", "fail", f"could not read them: {exc}", _FIX_FILE), {}
     return Check(f"project: {label}", "ok", f"{len(read)} in {len(files)} file{'s' if len(files) > 1 else ''}"), read
 
