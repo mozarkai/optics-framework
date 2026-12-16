@@ -500,7 +500,12 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
 
 
 def validate_project(folder: str) -> list[Check]:
-    """Lint ``<folder>/config.yaml`` structurally; failing rows cause ``run_doctor(check=True)`` to exit non-zero."""
+    """Lint ``<folder>/config.yaml`` and read its test cases, modules and elements as a run does; failing rows cause
+    ``run_doctor(check=True)`` to exit non-zero."""
+    return _config_rows(folder) + _read_project_files(folder).rows
+
+
+def _config_rows(folder: str) -> list[Check]:
     stacks, shared = _project(folder)
     rows = [_named(identifier, row) for identifier, stack in stacks.items() for row in _stack_rows(stack, folder)]
     if stacks and all(row.status == "ok" for row in rows):
@@ -1127,36 +1132,89 @@ def _mandatory_hints(rows: list[Check], required: set[str]) -> list[str]:
     return hints
 
 
-def _is_module_file(path: str) -> bool:
-    from optics_framework.helper.execute import identify_file_content
-
-    if not path.lower().endswith((".csv", ".yml", ".yaml")):
-        return False
-    try:
-        return "modules" in identify_file_content(path)
-    except (OSError, OpticsError, yaml.YAMLError):
-        return False
-
-
 def _speaks_step(step: str, params: list[str]) -> bool:
     name = "".join(step.lower().split()).replace("_", "")
     return name == "speak" and not (params and params[0].strip().lower().endswith(".wav"))
 
 
-def _project_speaks(folder: str | None) -> bool:
-    """True when a module in ``folder`` calls Speak with text rather than a WAV file."""
-    if not folder or not os.path.isdir(folder):
-        return False
-    from optics_framework.helper.execute import load_modules
+class _ProjectFiles(NamedTuple):
+    """The rows of a project's test case, module and element files, and the modules a run would read from them."""
 
-    files = [os.path.join(root, name) for root, _, names in walk_project(folder) for name in names
-             if _is_module_file(os.path.join(root, name))]
-    if not files:
-        return False
+    rows: list[Check]
+    modules: dict[str, Any]
+
+
+_PROJECT_KINDS = (("test cases", "test_cases"), ("modules", "modules"), ("elements", "elements"))
+_FIX_FILE = "Fix the file, then re-run."
+
+
+def _read_project_files(folder: str) -> _ProjectFiles:
+    """Read the test cases, modules and elements of ``folder`` as ``optics execute`` does, each refusal a failed row."""
+    from optics_framework.helper.execute import load_elements, load_modules, read_test_cases
+
+    readers = {
+        "test_cases": lambda files: read_test_cases(files, folder),
+        "modules": lambda files: load_modules(files).modules,
+        "elements": lambda files: load_elements(files).elements,
+    }
+    found, rows = _project_kind_files(folder)
+    read: dict[str, Any] = {}
+    for label, kind in _PROJECT_KINDS:
+        if found[kind]:
+            row, read[kind] = _read_kind(label, found[kind], readers[kind])
+            rows.append(row)
+    return _ProjectFiles(rows, read.get("modules") or {})
+
+
+def _project_kind_files(folder: str) -> tuple[dict[str, list[str]], list[Check]]:
+    """The test case, module and element files of ``folder`` in the order a run reads them, and the rows of the files
+    a run stops on."""
+    found: dict[str, list[str]] = {kind: [] for _, kind in _PROJECT_KINDS}
+    rows: list[Check] = []
+    config = os.path.join(folder, "config.yaml")  # its own rows report a config.yaml that cannot be read
+    paths = [os.path.join(root, name) for root, _, names in (walk_project(folder) if os.path.isdir(folder) else ())
+             for name in names if name.lower().endswith((".csv", ".yml", ".yaml"))]
+    for path in paths:
+        if path == config:
+            continue
+        kinds, refused = _kinds(path, folder)
+        rows.extend([refused] if refused else [])
+        for kind in found.keys() & kinds:
+            found[kind].append(path)
+    return found, rows
+
+
+def _kinds(path: str, folder: str) -> tuple[set[str], Check | None]:
+    """What the file holds, or the failed row of a file a run stops on: ``optics execute`` reads every YAML file."""
+    from optics_framework.helper.execute import identify_file_content
+
     try:
-        modules = load_modules(files).modules
-    except (OSError, OpticsError, ValueError, yaml.YAMLError):
-        return False
+        if not path.lower().endswith(".csv"):
+            load_project_yaml(path)
+        return identify_file_content(path), None
+    except OpticsError as error:
+        detail, hint = f"[{error.code.value}] {error.message}", error.hint
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        detail, hint = f"could not read it: {exc}", ""
+    return set(), Check(f"project: {_shown(path, folder)}", "fail", detail, hint or _FIX_FILE)
+
+
+def _read_kind(label: str, files: list[str], reader: Any) -> tuple[Check, Any]:
+    try:
+        read = reader(files)
+    except OpticsError as error:
+        return Check(f"project: {label}", "fail", f"[{error.code.value}] {error.message}", error.hint or _FIX_FILE), {}
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return Check(f"project: {label}", "fail", f"could not read them: {exc}", _FIX_FILE), {}
+    return Check(f"project: {label}", "ok", f"{len(read)} in {len(files)} file{'s' if len(files) > 1 else ''}"), read
+
+
+def _shown(path: str, folder: str) -> str:
+    return Path(os.path.relpath(path, folder)).as_posix()
+
+
+def _speaks(modules: dict[str, Any]) -> bool:
+    """True when a module calls Speak with text rather than a WAV file."""
     return any(_speaks_step(step, params) for steps in modules.values() for step, params in steps)
 
 
@@ -1304,14 +1362,15 @@ def diagnose(folder: str | None = None) -> Diagnosis:
     """Run all checks without printing; with ``folder`` validates its config and probes its Appium URLs, otherwise warns if cwd has no config.yaml."""
     stacks = _project(folder)[0] if folder else {}
     sections = [("Core", check_core()), ("Engines", check_engines()), *_machine_sections(stacks)]
+    project = _read_project_files(folder) if folder else _ProjectFiles([], {})
     if folder:
-        sections.append(("Project", validate_project(folder)))
+        sections.append(("Project", _config_rows(folder) + project.rows))
     elif not os.path.isfile(os.path.join(os.getcwd(), "config.yaml")):
         sections.append(("Project", [Check("project", "warn",
                                            "No config.yaml found here",
                                            _NO_CONFIG_HINT)]))
     rows = [row for _, section_rows in sections for row in section_rows]
-    speaks = _project_speaks(folder)
+    speaks = _speaks(project.modules)
     required = {name for identifier, stack in stacks.items()
                 for row in _required_rows(stack, speaks=speaks) for name in (row, f"{identifier}: {row}")}
     # Hints read the raw row names, so a secret that matches a name cannot hide a blocking warning.
