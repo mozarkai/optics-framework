@@ -47,6 +47,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.error import Code, NotActed, OpticsError, plain
 from optics_framework.common.network_capture import network_action
 from optics_framework.engines.drivers.selenium_network import BidiNetworkSource, has_bidi_network
+from optics_framework.engines.drivers.selenium_downloads import Downloads, FolderDownloads, GridDownloads, is_local_driver_server
 
 # The pause at the end of a drag lets the target take the hover before the drop.
 _DROP_PAUSE_S = 0.3
@@ -176,6 +177,7 @@ class SeleniumDriver(DriverInterface):
         self._logs = SessionLog()
         self._isolating_cases = False
         self._network_source = BidiNetworkSource()
+        self._downloads: Optional[Downloads] = None
 
     @property
     def _network(self) -> BidiNetworkSource:
@@ -223,6 +225,12 @@ class SeleniumDriver(DriverInterface):
         if self._isolating_cases and browser_name_val != "chrome":
             raise OpticsError(Code.E0501, "Selenium case_isolation requires Chrome.")
         options = self._get_browser_options(browser_name_val)
+        # A remote caller's server URL is only reached through the checked executor below, so it is never probed here.
+        local = browser_name_val == "chrome" and not self._is_remote_caller() and is_local_driver_server(self.selenium_server_url)
+        folder = FolderDownloads() if local else None
+        if folder is None:
+            # A Grid keeps each download for the session to copy; a server without managed downloads ignores this.
+            all_caps.setdefault("se:downloadsEnabled", True)
         internal_logger.debug(f"Final capabilities being applied: {redact_secret_values(all_caps)}")
 
         self._set_options_capabilities(options, all_caps)
@@ -231,6 +239,8 @@ class SeleniumDriver(DriverInterface):
         command_executor: Any = self.selenium_server_url
         if self._is_remote_caller():
             command_executor = _remote_command_executor(browser_name_val, self.selenium_server_url, addresses)
+        if folder is not None:
+            options.add_experimental_option("prefs", {**options.experimental_options.get("prefs", {}), **folder.prefs()})
 
         try:
             self.driver = webdriver.Remote(
@@ -240,6 +250,7 @@ class SeleniumDriver(DriverInterface):
             opened = test_context.driver_session_opened.get()
             if opened is not None:
                 opened(self.driver.session_id)
+            self._downloads = folder or (GridDownloads(self.driver) if self.driver.capabilities.get("se:downloadsEnabled") else None)
             if event_name:
                 internal_logger.debug(
                     f"Starting Selenium session with event: {event_name}")
@@ -247,9 +258,13 @@ class SeleniumDriver(DriverInterface):
             internal_logger.debug(
                 f"Started Selenium session at {self.selenium_server_url} with browser: {browser_name_val}")
         except OpticsError:
+            if folder is not None:
+                folder.close()
             raise
         except Exception as e:
             internal_logger.error(f"Failed to start Selenium session: {e}")
+            if folder is not None:
+                folder.close()
             if self._is_remote_caller():
                 raise OpticsError(
                     Code.E0102, message="Selenium could not start a session; check the server logs for details."
@@ -331,6 +346,14 @@ class SeleniumDriver(DriverInterface):
         self._verify_remote_page()
         return self.driver
 
+    def wait_for_download(self, name: Optional[str], timeout_s: float, folder: str) -> str:
+        self.require_webdriver()
+        if self._downloads is None:
+            raise OpticsError(Code.E0105, message=(
+                "Wait For Download on Selenium needs Chrome through a chromedriver on this machine, or a Selenium Grid "
+                "with managed downloads (start its node with --enable-managed-downloads true)"))
+        return self._downloads.wait(name, timeout_s, folder)
+
     def connect(self) -> Optional[tuple[str, str]]:
         self.start_session()
         return None
@@ -386,6 +409,9 @@ class SeleniumDriver(DriverInterface):
     def _clear_session_handles(self) -> None:
         self._network_source.detach()
         self.driver = None
+        if self._downloads is not None:
+            self._downloads.close()
+            self._downloads = None
         self._clipboard_origins.clear()
         self._clipboard_used = False
         self._clipboard_site = None
