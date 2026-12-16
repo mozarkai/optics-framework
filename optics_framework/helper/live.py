@@ -50,6 +50,7 @@ from optics_framework.common.logging_config import (
     is_secret_value,
 )
 from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.response_capture import with_response_capture
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
@@ -335,7 +336,7 @@ class LiveController:
 
     device: Optional[str] = None
 
-    def __init__(self, folder_path: Optional[str] = None):
+    def __init__(self, folder_path: Optional[str] = None, capture_responses: bool = False):
         if folder_path:
             self.folder_path = os.path.abspath(folder_path)
             if not os.path.isdir(self.folder_path):
@@ -344,6 +345,9 @@ class LiveController:
             self.folder_path = os.getcwd()
 
         config = _compose_config(self.folder_path)
+        if capture_responses:
+            # Wait For Response reads responses on Appium on Android and Selenium only when the session starts with this.
+            config = with_response_capture(config, {"", *config.devices})
         config.project_path = self.folder_path
         # One timestamp per session, shared by the log file and the screenshots dir so
         # they correlate (logs/optics_live_<stamp>.log ↔ screenshots/session_<stamp>/).
@@ -1619,13 +1623,15 @@ def _redirect_stderr_fd(target_path: str) -> Iterator[None]:
         log_file.close()
 
 
-def live_main(folder_path: Optional[str] = None) -> None:
-    """Entry point for ``optics live``; requires ``config.yaml`` in ``folder_path`` (defaults to cwd)."""
+def live_main(folder_path: Optional[str] = None, capture_responses: bool = False) -> None:
+    """Entry point for ``optics live``; requires ``config.yaml`` in ``folder_path`` (defaults to cwd).
+
+    ``capture_responses`` turns response capture on where config.yaml leaves ``capture_responses`` out."""
     from optics_framework.helper import updates
     from optics_framework.helper.live_tui import LiveTUI  # local import: heavy UI deps
 
     try:
-        controller = LiveController(folder_path)
+        controller = LiveController(folder_path, capture_responses=capture_responses)
     except OpticsError as exc:
         print(f"Error: {exc.message}", file=sys.stderr)
         sys.exit(1)

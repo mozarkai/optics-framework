@@ -37,6 +37,7 @@ from optics_framework.common.config_handler import (
 )
 from optics_framework.common.error import OpticsError
 from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.common.response_capture import appium_platform_name
 from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
@@ -585,7 +586,10 @@ def _playwright_settings_problems(caps: dict, folder: str) -> tuple[list[str], b
 def _driver_settings_problems(driver: str, cfg: dict, caps: dict, folder: str) -> tuple[list[str], bool]:
     match driver:
         case "appium" | "selenium":
-            problems, fatal = _appium_problems(caps) if driver == "appium" else ([], False)
+            if not isinstance(caps, dict):
+                problems, fatal = ["capabilities must be a mapping of names to values: the session does not start"], True
+            else:
+                problems, fatal = _appium_problems(caps) if driver == "appium" else _capture_flag_problems(caps)
             return (["url is missing", *problems], True) if not cfg.get("url") else (problems, fatal)
         case "playwright":
             return _playwright_settings_problems(caps, folder)
@@ -1065,11 +1069,45 @@ def _enabled_caps(stack: dict, section: str, name: str) -> dict | None:
 
 
 def _appium_problems(caps: dict) -> tuple[list[str], bool]:
-    """The missing capabilities, and whether one stops the session from starting."""
+    """The missing or conflicting capabilities, and whether one stops the session from starting."""
     caps = promote_appium_options(caps)
     desktop = _desktop_problem(caps)
-    if desktop is not None:
-        return desktop
+    problems, stops = desktop if desktop is not None else _device_problems(caps)
+    capture, capture_stops = _capture_problems(caps)
+    return problems + capture, stops or capture_stops
+
+
+def _capture_flag_problems(caps: dict) -> tuple[list[str], bool]:
+    """Appium and Selenium both refuse a ``capture_responses`` that is not a boolean, so the session does not start."""
+    if isinstance(caps.get("capture_responses", False), bool):
+        return [], False
+    return ["capture_responses must be true or false: the session does not start"], True
+
+
+def _capture_problems(caps: dict) -> tuple[list[str], bool]:
+    """``capture_responses`` as the Appium driver reads it, and whether its value stops the session from starting."""
+    problems, stops = _capture_flag_problems(caps)
+    if stops or not caps.get("capture_responses", False):
+        return problems, stops
+    # The platform as the driver reads it before it turns capture on, in any letter case.
+    platform = appium_platform_name(caps) or str(_cap(caps, "platformName") or "android").strip()
+    if platform.lower() != "android":
+        return [f"capture_responses: true does nothing on {platform}: Wait For Response needs Android"], False
+    if not _keeps_chromedriver(caps):
+        return ["recreateChromeDriverSessions: true turns capture_responses off: Wait For Response fails"], False
+    return [], False
+
+
+def _keeps_chromedriver(caps: dict) -> bool:
+    try:
+        from optics_framework.engines.drivers.appium_network import can_keep_chromedriver
+    except ImportError:  # no Appium client: the Engines section names the install
+        return True
+    return can_keep_chromedriver(caps)
+
+
+def _device_problems(caps: dict) -> tuple[list[str], bool]:
+    """A phone or TV session's missing capabilities, and whether one stops the session from starting."""
     problems = [f"{key} missing in capabilities" for key in ("deviceName", "platformName") if not _cap(caps, key)]
     platform = str(_cap(caps, "platformName") or "android").lower()
     # iOS launches apps by bundleId — without one XCUITest has nothing to
@@ -1173,8 +1211,11 @@ def _target_rows() -> dict[str, tuple[str, ...]]:
 
 
 def _appium_platform(stack: dict) -> str:
-    """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks."""
-    caps = promote_appium_options(_drivers(stack).get("appium", {}).get("capabilities") or {})
+    """The stack's appium platformName, lower case; a stack with no platformName gets the Android checks.
+
+    Capabilities that are not a mapping name no platform: the settings row says what is wrong with them."""
+    raw = _drivers(stack).get("appium", {}).get("capabilities") or {}
+    caps = promote_appium_options(raw) if isinstance(raw, dict) else {}
     return str(_cap(caps, "platformName") or "android").strip().lower()
 
 
