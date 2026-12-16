@@ -19,7 +19,7 @@ function clipboardOp(write, text) {
     document.addEventListener('copy', carry);
   }
   try {
-    if (!document.execCommand(write ? 'copy' : 'paste')) {
+    if (!document.execCommand(write ? 'copy' : 'paste')) { // NOSONAR: the offscreen document needs execCommand for clipboard access without focus.
       return { error: `execCommand('${write ? 'copy' : 'paste'}') was refused` };
     }
     return write ? {} : { text: area.value };
