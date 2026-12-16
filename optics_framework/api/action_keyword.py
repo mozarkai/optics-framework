@@ -59,12 +59,6 @@ UNTIL_LOOK_S = "1"
 UNTIL_SETTLE_S = 1.0
 
 
-def _parse_aoi_param(param: Any, default_value: float) -> float:
-    if param is None or str(param).strip() in ('', 'None', 'none'):
-        return default_value
-    return float(param)
-
-
 def _maybe_save_aoi_screenshot(
     screenshot_np: Any,
     aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float,
@@ -238,6 +232,28 @@ def _offset(value: Any, name: str) -> int:
 
 def _percent(value: Any, name: str, parse: Callable[[Any], Any] = float) -> Any:
     return _bounded(value, name, 0, 100, parse)
+
+
+def _aoi_value(value: Any, name: str, default: float) -> float:
+    """One ``aoi`` value as a percentage of the screen; unset (``None``, blank, ``"None"``) is ``default``."""
+    if value is None or str(value).strip() in ("", "None", "none"):
+        return default
+    return _percent(value, name)
+
+
+def _area(aoi: Tuple[Any, Any, Any, Any]) -> Tuple[float, float, float, float]:
+    """``aoi`` as percentages of the screen, an unset one at its default; E0403 unless the area holds part of the screen."""
+    x, y, width, height = (
+        _aoi_value(value, name, default)
+        for value, name, default in zip(aoi, ("aoi_x", "aoi_y", "aoi_width", "aoi_height"), _NO_AOI)
+    )
+    if x == 100 or y == 100 or not width or not height:
+        raise OpticsError(
+            Code.E0403,
+            message=f"The area of interest must hold part of the screen, got aoi_x {x:g}, aoi_y {y:g}, "
+                    f"aoi_width {width:g}, aoi_height {height:g}",
+        )
+    return x, y, width, height
 
 
 def _seconds(value: Any, name: str) -> float:
@@ -558,18 +574,15 @@ class ActionKeyword:
         that fails is checked for a popup before self-heal: one that a rule dismisses makes the step look again.
         """
         self.strategy_manager.require_screen()
-        aoi_x = _parse_aoi_param(aoi[0], 0)
-        aoi_y = _parse_aoi_param(aoi[1], 0)
-        aoi_width = _parse_aoi_param(aoi[2], 100)
-        aoi_height = _parse_aoi_param(aoi[3], 100)
-        is_aoi_used = not (aoi_x == 0 and aoi_y == 0 and aoi_width == 100 and aoi_height == 100)
+        area = _area(aoi)
+        is_aoi_used = area != _NO_AOI
         lookup_index = int(index)
 
         def attempt() -> Any:
             with one_capture_per_source():
                 # A later value is checked on the whole screen, not in the area, so a step with one waits as before.
                 results, screenshot_np = self._look(
-                    element, func_name, (aoi_x, aoi_y, aoi_width, aoi_height), lookup_index, is_aoi_used,
+                    element, func_name, area, lookup_index, is_aoi_used,
                     later=() if is_aoi_used else fallback.later_values(element),
                 )
                 return self._act_until_success(
