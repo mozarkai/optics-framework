@@ -1,6 +1,7 @@
 """``optics execute --on``: run a suite across pooled devices in separate processes with shared reporting."""
 import asyncio
 import multiprocessing
+import os
 import signal
 import sys
 import threading
@@ -705,14 +706,15 @@ class _DryForward(EventSubscriber):
 def _dry_run_stop_wait(link: Connection) -> None:
     """Raise a stop the pool forwards in this worker's main thread, as a terminal stop does.
 
-    The pipe closing without a stop means the pool is gone (killed outright): stop as
-    SIGTERM stops a terminal run, so no orphan worker outlives its parent to overwrite
-    a retry's report at the same entry path.
+    The pipe closing without a stop means the pool is gone (killed outright): exit at
+    once without publishing, so no orphan worker outlives its parent to overwrite a
+    retry's report at the same entry path. A forwarded user stop, by contrast, raises
+    in the main thread and keeps its graceful report write.
     """
     try:
         (signum,) = link.recv()
     except (EOFError, OSError):
-        signum = signal.SIGTERM
+        os._exit(128 + signal.SIGTERM)
     if sys.platform == "win32":
         signal.raise_signal(signal.SIGINT)
     else:
