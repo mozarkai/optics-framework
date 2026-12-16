@@ -1,6 +1,7 @@
 import itertools
 import re
 import threading
+from functools import partial
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, List, Dict, Tuple, Optional, cast
@@ -125,7 +126,7 @@ _POSITION_RE = re.compile(r"\[\s*\d|\b(?:last|position)\s*\(")
 
 
 def _is_positional(xpath: str) -> bool:
-    """True when the XPath picks by position, as ``(//x[@text="a"])[2]``: a loose step would drop the position."""
+    """True when the XPath picks by position, as ``(//x[@text="a"])[2]`` or ``[position()=2]``: the attribute step would drop it."""
     return bool(_POSITION_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
 
 
@@ -399,12 +400,16 @@ def _same_app(package: str, other: str) -> bool:
 
 
 def _same_attribute(attr: str, have: str, wanted: str) -> bool:
-    """A label that reads the same or has typos, or a resource-id with the same name in the same app or a build of it."""
+    """A label that reads the same once normalized, or a resource-id with the same name in the same app or a build of it."""
     if attr != "resource-id":
-        return same_label(have, wanted) or close_label(have, wanted)
+        return same_label(have, wanted)
     package, _, name = wanted.rpartition(":")
     have_package, _, have_name = have.rpartition(":")
     return name == have_name and _same_app(package, have_package)
+
+
+def _close_attribute(attr: str, have: str, wanted: str) -> bool:
+    return attr != "resource-id" and utils.close_text(have, wanted)
 
 
 # A press that finds no label as written tries these in order, the closest first.
@@ -425,6 +430,10 @@ def _warn_replaced(element: str, locator: str) -> None:
 def _holds(attr: str, have: str, wanted: str) -> bool:
     """A resource-id holds ``wanted`` anywhere, as ``btn_login`` in ``btn_login2``; a label holds a phrase of its words."""
     return wanted in have if attr == "resource-id" else holds_phrase(have, wanted, ignore_case=False)
+
+
+# The namespace of the functions a loosened XPath calls.
+_OPTICS_NS = "urn:optics"
 
 
 class XPathUniquenessIndex(XPathIndex):
@@ -517,8 +526,12 @@ class UIHelper:
         if _is_exact_only_xpath(xpath):
             return steps
         steps.append(("relative", self.find_relative))
-        if not strict and not _is_positional(xpath):
-            steps.extend([("partial", self.find_partial), ("attribute", self.find_attribute_match)])
+        if strict:
+            return steps
+        loosened = (("normalized", _same_attribute), ("typo", _close_attribute), ("partial", _holds))
+        steps += [(name, partial(self._find_loosened, test=test)) for name, test in loosened]
+        if not _is_positional(xpath):
+            steps.append(("attribute", self.find_attribute_match))
         return steps
 
     @staticmethod
@@ -595,28 +608,27 @@ class UIHelper:
 
         return "/".join(simplified)
 
-    def find_partial(self, xpath):
-        """The first element the XPath finds once each label must only hold the written phrase, whole words side by side in the
-        same case, and each resource-id the written one."""
-        wanted, loose = {}, xpath
+    def _find_loosened(self, xpath: str, test: Callable[[str, str, str], bool]) -> str | None:
+        """The XPath with each ``@attr="value"`` it names loosened to ``test(attr, have, value)``. The test runs inside the
+        XPath, so ``or`` and a position such as ``[2]`` keep their meaning."""
+        loose = xpath
         for attribute in ("content-desc", "resource-id", "name", "value", "label", "text"):
             value = self.extract_attribute(xpath, attribute)
             if not value:
                 continue
-            wanted[attribute] = value
             for quote in "\"'":
-                loose = loose.replace(f"@{attribute}={quote}{value}{quote}", f"@{attribute}")
-        if not wanted:
+                loose = loose.replace(f"@{attribute}={quote}{value}{quote}", f"o:test(@{attribute}, {quote}{value}{quote}, '{attribute}')")
+        if loose == xpath:
             return None
-        for element in self.root.xpath(loose):
-            if isinstance(element, etree._Element) and all(
-                _holds(attr, element.get(attr, ""), value) for attr, value in wanted.items()
-            ):
-                return self.simplify_xpath(element)
-        return None
+        found = self.root.xpath(loose, namespaces={"o": _OPTICS_NS}, extensions={
+            (_OPTICS_NS, "test"): lambda _, values, wanted, attr: any(test(attr, str(have), wanted) for have in values)
+        })
+        element = next((node for node in found if isinstance(node, etree._Element)), None)
+        return None if element is None else self.simplify_xpath(element)
 
     def find_attribute_match(self, xpath):
-        """The first element with an attribute of the XPath that reads the same or has typos, a resource-id in another build of the app included."""
+        """The first element with an attribute of the XPath that reads the same, a resource-id in another build of the app
+        included, else the first with typos."""
         wanted = {
             attr: value
             for attr in ("resource-id", "content-desc", "text", "value", "name", "label")
@@ -624,9 +636,10 @@ class UIHelper:
         }
         if not wanted or self.root is None:
             return None
-        for element in self.root.findall(".//*"):
-            if any((have := element.get(attr)) and _same_attribute(attr, have, value) for attr, value in wanted.items()):
-                return self.simplify_xpath(element)
+        for test in (_same_attribute, _close_attribute):
+            for element in self.root.findall(".//*"):
+                if any((have := element.get(attr)) and test(attr, have, value) for attr, value in wanted.items()):
+                    return self.simplify_xpath(element)
         return None
 
     def extract_attribute(self, xpath, attribute):
@@ -641,7 +654,8 @@ class UIHelper:
             return None
 
     def simplify_xpath(self, element):
-        """An XPath for ``element`` from its class, its id and its first description or text."""
+        """An XPath for ``element`` from its class, its id and its first description or text, with its place among the
+        elements that XPath finds when another comes first."""
         attributes = self.extract_key_attributes(element)
         parts = [f"//{attributes['class']}"]
         parts += [f"[@{attr}={utils.xpath_literal(attributes[attr])}]" for attr in ("resource-id", "name") if attr in attributes]
@@ -649,6 +663,9 @@ class UIHelper:
         if described:
             parts.append(f"[contains(@{described}, {utils.xpath_literal(attributes[described])})]")
         simplified_xpath = "".join(parts)
+        found = self.root.xpath(simplified_xpath)
+        if element in found[1:]:
+            simplified_xpath = f"({simplified_xpath})[{found.index(element) + 1}]"
         internal_logger.debug(f"Simplified XPath: {simplified_xpath}")
         return simplified_xpath
 
