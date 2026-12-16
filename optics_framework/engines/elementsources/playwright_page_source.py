@@ -6,6 +6,7 @@ from itertools import combinations
 from typing import Optional, Any, Tuple, List, Dict
 from lxml import etree  # type: ignore
 
+from optics_framework.common import poll_wait
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound, OpticsError, Code
@@ -1036,6 +1037,8 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         self.page = None
         self._frames: List[Tuple[Any, Any]] = []
         self._shown = None  # the ShownFrame being inspected; None for the top document
+        self._snapshot_token: object | None = None
+        self._snapshot_value: Tuple[str, str, Any, Any, List[Tuple[Any, Any]]] | None = None
 
     def _require_page(self):
         internal_logger.debug(
@@ -1076,7 +1079,18 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         return self.page
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Return ``(page_source, timestamp)`` for the current page."""
+        """Return ``(page_source, timestamp)`` for the current page, shared within one snapshot look."""
+        token = poll_wait.current_snapshot()
+        if token is not None and token is self._snapshot_token and self._snapshot_value is not None:
+            html, timestamp, self.tree, self.root, self._frames = self._snapshot_value
+            return html, timestamp
+        result = self._fetch_page_source()
+        if token is not None:
+            self._snapshot_token = token
+            self._snapshot_value = (result[0], result[1], self.tree, self.root, list(self._frames))
+        return result
+
+    def _fetch_page_source(self) -> Tuple[str, str]:
         page = self._require_page()
         self.driver.wait_for_page_settled()
         timestamp = utils.get_timestamp()
