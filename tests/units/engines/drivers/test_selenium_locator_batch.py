@@ -47,10 +47,12 @@ def test_a_batched_hit_returns_without_per_query_round_trips():
 
 
 def test_a_batched_miss_stays_batched_to_the_timeout():
-    webdriver = FakeWebDriver(batched={"found": None, "counts": [0, 0]})
+    webdriver = FakeWebDriver(batched={"found": None, "counts": [0, 0, 0, 0, 0, 0]})
 
     assert find(driver_with(webdriver), "Absent") is None
-    assert webdriver.find_calls == 0
+    # Early+late batches run; only the two delegated link-text queries probe per query.
+    assert webdriver.scripts.count(_BATCH_PROBE_JS) == 2
+    assert webdriver.find_calls == 2
 
 
 def test_an_unevaluated_query_falls_back_instead_of_certifying_absence():
