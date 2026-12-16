@@ -121,6 +121,14 @@ _MATCH_PLACE_RE = re.compile(r"\(//(?P<step>[^/()]+)\)\[\d+\]")
 _EXACT_ONLY_XPATH_RE = re.compile(r"::|\btranslate\s*\(|\[[^\[\]]*@[^\[\]]*\](?:\[[^\[\]]*\])*/")
 
 
+_POSITION_RE = re.compile(r"\[\s*\d|\b(?:last|position)\s*\(")
+
+
+def _is_positional(xpath: str) -> bool:
+    """True when the XPath picks by position, as ``(//x[@text="a"])[2]``: a loose step would drop the position."""
+    return bool(_POSITION_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
+
+
 def _is_exact_only_xpath(xpath: str) -> bool:
     """True for relational/anchored/function-predicate XPaths that must miss rather than loosely match an anchor."""
     return bool(_EXACT_ONLY_XPATH_RE.search(_QUOTED_LITERAL_RE.sub('""', xpath)))
@@ -494,7 +502,7 @@ class UIHelper:
         if _is_exact_only_xpath(xpath):
             return steps
         steps.append(("relative", self.find_relative))
-        if not strict:
+        if not strict and not _is_positional(xpath):
             steps.extend([("partial", self.find_partial), ("attribute", self.find_attribute_match)])
         return steps
 
