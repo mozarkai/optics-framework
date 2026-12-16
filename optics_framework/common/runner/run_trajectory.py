@@ -1,16 +1,17 @@
 """the steps of an ``optics execute`` run as one ATIF trajectory, kept only when the project sets ``save_trajectory``."""
+import inspect
 import re
 import time
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, Callable, Collection, Optional
 
-from optics_framework.common import fallback, trajectory, utils
+from optics_framework.common import trajectory, utils
 from optics_framework.common.agent_core import TYPED_VALUE_PARAMS, Focus, bind, typed_secret
 from optics_framework.common.error import OpticsError
-from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger
-from optics_framework.common.models import ElementData, KeywordNode
-from optics_framework.common.runner.step_params import step_candidates
+from optics_framework.common.keyword_outcome import Call
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, SENSITIVE_PREFIX, internal_logger
+from optics_framework.common.models import KeywordNode
 from optics_framework.common.screen_snapshot import RefTable, Snapshot, render_rows
 
 # a ``@:`` value, alone or as ``name=@:value``; the log masking stops at its first space
@@ -19,14 +20,14 @@ _MARKED = re.compile(rf"(?:\w+=)?{SENSITIVE_PREFIX}(.+)", re.DOTALL)
 
 @dataclass
 class StepRun:
-    """one suite step as it ran; ``method`` is None for a step that failed before its keyword could run."""
+    """one suite step as it ran; ``calls`` are its keyword and those it ran in turn, none when it failed before that."""
 
     keyword: KeywordNode
     label: str
     status: str
     reason: str = ""
     device: Optional[str] = None
-    method: Optional[Callable[..., Any]] = None
+    calls: list[Call] = field(default_factory=list)
     logged_error: Optional[str] = None
     stored: dict[str, str] = field(default_factory=dict)
     heals: list[dict[str, Any]] = field(default_factory=list)
@@ -47,7 +48,7 @@ class RunTrajectory:
         outcome = f"{status}: {reason}" if reason else status
         self._builder.agent(f"{name} ended", [], outcome, time.time(), deterministic=True)
 
-    def step(self, run: StepRun, elements: ElementData, rows: Optional[list[dict]]) -> None:
+    def step(self, run: StepRun, rows: Optional[list[dict]]) -> None:
         """add ``run``, ``rows`` being the screen it left, or None when that cannot be read."""
         before = self._left.get(run.device)
         after = None if rows is None else RefTable().snapshot(rows)
@@ -56,7 +57,7 @@ class RunTrajectory:
         lines = ["ok" if run.status == "PASS" else "FAIL"]
         if run.reason:
             lines.append(f"error: {run.reason}")
-        if run.method is None:
+        if not run.calls:
             # its values never reached a field, so nothing can tell whether one of them is secret
             self._builder.agent(f"{where}{run.keyword.name}", [], "\n".join(lines), time.time(), deterministic=True)
             return
@@ -65,46 +66,45 @@ class RunTrajectory:
         lines += [f"stored {name}: {value}" for name, value in run.stored.items()]
         lines.append(render_rows(after) if after is not None else "screen: unreadable")
         name = "_".join(run.keyword.name.split()).lower()
-        hidden = self._note_secrets(name, run, elements, before, after)
-        params = [_hide(param, hidden) for param in run.keyword.params]
+        self._note_secrets(name, run, before, after)
         self._builder.agent(
-            _hide(f"{where}{run.label}", hidden), [(name, {"params": params})], _hide("\n".join(lines), hidden), time.time(),
+            f"{where}{run.label}", [(name, {"params": run.keyword.params})], "\n".join(lines), time.time(),
             deterministic=True, heals=run.heals,
         )
 
-    def _note_secrets(
-        self, name: str, run: StepRun, elements: ElementData, before: Optional[Snapshot], after: Optional[Snapshot],
-    ) -> set[str]:
-        """mask the secret values ``run`` used in the whole trajectory; return those to hide in this step only,
-        typed into a field that no readable screen describes."""
+    def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> None:
+        """mask in the whole trajectory what ``run`` typed into a secret field, or into one that no screen shows."""
         params, _ = utils.split_store_as(run.keyword.params)
-        try:
-            written = utils.substitute_inline(run.method, params, elements)
-            combos = [list(combo) for combo in fallback.combinations(step_candidates(run.method, written, elements))]
-        except OpticsError:
-            combos = [params]  # the step itself removed a name it used
-        marked = (_MARKED.fullmatch(str(param)) for param in chain(params, *combos))
+        method = run.calls[0].method
+        values = chain(params, *([*call.args, *call.kwargs.values()] for call in run.calls))
+        marked = (_MARKED.fullmatch(str(value)) for value in values)
         self._builder.typed_secrets.update(found.group(1) for found in marked if found)
 
         focus = self._focus.setdefault(run.device, Focus())
-        hidden: set[str] = set()
         named = None
-        written_as = utils.whole_var_name(str(_bound(run.method, params).get("element") or "")) or ""
-        for combo in combos:
-            bound = _bound(run.method, combo)
+        written_as = utils.whole_var_name(str(_written(method, params).get("element") or "")) or ""
+        for call in run.calls:
+            bound = inspect.signature(call.method).bind_partial(*call.args, **call.kwargs).arguments
+            typed = bound.get(TYPED_VALUE_PARAMS.get(call.method.__name__, ""))
+            value = utils.without_prefix(str(typed or ""), SENSITIVE_PREFIX)
+            if call.method is not method:
+                # the screen a step of a loop or a module typed into was never read
+                self._note_unknown(value)
+                continue
             element = str(bound.get("element") or "")
             # an empty name would stand for every field on the screen
             named = (None, None, tuple(filter(None, (written_as, element)))) if element else None
-            value = utils.without_prefix(str(bound.get(TYPED_VALUE_PARAMS.get(name, "")) or ""), SENSITIVE_PREFIX)
-            if not value:
-                continue
             row, _, raws = focus.into(named, lambda: None)
             if any(typed_secret((row, screen, raws), value) for screen in (before, after)):
                 self._builder.typed_secrets.add(value)
             elif before is None and after is None:
-                hidden.add(value)
+                self._note_unknown(value)
         focus.moved(name, named)
-        return hidden
+
+    def _note_unknown(self, value: str) -> None:
+        # a count such as 1 would be masked in every line that holds it
+        if len(value) >= MIN_SECRET_LENGTH:
+            self._builder.typed_secrets.add(value)
 
     def write(self, folder: Optional[str], session_id: str, secrets: Collection[str]) -> None:
         """write ``trajectory.json`` in ``folder``; a run that cannot write it keeps its own result."""
@@ -118,14 +118,8 @@ class RunTrajectory:
         internal_logger.info("Trajectory written to %s", path)
 
 
-def _bound(method: Optional[Callable[..., Any]], params: list[Any]) -> dict[str, Any]:
+def _written(method: Callable[..., Any], params: list[Any]) -> dict[str, Any]:
     try:
-        return bind(method, params, hidden=True) if method is not None else {}
+        return bind(method, params, hidden=True)
     except ValueError:
         return {}
-
-
-def _hide(text: str, values: Collection[str]) -> str:
-    for value in sorted(values, key=len, reverse=True):
-        text = text.replace(value, trajectory.MASK)
-    return text

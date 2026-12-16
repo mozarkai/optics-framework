@@ -22,7 +22,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
+from optics_framework.common import api_schema, expression, fallback, http_secrets, keyword_outcome, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
@@ -480,6 +480,7 @@ class FlowControl:
             positional, named = step_arguments(method, combo, elements)
             bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
+            keyword_outcome.called(method, positional, named)
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
         return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")

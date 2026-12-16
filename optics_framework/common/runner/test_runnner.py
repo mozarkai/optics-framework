@@ -324,6 +324,7 @@ def run_step(name: str, method: Callable, candidates: list[list[Any]], elements:
     def attempt(combo: fallback.Combo) -> dict[str, str]:
         positional, keywords = step_arguments(method, combo, elements)
         bind_params(name, method, positional, keywords)
+        keyword_outcome.called(method, positional, keywords)
         return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
 
     return fallback.run(candidates, attempt, f"keyword '{name}'")
@@ -386,7 +387,7 @@ class TestRunner(Runner):
         self.heals = heals
         self.locator_health = locator_health.LocatorHealth()
         self._trace = trace
-        self._ran: tuple[Callable, keyword_outcome.Outcome] | None = None
+        self._outcome: keyword_outcome.Outcome | None = None
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -707,7 +708,7 @@ class TestRunner(Runner):
     ):
         try:
             with keyword_outcome.capture() as outcome:
-                self._ran = method, outcome
+                self._outcome = outcome
                 stored, healed = self._run_step(keyword_node.name, method, param_candidates, store_as)
         except Exception as exc:
             await self._handle_keyword_failure(
@@ -995,7 +996,7 @@ class TestRunner(Runner):
             if dry_run:
                 passed = await self._dry_run_step(current, module_node, test_case_result)
             else:
-                self._ran = None
+                self._outcome = None
                 # read before the step, which can store over a value it names; the trajectory masks it whole
                 label = self._unmasked_label(current) if self._trace else ""
                 passed = await self._execute_keyword(current, module_node, test_case_result)
@@ -1008,13 +1009,13 @@ class TestRunner(Runner):
 
     def _trace_step(self, trace: RunTrajectory, label: str, keyword_node: KeywordNode, result: Any) -> None:
         """add the step to the run's trajectory; one that cannot be added is logged and never fails the run."""
-        method, outcome = self._ran or (None, None)
+        outcome = self._outcome or keyword_outcome.Outcome()
         try:
             run = StepRun(
-                keyword_node, label, result.status, result.reason, self._device, method,
-                outcome.silent if outcome else None, result.stored, self.heals.take_trajectories(),
+                keyword_node, label, result.status, result.reason, self._device, outcome.calls,
+                outcome.silent, result.stored, self.heals.take_trajectories(),
             )
-            trace.step(run, self.elements, self._read_rows() if method else None)
+            trace.step(run, self._read_rows() if outcome.calls else None)
         except Exception as e:
             internal_logger.warning("Step '%s' left out of the trajectory: %s", keyword_node.name, e)
 
