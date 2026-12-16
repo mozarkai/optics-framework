@@ -1,4 +1,4 @@
-"""Exact matching of a text locator against OCR detections, the same for every OCR engine."""
+"""Exact matching of a text locator: against OCR detections, the same for every OCR engine, and against element labels."""
 import math
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -58,6 +58,20 @@ class _Token(NamedTuple):
 
 def _normalized(text: str) -> str:
     return unicodedata.normalize("NFKC", text).strip()
+
+
+def label_key(text: str) -> str:
+    """A label as a person reads it: no invisible characters, case and spacing folded, no closing punctuation."""
+    visible = "".join(char for char in _normalized(text) if unicodedata.category(char) != "Cf")
+    return " ".join(visible.casefold().split()).rstrip(".,:;!?…").rstrip()
+
+
+def same_label(have: str, wanted: str) -> bool:
+    """Whether two labels read the same: equal as written, else equal once normalized, with or without their spaces."""
+    if have == wanted:
+        return True
+    have_key, wanted_key = label_key(have), label_key(wanted)
+    return bool(wanted_key) and (have_key == wanted_key or have_key.replace(" ", "") == wanted_key.replace(" ", ""))
 
 
 def _in_word(char: str) -> bool:

@@ -229,7 +229,7 @@ class AppiumPageSource(ElementSourceInterface):
         return False
 
     def ui_text_search(self, texts, rule='any', strict: bool = False):
-        """Return whether ``texts`` match in the current UI tree under ``rule`` (``"any"`` or ``"all"``); ``strict=True`` disables partial/fuzzy fallback."""
+        """Return whether ``texts`` match in the current UI tree under ``rule`` (``"any"`` or ``"all"``); ``strict=True`` disables the normalized and partial fallback."""
         self._validate_tree()
         found_texts = set()
 

@@ -621,7 +621,7 @@ class Screen3270:
         )
 
     @staticmethod
-    def _fuzzy_match(items: list[Any], getter: Any, target: str, *, strict: bool) -> list[Any]:
+    def _loose_match(items: list[Any], getter: Any, target: str, *, strict: bool) -> list[Any]:
         t_low = target.casefold()
         exact = [item for item in items if getter(item).casefold() == t_low]
         if exact or strict or not target:
@@ -634,11 +634,11 @@ class Screen3270:
             return []
         norm = _normalize_aid(target)
         by_aid = [k for k in self.pf_keys if k.key == norm]
-        return by_aid or self._fuzzy_match(list(self.pf_keys), lambda k: k.label, target, strict=strict)
+        return by_aid or self._loose_match(list(self.pf_keys), lambda k: k.label, target, strict=strict)
 
     def _locate_by_value(self, target: str, *, strict: bool) -> list[Field3270]:
         editable = [f for f in self.fields if not f.protected and not f.non_display]
-        return self._fuzzy_match(editable, lambda f: f.text.strip(), target, strict=strict)
+        return self._loose_match(editable, lambda f: f.text.strip(), target, strict=strict)
 
     def _locate_by_label(self, label: str, *, strict: bool) -> list[Field3270]:
         target_clean = _clean_caption(label).casefold()
@@ -681,7 +681,7 @@ class Screen3270:
                 return exact
         if strict:
             return []
-        return self._containing(visible, query) or self._locate_in_lines(query) or self._fuzzy_match(
+        return self._containing(visible, query) or self._locate_in_lines(query) or self._loose_match(
             visible, lambda f: f.text, query, strict=False
         )
 
