@@ -1,6 +1,7 @@
 """The one place a session's keywords are built, so every entry point gets the same keywords wired the same way."""
 import functools
 import inspect
+import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MethodType
@@ -90,13 +91,59 @@ class Keywords:
     audio_keyword: Optional[AudioKeyword] = None
 
 
+# One built keyword set per session: optics serve and MCP call execute_keyword per request, and
+# rebuilding every keyword object (constructors, strategy managers, registry) dominated fast
+# keywords. Weak keys, so a terminated session's set dies with it; hit refreshes popups/heals.
+_SESSION_KEYWORDS: "weakref.WeakKeyDictionary[Session, Dict[bool, Keywords]]" = weakref.WeakKeyDictionary()
+
+
+def _cached_keywords(session: Session, device: bool) -> Optional[Keywords]:
+    try:
+        return _SESSION_KEYWORDS.get(session, {}).get(device)
+    except TypeError:  # a session stand-in that cannot be weak-referenced builds fresh, as before
+        return None
+
+
+def _remember_keywords(session: Session, device: bool, keywords: Keywords) -> None:
+    try:
+        _SESSION_KEYWORDS.setdefault(session, {})[device] = keywords
+    except TypeError:
+        pass
+
+
 def build_keywords(
     session: Session, device: bool = True, popups: Optional[PopupRun] = None, heals: Optional[HealRecord] = None,
 ) -> Keywords:
     """Register the API classes; without ``device`` only FlowControl. A popup rule's module runs through this FlowControl.
 
     A runner passes its run's ``popups`` and ``heals`` records; without them the keywords keep their own.
+    A session built before reuses its keyword objects; only the records are refreshed, and the
+    heal history starts empty again, as a fresh build would leave it.
     """
+    cached = _cached_keywords(session, device)
+    if cached is not None:
+        _refresh_records(cached, popups, heals)
+        return cached
+    keywords = _build_keywords(session, device, popups, heals)
+    _remember_keywords(session, device, keywords)
+    return keywords
+
+
+def _refresh_records(keywords: Keywords, popups: Optional[PopupRun], heals: Optional[HealRecord]) -> None:
+    """Point a reused set at this call's popup/heal records, with an empty heal history."""
+    action = keywords.action_keyword
+    if action is None:
+        return
+    if popups is not None:
+        action._popups = popups
+    if heals is not None:
+        action._heals = heals
+    action._recent_steps.clear()
+
+
+def _build_keywords(
+    session: Session, device: bool, popups: Optional[PopupRun], heals: Optional[HealRecord],
+) -> Keywords:
     registry = KeywordRegistry()
     action_keyword = app_management = verifier = audio_keyword = None
     if device:
