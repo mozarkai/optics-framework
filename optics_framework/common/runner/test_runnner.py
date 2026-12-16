@@ -7,17 +7,19 @@ import asyncio
 import contextlib
 import contextvars
 import tempfile
+import threading
 import shutil
 import sys
 import logging
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
+from optics_framework.api.flow_control import StepFailed
 from optics_framework.common.session_manager import Session
 from optics_framework.common.error import ERROR_REGISTRY, OpticsError, Code, explain, undefined_element
 from optics_framework.common.runner.keyword_register import keyword_not_found, suggest_keyword
-from optics_framework.common.config_handler import Config, ConfigHandler
+from optics_framework.common.config_handler import Config
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX,
     mask_secret_values,
@@ -49,13 +51,12 @@ from optics_framework.common.models import (
 from optics_framework.common.events import (
     EntityType,
     EventStatus,
-    CommandType,
     Event,
-    redact_event,
 )
 from optics_framework.common.runner.step_params import (
-    bind_params, defined_variables, dry_run_module, dry_run_names, dry_run_placeholder, dry_run_value, names_a_step_may_define, split_params_by_signature,
-    step_arguments, step_candidates,
+    bind_params, check_dry_run_args, defined_variables, dry_run_args, dry_run_candidates, dry_run_module, dry_run_names, dry_run_placeholder,
+    dry_run_value, names_a_step_may_define, names_only_the_run_knows, refuse_store_as_without_value, split_params_by_signature, step_arguments,
+    step_candidates, undefined_names,
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
@@ -65,8 +66,8 @@ from optics_framework.common.Junit_eventhandler import get_junit_handler_registr
 from optics_framework.common.session_liveness import is_dead_session_error
 from optics_framework.common.error_detection import (
     ON_SCREEN_ERROR_CASE,
+    ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE,
     describe_detected_error,
-    extract_visible_text,
     detect_errors_in_text,
 )
 
@@ -82,6 +83,44 @@ class Runner:
     config: Config
     _devices: dict[str, tuple[Session, dict[str, Callable[..., Any]]]]
     _device: Optional[str] = None
+    _case_start_error: str | None = None
+    _case_scope_devices: set[str] | None = None
+
+    def _start_case_scope(self, node: TestCaseNode, dry_run: bool) -> bool:
+        if dry_run or not self.config.case_isolation or not node.starts_case_scope:
+            return True
+        self._case_start_error = None
+        self._case_scope_devices = self._devices_for_case_scope(node) if self._devices else None
+        try:
+            with test_context.case_start_guard.get()():
+                self.session.start_isolated_case(self._case_scope_devices)
+        except OpticsError as error:
+            self._case_start_error = explain(error).summary
+            self._note_failure(self._case_start_error, error.code, EventStatus.ERROR)
+            self._last_failure_device = (error.meta or {}).get("device")
+            return False
+        return True
+
+    @staticmethod
+    def _devices_for_case_scope(node: TestCaseNode) -> set[str]:
+        """Collect the devices used by the case and both of its hooks."""
+        devices: set[str] = set()
+        current: TestCaseNode | None = node
+        while current is not None:
+            module = current.modules_head
+            while module is not None:
+                if module.device is not None:
+                    devices.add(module.device)
+                module = module.next
+            current = current.next
+            if current is not None and current.starts_case_scope:
+                break
+        return devices
+
+    def _case_start_skip(self, kind: CaseKind) -> str | None:
+        if kind is CaseKind.TEARDOWN and self._case_start_error:
+            return self._case_start_error
+        return None
 
     def _use_device(self, identifier: Optional[str]) -> None:
         """Point the keywords, the values and the screen captures at a step's device; a step with no device changes nothing."""
@@ -127,10 +166,15 @@ class Runner:
         return {name: value for name, value in known.items() if value}
 
     def _screens(self) -> list[tuple[Optional[str], Session]]:
-        """The session of each device of the run, by its identifier; a project with no devices block has one session and no identifier."""
+        """Screens for the current case when isolated, or for every device in a shared run."""
+        if self._case_start_error is not None:
+            return []
         if not self._devices:
             return [(None, self.screen)]
-        return [(identifier, session) for identifier, (session, _) in self._devices.items()]
+        return [
+            (identifier, session) for identifier, (session, _) in self._devices.items()
+            if self._case_scope_devices is None or identifier in self._case_scope_devices
+        ]
 
     def _capture_dir(self, screen: Session) -> Optional[str]:
         """Where a failure's captures go, or None when captures are off or the driver is closed."""
@@ -224,26 +268,6 @@ class Runner:
             steps.append({**step, "params": [refs.get(p, named_refs.get(p, p)) for p in params]})
         return steps
 
-    def execute_test_case(self, test_case: str) -> Optional[TestCaseResult]:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must provide concrete logic for executing test cases."""
-        pass
-
-    async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to run all test cases, or with ``cases`` only those it yields."""
-        pass
-
-    async def dry_run_test_case(self, test_case: str) -> Optional[TestCaseResult]:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must provide logic for dry-running test cases."""
-        pass
-
-    async def dry_run_all(self) -> None:
-        """Empty implementation to satisfy the interface contract.
-        Subclasses must implement logic to dry-run all test cases."""
-        pass
-
 
 async def queue_event(event: Event, event_manager) -> None:
     """Queue an event for async processing."""
@@ -256,31 +280,8 @@ async def queue_event(event: Event, event_manager) -> None:
 
 # A stopped run leaves its test case open, so the report marks it E0706.
 _STOPS = (KeyboardInterrupt, SystemExit)
-
-
-def queue_event_sync(event: Event, event_manager) -> None:
-    """Queue an event synchronously for pytest."""
-    recorder = test_context.repeat_recorder.get()
-    if recorder is not None:
-        recorder.event(event)
-    event = redact_event(event)
-    internal_logger.debug(f"Queueing event (sync): {event.model_dump()}")
-    for _, subscriber in event_manager.subscribers.items():
-        try:
-            _run_to_completion(subscriber.on_event(event))
-        except RuntimeError as e:
-            internal_logger.warning(f"Failed to process event synchronously: {e}")
-
-
-def _run_to_completion(coro) -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(coro)
-        return
-    # pytest.main runs inside the batch's event loop, which cannot be re-entered.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
+_STOPPED = "The run was stopped."
+_PYTEST_FAILED = "Pytest execution failed"
 
 
 def _plan_report(session_id: str, test_cases: Optional[TestCaseNode]) -> None:
@@ -375,6 +376,7 @@ class TestRunner(Runner):
         self.config = session.config
         self.event_manager = event_manager
         self._clear_failure()
+        self._setup_entered: float | None = None
         self.popup_run = popup_run
         self.heals = heals
         self._project_names: Counter[str] | None = None
@@ -452,16 +454,6 @@ class TestRunner(Runner):
             sum(len(m.modules) for m in test_state.values())
         )
 
-    def _extra(
-        self, test_case: str, module: str = "N/A", keyword: str = "N/A"
-    ) -> Dict[str, str]:
-        return {
-            "test_case": test_case,
-            "test_module": module,
-            "keyword": keyword,
-            "session_id": self.session_id,
-        }
-
     def resolve_param(self, param: str) -> str:
         var_name = utils.whole_var_name(param)
         if var_name is None:
@@ -534,7 +526,7 @@ class TestRunner(Runner):
             )
             test_case_result = self.result_printer.test_state.get(test_case_name)
             if test_case_result:
-                self.result_printer.print_tree_log(test_case_result)
+                self.result_printer.print_tree_log(test_case_result, result)
 
     async def _send_event(
         self,
@@ -552,6 +544,7 @@ class TestRunner(Runner):
         code: Optional[str] = None,
         healed: dict[str, str] | None = None,
         lookups: dict[str, float] | None = None,
+        warning: Optional[str] = None,
     ) -> None:
         log_messages = None
         if logs is not None:
@@ -575,6 +568,7 @@ class TestRunner(Runner):
                 **({"stored": json.dumps(stored)} if stored else {}),
                 **(healed or {}),
                 **({"lookup_times": json.dumps(lookups)} if lookups else {}),
+                **({"warning": warning} if warning else {}),
                 **self._failure_extra(status, reason),
             },
             args=args,
@@ -585,39 +579,14 @@ class TestRunner(Runner):
         )
         await queue_event(event, self.event_manager)
 
-    async def _process_commands(
-        self, node: KeywordNode, parent: Optional[ModuleNode]
-    ) -> bool:
-        retry = False
-        command = await self.event_manager.get_command()
-        if command:
-            if command.command == CommandType.RETRY and command.entity_id == node.id:
-                node.state = State.RETRYING
-                node.attempt_count += 1
-                retry = True
-            elif (
-                command.command == CommandType.ADD
-                and parent
-                and command.parent_id == parent.id
-            ):
-                new_node = KeywordNode(
-                    name=command.params[0] if command.params else "NewKeyword",
-                    params=command.params[1:] if command.params else [],
-                )
-                new_node.next = node.next
-                node.next = new_node
-        return retry
-
     async def _execute_keyword(
         self,
         keyword_node: KeywordNode,
         module_node: ModuleNode,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
     ) -> bool:
         capture_handler = LogCaptureBuffer()
         execution_logger.addHandler(capture_handler)
-        should_retry = False
         try:
             keyword_result = self._find_result(
                 test_case_result.name, module_node, keyword_node.id
@@ -654,20 +623,10 @@ class TestRunner(Runner):
                 method, param_candidates, keyword_node, module_node, keyword_result, start_time, test_case_result, capture_handler,
                 store_as=store_as,
             )
-            if result is not None:
-                return result
-
-            await asyncio.sleep(self.config.halt_duration)
-            should_retry = await self._process_commands(keyword_node, module_node)
+            return bool(result)
         finally:
             execution_logger.removeHandler(capture_handler)
             await self._publish_popup_events(keyword_node, module_node)
-
-        if should_retry:
-            return await self._execute_keyword(
-                keyword_node, module_node, test_case_result, extra
-            )
-        return False
 
     async def _publish_popup_events(self, keyword_node: KeywordNode, module_node: ModuleNode) -> None:
         popups = self.popup_run.drain()
@@ -812,6 +771,8 @@ class TestRunner(Runner):
 
     async def _capture_end_of_run_artifacts(self) -> None:
         """Save what each device shows at the end of the run, and report the on-screen errors of all of them once."""
+        error_defs = getattr(self.session, "error_definitions", None)
+        rules = error_defs.get_all() if error_defs else {}
         detected: list[dict] = []
         stamp = None
         for identifier, screen in self._screens():
@@ -820,29 +781,77 @@ class TestRunner(Runner):
                 continue
             try:
                 with self.session.idle.busy(identifier):
-                    page_source, timestamp = self._save_end_of_run(identifier, self._strategy_manager(screen))
-                stamp = stamp or timestamp
-                detected += self._detect_errors(page_source, identifier)
+                    searchable, timestamp = self._read_final_screen(identifier, self._strategy_manager(screen), bool(rules))
             except Exception as e:
                 internal_logger.warning("End-of-run artifact capture failed: %s", e)
+                if rules:
+                    await self._report_screen_check_error(identifier, e)
+                continue
+            stamp = stamp or timestamp
+            if searchable:
+                device = {"device": identifier} if identifier else {}
+                matched = detect_errors_in_text(searchable, rules, context_label="end_of_run")
+                detected.extend({**error, **device} for error in matched)
         await self._report_detected_errors(detected, stamp, self.session.config.execution_output_path)
 
-    def _save_end_of_run(self, identifier: Optional[str], strategy_manager: StrategyManager) -> tuple[Optional[str], Optional[str]]:
-        """Save the final screenshot and page source of one device; the page source and its time are for error detection."""
+    def _read_final_screen(self, identifier: str | None, strategy: StrategyManager, check: bool) -> tuple[str, str | None]:
+        """Read one device's final screen for the configured checks and optional captures."""
         output_dir = self.session.config.capture_dir
         name = "_".join(filter(None, ("end_of_run", identifier)))
         time_stamp = utils.capture_time_stamp()
+        if not check:
+            if output_dir is not None:
+                self._save_end_of_run_captures(identifier, strategy, name, output_dir, time_stamp)
+            return "", None
+        saved_frame = False
+
+        def save_frame(frame: Any) -> None:
+            nonlocal saved_frame
+            saved_frame = True
+            self._save_frame(frame, name, output_dir, time_stamp)
+
+        screen = strategy.read_screen_text(on_frame=save_frame if output_dir is not None else None)
         if output_dir is not None:
-            self._save_screenshot(strategy_manager, name, output_dir, time_stamp)
-        if not strategy_manager.pagesource_strategies:
-            return None, None
+            self._save_read_artifacts(identifier, strategy, screen, saved_frame, name, output_dir, time_stamp)
+        return screen.text, screen.timestamp or time_stamp
+
+    def _save_read_artifacts(
+        self, identifier: str | None, strategy: StrategyManager, screen: Any,
+        saved_frame: bool, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if screen.page_source:
+            self._write_page_source(identifier, screen.page_source, screen.timestamp or time_stamp, name, output_dir, time_stamp)
+        if not saved_frame and strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _save_frame(frame: Any, name: str, output_dir: str | None, time_stamp: str) -> None:
+        if output_dir is None:
+            return
         try:
-            page_source, timestamp = strategy_manager.capture_pagesource()
+            utils.save_screenshot(frame, name, output_dir, time_stamp)
+        except OSError as e:
+            internal_logger.warning("Screenshot '%s' not saved: %s", name, e)
+
+    def _save_end_of_run_captures(
+        self, identifier: str | None, strategy: StrategyManager, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
+        if strategy.screenshot_strategies:
+            self._save_screenshot(strategy, name, output_dir, time_stamp)
+        if not strategy.pagesource_strategies:
+            return
+        try:
+            page_source, timestamp = strategy.capture_pagesource()
         except Exception as e:
             internal_logger.warning("End-of-run page source skipped: %s", e)
-            return None, None
-        if output_dir is None:
-            return page_source, timestamp
+            return
+        if page_source:
+            self._write_page_source(identifier, page_source, timestamp, name, output_dir, time_stamp)
+
+    @staticmethod
+    def _write_page_source(
+        identifier: str | None, page_source: str, timestamp: str, name: str, output_dir: str, time_stamp: str,
+    ) -> None:
         try:
             if identifier is not None:
                 # One log of unnamed entries cannot say which device showed a page.
@@ -853,17 +862,28 @@ class TestRunner(Runner):
                 internal_logger.debug("End-of-run page source saved.")
         except OSError as e:
             internal_logger.warning("End-of-run page source not saved: %s", e)
-        return page_source, timestamp
 
-    def _detect_errors(self, page_source: Optional[str], identifier: Optional[str]) -> list[dict]:
-        """The user-defined errors that a final page source shows, each with the device that shows it."""
-        error_defs = getattr(self.session, "error_definitions", None)
-        if not (error_defs and error_defs.get_all() and page_source):
-            return []
-        matched = detect_errors_in_text(extract_visible_text(page_source), error_defs.get_all(), context_label="end_of_run")
-        if not matched:
-            internal_logger.debug("No user-defined errors detected in end-of-run page source.")
-        return [{**error, "device": identifier} for error in matched] if identifier else matched
+    async def _report_screen_check_error(self, identifier: str | None, error: Exception) -> None:
+        name = (
+            f"{ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE} on {identifier}"
+            if identifier and len(self._devices) > 1
+            else ON_SCREEN_ERROR_CHECK_INCOMPLETE_CASE
+        )
+        result = TestCaseResult(id=str(uuid.uuid4()), name=name, elapsed="0.00s", status="FAIL")
+        self.result_printer.test_state[name] = result
+        self.result_printer.print_tree_log(result)
+        extra = {"session_id": self.session_id, "kind": CaseKind.TEST.value}
+        if identifier:
+            extra["device"] = identifier
+        event = Event(entity_type=EntityType.TEST_CASE, entity_id=result.id, name=name, status=EventStatus.RUNNING, extra=extra)
+        await queue_event(event, self.event_manager)
+        explanation = explain(error)
+        await queue_event(event.model_copy(update={
+            "status": EventStatus.ERROR,
+            "message": f"Final screen check could not complete. {explanation.summary}",
+            "code": explanation.code or Code.X0401,
+            "extra": {**extra, **({"hint": explanation.hint} if explanation.hint else {})},
+        }), self.event_manager)
 
     async def _report_detected_errors(self, matched: list[dict], timestamp: Optional[str], output_dir: str) -> None:
         try:
@@ -877,9 +897,12 @@ class TestRunner(Runner):
                     m.get("severity", ""), m.get("description", ""),
                 )
             out_path = os.path.join(output_dir, f"detected_errors_{self.session_id}.json")
-            with open(out_path, "w", encoding="utf-8") as f:
-                json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
-            internal_logger.debug("Detected errors written to %s", out_path)
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"timestamp": timestamp, "detected": matched}, f, indent=2)
+                internal_logger.debug("Detected errors written to %s", out_path)
+            except OSError as e:
+                internal_logger.warning("Detected errors JSON not saved: %s", e)
             detection = TestCaseResult(id=str(uuid.uuid4()), name=ON_SCREEN_ERROR_CASE, elapsed="0.00s", status="FAIL")
             self.result_printer.test_state[ON_SCREEN_ERROR_CASE] = detection
             self.result_printer.print_tree_log(detection)
@@ -897,7 +920,6 @@ class TestRunner(Runner):
         self,
         module_node: ModuleNode,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
         dry_run: bool,
     ) -> bool:
         self._use_device(module_node.device)
@@ -921,7 +943,7 @@ class TestRunner(Runner):
             module_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        passed = await self._run_module_steps(module_node, module_result, test_case_result, extra, dry_run)
+        passed = await self._run_module_steps(module_node, module_result, test_case_result, dry_run)
         module_node.state = State.COMPLETED_PASSED if passed else State.COMPLETED_FAILED
         await self._send_event(
             EntityType.MODULE,
@@ -944,7 +966,6 @@ class TestRunner(Runner):
         module_node: ModuleNode,
         module_result: ModuleResult,
         test_case_result: TestCaseResult,
-        extra: Dict[str, str],
         dry_run: bool,
     ) -> bool:
         if not self._step_resolves(module_node.name):
@@ -955,15 +976,24 @@ class TestRunner(Runner):
             return False
         current = module_node.keywords_head
         while current:
-            extra["keyword"] = current.name
             if dry_run:
                 passed = await self._dry_run_step(current, module_node, test_case_result)
             else:
-                passed = await self._execute_keyword(current, module_node, test_case_result, extra)
+                passed = await self._execute_keyword(current, module_node, test_case_result)
             if not passed:
                 return False
             current = current.next
         return True
+
+    def _case_entered(self, kind: CaseKind) -> float:
+        """The start of what this case can hear: a setup or a test hears what the setups directly before it made the device say."""
+        carried, self._setup_entered = self._setup_entered, None
+        entered = time.monotonic()
+        if carried is not None and kind in (CaseKind.SETUP, CaseKind.TEST):
+            entered = carried
+        if kind in (CaseKind.SUITE_SETUP, CaseKind.SETUP):
+            self._setup_entered = entered
+        return entered
 
     async def _process_test_case(
         self, test_case: str, dry_run: bool = False
@@ -972,7 +1002,6 @@ class TestRunner(Runner):
         self._clear_failure()
         use_secrets(self.elements.secrets)
         testcase_id = str(uuid.uuid4())
-        extra = self._extra(test_case)
         test_case_result = self._init_test_case(test_case)
         current = self.test_cases
         while current and current.name != test_case:
@@ -998,6 +1027,7 @@ class TestRunner(Runner):
 
         if current.logical_case is not None and current.kind is CaseKind.TEST:
             test_context.current_test_case.set(current.logical_case)
+        test_context.case_started.set(self._case_entered(current.kind))
         current.id = testcase_id
         test_case_result = TestCaseResult(
             id=testcase_id,
@@ -1015,33 +1045,24 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
-        module_current = current.modules_head
-        while module_current:
-            if not await self._process_module(
-                module_current, test_case_result, extra, dry_run
-            ):
-                current.state = State.COMPLETED_FAILED
-                await self._send_event(
-                    EntityType.TEST_CASE,
-                    current,
-                    self._last_failure_status,
-                    reason=self._last_failure_reason,
-                    code=self._last_failure_code,
-                    start_time=start_time,
-                    end_time=time.time(),
-                    elapsed=time.time() - start_time,
-                )
-                self._update_status(
-                    test_case_result,
-                    "FAIL",
-                    time.time() - start_time,
-                    test_case_result.name,
-                )
-                # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
-                if not dry_run:
-                    self._capture_failure_artifacts(current.name)
-                return test_case_result
-            module_current = module_current.next
+        case_ready = self._start_case_scope(current, dry_run)
+        if not (case_ready and await self._run_case_modules(current, test_case_result, dry_run)):
+            current.state = State.COMPLETED_FAILED
+            await self._send_event(
+                EntityType.TEST_CASE,
+                current,
+                self._last_failure_status,
+                reason=self._last_failure_reason,
+                code=self._last_failure_code,
+                start_time=start_time,
+                end_time=time.time(),
+                elapsed=time.time() - start_time,
+            )
+            self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
+            # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
+            if case_ready and not dry_run:
+                self._capture_failure_artifacts(current.name)
+            return test_case_result
 
         current.state = State.COMPLETED_PASSED
         await self._send_event(
@@ -1057,44 +1078,73 @@ class TestRunner(Runner):
         )
         return test_case_result
 
+    async def _run_case_modules(
+        self, case: TestCaseNode, result: TestCaseResult, dry_run: bool,
+    ) -> bool:
+        module = case.modules_head
+        while module:
+            if not await self._process_module(module, result, dry_run):
+                return False
+            module = module.next
+        return True
+
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
         written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
+        self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
         raw = utils.raw_param_indices(method)
         resolved_params = [param if i in raw else self.resolve_param(param) for i, param in enumerate(params)]
         value = dry_run_value(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         module = dry_run_module(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        undefined = undefined_names(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        args = dry_run_args(method, keyword_node.params, self.elements, self._names_the_project_may_define())
         # Nothing runs here, so define the names a run would set.
         if store_as is not None:
             utils.require_store_name(store_as)
-        for name in defined_variables(method, keyword_node.params):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._hold_placeholders(defined_variables(method, keyword_node.params))
         if isinstance(keyword_result, KeywordResult):
             keyword_result.resolved_name = mask_secrets(
                 f"{keyword_node.name} ({', '.join(resolved_params)})" if resolved_params else keyword_node.name
             )
         if method is None:
             raise keyword_not_found(keyword_node.name, self.keyword_map)
-        self._check_params(keyword_node.name, method, written)
-        for name in dry_run_names(method, value):
-            self.elements.store(name, dry_run_placeholder(name))
+        self._check_params(
+            keyword_node.name, method, dry_run_candidates(method, keyword_node.params, self.elements, self._names_the_project_may_define())
+        )
+        if undefined:
+            raise undefined[0]
+        refuse_store_as_without_value(method, store_as)
+        check_dry_run_args(method, args)
+        others = self._names_the_project_may_define() - Counter(names_a_step_may_define(method, keyword_node.params))
+        self._hold_placeholders(dry_run_names(method, value, others))
         if module is not None:
             self._dry_run_steps(module, path)
 
+    def _hold_placeholders(self, names: list[str]) -> None:
+        for name in names:
+            self.elements.store(name, dry_run_placeholder(name))
+
     def _dry_run_steps(self, module_name: str, path: tuple[str, ...]) -> None:
-        """Check the steps of a module a step always runs, in its place, so later steps know the names they define."""
+        """Check the steps of a module a step always runs, in its place, so later steps know the names they define.
+
+        A step that fails fails with the run's ``StepFailed``: the path to it, as "Inner › Sleep: …", with its own error as the cause.
+        """
         if module_name in path:
             raise OpticsError(Code.E0403, message=f"Module '{module_name}' runs itself, so a run never ends.")
         steps = self.modules.get_module_definition(module_name) if isinstance(self.modules, ModuleData) else None
         if not steps:
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         for keyword, params in steps:
-            if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
-                self._dry_run_steps(keyword, (*path, module_name))
-            else:
-                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            try:
+                if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
+                    self._dry_run_steps(keyword, (*path, module_name))
+                else:
+                    self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+            except OpticsError as e:
+                raise StepFailed.inside(module_name, keyword, e) from e
 
     def _names_the_project_may_define(self) -> Counter[str]:
         """How many steps may define each name, counted once per dry run over every module.
@@ -1111,9 +1161,9 @@ class TestRunner(Runner):
             )
         return self._project_names
 
-    def _check_params(self, name: str, method: Callable, params: List[str]) -> None:
+    def _check_params(self, name: str, method: Callable, candidates: List[List[Any]]) -> None:
         """Bind every combination of values a run may try, so a step that cannot run fails in dry_run too."""
-        for combo in fallback.combinations(step_candidates(method, params, self.elements)):
+        for combo in fallback.combinations(candidates):
             bind_params(name, method, *step_arguments(method, combo, self.elements))
 
     async def _dry_run_step(
@@ -1135,7 +1185,7 @@ class TestRunner(Runner):
         self._update_status(keyword_result, "RUNNING", 0.0, test_case_result.name)
 
         try:
-            self._dry_run_keyword(keyword_node, keyword_result)
+            warning = self._dry_run_warned(keyword_node, keyword_result)
         except (ValueError, OpticsError) as e:
             explanation = explain(e)
             reason = explanation.summary
@@ -1167,9 +1217,21 @@ class TestRunner(Runner):
             start_time=start_time,
             end_time=time.time(),
             elapsed=time.time() - start_time,
+            warning=warning or None,
         )
+        keyword_result.warning = warning
         self._update_status(keyword_result, "PASS", 0.0, test_case_result.name)
         return True
+
+    def _dry_run_warned(self, keyword_node: KeywordNode, keyword_result: Any) -> str:
+        """Dry-run the step, and return what its checks warn of, masked."""
+        warnings: list[str] = []
+        collecting = test_context.dry_run_warnings.set(warnings)
+        try:
+            self._dry_run_keyword(keyword_node, keyword_result)
+        finally:
+            test_context.dry_run_warnings.reset(collecting)
+        return mask_secrets(" ".join(warnings))
 
     async def execute_test_case(self, test_case: str) -> TestCaseResult:
         return await self._process_test_case(test_case, dry_run=False)
@@ -1188,24 +1250,30 @@ class TestRunner(Runner):
                 if current.kind is CaseKind.SUITE_TEARDOWN:
                     await self._capture_end_of_run_artifacts()
                     captured = True
-                skip = guard.reason(current.kind)
+                skip = guard.reason(current.kind) or self._case_start_skip(current.kind)
                 if skip is not None:
                     await self._skip_test_case(current, skip)
                 else:
                     result = await self.execute_test_case(current.name)
-                    guard.record(current.kind, result.status == "PASS", self._last_failure_reason)
-                    if self.popup_run.stop:
-                        guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
+                    self._record_guard(guard, current.kind, result.status == "PASS")
             if not captured:
                 await self._capture_end_of_run_artifacts()
         finally:
             self._write_failed_steps_elements()
-            for line in self.popup_run.summary_lines():
-                execution_logger.info(line)
+            self._log_popup_summary()
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
         self.result_printer.stop_live()
+
+    def _record_guard(self, guard: SetupGuard, kind: CaseKind, passed: bool) -> None:
+        guard.record(kind, passed, self._last_failure_reason)
+        if self.popup_run.stop:
+            guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
+
+    def _log_popup_summary(self) -> None:
+        for line in self.popup_run.summary_lines():
+            execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:
         current = self.test_cases
@@ -1214,6 +1282,8 @@ class TestRunner(Runner):
             current = current.next
 
     async def _skip_test_case(self, node: TestCaseNode, reason: str) -> None:
+        # The case after this one must not hear the setup that failed.
+        self._setup_entered = None
         node.state = State.SKIPPED
         await self._send_event(EntityType.TEST_CASE, node, EventStatus.NOT_RUN, reason=reason)
         result = self.result_printer.test_state.get(node.name)
@@ -1240,7 +1310,7 @@ def _fail(reason: str) -> NoReturn:
     pytest.fail(mask_secrets(reason), pytrace=False)
 
 
-class PytestRunner(Runner):
+class PytestRunner(TestRunner):
     instance = None
 
     def __init__(
@@ -1253,364 +1323,92 @@ class PytestRunner(Runner):
         popup_run: PopupRun,
         heals: HealRecord,
     ):
-        self.session = session
-        self.screen = session
-        self._devices = devices or {}
-        self.test_cases = self.session.test_cases if self.session and hasattr(self.session, "test_cases") else None
-        self.modules = self.session.modules if self.session and hasattr(self.session, "modules") else {}
-        self.elements = (
-            self.session.elements if self.session and isinstance(self.session.elements, ElementData)
-            else ElementData()
+        super().__init__(
+            session,
+            keyword_map,
+            NullResultPrinter(),
+            event_manager,
+            devices,
+            popup_run=popup_run,
+            heals=heals,
         )
-        self.apis = self.session.apis if self.session and hasattr(self.session, "apis") and self.session.apis is not None else ApiData()
-        self.keyword_map = keyword_map
-        self.result_printer = NullResultPrinter()
-        self.config_handler: ConfigHandler = self.session.config_handler
-        self.config: Config = self.session.config
-        self.event_manager = event_manager
         self._guard = SetupGuard()
-        self._clear_failure()
         self._stop: Optional[BaseException] = None
-        self.popup_run = popup_run
-        self.heals = heals
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._active_future: Optional[Future] = None
+        self._loop_lock = threading.Lock()
+        self._cases: dict[str, TestCaseNode] = {}
+        current = self.test_cases
+        while current:
+            self._cases[current.name] = current
+            current = current.next
         PytestRunner.instance = self
 
-    def resolve_param(self, param: str) -> str:
-        var_name = utils.whole_var_name(param)
-        if var_name is None:
-            return param
-        value = self.elements.get_first(var_name)
-        if value is None:
-            _fail(f"Variable '{var_name}' not found")
-        return value
+    def _capture_failure_artifacts(self, test_case: str) -> None:
+        # A project with no devices block keeps the files that this runner gave it: none, unless each case starts its own session.
+        if self._devices or self.config.case_isolation:
+            super()._capture_failure_artifacts(test_case)
 
-    def _execute_keyword(
-        self,
-        keyword: str,
-        params: List[str],
-        dry_run: bool = False,
-        module_id: str = "unknown",
-        testcase_id: str = "unknown",
-        module_name: Optional[str] = None,
-        step_index: Optional[int] = None,
-    ) -> bool:
-        keyword_id = str(uuid.uuid4())
-        func_name = "_".join(keyword.split()).lower()
+    def _save_failure_elements(self, test_case: str, step: str) -> None:
+        pass
 
-        if dry_run:
-            return self._execute_keyword_dry_run(keyword, func_name, params, keyword_id, module_id)
-
-        self._queue_event_running(keyword, keyword_id, module_id)
-        method = self.keyword_map.get(func_name)
-        if not method:
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
-
-        params, store_as = utils.split_store_as(params)
-        param_candidates = self._build_param_candidates_pytest(method, params, keyword_id, keyword, module_id)
-        try:
-            return self._try_execute_with_fallback_pytest(
-                method, param_candidates, keyword, keyword_id, module_id, store_as=store_as
-            )
-        finally:
-            for popup in self.popup_run.drain():
-                queue_event_sync(
-                    popup_event(popup, self._step_extra(self.session.session_id), keyword, keyword_id, module_id,
-                                module=module_name, step_index=step_index),
-                    self.event_manager,
-                )
-
-    def _execute_keyword_dry_run(self, keyword, func_name, params, keyword_id, module_id):
-        if not self.keyword_map.get(func_name):
-            self._handle_keyword_fail(keyword, keyword_id, module_id, keyword_not_found(keyword, self.keyword_map))
-        _, store_as = utils.split_store_as(params)
-        if store_as is not None:
+    async def _run_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
+        with test_context.case_scope(test_case):
+            node = self._cases.get(test_case) or TestCaseNode(name=test_case)
+            skip = self._guard.reason(node.kind) or self._case_start_skip(node.kind)
+            if skip is not None:
+                await self._skip_test_case(node, skip)
+                pytest.skip(skip)
             try:
-                utils.require_store_name(store_as)
-                self.elements.store(store_as, f"<{store_as}>")
-            except OpticsError as e:
-                self._handle_keyword_fail(keyword, keyword_id, module_id, e)
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=keyword_id,
-                name=keyword,
-                status=EventStatus.PASS,
-                message="Keyword validated",
-                parent_id=module_id,
-                extra=self._step_extra(self.session.session_id),
-            ),
-            self.event_manager
-        )
-        return True
-
-    def _queue_event_running(self, keyword, keyword_id, module_id):
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=keyword_id,
-                name=keyword,
-                status=EventStatus.RUNNING,
-                parent_id=module_id,
-                extra=self._step_extra(self.session.session_id),
-            ),
-            self.event_manager
-        )
-
-    def _queue_event_fail(self, keyword, keyword_id, module_id, message, code, hint=None, lookups=None):
-        self._note_failure(message, code, hint=hint)
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=keyword_id,
-                name=keyword,
-                status=EventStatus.FAIL,
-                message=message,
-                code=code,
-                parent_id=module_id,
-                extra={
-                    **self._step_extra(self.session.session_id),
-                    **self._failure_extra(EventStatus.FAIL, message),
-                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
-                },
-            ),
-            self.event_manager
-        )
-
-    def _build_param_candidates_pytest(self, method, params, keyword_id, keyword, module_id):
-        try:
-            return step_candidates(method, params, self.elements)
-        except OpticsError as error:
-            failure = error
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure)
-
-    def _try_execute_with_fallback_pytest(self, method, param_candidates, keyword, keyword_id, module_id, store_as=None):
-        try:
-            with keyword_outcome.capture() as outcome:
-                stored, healed = self._run_step(keyword, method, param_candidates, store_as)
-        except Exception as exc:
-            failure = exc
-            lookups = outcome.lookup_s
-        else:
-            self._queue_keyword_pass_event(keyword, keyword_id, module_id, stored=stored, lookups=outcome.lookup_s, healed=healed)
-            return True
-        # Outside the except block, so pytest does not print the unmasked error as the failure's context.
-        self._handle_keyword_fail(keyword, keyword_id, module_id, failure, lookups)
-
-    def _queue_keyword_pass_event(self, keyword, keyword_id, module_id, stored=None, lookups=None, healed=None):
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.KEYWORD,
-                entity_id=keyword_id,
-                name=keyword,
-                status=EventStatus.PASS,
-                parent_id=module_id,
-                extra={
-                    **self._step_extra(self.session.session_id),
-                    **({"stored": json.dumps(stored)} if stored else {}),
-                    **(healed or {}),
-                    **({"lookup_times": json.dumps(lookups)} if lookups else {}),
-                },
-            ),
-            self.event_manager
-        )
-
-    def _handle_keyword_fail(self, keyword, keyword_id, module_id, error: BaseException, lookups=None):
-        explanation = explain(error)
-        self._queue_event_fail(keyword, keyword_id, module_id, explanation.summary, explanation.code or Code.X0401, explanation.hint, lookups)
-        _fail(explanation.summary)
-
-    def _process_module(
-        self, module_name: str, dry_run: bool = False, testcase_id: str = "unknown", device: Optional[str] = None,
-    ) -> bool:
-        if not isinstance(self.modules, ModuleData):
-            raise TypeError("self.modules must be a ModuleData instance.")
-
-        self._use_device(device)
-        module_id = str(uuid.uuid4())
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.MODULE,
-                entity_id=module_id,
-                name=module_name,
-                status=EventStatus.RUNNING,
-                parent_id=testcase_id,
-                extra=self._step_extra(self.session.session_id),
-            ),
-            self.event_manager
-        )
-
-        module_steps = self.modules.modules.get(module_name)
-        if module_steps is None:
-            reason = self._unknown_step_reason(module_name)
-            self._note_failure(reason, Code.E0402)
-            queue_event_sync(
-                Event(
-                    entity_type=EntityType.MODULE,
-                    entity_id=module_id,
-                    name=module_name,
-                    status=EventStatus.FAIL,
-                    message=reason,
-                    code=Code.E0402,
-                    parent_id=testcase_id,
-                    extra=self._step_extra(self.session.session_id),
-                ),
-                self.event_manager
-            )
-            _fail(reason)
-
-        steps = [step for step in module_steps if isinstance(step, tuple) and len(step) == 2]
-        passed = stopped = False
-        try:
-            passed = all(
-                self._execute_keyword(
-                    keyword, params, dry_run=dry_run, module_id=module_id, testcase_id=testcase_id,
-                    module_name=module_name, step_index=index,
-                )
-                for index, (keyword, params) in enumerate(steps, 1)
-            )
-        except _STOPS:
-            stopped = True
-            raise
-        finally:
-            if not stopped:
-                self._queue_module_event(module_id, module_name, testcase_id, passed)
-        return passed
-
-    def _queue_module_event(self, module_id, module_name, testcase_id, passed):
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.MODULE,
-                entity_id=module_id,
-                name=module_name,
-                status=EventStatus.PASS if passed else EventStatus.FAIL,
-                code=None if passed else self._last_failure_code,
-                parent_id=testcase_id,
-                extra=self._step_extra(self.session.session_id),
-            ),
-            self.event_manager
-        )
+                result = await self._process_test_case(test_case, dry_run=dry_run)
+            except _STOPS as stop:
+                self._stop = stop
+                pytest.exit(_STOPPED, returncode=1)
+            if not dry_run:
+                self._record_guard(self._guard, node.kind, result.status == "PASS")
+            if self._last_failure_reason is not None:
+                _fail(self._last_failure_reason)
+            return result
 
     def execute_test_case_sync(
         self, test_case: str, dry_run: bool = False
     ) -> TestCaseResult:
-        with test_context.case_scope(test_case):
-            return self._execute_case(test_case, dry_run)
-
-    def _execute_case(self, test_case: str, dry_run: bool) -> TestCaseResult:
-        start_time = time.time()
-        use_secrets(self.elements.secrets)
-        testcase_id = str(uuid.uuid4())
-        result = TestCaseResult(
-            id=testcase_id, name=test_case, elapsed="0.00s", status="NOT_RUN"
-        )
-        if test_context.repeat_recorder.get() is not None:
-            self.result_printer.test_state[test_case] = result
-        node = next((case for case in self._iter_test_cases() if case.name == test_case), None)
-        kind = node.kind if node else CaseKind.TEST
-        repeat = node.repeat_attributes() if node else {}
-        if repeat and kind is CaseKind.TEST:
-            test_context.current_test_case.set(repeat["logical_case"])
-        skip = None if dry_run else self._guard.reason(kind)
-        if skip is not None:
-            self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.NOT_RUN, skip, repeat=repeat)
-            pytest.skip(skip)
-        self._queue_test_case_event(testcase_id, test_case, kind, EventStatus.RUNNING, repeat=repeat)
-        self._clear_failure()
-        passed = stopped = False
+        coro = self._run_case(test_case, dry_run)
+        with self._loop_lock:
+            future = None if self._loop is None else asyncio.run_coroutine_threadsafe(coro, self._loop)
+            self._active_future = future
+        if future is None:
+            coro.close()
+            pytest.exit(_STOPPED, returncode=1)
         try:
-            passed = self._run_modules(node, test_case, testcase_id, dry_run)
-        except _STOPS as stop:
-            stopped = True
-            self._stop = stop
-            if isinstance(stop, SystemExit):
-                # pytest records a SystemExit as a failed test and runs the next one.
-                pytest.exit("The run was stopped.", returncode=1)
-            raise
+            return future.result()
+        except CancelledError:
+            pytest.exit(_STOPPED, returncode=1)
         finally:
-            if not stopped:
-                self._end_test_case(result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat)
-        return result
-
-    def _end_test_case(self, result, testcase_id, test_case, kind, passed, dry_run, start_time, repeat):
-        if not dry_run:
-            self._guard.record(kind, passed, self._last_failure_reason)
-        status = EventStatus.PASS if passed else EventStatus.FAIL
-        self._queue_test_case_event(
-            testcase_id, test_case, kind, status, self._last_failure_reason, self._last_failure_code, repeat=repeat,
-        )
-        # A project with no devices block keeps the files that this runner gave it: none.
-        if self._devices and not (passed or dry_run):
-            self._capture_failure_artifacts(test_case)
-        if self.popup_run.stop:
-            self._guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
-        result.status = status.value
-        result.elapsed = f"{time.time() - start_time:.2f}s"
-
-    def _run_modules(self, node: Optional[TestCaseNode], test_case: str, testcase_id: str, dry_run: bool) -> bool:
-        if node is None:
-            self._note_failure(f"Test case not found: {test_case}", Code.E0702)
-            return False
-        module = node.modules_head
-        while module:
-            if not self._process_module(module_name=module.name, dry_run=dry_run, testcase_id=testcase_id, device=module.device):
-                return False
-            module = module.next
-        return True
-
-    def _queue_test_case_event(self, testcase_id, name, kind, status, message=None, code=None, *, repeat=None):
-        queue_event_sync(
-            Event(
-                entity_type=EntityType.TEST_CASE,
-                entity_id=testcase_id,
-                name=name,
-                status=status,
-                message=message or "",
-                code=code,
-                extra={"session_id": self.session.session_id, "kind": kind.value, **(repeat or {}),
-                       **self._failure_extra(status, message)},
-            ),
-            self.event_manager
-        )
-
-    async def execute_test_case(self, test_case: str) -> TestCaseResult:
-        return self.execute_test_case_sync(test_case, dry_run=False)
-
-    async def dry_run_test_case(self, test_case: str) -> TestCaseResult:
-        return self.execute_test_case_sync(test_case, dry_run=True)
+            with self._loop_lock:
+                self._active_future = None
 
     async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         if cases is not None:
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
-        test_cases = [node.name for node in self._iter_test_cases()]
-        result = self._run_pytest(test_cases, dry_run=False)
-        reported_failure = any(case.status != "PASS" for case in self.result_printer.test_state.values())
+        result = await self._run_pytest(list(self._cases), dry_run=False)
+        reported_failure = (
+            test_context.repeat_recorder.get() is not None
+            and any(case.status not in ("PASS", "NOT_RUN") for case in self.result_printer.test_state.values())
+        )
         if not result and not reported_failure:
-            raise RuntimeError("Pytest execution failed")
+            raise RuntimeError(_PYTEST_FAILED)
 
     async def dry_run_all(self) -> None:
-        test_cases = [node.name for node in self._iter_test_cases()]
-        result = self._run_pytest(test_cases, dry_run=True)
+        result = await self._run_pytest(list(self._cases), dry_run=True)
         if not result:
-            raise RuntimeError("Pytest execution failed")
+            raise RuntimeError(_PYTEST_FAILED)
 
-    def _iter_test_cases(self):
-        current = self.test_cases
-        while current:
-            yield current
-            current = current.next
-
-    def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
-        """Run a test suite using pytest, generating test files and handling results.
-
-        Args:
-            test_cases: List of test case names to run.
-            dry_run: If True, perform a dry run without executing keywords.
-
-        Returns:
-            bool: True if all tests passed, False otherwise.
-        """
+    async def _run_pytest(self, test_cases: List[str], dry_run: bool = False) -> bool:
+        """Run a test suite using pytest, generating test files and handling results; returns True if all tests passed, False otherwise."""
         self._guard = SetupGuard()
         self._stop = None
+        use_secrets(self.elements.secrets)
         _plan_report(self.session.session_id, self.test_cases)
         temp_dir = tempfile.mkdtemp()
         test_file_path = f"{temp_dir}/test_generated_{int(time.time() * 1000)}.py"
@@ -1644,56 +1442,55 @@ def runner():
                 del sys.modules[module_name]
 
         junit_path = f"{self.session.config.execution_output_path}/junit_output.xml"
-        # stdout carries the run's progress lines, bound before pytest starts: pytest
-        # reports on stderr and captures at sys level, so neither one lands in it.
-        with contextlib.redirect_stdout(sys.stderr):
-            result = pytest.main(
-                [
-                    temp_dir,
-                    f"--confcutdir={temp_dir}",
-                    "-q",
-                    "--capture=sys",
-                    "--disable-warnings",
-                    f"--junitxml={junit_path}",
-                    "--no-cov",
-                ]
-            )
-        shutil.rmtree(temp_dir)
-        for line in self.popup_run.summary_lines():
-            execution_logger.info(line)
+        loop = asyncio.get_running_loop()
+
+        def invoke_pytest() -> int:
+            # stdout carries the run's progress lines, bound before pytest starts: pytest
+            # reports on stderr and captures at sys level, so neither one lands in it.
+            with contextlib.redirect_stdout(sys.stderr):
+                return pytest.main(
+                    [
+                        temp_dir,
+                        f"--confcutdir={temp_dir}",
+                        "-q",
+                        "--capture=sys",
+                        "--disable-warnings",
+                        f"--junitxml={junit_path}",
+                        "--no-cov",
+                    ]
+                )
+
+        self._loop = loop
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    result = await loop.run_in_executor(pool, contextvars.copy_context().run, invoke_pytest)
+                finally:
+                    with self._loop_lock:
+                        self._loop = None
+                        if self._active_future is not None:
+                            self._active_future.cancel()
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            self._log_popup_summary()
         if self._stop is not None:
             raise self._stop
 
-        if result == 0:
-            internal_logger.info("Pytest execution completed successfully")
-            queue_event_sync(
-                Event(
-                    entity_type=EntityType.EXECUTION,
-                    entity_id="pytest",
-                    name="Pytest",
-                    status=EventStatus.PASS,
-                    message="Pytest execution completed",
-                    extra={"session_id": self.session.session_id},
-                ),
-                self.event_manager
-            )
-            return True
-        else:
-            internal_logger.error("Pytest execution failed")
-            queue_event_sync(
-                Event(
-                    entity_type=EntityType.EXECUTION,
-                    entity_id="pytest",
-                    name="Pytest",
-                    status=EventStatus.FAIL,
-                    message="Pytest execution failed",
-                    extra={"session_id": self.session.session_id},
-                ),
-                self.event_manager
-            )
-            return False
-
-class KeywordRunner(Runner):
-    def __init__(self, keyword_map, heals: HealRecord):
-        self.keyword_map = keyword_map
-        self.heals = heals
+        log, log_msg, status, msg = (
+            (internal_logger.info, "Pytest execution completed successfully", EventStatus.PASS, "Pytest execution completed")
+            if result == 0
+            else (internal_logger.error, _PYTEST_FAILED, EventStatus.FAIL, _PYTEST_FAILED)
+        )
+        log(log_msg)
+        await queue_event(
+            Event(
+                entity_type=EntityType.EXECUTION,
+                entity_id="pytest",
+                name="Pytest",
+                status=status,
+                message=msg,
+                extra={"session_id": self.session.session_id},
+            ),
+            self.event_manager,
+        )
+        return result == 0

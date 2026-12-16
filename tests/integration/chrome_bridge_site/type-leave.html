@@ -1,12 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Typing Leaves</title></head>
 <body>
-<input id="code" aria-label="Code" autofocus>
+<input id="code" aria-label="Code">
 <script>
 window.keys = 0;
 document.addEventListener("keydown", () => { window.keys += 1; });
 const mode = new URLSearchParams(location.search).get("mode");
 const code = document.getElementById("code");
+code.focus();
 code.addEventListener("input", () => {
   if (code.value.length !== 3) return;
   if (mode === "document") location.href = location.href.replace("mode=document", "mode=landed");

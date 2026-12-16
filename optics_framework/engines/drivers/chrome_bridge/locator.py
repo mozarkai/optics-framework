@@ -7,19 +7,21 @@ from typing import Any
 
 from optics_framework.common import utils
 
+_TESTID = "data-testid="
+
 _ALIASES = (
     ("loc=css:", "css="),
     ("loc=role:", "role="),
-    ("testid=", "data-testid="),
-    ("data-test=", "data-testid="),
-    ("data-test-id=", "data-testid="),
+    ("testid=", _TESTID),
+    ("data-test=", _TESTID),
+    ("data-test-id=", _TESTID),
 )
 
 _PREFIX_KINDS = (
     ("xpath=", "xpath"),
     ("css=", "css"),
     ("id=", "id"),
-    ("data-testid=", "testid"),
+    (_TESTID, "testid"),
     ("role=", "role"),
     ("loc=href:", "href"),
     ("text=", "text"),

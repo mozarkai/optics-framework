@@ -23,11 +23,7 @@ def _inline(param: KeywordParameter) -> str:
 
 
 def signature(info: KeywordInfo, width: int = SIGNATURE_WIDTH) -> str:
-    """One keyword on one line: its name and the columns it takes, in CSV column order.
-
-    Keywords that take more columns than fit in ``width`` end in ``...``; the first
-    column is always shown, however long it is.
-    """
+    """Format one keyword signature in CSV column order, eliding after ``width`` (always keeping the first column)."""
     params = [_inline(p) for p in info.parameters]
     whole = f"{info.keyword}({', '.join(params)})"
     if len(whole) <= width or len(params) <= 1:

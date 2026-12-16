@@ -35,31 +35,18 @@ from optics_framework.engines.drivers.chrome_bridge.connect import (
 from optics_framework.engines.drivers.chrome_bridge.install import describe
 from optics_framework.engines.drivers.chrome_bridge.locator import ChromeElement, parse_locator
 from optics_framework.engines.drivers.playwright_popup import PlaywrightPopupScreen
+from optics_framework.engines.drivers.web_keys import WEB_KEYS, key_names, written_key
 
 _LOCK_TTL_MS = 60_000
 _CLOSE_TIMEOUT_MS = 5_000
 _POLL_INTERVAL_S = 0.2
 _MATCHES = 50
 
+_TABS_CLOSE = "tabs.close"
+_CDP_KEY = "cdp.key"
+_PAGE_TYPE = "page.type"
+_PAGE_CLIPBOARD = "page.clipboard"
 
-_KEY_ALIASES: dict[SpecialKey, str] = {
-    SpecialKey.ENTER: "Enter",
-    SpecialKey.TAB: "Tab",
-    SpecialKey.BACKSPACE: "Backspace",
-    SpecialKey.SPACE: "Space",
-    SpecialKey.ESCAPE: "Escape",
-    SpecialKey.LEFT: "ArrowLeft",
-    SpecialKey.RIGHT: "ArrowRight",
-    SpecialKey.UP: "ArrowUp",
-    SpecialKey.DOWN: "ArrowDown",
-    SpecialKey.INSERT: "Insert",
-    SpecialKey.DELETE: "Delete",
-    SpecialKey.HOME: "Home",
-    SpecialKey.END: "End",
-    SpecialKey.PAGE_UP: "PageUp",
-    SpecialKey.PAGE_DOWN: "PageDown",
-    **{SpecialKey(f"f{n}"): f"F{n}" for n in range(1, 13)},
-}
 
 _MODIFIERS = {
     "ctrl": "Control",
@@ -124,11 +111,18 @@ def _scroll_delta(direction: str, pixels: int) -> tuple[int, int]:
     return vec[0] * pixels, vec[1] * pixels
 
 
+def _special_key(key: SpecialKey) -> str:
+    if key not in WEB_KEYS:
+        raise OpticsError(Code.E0105, f"'<{key.value}>' is not supported by the Chrome driver.")
+    return WEB_KEYS[key]
+
+
 def _key_name(raw: str) -> str:
-    try:
-        return _KEY_ALIASES.get(SpecialKey(raw.lower()), raw)
-    except ValueError:
-        return raw
+    """The key ``raw`` names; an unknown name is refused, since the extension would send a key no page sees."""
+    key = written_key(raw)
+    if key is None:
+        raise OpticsError(Code.E0403, f"Unknown key '{raw}'. Use one character or a key name: {key_names()}.")
+    return key if isinstance(key, str) else _special_key(key)
 
 
 def _modifier(name: str, keycode: str) -> str:
@@ -141,10 +135,10 @@ def _modifier(name: str, keycode: str) -> str:
 def _key_press(keycode: str | SpecialKey) -> dict[str, Any]:
     """The ``cdp.key`` params of a key name, a ``SpecialKey`` or a chord such as ``ctrl+a``."""
     if isinstance(keycode, SpecialKey):
-        return {"key": _KEY_ALIASES.get(keycode, keycode.value)}
+        return {"key": _special_key(keycode)}
     raw = utils.strip_sensitive_prefix(str(keycode))
     raw = raw.strip() or raw[:1]
-    parts = raw.split("+")
+    parts = [part.strip() for part in raw.split("+")]
     if len(parts) < 2 or not all(parts):
         return {"key": _key_name(raw)}
     return {"key": _key_name(parts[-1]), "modifierKeys": [_modifier(name, raw) for name in parts[:-1]]}
@@ -349,7 +343,7 @@ class Chrome(DriverInterface):
         try:
             self._check_loaded(created)
         except OpticsError:
-            self._rpc("tabs.close", {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
+            self._rpc(_TABS_CLOSE, {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
             raise
         self._take_tab(tab_id, owned=True)
 
@@ -516,12 +510,12 @@ class Chrome(DriverInterface):
             self._close_tab(self._tab_id)
 
     def _close_tab(self, tab_id: int) -> None:
-        self._rpc("tabs.close", {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
+        self._rpc(_TABS_CLOSE, {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
         self._forget_tab(tab_id)
 
     def _hand_back(self, tab_id: int, tab: _Tab) -> None:
         if tab.owned:
-            self._rpc("tabs.close", {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
+            self._rpc(_TABS_CLOSE, {"tabId": tab_id}, timeout_ms=_CLOSE_TIMEOUT_MS)
             return
         if tab.armed:
             self._rpc("dialog.disarm", {"tabId": tab_id})
@@ -540,7 +534,7 @@ class Chrome(DriverInterface):
     def _let_go_of_tabs(self) -> None:
         """Let go of every tab, also after one refuses (another run holds it now); the first refusal is raised at the end."""
         refusals: list[OpticsError] = []
-        for tab_id, tab in list(self._tabs.items()):
+        for tab_id, tab in self._tabs.items():
             try:
                 if not self._let_go_of(tab_id, tab):
                     break
@@ -559,7 +553,7 @@ class Chrome(DriverInterface):
             self._empty_clipboard()
             self._let_go_of_tabs()
         finally:
-            for tab_id, tab in list(self._tabs.items()):
+            for tab_id, tab in self._tabs.items():
                 self._release_lock(tab_id, tab)
             self._tabs.clear()
             self._tab_id = None
@@ -655,14 +649,14 @@ class Chrome(DriverInterface):
 
     def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         if isinstance(text, SpecialKey):
-            self._page_rpc("cdp.key", _key_press(text))
+            self._page_rpc(_CDP_KEY, _key_press(text))
         else:
-            self._page_rpc("page.type", {"target": None, "text": utils.strip_sensitive_prefix(str(text)), "replace": False})
+            self._page_rpc(_PAGE_TYPE, {"target": None, "text": utils.strip_sensitive_prefix(str(text)), "replace": False})
         self._capture_event(event_name)
 
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         if isinstance(text, SpecialKey):
-            self._page_rpc("cdp.key", _key_press(text))
+            self._page_rpc(_CDP_KEY, _key_press(text))
         else:
             self._page_rpc("cdp.type", {"text": utils.strip_sensitive_prefix(str(text))})
         self._capture_event(event_name)
@@ -671,10 +665,10 @@ class Chrome(DriverInterface):
         if isinstance(text, SpecialKey):
             # A key goes to the field that has the focus.
             found = self._resolve_target(element)
-            self._element_rpc("page.type", found, {"focusOnly": True})
-            self._tab_rpc(found.tab_id, "cdp.key", _key_press(text))
+            self._element_rpc(_PAGE_TYPE, found, {"focusOnly": True})
+            self._tab_rpc(found.tab_id, _CDP_KEY, _key_press(text))
         else:
-            self._element_rpc("page.type", element, {"text": utils.strip_sensitive_prefix(str(text)), "replace": True})
+            self._element_rpc(_PAGE_TYPE, element, {"text": utils.strip_sensitive_prefix(str(text)), "replace": True})
         self._capture_event(event_name)
 
     def clear_text(self, event_name: str | None = None) -> None:
@@ -686,7 +680,7 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def press_keycode(self, keycode: str, event_name: str | None = None) -> None:
-        self._page_rpc("cdp.key", _key_press(keycode))
+        self._page_rpc(_CDP_KEY, _key_press(keycode))
         self._capture_event(event_name)
 
     def select_option(self, element: Any, option: str, event_name: str | None = None) -> bool:
@@ -778,12 +772,12 @@ class Chrome(DriverInterface):
     def get_clipboard_text(self) -> str:
         self.connect()
         self._clipboard_used = True
-        return str(self._rpc("page.clipboard", {"write": False}).get("text") or "")
+        return str(self._rpc(_PAGE_CLIPBOARD, {"write": False}).get("text") or "")
 
     def set_clipboard_text(self, text: str, event_name: str | None = None) -> None:
         self.connect()
         self._clipboard_used = True
-        self._rpc("page.clipboard", {"write": True, "text": text})
+        self._rpc(_PAGE_CLIPBOARD, {"write": True, "text": text})
         self._capture_event(event_name)
 
     def _empty_clipboard(self) -> None:
@@ -792,11 +786,12 @@ class Chrome(DriverInterface):
             return
         self._clipboard_used = False
         try:
-            self._rpc("page.clipboard", {"write": True, "text": ""})
+            self._rpc(_PAGE_CLIPBOARD, {"write": True, "text": ""})
         except OpticsError as exc:
             internal_logger.warning("[Chrome] Could not empty the clipboard: %s", exc.summary)
 
-    def read_logs(self, since_last_call: bool = False) -> list[LogRecord]:
+    def read_logs(self, since_last_call: bool = False, own_only: bool = False) -> list[LogRecord]:
+        # Every line is from a tab this session drives; a remote caller never gets this driver (_LOCAL_ONLY_DRIVER_ERRORS).
         tab = self._tabs.get(self._tab_id) if self._tab_id is not None else None
         if tab is not None:
             res = self._rpc("page.logs", {"sinceSeq": tab.log_seq})

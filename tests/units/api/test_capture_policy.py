@@ -3,7 +3,7 @@
 import pytest
 
 from optics_framework.common.config_handler import Config
-from optics_framework.common import fallback
+from optics_framework.common import fallback, test_context
 from optics_framework.common.error import Code, OpticsError
 from tests.units.fakes import Node, Phone, phone_keywords
 
@@ -110,8 +110,11 @@ def test_absence_checks_all_fallback_locators(tmp_path, fake_time):
     verifier = phone_keywords(phone, tmp_path, capture_policy="on_failure", save_captures=True).verifier
 
     def check(combo):
-        fallback.bind_alternatives("element", ("Missing", "Checkout"))
-        verifier.is_element(combo[0], "invisible", 0)
+        token = test_context.fallback_alternatives.set({"element": ("Missing", "Checkout")})
+        try:
+            verifier.is_element(combo[0], "invisible", 0)
+        finally:
+            test_context.fallback_alternatives.reset(token)
 
     with pytest.raises(OpticsError) as error:
         fallback.run([["Missing", "Checkout"]], check, "visibility")
