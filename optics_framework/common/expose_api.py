@@ -43,7 +43,7 @@ from optics_framework.common.caller_policy import (
     refuse_remote_endpoint,
     refuse_tn3270_remote_target,
 )
-from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from
+from optics_framework.common.runner.data_reader import csv_rows, elements_from_rows, modules_from_rows, api_data_from, read_api_files
 from optics_framework.common.runner.keyword_register import keyword_not_found
 from optics_framework.common.runner.step_params import split_store_as_params
 from optics_framework.common import utils
@@ -55,7 +55,7 @@ from optics_framework.api.keywords import (  # noqa: F401 - KeywordParameter is 
 )
 from optics_framework.api.flow_control import reads_environment
 from optics_framework.helper import builder
-from optics_framework.helper.execute import discover_templates
+from optics_framework.helper.execute import discover_templates, find_files
 from optics_framework.helper.version import VERSION
 
 session_manager = SessionManager()
@@ -677,9 +677,16 @@ def _warn_on_start(config: SessionConfig) -> None:
         warnings.warn(msg, DeprecationWarning, stacklevel=3)
 
 
+def _project_apis(folder: str) -> ApiData:
+    """The APIs of a project folder's API files, read as ``optics execute`` and ``optics live`` read them."""
+    _, _, _, api_files, _, _ = find_files(folder)
+    return read_api_files(api_files, folder)
+
+
 def _session_apis(config: SessionConfig) -> Optional[ApiData]:
     if config.api_data is None:
-        return None
+        # Only a server that may read its own folders gets this far with a project_path.
+        return _project_apis(config.project_path) if config.project_path else None
     return _session_api_data(config.api_data)
 
 

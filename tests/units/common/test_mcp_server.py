@@ -733,3 +733,49 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
     assert f"session {s1} (PH1, playwright)" in text
     assert f"session {s2} (PH2, playwright)" in text
     assert "more lines cut" in text
+
+
+
+
+def _api_project(folder, base_url):
+    """A project folder whose one API file defines the shop collection's session API at ``base_url``."""
+    (folder / "api.yaml").write_text(
+        "api:\n  collections:\n    shop:\n      name: Shop\n      base_url: " + base_url + "\n"
+        "      apis:\n        session:\n          name: Session\n          endpoint: /session\n"
+        "          request:\n            method: GET\n",
+        encoding="utf-8",
+    )
+    return str(folder)
+
+
+async def _local_session(client, project_path) -> str:
+    """An Android session of optics mcp over stdio, started with ``project_path``."""
+    started = await client.call_tool("start_session", {
+        "driver": "appium", "url": "http://appium.test:4723", "capabilities": {"platformName": "Android"},
+        "elements_sources": ["appium_find_element"], "project_path": project_path,
+    })
+    return re.search(r"session (\S+)", started.content[0].text)[1]
+
+
+@pytest.fixture
+def local_mcp(monkeypatch):
+    """optics mcp over stdio, which may read the server's folders, on the fake Appium server."""
+    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer(page=PAGE).remote)
+    monkeypatch.setattr(expose_api, "server_reads_allowed", True)  # as run_mcp_server("stdio") sets it
+
+
+def test_a_local_mcp_session_reads_the_api_files_in_its_project_path(local_mcp, tmp_path):
+    """As optics live has since #1193, the session holds the APIs that project_path's API files define."""
+    async def apis():
+        async with Client(mcp_server.build_server("core")) as client:
+            sid = await _local_session(client, _api_project(tmp_path, "http://127.0.0.1:9"))
+            try:
+                return expose_api.session_manager.get_session(sid).apis
+            finally:
+                await client.call_tool("terminate_session", {"session_id": sid})
+
+    held = _run(apis())
+
+    assert held is not None, "the session got no APIs from project_path"
+    assert list(held.collections) == ["shop"]
+    assert list(held.collections["shop"].apis) == ["session"]
