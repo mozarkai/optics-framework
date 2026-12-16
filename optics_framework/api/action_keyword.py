@@ -1649,9 +1649,10 @@ class ActionKeyword:
         ``online``, whether it picks up where it stopped, such as syncing a saved order.
 
         Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
-        were when the session ends), Playwright sessions in every browser, and Selenium sessions in Chrome. Other
-        drivers and browsers raise E0105. A phone can take a few seconds to reconnect after ``online``, so check the
-        app with an assertion that waits.
+        were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome, and the
+        chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
+        E0105. A phone can take a few seconds to reconnect after ``online``, so check the app with an assertion
+        that waits.
 
         :param state: offline or online.
         :param event_name: The event triggering the change.
@@ -1659,6 +1660,48 @@ class ActionKeyword:
         wanted = _choice(state, "state", _NETWORK_STATES)
         self._save_screenshot_if_available(self._capture_screenshot_safe(), "set_network")
         self.driver.set_network(wanted, event_name=event_name)
+
+    def mock_response(self, url: str, status: str = "200", body: str = "", content_type: str = "application/json") -> None:
+        """
+        Answer the app's fetch and XHR requests to ``url`` with a made-up response, as a tester who needs the
+        server to fail or to return data that it does not have.
+
+        The request does not reach the server. The mock stays on every tab of the session until ``Clear Mocks``
+        or the end of the session; on Playwright with case isolation, until the end of the case. A later mock of
+        the same ``url`` replaces it, and the newest mock that fits a request answers it. Supported on Playwright
+        sessions (matching the initial request URL; responses returned by a service worker, including cached
+        responses, are not mocked, and a service worker's own network requests are mocked only on Chromium) and
+        the chrome driver, where a request still reaches the server from a frame of another site, through a
+        service worker, and from a popup before the run moves to it. Other drivers raise E0105.
+
+        :param url: The requests to answer, written as the ``url`` of Wait For Response.
+        :param status: The status of the response.
+        :param body: The body of the response.
+        :param content_type: The Content-Type header of the response.
+        """
+        if not url or not url.strip():
+            raise OpticsError(Code.E0403, message="url must contain a non-whitespace character")
+        header = str(content_type).strip()
+        if not header or any(ord(ch) < 32 or ord(ch) == 127 for ch in header):
+            raise OpticsError(Code.E0403, message="content_type must be a single-line HTTP header value")
+        self.driver.mock_response(url, _bounded(status, "status", 100, 599), str(body), header)
+
+    def clear_mocks(self) -> None:
+        """
+        Remove every mock of Mock Response, so each request reaches its server again.
+        """
+        self.driver.clear_mocks()
+
+    def use_virtual_authenticator(self) -> None:
+        """
+        Create and use passkeys with a made-up device, as a person who approves each passkey prompt with a
+        fingerprint.
+
+        From this step on, the session's tabs register a passkey and sign in with it, and no system dialog
+        opens. A passkey stays in the tab that made it and ends with the session. Supported on the chrome
+        driver; other drivers raise E0105.
+        """
+        self.driver.use_virtual_authenticator()
 
     def get_clipboard_text(self) -> str:
         """

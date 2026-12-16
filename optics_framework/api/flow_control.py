@@ -73,6 +73,70 @@ def _request_refs(data: Any) -> Iterator[utils.VarRef]:
             yield from _request_refs(item)
 
 
+def _merge_headers(*sources: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge header maps case-insensitively, so a later source replaces an earlier Content-Type of any case.
+
+    A plain dict merge keeps both spellings, and requests then sends the later value while body classification
+    reads the earlier one.
+    """
+    merged: dict[str, Any] = {}
+    for source in sources:
+        for name, value in source.items():
+            for earlier in [key for key in merged if key.lower() == name.lower()]:
+                del merged[earlier]
+            merged[name] = value
+    return merged
+
+
+def _content_type_params(content_type: str) -> list[str]:
+    """The ``;``-separated parts of a Content-Type, keeping a quoted value whole."""
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = escaped = False
+    for char in content_type:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return parts
+
+
+def _param_value(value: str) -> str:
+    """A parameter's value without its quotes, with a quoted-string's backslash escapes resolved."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r"\\(.)", r"\1", value[1:-1])
+    return value
+
+
+def _declared_charset(headers: Mapping[str, str]) -> str:
+    """The charset a Content-Type declares, or UTF-8."""
+    for part in _content_type_params(_explicit_content_type(headers))[1:]:
+        name, _, value = part.partition("=")
+        if name.strip().lower() == "charset" and (charset := _param_value(value).strip()):
+            return charset
+    return "utf-8"
+
+
+def _raw_body_bytes(body: str, headers: Mapping[str, str]) -> bytes:
+    """A raw text body as the request sends it: in the charset its Content-Type declares."""
+    charset = _declared_charset(headers)
+    try:
+        return body.encode(charset)
+    except LookupError as e:
+        raise OpticsError(Code.E0503, message=f"Content-Type names an unknown charset '{charset}'.") from e
+    except UnicodeError as e:  # a codec may fail with more than UnicodeEncodeError, as 'undefined' does
+        raise OpticsError(Code.E0503, message=f"The request body cannot be encoded as '{charset}'.") from e
+
+
 def _is_raw_text_request(body: Any, headers: Mapping[str, str]) -> bool:
     """True when string ``body`` has an explicit non-JSON ``Content-Type`` header."""
     if not isinstance(body, str):
@@ -797,8 +861,10 @@ class FlowControl:
             (3) a 2D list with first row as headers (Python API only).
         :param query: Optional semicolon-separated parts: ``select=col1,col2`` and/or filter expressions
             (pandas-style), or ``"raw"`` with an ``ENV:`` source to keep the environment value verbatim without
-            JSON/CSV parsing. Any ``${varname}`` in the query is resolved from `session.elements` before
-            evaluation. Default ``""``.
+            JSON/CSV parsing. A row must pass every filter, and a ``;`` inside a quoted value is part of it:
+            ``region == 'east' or region == 'west';site == 'North; HQ';select=account`` keeps the accounts
+            in either region whose site is ``North; HQ``. Any ``${varname}`` in the query is resolved from
+            `session.elements` before evaluation. Default ``""``.
         :returns: One matching row: its cells, stored as one text joined with commas. Any other number
             of rows: the values of a single column, or the rows as lists of cells, stored as a JSON list
             that ``Run Loop`` iterates. Also writes into `session.elements` under the name derived from
@@ -822,8 +888,8 @@ class FlowControl:
             return [direct_env_value]
 
         df = self._ensure_df_string(df)
-        select_cols, filter_expr = self._parse_query_string(query)
-        df = self._apply_filter(df, filter_expr, query)
+        select_cols, filters = self._parse_query_string(query)
+        df = self._apply_filter(df, filters, query)
         df = self._apply_column_selection(df, select_cols)
         return self._store_result(elem_name, *self._format_result(df))
 
@@ -946,20 +1012,18 @@ class FlowControl:
 
     def _parse_query_string(self, query):
         select_cols = None
-        filter_expr = None
+        filters = []
         if query:
             internal_logger.debug(f"[READ_DATA] Parsing query: {query}")
-            parts = [p.strip() for p in query.split(';') if p.strip()]
-            for part in parts:
+            for part in expression.query_clauses(query):
                 resolved_part = self._resolve_query_vars(part)
                 internal_logger.debug(f"[READ_DATA] Resolved query part: {resolved_part}")
-                if resolved_part.startswith('select='):
-                    select_cols = [c.strip() for c in resolved_part[7:].split(',') if c.strip()]
+                if resolved_part.startswith(expression.SELECT):
+                    select_cols = [c.strip() for c in resolved_part[len(expression.SELECT):].split(',') if c.strip()]
                     internal_logger.debug(f"[READ_DATA] Selected columns: {select_cols}")
                 else:
-                    filter_expr = resolved_part if filter_expr is None else f"{filter_expr} and {resolved_part}"
-                    internal_logger.debug(f"[READ_DATA] Filter expression: {filter_expr}")
-        return select_cols, filter_expr
+                    filters.append(resolved_part)
+        return select_cols, filters
 
     def _resolve_query_vars(self, q):
         runner_elements = self._get_or_create_session_elements()
@@ -976,10 +1040,10 @@ class FlowControl:
             return text if quoted else f"'{text}'"
         return utils.substitute_vars(q, replacer)
 
-    def _apply_filter(self, df, filter_expr, query):
-        if filter_expr:
-            df = expression.filter_rows(df, filter_expr)
-            internal_logger.debug(f"[READ_DATA] Applied filter expression: {filter_expr}")
+    def _apply_filter(self, df, filters, query):
+        if filters:
+            df = expression.filter_rows(df, filters)
+            internal_logger.debug(f"[READ_DATA] Applied filters: {filters}")
         if df is not None and df.empty and query:
             internal_logger.error(f"[READ_DATA] No data found matching the query/filter: '{query}'")
             raise OpticsError(Code.E0403, message=f"No data found matching the query/filter: '{query}'")
@@ -1309,7 +1373,7 @@ class FlowControl:
         endpoint = self._resolve_placeholders(api_def.endpoint)
         full_url = _join_api_url(collection.base_url, endpoint)
 
-        headers = {**collection.global_headers, **api_def.request.headers}
+        headers = _merge_headers(collection.global_headers, api_def.request.headers)
         resolved_headers = self._resolve_placeholders(headers)
 
         body = self._resolve_placeholders(api_def.request.body)
@@ -1503,14 +1567,16 @@ class FlowControl:
 
         post_data = None
         request_body_size = 0
-        if body:
+        if body or _is_raw_text_request(body, headers):
             if _is_raw_text_request(body, headers):
+                sent = _raw_body_bytes(body, headers)
                 request_body_text = body
                 mime_type = _explicit_content_type(headers) or "text/plain"
+                request_body_size = len(sent)
             else:
                 request_body_text = json.dumps(body)
                 mime_type = "application/json"
-            request_body_size = len(request_body_text.encode("utf-8"))
+                request_body_size = len(request_body_text.encode("utf-8"))
             post_data = {"mimeType": mime_type, "text": request_body_text}
 
         har_entry = {
@@ -1575,7 +1641,7 @@ class FlowControl:
 
         if not (api_def.expected_result.extract or api_def.expected_result.jsonpath_assertions):
             return
-        response_data = self._parse_response_json(response)
+        response_data = self._parse_response_json(response, api_def.name)
         self._log_extraction_attempt(api_def.expected_result.extract)
 
         if api_def.expected_result.extract:
@@ -1586,15 +1652,12 @@ class FlowControl:
                 response_data, api_def.expected_result.jsonpath_assertions
             )
 
-    def _parse_response_json(self, response: requests.Response):
+    def _parse_response_json(self, response: requests.Response, api_name: str):
         """Parses the JSON response or raises OpticsError if it is invalid."""
         try:
             return response.json()
         except json.JSONDecodeError as e:
-            internal_logger.warning(
-                f"API response is not valid JSON; cannot extract values. Error: {e}"
-            )
-            raise OpticsError(Code.E0403, message=f"API response is not valid JSON: {plain(e)}", cause=e)
+            raise OpticsError(Code.E0410, message=f"API '{api_name}' response is not valid JSON: {plain(e)}", cause=e)
 
     def _log_extraction_attempt(self, extract_paths):
         """Logs the extraction attempt based on available paths."""
@@ -1744,7 +1807,7 @@ def _next_redirect_request(
 def _sent_body(body: Any, headers: Mapping[str, str]) -> dict[str, Any]:
     """How the request carries ``body``: text with a Content-Type that is not JSON goes as written, anything else as JSON."""
     if _is_raw_text_request(body, headers):
-        return {"data": body.encode("utf-8")}
+        return {"data": _raw_body_bytes(body, headers)}
     return {"json": body}
 
 

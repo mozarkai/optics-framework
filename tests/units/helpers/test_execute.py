@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
+from xml.etree import ElementTree
 
 import pytest
 import yaml
@@ -61,21 +62,46 @@ class TestYamlSectionKeys:
         assert 'name="CSV Test"' in report
         assert 'name="YAML Test"' in report
 
-    def test_a_section_under_two_keys_is_read_whole_and_a_repeated_name_keeps_the_later_one(self, tmp_path):
+    def test_a_section_under_two_keys_is_read_whole(self, tmp_path):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\n")
         (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
         sections = {
-            "Test Cases": {"First": ["Passes"], "Twice": ["Fails"]},
-            "test_cases": {"Second": ["Passes"], "Twice": ["Passes"]},
-            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"'], "Fails": ['Evaluate ${total} "1 +"']},
+            "Test Cases": {"First": ["Passes"]},
+            "test_cases": {"Second": ["Passes"]},
+            "Modules": {"Passes": ['Evaluate ${total} "1 + 1"']},
         }
         (tmp_path / "suite.yaml").write_text(yaml.safe_dump(sections, sort_keys=False))
 
         assert execute_module.run_project(str(tmp_path), use_printer=False) is True
         report = (tmp_path / "execution_output" / "junit_output.xml").read_text()
-        for name in ("First", "Second", "Twice"):
+        for name in ("First", "Second"):
             assert report.count(f'<testcase name="{name}"') == 1
+
+
+class TestANameWrittenTwiceInOneYamlFile:
+
+    @pytest.mark.parametrize("text, kind, name", [
+        ("Test Cases:\n  - Login:\n      - Passes\n  - Login:\n      - Fails\n", "test case", "Login"),
+        ("Test Cases:\n  Login:\n    - Passes\ntest_cases:\n  Login:\n    - Fails\n", "test case", "Login"),
+        ("Modules:\n  - Passes:\n      - Evaluate ${total} 1\n  - Passes:\n      - Evaluate ${total} 2\n", "module", "Passes"),
+        ("Elements:\n  - start: '1'\n  - start: '2'\n", "element", "start"),
+    ], ids=["test case listed twice", "test case under two section keys", "module listed twice", "element listed twice"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_it_and_the_file(self, tmp_path, monkeypatch, capsys, entry, text, kind, name):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Passes\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1,param_2\nPasses,Evaluate,total,1\nFails,Evaluate,total,1 +\n")
+        (tmp_path / "suite.yaml").write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / 'suite.yaml'}: {kind} '{name}' is written twice" in shown
+        assert "Rename one, or merge them into one entry." in shown
 
 
 class TestYamlModuleStepIsText:
@@ -161,6 +187,54 @@ class TestInvalidPopupSettingsStopTheRunBeforeAnySession:
             assert text in shown
 
 
+class TestAKeyWrittenTwiceInAProjectYamlFile:
+
+    @pytest.mark.parametrize("file_name, text, said", [
+        ("suite.yaml", "Modules:\n  Add One:\n    - Evaluate ${total} 1\n  Add One:\n    - Evaluate ${total} 2\n",
+         "'Add One' is written on line 2 and again on line 4"),
+        ("suite.yaml", "Elements:\n  start: '1'\n  start: '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Test Cases:\n  TC One:\n    - Launch App\n  TC One:\n    - Launch App\n",
+         "'TC One' is written on line 2 and again on line 4"),
+        ("config.yaml", _ALL_DISABLED_CONFIG + "driver_sources:\n  - appium: {enabled: false}\n",
+         "'driver_sources' is written on line 1 and again on line 9"),
+        ("suite.yaml", "Elements:\n  <<: {start: '1', start: '2'}\n",
+         "'start' is written on line 2, column 8 and again on line 2, column 20"),
+        ("suite.yaml", "Elements: {start: '1', start: '2'}\n",
+         "'start' is written on line 1, column 12 and again on line 1, column 24"),
+        ("suite.yaml", "Elements:\n  &key start: '1'\n  *key : '2'\n", "'start' is written on line 2 and again on line 3"),
+        ("suite.yaml", "Elements:\n  on: '1'\n  true: '2'\n", "'on' on line 2 and 'true' on line 3 are the same key"),
+    ], ids=["module", "element", "test case", "config key", "merge source", "flow mapping", "alias key", "two spellings"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_the_key_and_where_it_is_written(self, tmp_path, monkeypatch, capsys, entry, file_name, text, said):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / file_name).write_text(text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0501" in shown
+        assert f"{tmp_path / file_name}: {said}; only the last would be read" in shown
+
+    @pytest.mark.parametrize("elements", [
+        "  <<: {start: '1', other: '5'}\n  start: '2'\n",
+        "  <<: &base\n    <<: {start: '1'}\n    start: '2'\n  copied: *base\n",
+        "  =: 'equals'\n  start: '2'\n",
+    ], ids=["override of a merged key", "merge source reused by an alias", "plain = key"])
+    def test_a_mapping_that_writes_each_key_once_still_runs(self, tmp_path, elements):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nTC One,Add One\n")
+        (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step\n")
+        (tmp_path / "suite.yaml").write_text(
+            "Modules:\n"
+            "  Add One:\n    - Evaluate ${total} \"${start} + 1\"\n    - Condition \"${total} != 3\" Broken\n"
+            "  Broken:\n    - Evaluate ${never} \"1 / 0\"\n"
+            "Elements:\n" + elements
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+
+
 @pytest.mark.parametrize("stop", [name for name in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, name)])
 def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
     """An in-process caller of a run that was stopped keeps its own handlers for Ctrl-C, SIGTERM and Ctrl-Break: a
@@ -185,6 +259,41 @@ def test_a_stopped_run_gives_its_caller_back_the_stop_handlers_it_had(stop):
         for each, earlier in before.items():
             signal.signal(each, earlier)
     assert after == [caller] * len(stops)
+
+
+class TestATestCaseNameInTwoFiles:
+
+    @pytest.mark.parametrize("second_file, second_text", [
+        ("b_regression.csv", "test_case,test_step\nLogin,Check B\n"),
+        ("b_regression.yaml", "Test Cases:\n  - Login:\n      - Check B\n"),
+    ], ids=["csv and csv", "csv and yaml"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_stops_the_run_naming_both_files(self, tmp_path, monkeypatch, capsys, entry, second_file, second_text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").unlink()
+        (tmp_path / "test_cases" / "a_smoke.csv").write_text("test_case,test_step\nLogin,Check A\n")
+        (tmp_path / "test_cases" / second_file).write_text(second_text)
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert f"Test case 'Login' is defined in test_cases/a_smoke.csv and test_cases/{second_file}." in shown
+
+    def test_rows_of_one_file_with_the_same_name_still_run(self, tmp_path):
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check A\nLogin,Check B\n")
+        (tmp_path / "modules" / "modules.csv").write_text(
+            "module_name,module_step,param_1,param_2\nCheck A,Evaluate,which,1\nCheck B,Evaluate,which,2\n"
+        )
+        assert execute_module.run_project(str(tmp_path), use_printer=False) is True
+        report = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+        assert [module.get("name") for module in report.find(".//testcase").findall("kw")] == ["Check A", "Check B"]
 
 
 def test_misspelled_devices_block_stops_run_and_ignores_unrelated_yaml_files(tmp_path, monkeypatch):

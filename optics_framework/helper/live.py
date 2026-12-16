@@ -49,13 +49,13 @@ from optics_framework.common.logging_config import (
     initialize_handlers,
     is_secret_value,
 )
-from optics_framework.common.models import ElementData, ApiData, TemplateData
+from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
-    DataReader,
     csv_rows,
+    read_api_files,
     test_steps,
 )
 from optics_framework.common.runner.step_params import split_store_as_params, step_arguments, step_candidates
@@ -364,12 +364,13 @@ class LiveController:
         self.manager = SessionManager()
         # No test cases yet; elements are loaded lazily on first use. Modules are loaded now, so a popup rule can run one.
         devices = list(self.config.devices)
+        _, module_files, _, api_files, _, _ = find_files(self.folder_path)
         self.session_id: str = self.manager.create_session(
             self.config,
             None,
-            load_modules(find_files(self.folder_path)[1]),
+            load_modules(module_files),
             ElementData(),
-            ApiData(),
+            read_api_files(api_files),
             self.templates,
             devices=devices,
         )
@@ -507,31 +508,40 @@ class LiveController:
                     yield os.path.join(root, fname), lname
 
     @staticmethod
-    def _merge_elements(reader: DataReader, path: str, elements: ElementData) -> None:
-        """Merge the elements parsed from ``path`` into ``elements`` (dedup per name)."""
-        for name, values in reader.read_elements(path).items():
+    def _merge_elements(read: Dict[str, List[str]], elements: ElementData) -> None:
+        """Merge the elements one file holds into ``elements`` (dedup per name)."""
+        for name, values in read.items():
             for value in values:
                 existing = elements.get_element(name) or []
                 if value not in existing:
                     elements.add_element(name, value)
 
     def ensure_elements_loaded(self) -> None:
-        """Load named elements from the project on first use (not eagerly at startup)."""
+        """Load named elements from the project on first use (not eagerly at startup).
+
+        An elements file the reader refuses raises its ``OpticsError`` before any file is merged, and the
+        next call reads the project again, so the step shows the refusal and a fixed file loads.
+        """
         if self._elements_loaded:
             return
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
-        # Every device reads the store of the session that holds them, so that is where a project's elements go.
-        group = self.session.group
-        elements = group.elements if self.session.elements is not None else ElementData()
+        reads: List[Dict[str, List[str]]] = []
         for path, lname in self._iter_element_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
                 reader = csv_reader if lname.endswith(".csv") else yaml_reader
-                self._merge_elements(reader, path, elements)
+                reads.append(reader.read_elements(path))
+            except OpticsError:
+                raise
             except Exception as exc:  # pragma: no cover - defensive
                 internal_logger.debug("Failed to load elements from %s: %s", path, exc)
+        # Every device reads the store of the session that holds them, so that is where a project's elements go.
+        group = self.session.group
+        elements = group.elements if self.session.elements is not None else ElementData()
+        for read in reads:
+            self._merge_elements(read, elements)
         group.elements = elements
         self._elements_loaded = True
 
@@ -1179,14 +1189,14 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules = self.session.elements, self.session.modules
+        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
             None,
             existing_modules,
             existing_elements if existing_elements is not None else ElementData(),
-            ApiData(),
+            existing_apis,
             self.templates,
         )
         session = self.manager.get_session(self.session_id)
