@@ -502,15 +502,21 @@ class TestRunner(Runner):
         raise ValueError(f"Module {module.name} not found in test_state")
 
     def _step_resolves(self, module_name: str) -> bool:
-        definition = (
-            self.modules.get_module_definition(module_name)
-            if self.modules is not None
-            else None
-        )
-        if definition:
-            return True
-        func_name = "_".join(module_name.split()).lower()
-        return func_name in self.keyword_map
+        return self._names_a_module(module_name) or "_".join(module_name.split()).lower() in self.keyword_map
+
+    def _names_a_module(self, name: str) -> bool:
+        return self.modules is not None and bool(self.modules.get_module_definition(name))
+
+    def _step_call(self, keyword_node: KeywordNode) -> tuple[Optional[Callable], List[str], Optional[str]]:
+        """The keyword a step calls, its params and store_as name.
+
+        A step that names no keyword but a module runs that module through Execute Module and, as in FlowControl,
+        drops its own params and store_as. The name is escaped, so a ``${...}`` in it names the module, not a value.
+        """
+        method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        if method is None and self._names_a_module(keyword_node.name):
+            return self.keyword_map["execute_module"], [keyword_node.name.replace("${", "$${")], None
+        return method, *utils.split_store_as(keyword_node.params)
 
     def _update_status(
         self,
@@ -612,13 +618,11 @@ class TestRunner(Runner):
                 keyword_result, "RUNNING", time.time() - start_time, test_case_result.name
             )
 
-            func_name = "_".join(keyword_node.name.split()).lower()
-            method = self.keyword_map.get(func_name)
+            method, params, store_as = self._step_call(keyword_node)
             if not method:
                 await self._handle_keyword_not_found(keyword_node, module_node, keyword_result, start_time, test_case_result)
                 return False
 
-            params, store_as = utils.split_store_as(keyword_node.params)
             param_candidates = await self._build_param_candidates(keyword_node, method, params, module_node, keyword_result, start_time, test_case_result, capture_handler)
             if param_candidates is None:
                 return False
@@ -1096,8 +1100,11 @@ class TestRunner(Runner):
 
     def _dry_run_keyword(self, keyword_node: KeywordNode, keyword_result: Any = None, path: tuple[str, ...] = ()) -> None:
         """Resolve a keyword's params without running it; raise what a run would fail on before acting."""
-        written, store_as = utils.split_store_as(keyword_node.params)
         method = self.keyword_map.get("_".join(keyword_node.name.split()).lower())
+        if method is None and self._names_a_module(keyword_node.name):
+            self._dry_run_steps(keyword_node.name, path)
+            return
+        written, store_as = utils.split_store_as(keyword_node.params)
         # A step dry run skips may set these names, so they hold placeholders instead of failing as undefined.
         self._hold_placeholders(names_only_the_run_knows(method, keyword_node.params, self.elements, self._names_the_project_may_define()))
         params = utils.substitute_inline(method, written, self.elements)
@@ -1145,10 +1152,7 @@ class TestRunner(Runner):
             raise OpticsError(Code.E0601, message=f"Module '{module_name}' not found in modules.")
         for keyword, params in steps:
             try:
-                if "_".join(keyword.split()).lower() not in self.keyword_map and self.modules.get_module_definition(keyword):
-                    self._dry_run_steps(keyword, (*path, module_name))
-                else:
-                    self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
+                self._dry_run_keyword(KeywordNode(name=keyword, params=params), path=(*path, module_name))
             except OpticsError as e:
                 raise StepFailed.inside(module_name, keyword, e) from e
 
