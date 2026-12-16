@@ -17,7 +17,7 @@ from optics_framework.common.logging_config import internal_logger
 MAX_ATTEMPTS = 20
 KEPT_FAILURES = 5
 # An invalid locator (E0205) or a source that cannot do this (E0202) is not a value that broke.
-_MISSES = frozenset({Code.E0201.value, Code.E0204.value, Code.X0201.value})
+_MISSES = frozenset({Code.E0201.value, Code.E0204.value})
 _NOT_MISSES = frozenset({Code.E0202.value, Code.E0205.value})
 
 Combo = tuple[Any, ...]
@@ -233,7 +233,7 @@ class _Ladder:
 
         Only a value a lookup found counts as passed: Validate Screen, Detect And Press and an assertion with
         ``fail=false`` end without raising when their last value is missing too, in whole or, under ``rule=all``, in
-        part (``keyword_outcome.check_missed``)."""
+        part (``keyword_outcome.clear_found``)."""
         if not keyword_outcome.found():
             return
         varying = [position for position, values in enumerate(self.candidates) if len(values) > 1]

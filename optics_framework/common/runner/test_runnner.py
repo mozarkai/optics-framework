@@ -253,9 +253,6 @@ class Runner:
             stored = run_step(name, method, candidates, self.elements, store_as)
         finally:
             heal = self.heals.pop()
-        if heal and (outcome := keyword_outcome.current()) is not None:
-            # A healed step passed on the heal's steps, not on a value of its own.
-            outcome.locators.clear()
         return stored, heal_extra(heal, self._steps_with_refs(heal, names)) if heal else {}
 
     def _steps_with_refs(self, heal: dict[str, Any], names: dict[str, str]) -> list[dict[str, Any]]:

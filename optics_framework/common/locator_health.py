@@ -41,6 +41,7 @@ def _count(count: int, one: str, many: str) -> str:
 @dataclass
 class _Value:
     shown: str
+    position: int = 0
     passed: int = 0
     missed: int = 0
     seconds: float = 0.0
@@ -55,9 +56,9 @@ class _Element:
     steps: int = 0
     values: dict[str, _Value] = field(default_factory=dict)
 
-    def value(self, locator: str) -> _Value:
+    def value(self, locator: str, position: int = 0) -> _Value:
         # Shown masked from the start: the run's secrets may be gone by the time the summary is written.
-        return self.values.setdefault(locator, _Value(mask_secret_values(locator)))
+        return self.values.setdefault(locator, _Value(mask_secret_values(locator), position))
 
 
 def _how_often(value: _Value) -> str:
@@ -76,9 +77,9 @@ class LocatorHealth:
         for use in uses:
             element = self._elements.setdefault(_label(use.element, mask_secret_values(use.locator)) + on, _Element())
             element.steps += 1
-            element.value(use.locator).passed += 1
+            element.value(use.locator, use.position).passed += 1
             for miss in use.missed:
-                value = element.value(miss.locator)
+                value = element.value(miss.locator, miss.position)
                 value.missed += 1
                 value.seconds += miss.seconds
 
@@ -89,9 +90,14 @@ class LocatorHealth:
     @staticmethod
     def _line(label: str, element: _Element) -> str:
         values = element.values.values()
-        passed = sorted((value for value in values if value.passed), key=lambda value: -value.passed)
+        passed = sorted((value for value in values if value.passed), key=lambda value: (-value.passed, value.position))
         passed_text = ", ".join(f"'{value.shown}' in {value.passed} of {_count(element.steps, 'step', 'steps')}" for value in passed)
         missed_text = ", ".join(f"'{value.shown}' missed {_how_often(value)}, {value.seconds:.1f}s in all" for value in values if value.missed)
         dead = " and ".join(f"'{value.shown}'" for value in values if value.missed and not value.passed)
-        advice = f" Put '{passed[0].shown}' first, or fix {dead}." if dead else ""
+        if not dead:
+            advice = ""
+        elif passed[0].position == 1:
+            advice = f" Fix or remove {dead}."
+        else:
+            advice = f" Put '{passed[0].shown}' first, or fix {dead}."
         return f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}"
