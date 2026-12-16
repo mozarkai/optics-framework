@@ -232,6 +232,29 @@ def test_credentials_in_the_hub_url_reach_the_grid(pool):
     assert (passed, results, codes, grid.sessions) == (True, {("Case 0", "PASS"), ("Case 1", "PASS")}, set(), {})
 
 
+def test_an_entry_whose_browser_has_a_free_slot_starts_while_another_entry_on_the_grid_waits(tmp_path):
+    """Entries on one Grid share its polls, but a slot fits one browser and not another: chrome, whose only slot is
+    another run's, neither holds firefox back nor runs down its wait."""
+    grid = Grid(node(CHROME, busy={0}), node(FIREFOX))
+    server = _server(grid)
+    url = f"http://127.0.0.1:{server.server_port}"
+    (tmp_path / "config.yaml").write_text("devices:\n" + "".join(
+        f"  {browser}:\n    lease: {{provider: selenium_grid, count: 1, wait_s: 4}}\n    driver_sources:\n"
+        f"      - selenium: {{enabled: true, url: '{url}', capabilities: {{browserName: {browser}}}}}\n"
+        for browser in ("chrome", "firefox")))
+    (tmp_path / "test_cases.csv").write_text("test_case,test_step\nCase 0,Visit\n")
+    (tmp_path / "modules.csv").write_text("module_name,module_step,param_1\nVisit,Launch App\n")
+    try:
+        run_pool(str(tmp_path), ["chrome", "firefox"], use_printer=False)
+    finally:
+        server.shutdown()
+    root = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    results = sorted((case.get("classname").rpartition(" on ")[2], case.get("status")) for case in root.iter("testcase"))
+    codes = {problem.get("code") for problem in root.iter() if problem.get("code")}
+    assert (results, codes) == ([("chrome", "ERROR"), ("firefox", "PASS")], {"E0107"})
+    assert (grid.count, grid.queued, grid.sessions) == (1, 0, {})
+
+
 def test_the_pool_ends_the_grid_session_of_a_device_killed_mid_run(pool):
     """The device tells the pool each session it opens, so when its process is killed in Launch App, the pool ends
     the session it left open, which nothing else would end before the Grid's session timeout."""
@@ -274,13 +297,23 @@ def _free(grid, pending=0, **capabilities):
     ({}, {"appium:platformVersion": "14"}, 0),  # a platformVersion the request names must be the slot's
     ({}, {"se:downloadsEnabled": True}, 0),  # managed downloads only on a node that has them
     ({"se:bidiEnabled": False}, {"webSocketUrl": True}, 0),  # BiDi not on a node that turned it off
+    ({"se:bidiEnabled": False}, {"capture_responses": True}, 0),  # capture asks the session for BiDi
     ({"browserVersion": "131"}, {"browserVersion": "120", "appium:app": "app.apk"}, 1),  # an app relayed to Appium
 ], ids=["windows family", "platform case", "unix family", "mac version", "other platform", "any platform",
         "unknown platform", "version prefix", "version zero", "other version", "stable", "no version",
         "other capability", "text capability", "grid extension", "other extension", "options extension",
-        "platform version", "managed downloads", "bidi off", "appium relay"])
+        "platform version", "managed downloads", "bidi off", "capture asks for bidi", "appium relay"])
 def test_a_slot_fits_the_entry_as_the_grids_slot_matcher_says(offered, asked, free):
     assert _free(Grid(node({"browserName": "chrome", **offered})), browserName="chrome", **asked) == free
+
+
+@pytest.mark.parametrize(("offered", "asked", "free"), [
+    ({"acceptInsecureCerts": False}, {}, 0),  # the driver's Firefox options ask for insecure certs when the entry is silent
+    ({"acceptInsecureCerts": False}, {"acceptInsecureCerts": False}, 1),  # the entry's own value goes in their place
+    ({"acceptInsecureCerts": True}, {}, 1),
+], ids=["browser default", "entry's own value", "default the slot takes"])
+def test_a_slot_fits_what_the_driver_asks_for_with_its_browsers_defaults(offered, asked, free):
+    assert _free(Grid(node({**FIREFOX, **offered})), browserName="firefox", **asked) == free
 
 
 @pytest.mark.parametrize(("max_sessions", "pending", "free"), [

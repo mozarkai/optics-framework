@@ -268,7 +268,20 @@ class SeleniumDriver(DriverInterface):
             raise ValueError("'browserName' capability is required.")
         return browser_name_val.lower()
 
+    @classmethod
+    def session_capabilities(cls, capabilities: dict) -> dict:
+        """What a new session asks the WebDriver server for: the browser's option defaults, then the configured
+        capabilities, as ``start_session`` sends them. A lease provider admits the session by these."""
+        all_caps = {key: value for key, value in capabilities.items() if key not in cls._OPTICS_CAPABILITIES}
+        options = cls._browser_options(str(all_caps.get("browserName", "")).lower(), capabilities.get("capture_responses") is True)
+        cls._set_options_capabilities(options, all_caps)
+        return options.to_capabilities()
+
     def _get_browser_options(self, browser_name_val: str):
+        return self._browser_options(browser_name_val, self.capture_responses)
+
+    @staticmethod
+    def _browser_options(browser_name_val: str, capture_responses: bool):
         if browser_name_val in ("chrome", "microsoftedge"):
             options = ChromeOptions() if browser_name_val == "chrome" else EdgeOptions()
             options.add_argument("--disable-blink-features=AutomationControlled")
@@ -278,14 +291,15 @@ class SeleniumDriver(DriverInterface):
         else:
             raise ValueError(f"Unsupported browser: {browser_name_val}")
         # Wait For Response reads the session's responses over WebDriver BiDi.
-        if self.capture_responses and has_bidi_network():
+        if capture_responses and has_bidi_network():
             options.enable_bidi = True
         return options
 
-    def _set_options_capabilities(self, options: Any, final_caps: dict):
+    @staticmethod
+    def _set_options_capabilities(options: Any, final_caps: dict):
         for key, value in final_caps.items():
             if isinstance(options, ChromiumOptions) and key == options.KEY:
-                self._add_chrome_options(options, value)
+                SeleniumDriver._add_chrome_options(options, value)
             else:
                 options.set_capability(key, value)
 
