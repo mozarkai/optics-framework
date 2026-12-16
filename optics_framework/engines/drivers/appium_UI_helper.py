@@ -9,7 +9,7 @@ from optics_framework.common.logging_config import execution_logger, internal_lo
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
-from optics_framework.common.text_match import same_label
+from optics_framework.common.text_match import holds_words, same_label
 from optics_framework.common.xpath_index import XPathIndex
 
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
@@ -565,31 +565,23 @@ class UIHelper:
 
         return "/".join(simplified)
 
-    def make_partial_match(self, xpath):
-        """Rewrite exact attribute predicates into ``contains()`` terms that every word must meet."""
-        attributes = ["content-desc", "resource-id", "name", "value", "label", "text"]
-        for attribute in attributes:
-            attr_value = self.extract_attribute(xpath, attribute) or ""
-            terms = attr_value.split()
-            if not terms:
-                continue
-            conditions = " and ".join(f"contains(@{attribute}, {utils.xpath_literal(term)})" for term in terms)
-            for quote in "\"'":
-                xpath = xpath.replace(f"@{attribute}={quote}{attr_value}{quote}", f"({conditions})")
-        return xpath
-
     def find_partial(self, xpath):
-        partial_xpath = self.make_partial_match(xpath)
-        internal_logger.debug(f"Partial XPath: {partial_xpath}")
-        try:
-            elements = self.root.xpath(partial_xpath)
-            if elements:
-                internal_logger.debug(
-                    f"Partial match found, element type: {type(elements[0])}"
-                )
-                return self.simplify_xpath(elements[0])
-        except Exception as e:
-            internal_logger.debug(f"Partial match error: {e}")
+        """The first element the XPath finds once each label must only hold the written words, whole, side by side and in the same case."""
+        wanted, loose = {}, xpath
+        for attribute in ("content-desc", "resource-id", "name", "value", "label", "text"):
+            value = self.extract_attribute(xpath, attribute)
+            if not value:
+                continue
+            wanted[attribute] = value
+            for quote in "\"'":
+                loose = loose.replace(f"@{attribute}={quote}{value}{quote}", f"@{attribute}")
+        if not wanted:
+            return None
+        for element in self.root.xpath(loose):
+            if isinstance(element, etree._Element) and all(
+                holds_words(element.get(attr, ""), value, ignore_case=False) for attr, value in wanted.items()
+            ):
+                return self.simplify_xpath(element)
         return None
 
     def find_attribute_match(self, xpath):
