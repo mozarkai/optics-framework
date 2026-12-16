@@ -533,3 +533,28 @@ def test_tls_and_mtls_wire_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert tls_pinned.is_connected() is True
         finally:
             tls_pinned.close()
+
+
+def test_a_line_of_an_unformatted_screen_is_read_only_while_its_field_takes_text() -> None:
+    with MockTn3270Server(tn3270e=True) as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            tnz_client = driver._transport._tnz  # type: ignore[union-attr]
+            tnz_client.plane_fa[:] = b"\x00" * tnz_client.buffer_size
+            tnz_client.plane_dc[:] = b"\x40" * tnz_client.buffer_size
+            tnz_client.plane_dc[0:5] = "HELLO".encode("cp037")
+            driver._bump()
+
+            line = screen_src.locate("//line[@row='1']")
+            assert (line.protected, line.text) == (True, "HELLO")
+            for write in (lambda: driver.enter_text_element(line, "NOPE"), lambda: driver.clear_text_element(line)):
+                with pytest.raises(OpticsError) as refused:
+                    write()
+                assert refused.value.code == Code.E0405
+            assert screen_src.locate("//line[@row='1']").text == "HELLO"
+
+            driver.enter_text_element(screen_src.locate("//field[@id='line1']"), "WORLD")
+            assert screen_src.locate("//line[@row='1']").text.startswith("WORLD")
+        finally:
+            driver.terminate()
