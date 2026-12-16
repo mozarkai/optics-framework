@@ -43,6 +43,8 @@ const HELD_METHODS = new Set([
   'Emulation.setDeviceMetricsOverride',
   'Emulation.clearDeviceMetricsOverride',
   'Emulation.setEmulatedMedia',
+  'Fetch.enable',
+  'Fetch.disable',
 ]);
 const MAX_CLOSED_TABS = 50;
 // The press keywords take a repeat of up to 100.
@@ -1643,6 +1645,10 @@ async function unpinPageEvents(tabId) {
 }
 
 function onDebuggerEvent(source, method, params) {
+  if (method === 'Fetch.requestPaused') {
+    answerPaused(source, params);
+    return;
+  }
   if (NETWORK_EVENTS.has(method)) {
     keepNetworkEvent(source.tabId, method, params);
     return;
@@ -1774,6 +1780,52 @@ async function cdpHold(params, hold) {
 async function dropHolds(tabId) {
   debuggerSessions.get(tabId)?.holds.clear();
   await detachDebugger(tabId);
+}
+
+// Where in the URL a part of a glob can end, lowest first, given where what comes before it can end. No place is
+// kept twice and none is tried again, which a regular expression of many asterisks does.
+function globEnds(part, ends, url) {
+  if (!part.startsWith('*')) return ends.filter((end) => url.startsWith(part, end)).map((end) => end + part.length);
+  const next = new Set();
+  for (const start of part === '**' ? [ends[0]] : ends) {
+    // An earlier start already reached this one, and with it every end this one can reach.
+    if (next.has(start)) continue;
+    const slash = part === '*' ? url.indexOf('/', start) : -1;
+    for (let end = start; end <= (slash < 0 ? url.length : slash); end += 1) next.add(end);
+  }
+  return [...next];
+}
+
+// The URL rule of Wait For Response: a part of the URL, or with an asterisk a glob over all of it (* stops at /).
+function urlFits(pattern, url) {
+  if (!pattern.includes('*')) return url.includes(pattern);
+  let ends = [0];
+  for (const part of pattern.split(/(\*\*|\*)/)) {
+    ends = globEnds(part, ends, url);
+    if (!ends.length) return false;
+  }
+  return ends.includes(url.length);
+}
+
+// A request that fits a mock gets the run's answer, with the headers that let a page of another origin read it.
+// The preflight of such a request is allowed what it asks for, so the request itself is sent and gets the mock.
+function answerPaused(source, { requestId, request }) {
+  const mocks = debuggerSessions.get(source.tabId)?.holds.get('mocks') || [];
+  const mock = mocks.find((candidate) => urlFits(candidate.url, request.url));
+  if (!mock) {
+    cdpSend(source, 'Fetch.continueRequest', { requestId }).catch(() => {});
+    return;
+  }
+  const { Origin: origin, 'Access-Control-Request-Method': asked, 'Access-Control-Request-Headers': headers = '' } = request.headers;
+  const cors = origin
+    ? [{ name: 'Access-Control-Allow-Origin', value: origin }, { name: 'Access-Control-Allow-Credentials', value: 'true' }]
+    : [];
+  const answer = request.method === 'OPTIONS' && asked
+    ? { responseCode: 204, responseHeaders: [...cors, { name: 'Access-Control-Allow-Methods', value: asked }, { name: 'Access-Control-Allow-Headers', value: headers }] }
+    : { responseCode: mock.status, responseHeaders: [...mock.headers, ...cors], body: mock.body };
+  const fulfill = (phrase) => cdpSend(source, 'Fetch.fulfillRequest', { requestId, ...answer, ...phrase });
+  // Chrome refuses a status it has no phrase for, unless the answer brings one.
+  fulfill().catch(() => fulfill({ responsePhrase: 'Unknown' })).catch(() => {});
 }
 
 async function networkArm(params) {

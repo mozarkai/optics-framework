@@ -2356,6 +2356,10 @@ def test_binary_media_type_ignores_filename_parameter(orders_sdk):
     network_checks.check_binary_media_type_ignores_filename_parameter(orders_sdk)
 
 
+def test_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk):
+    network_checks.check_a_mock_answers_a_request_until_the_mocks_are_cleared(orders_sdk)
+
+
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)

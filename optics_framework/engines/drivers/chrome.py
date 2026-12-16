@@ -573,6 +573,16 @@ class Chrome(DriverInterface):
             self._release("network")
         self._capture_event(event_name)
 
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        mock = {"url": url, "status": status, "headers": [{"name": "Content-Type", "value": content_type}],
+                "body": base64.b64encode(body.encode("utf-8")).decode("ascii")}
+        others = [m for m in (self._held.get("mocks") or {}).get("data") or [] if m["url"] != url]
+        only = {"patterns": [{"resourceType": "XHR"}, {"resourceType": "Fetch"}]}
+        self._hold("mocks", [["Fetch.enable", only]], [["Fetch.disable", {}]], [mock, *others])
+
+    def clear_mocks(self) -> None:
+        self._release("mocks")
+
     def vary_screen(self, change: ScreenChange, size: tuple[int, int] | None = None) -> Callable[[], None]:
         undo = self._change_screen(change, size)
         self._settle()
