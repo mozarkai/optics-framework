@@ -45,7 +45,9 @@ def _modules_a_step_runs(keyword: str, params: Sequence[Any]) -> list[str]:
         return []
     texts = [text.strip(" ") for text in texts]
     paired = len(texts) - len(texts) % 2
-    conditions = [text[1:].strip() if text.startswith("!") else text for text in texts[0:paired:2]]
+    # The runner strips a condition of all whitespace, tabs too, before it reads the `!`; a target only of spaces.
+    conditions = [text.strip() for text in texts[0:paired:2]]
+    conditions = [text[1:].strip() if text.startswith("!") else text for text in conditions]
     return conditions + texts[1:paired:2] + texts[paired:]
 
 
