@@ -213,9 +213,7 @@ async def _drain_worker(worker: asyncio.Task) -> None:
         try:
             await asyncio.wait({worker})
         except asyncio.CancelledError:
-            task = asyncio.current_task()
-            assert task is not None
-            task.uncancel()
+            asyncio.current_task().uncancel()
             continue
 
 
