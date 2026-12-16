@@ -1743,10 +1743,25 @@ class Playwright(DriverInterface):
     async def _use_virtual_authenticator_async(self) -> None:
         if self._context is None or self.page is None or self.page.is_closed():
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
-        for page in self._context.pages:
-            if not page.is_closed():
-                await self._attach_virtual_authenticator(page)
+        attached: list[Page] = []
         self._virtual_auth_enabled = True
+        try:
+            while pending := [p for p in self._context.pages if not p.is_closed() and p not in self._virtual_auth_sessions]:
+                for page in pending:
+                    await self._attach_virtual_authenticator(page)
+                    attached.append(page)
+        except BaseException:
+            self._virtual_auth_enabled = False
+            await self._rollback_virtual_authenticators(attached)
+            raise
+
+    async def _rollback_virtual_authenticators(self, pages: list[Page]) -> None:
+        for page in pages:
+            cdp = self._virtual_auth_sessions.pop(page, None)
+            if cdp is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await cdp.send("WebAuthn.disable")
+                    await cdp.detach()
 
     @staticmethod
     def _virtual_auth_tasks_track(task: asyncio.Task[None]) -> None:

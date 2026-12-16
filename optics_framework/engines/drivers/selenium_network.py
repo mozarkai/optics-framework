@@ -128,25 +128,25 @@ def _mock_reply(
 
 
 def _decode_remote_value(value: Any) -> Any:
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not isinstance(value.get("type"), str):
         return value
     kind, inner = value.get("type"), value.get("value")
     if kind in ("null", "undefined"):
         return None
-    if kind in ("boolean", "number", "string"):
+    if kind in ("boolean", "number", "string") and "value" in value:
         return inner
-    if kind == "array":
-        return [_decode_remote_value(item) for item in (inner or ())]
-    if kind == "object":
-        return {str(k): _decode_remote_value(v) for k, v in (inner or ())}
-    return inner
+    if kind == "array" and isinstance(inner, list):
+        return [_decode_remote_value(item) for item in inner]
+    if kind == "object" and isinstance(inner, list):
+        return {str(k): _decode_remote_value(v) for k, v in inner}
+    return value
 
 
 def bidi_execute(driver: Any, script: str) -> Any:
     """Run ``script`` via WebDriver BiDi so ChromeDriver does not block network intercepts."""
     fn = f"() => (function() {{\n{script}\n}})()"
     if (run := getattr(driver.script, "execute", None)) is not None:
-        return run(fn)
+        return _decode_remote_value(run(fn))
     reply = driver.script.call_function(
         function_declaration=fn, await_promise=True, target={"context": driver.current_window_handle},
     )
@@ -426,7 +426,8 @@ class BidiNetworkSource:
     def _handle_blocked(self, event: Any) -> None:
         request = _field(event, "request") or {}
         request_id = request.get("request")
-        if not isinstance(request_id, str):
+        network = self._network
+        if not isinstance(request_id, str) or network is None:
             return
         loop = asyncio.get_running_loop()
         req_url = str(request.get("url", ""))
@@ -437,15 +438,14 @@ class BidiNetworkSource:
                 status_code, pairs, body_payload, is_preflight = _mock_reply(request, mock)
                 if not is_preflight:
                     self._mocked_bodies[request_id] = mock["body_bytes"]
-                loop.run_in_executor(None, self._provide_response, request_id, status_code, pairs, body_payload)
+                loop.run_in_executor(None, self._provide_response, network, request_id, status_code, pairs, body_payload)
                 return
-        loop.run_in_executor(None, self._continue_request, request_id)
+        loop.run_in_executor(None, self._continue_request, network, request_id)
 
     def _provide_response(
-        self, request_id: str, status_code: int, headers: list[tuple[str, str]], body: dict[str, str] | None,
+        self, network: Any, request_id: str, status_code: int, headers: list[tuple[str, str]], body: dict[str, str] | None,
     ) -> None:
-        network = self._network
-        if network is None:
+        if self._network is not network:
             return
         kwargs: dict[str, Any] = {
             "request": request_id,
@@ -460,9 +460,8 @@ class BidiNetworkSource:
         except Exception as e:
             internal_logger.debug("[Selenium] Mock response failed for %s: %s", request_id, e)
 
-    def _continue_request(self, request_id: str) -> None:
-        network = self._network
-        if network is None:
+    def _continue_request(self, network: Any, request_id: str) -> None:
+        if self._network is not network:
             return
         try:
             network.continue_request(request=request_id)

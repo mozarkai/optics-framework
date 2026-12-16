@@ -495,6 +495,16 @@ def test_bidi_mock_answers_newest_matching_fetch_handles_preflight_and_waits_fro
         driver.terminate()
 
 
+def test_bidi_execute_decodes_remote_values_from_script_execute():
+    from optics_framework.engines.drivers.selenium_network import bidi_execute
+
+    driver = SimpleNamespace(
+        current_window_handle="w1",
+        script=SimpleNamespace(execute=lambda fn: {"type": "number", "value": 7}),
+    )
+    assert bidi_execute(driver, "return 7") == 7
+
+
 def test_selenium_mock_requires_capture_responses_and_session():
     driver = SeleniumDriver({"capabilities": {"browserName": "chrome"}}, event_sdk=MagicMock())
     assert driver.supports("mock_response") is False

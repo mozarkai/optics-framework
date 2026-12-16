@@ -53,6 +53,7 @@ from optics_framework.engines.drivers.selenium_network import BidiNetworkSource,
 _DROP_PAUSE_S = 0.3
 _UNKNOWN_BROWSER = "this browser"
 _EDGE = "microsoftedge"
+_BIDI_WAIT = {"normal": "complete", "eager": "interactive", "none": "none"}
 
 _BROWSER_LEVELS = {"SEVERE": "error", "WARNING": "warning", "INFO": "info"}
 _BROWSER_SOURCES = {"console-api": "console", "javascript": "pageerror"}
@@ -387,7 +388,10 @@ class SeleniumDriver(DriverInterface):
         # Capture stops before quit() closes the BiDi connection that its body reads use.
         self._network_source.detach()
         self._restore_network(self.driver)
-        self._remove_virtual_authenticators(self.driver)
+        try:
+            self._remove_virtual_authenticators(self.driver)
+        except Exception as e:
+            internal_logger.warning("Could not remove virtual authenticators: %s", e)
         if not self._clear_clipboard():
             internal_logger.warning("Selenium session ending; the clipboard may still hold what it set or read")
         self.driver.quit()
@@ -396,7 +400,7 @@ class SeleniumDriver(DriverInterface):
         if not self._virtual_authenticators:
             return
         current = self._current_handle()
-        for handle, auth_id in list(self._virtual_authenticators.items()):
+        for handle, auth_id in self._virtual_authenticators.items():
             with suppress(Exception):
                 driver.switch_to.window(handle)
                 if auth_id:
@@ -493,7 +497,8 @@ class SeleniumDriver(DriverInterface):
     def _open_url(self, driver: webdriver.Remote, url: str) -> None:
         # While BiDi mocks are active, classic driver.get blocks ChromeDriver's HTTP queue against intercept replies.
         if self._network_source.has_mocks() and self._network_source.unavailable is None:
-            driver.browsing_context.navigate(driver.current_window_handle, url, wait="complete")
+            strategy = str(self.capabilities.get("pageLoadStrategy", "normal")).lower()
+            driver.browsing_context.navigate(driver.current_window_handle, url, wait=_BIDI_WAIT.get(strategy, "complete"))
         else:
             driver.get(url)
 
