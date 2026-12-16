@@ -1,5 +1,6 @@
 """HTTP guards for the servers that expose keywords: CORS allowlist, Host check, bearer token, exposure warning."""
 import hmac
+import json
 import ipaddress
 import os
 from contextlib import contextmanager
@@ -10,7 +11,7 @@ from typing import Any, Iterator, Optional
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import internal_logger
@@ -287,7 +288,8 @@ class BodySizeGuard:
 def _repeated_key(body: bytes) -> Optional[OpticsError]:
     """The refusal of a JSON body that writes a key twice in one object; None for any other body, JSON or not."""
     try:
-        parse_json(body.decode("utf-8"), "The request body", code=Code.E0403)
+        # Decoded as json.loads decodes bytes, which is how FastAPI and MCP read the body: a BOM or UTF-16 body too.
+        parse_json(body.decode(json.detect_encoding(body), "surrogatepass"), "The request body", code=Code.E0403)
     except OpticsError as error:
         return error
     except (ValueError, RecursionError):
@@ -299,15 +301,17 @@ class RepeatedKeyGuard:
     """Refuse a JSON request body that writes a key twice in one object, which FastAPI and MCP would read as its last.
 
     Runs inside ``BodySizeGuard``, so the body it reads whole is bounded. A body that is not JSON goes on to the app,
-    which answers it as before.
+    which answers it as before, and so does a request to an open path, which reads no body and needs no token.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, open_paths: frozenset[str] = OPEN_PATHS) -> None:
         self.app = app
+        self.open_paths = open_paths
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         content_type = Headers(scope=scope).get("content-type", "") if scope["type"] == "http" else ""
-        if not content_type.split(";")[0].strip().lower().endswith(("/json", "+json")):
+        json_body = content_type.split(";")[0].strip().lower().endswith(("/json", "+json"))
+        if not json_body or scope["path"] in self.open_paths:
             await self.app(scope, receive, send)
             return
         messages = []
@@ -318,9 +322,9 @@ class RepeatedKeyGuard:
                 break
         error = _repeated_key(b"".join(m.get("body", b"") for m in messages))
         if error:
-            await JSONResponse({"detail": error.to_payload(include_status=True)}, status_code=error.status_code)(
-                scope, receive, send
-            )
+            # ASCII-escaped: the repeated key can hold a lone surrogate, which UTF-8 cannot encode.
+            refusal = json.dumps({"detail": error.to_payload(include_status=True)})
+            await Response(refusal, status_code=error.status_code, media_type="application/json")(scope, receive, send)
             return
 
         async def replay() -> dict[str, Any]:
@@ -379,7 +383,7 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
         Middleware(TokenGuard, open_paths=open_paths),
         Middleware(RateLimit, caller=current_caller, open_paths=open_paths),
         Middleware(BodySizeGuard),
-        Middleware(RepeatedKeyGuard),
+        Middleware(RepeatedKeyGuard, open_paths=open_paths),
     ]
 
 

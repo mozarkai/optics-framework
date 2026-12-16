@@ -619,9 +619,12 @@ def test_a_json_list_param_is_read_and_one_with_a_repeated_key_is_refused(monkey
 
 
 @pytest.mark.parametrize("path, body", [
-    ("/v1/sessions/start", '{"driver_sources": ["appium"], "driver_sources": ["playwright"]}'),
-    ("/v1/sessions/any/action", '{"mode": "keyword", "keyword": "Press Element", "keyword": "Clear Element Text"}'),
-], ids=["session start", "keyword step"])
+    ("/v1/sessions/start", '{"driver_sources": ["appium"], "driver_sources": ["playwright"]}'.encode()),
+    ("/v1/sessions/any/action", '{"mode": "keyword", "keyword": "Press Element", "keyword": "Clear Element Text"}'.encode()),
+    ("/v1/sessions/start", '\ufeff{"driver_sources": ["appium"], "driver_sources": ["playwright"]}'.encode()),
+    ("/v1/sessions/start", '{"driver_sources": ["appium"], "driver_sources": ["playwright"]}'.encode("utf-16")),
+    ("/v1/sessions/start", b'{"\\ud800": 1, "\\ud800": 2}'),
+], ids=["session start", "keyword step", "with a BOM", "in UTF-16", "a key FastAPI cannot write back as UTF-8"])
 def test_a_request_body_that_writes_a_field_twice_is_refused(client, path, body):
     before = set(expose_api.session_manager.sessions)
     resp = client.post(path, content=body, headers={"Content-Type": "application/json"})
