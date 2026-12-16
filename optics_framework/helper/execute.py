@@ -79,9 +79,15 @@ def _reader_for(file_path: str) -> CSVDataReader | YAMLDataReader:
     return CSVDataReader() if file_path.lower().endswith(".csv") else YAMLDataReader()
 
 
-def load_modules(module_files: List[str]) -> ModuleData:
-    """Every module the files define; a later file's module of the same name wins."""
+def load_modules(module_files: List[str], folder_path: Optional[str] = None) -> ModuleData:
+    """Every module the files define.
+
+    With ``folder_path``, as a run reads them, a module that two files define is refused with E0503: the run would keep
+    one and drop the other unseen. Without it, the later file's module wins, for the project editor, which refuses an
+    edit to such a module itself.
+    """
     modules_data = ModuleData()
+    defined_in: Dict[str, str] = {}
     # Every module name first, across every file: a YAML step referencing a module is told
     # from a keyword call by name, and the module it names may be defined in another file.
     module_names: Set[str] = set()
@@ -95,8 +101,15 @@ def load_modules(module_files: List[str]) -> ModuleData:
             else reader.read_modules(file_path)
         )
         for name, definition in modules.items():
-            if modules_data.get_module_definition(name):
+            if name in defined_in and folder_path is not None:
+                first, second = sorted(
+                    Path(os.path.relpath(path, folder_path)).as_posix() for path in (defined_in[name], file_path)
+                )
+                raise OpticsError(Code.E0503, message=f"Module '{name}' is defined in {first} and {second}.",
+                                  hint="Rename one, or move its steps into the other.")
+            if name in defined_in:
                 internal_logger.warning(f"Duplicate modules key '{name}' found. Overwriting.")
+            defined_in[name] = file_path
             modules_data.add_module_definition(name, definition)
     return modules_data
 
@@ -890,7 +903,7 @@ class BaseRunner:
 
     def _load_modules(self, module_files):
         try:
-            self.modules_data: ModuleData = load_modules(module_files)
+            self.modules_data: ModuleData = load_modules(module_files, self.folder_path)
         except OpticsError as e:
             _abort_unreadable(e)
 

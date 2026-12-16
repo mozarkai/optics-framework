@@ -287,6 +287,26 @@ class TestATestCaseNameInTwoFiles:
         assert "Cannot start: E0503" in shown
         assert f"Test case 'Login' is defined in test_cases/a_smoke.csv and test_cases/{second_file}." in shown
 
+    @pytest.mark.parametrize("second_file, second_text", [
+        ("b_more.csv", "module_name,module_step,param_1,param_2\nCheck,Evaluate,which,2\n"),
+        ("b_more.yaml", "Modules:\n  - Check:\n      - Evaluate which 2\n"),
+    ], ids=["csv and csv", "csv and yaml"])
+    @pytest.mark.parametrize("entry", [execute_module.run_project, execute_module.dryrun_main], ids=["execute", "dry_run"])
+    def test_a_module_in_two_files_stops_the_run_naming_both(self, tmp_path, monkeypatch, capsys, entry, second_file, second_text):
+        monkeypatch.setenv("COLUMNS", "400")
+        _make_project(tmp_path, _ALL_DISABLED_CONFIG)
+        (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check\n")
+        (tmp_path / "modules" / "modules.csv").unlink()
+        (tmp_path / "modules" / "a_main.csv").write_text("module_name,module_step,param_1,param_2\nCheck,Evaluate,which,1\n")
+        (tmp_path / "modules" / second_file).write_text(second_text)
+        folder = str(tmp_path)
+        with pytest.raises(SystemExit) as stopped:
+            entry(folder, use_printer=False)
+        shown = capsys.readouterr().err
+        assert stopped.value.code == 1
+        assert "Cannot start: E0503" in shown
+        assert f"Module 'Check' is defined in modules/a_main.csv and modules/{second_file}." in shown
+
     def test_rows_of_one_file_with_the_same_name_still_run(self, tmp_path):
         _make_project(tmp_path, _ALL_DISABLED_CONFIG)
         (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nLogin,Check A\nLogin,Check B\n")
