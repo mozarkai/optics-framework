@@ -1262,10 +1262,11 @@ SLOW_ENABLE = """(() => {
 })()"""
 
 
-def test_a_pause_while_a_launch_arms_its_tab_leaves_no_capture(bridge, shop):
+@pytest.mark.parametrize("resume", [False, True], ids=["stays paused", "resumed before arm finishes"])
+def test_a_pause_while_a_launch_arms_its_tab_leaves_no_capture(bridge, shop, resume):
     driver = Chrome({"capabilities": NETWORK_CAPS})
     bridge.devtools.evaluate("runtime-worker.js", SLOW_ENABLE, kind="service_worker")
-    outcome: list[BaseException] = []
+    outcome: list[OpticsError] = []
 
     def launch() -> None:
         try:
@@ -1279,15 +1280,26 @@ def test_a_pause_while_a_launch_arms_its_tab_leaves_no_capture(bridge, shop):
         wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", "self.opticsEnabling === true", kind="service_worker"),
                    timeout=10.0, what="the launch to arm its tab")
         bridge.devtools.evaluate("runtime-worker.js", "setControl(false)", kind="service_worker")
+        if resume:
+            bridge.devtools.evaluate("runtime-worker.js", "setControl(true)", kind="service_worker")
         launching.join(timeout=10)
         kept = bridge.devtools.evaluate(
             "runtime-worker.js", "[...tabStates.values()].some((state) => state.network)", kind="service_worker")
         pinned = _network_pinned(bridge)
+        refused = None
+        if resume and not outcome:
+            with pytest.raises(OpticsError) as err:
+                driver.wait_for_response("/api/orders", None, None, 1)
+            refused = err.value.code
     finally:
-        bridge.devtools.evaluate("runtime-worker.js", "cdpSend = self.opticsSend; setControl(true)", kind="service_worker")
+        bridge.devtools.evaluate("runtime-worker.js", "self.opticsEnabling = false; cdpSend = self.opticsSend; setControl(true)", kind="service_worker")
         driver.terminate()
 
-    assert (kept, pinned, len(outcome)) == (False, False, 1)
+    assert (kept, pinned) == (False, False)
+    if resume:
+        assert refused == Code.E0105
+    else:
+        assert len(outcome) == 1
 
 
 def test_a_request_that_starts_while_an_action_arms_the_tab_counts(bridge, shop):
@@ -1387,6 +1399,12 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
             undo = driver.vary_screen(change, (500, 700))
             seen.append(look())
             undo()
+        # A second viewport hold before undo updates the size rather than keeping the first one.
+        undo_first = driver.vary_screen(ScreenChange.VIEWPORT, (500, 700))
+        undo_second = driver.vary_screen(ScreenChange.VIEWPORT, (640, 480))
+        resized_twice = driver.get_window_size()
+        undo_second()
+        undo_first()
         restored = driver.get_window_size(), driver.execute_script(DARK), driver.execute_script("return scrollY")
 
         driver.use_virtual_authenticator()
@@ -1396,6 +1414,7 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
 
     assert (offline, online) == ((False, True), True)
     assert seen == [{"width": 500, "height": 700}, not dark, True]
+    assert resized_twice == {"width": 640, "height": 480}
     assert restored == (size, dark, 0)
     assert signed_in is True
 

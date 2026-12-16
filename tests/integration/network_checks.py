@@ -101,6 +101,16 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     by_glob = sdk.wait_for_response("/api/fail")
     assert (by_glob["status"], by_glob["body"]) == (200, "late")
 
+    # Cross-origin JSON POST sends a CORS preflight OPTIONS request that the fixture server refuses with 501.
+    other_origin = sdk.execute_script("return location.origin.replace('127.0.0.1', 'localhost')")
+    sdk.mock_response("**/api/cross", "201", '{"ok": true}')
+    cross = sdk.execute_script(
+        f"return fetch('{other_origin}/api/cross', "
+        "{method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})"
+        ".then(async r => [r.status, await r.json()])"
+    )
+    assert cross == [201, {"ok": True}]
+
     sdk.clear_mocks()
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")

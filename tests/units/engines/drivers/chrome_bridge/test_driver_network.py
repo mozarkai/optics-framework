@@ -286,3 +286,130 @@ def test_a_wait_ends_at_its_timeout_though_bodies_read_slowly_and_leaves_the_res
 
     assert (missed.value.code, waited < 2.0) == (Code.E0401, True)
     assert bodies == [{"n": 2}] * 3
+
+
+def test_a_slow_network_take_is_bounded_by_the_wait_deadline_and_raises_the_shared_timeout(broker):
+    network = FakeNetwork()
+    take_timeouts: list[int] = []
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.take":
+            take_timeouts.append(params.get("timeoutMs", 0))
+            raise FakeError("timeout", "network.take did not finish within limit")
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        with pytest.raises(OpticsError) as missed:
+            driver.wait_for_response("/api/never", None, None, 0.4)
+        driver.terminate()
+
+    assert take_timeouts
+    assert max(take_timeouts) <= 450
+    assert missed.value.code == Code.E0401
+    assert "No response to '/api/never' came within 0.4s" in missed.value.message
+
+
+def test_deferred_events_from_a_timed_out_wait_are_cleared_by_the_next_action(broker, monkeypatch):
+    from optics_framework.common import network_capture
+    from optics_framework.engines.drivers import chrome_network
+
+    now = [1000.0]
+    monkeypatch.setattr(chrome_network, "monotonic", lambda: now[0])
+    monkeypatch.setattr(network_capture.time, "monotonic", lambda: now[0])
+    network = FakeNetwork()
+    # Two responses arrive after the first press on tab 7 (clock > 100); the first wait times out on old1's body.
+    network.on_press.append(lambda: [network.send(7, "old1", "https://shop.test/api/old/1"), network.send(7, "old2", "https://shop.test/api/old/2")])
+    slow = True
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.body" and slow:
+            now[0] += 0.5
+            raise FakeError("timeout", "network.body timed out")
+        if method == "tabs.create":
+            # A new tab has its own renderer monotonic clock, lower than tab 7's.
+            network.clock = 10.0
+            armed = network.arm(8)
+            return {"tab": {"id": 8, "title": "Second", "url": params["url"]}, "loaded": True, "network": armed}
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        with pytest.raises(OpticsError, match="No response to '/api/never'"):
+            driver.wait_for_response("/api/never", None, None, 0.2)
+        # Opening a new tab arms fresh; tab 7's deferred backlog must not replay or match on tab 8.
+        slow = False
+        driver.launch_other_app("https://shop.test/other")
+        with pytest.raises(OpticsError, match="No response to '/api/old/2'") as missed:
+            driver.wait_for_response("/api/old/2", None, None, 0.0)
+        driver.terminate()
+
+    assert missed.value.code == Code.E0401
+
+
+def test_a_popup_that_closes_before_arm_is_forgotten_without_killing_the_session(broker):
+    network = FakeNetwork()
+    network.click_result = {"notices": [{"kind": "popup", "tabId": 8, "openerTabId": 7}]}
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "network.arm" and params.get("tabId") == 8:
+            raise FakeError("no_tab", "Tab 8 is closed.", tabId=8)
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": CAPTURE})
+        driver.launch_app()
+        driver.press_element(BUTTON)
+        # Session stays usable on the opener tab.
+        assert driver.window_titles() == []
+        driver.terminate()
+
+
+def test_releasing_a_hold_cleans_remaining_tabs_and_retains_transient_failures_for_retry(broker):
+    network = FakeNetwork()
+    released: list[int] = []
+    fail_tab_7 = True
+
+    def handler(method: str, params: dict[str, Any]) -> Any:
+        if method == "tabs.create":
+            return {"tab": {"id": 8, "title": "Second", "url": params["url"]}, "loaded": True}
+        if method == "cdp.release":
+            tab_id = params["tabId"]
+            if tab_id == 7 and fail_tab_7:
+                raise FakeError("timeout", "tab 7 busy")
+            released.append(tab_id)
+            return {"held": []}
+        return network.handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        driver.launch_other_app("https://shop.test/two")
+        driver.set_network("offline")
+        with pytest.raises(OpticsError):
+            driver.set_network("online")
+        # Tab 8 was still released even though tab 7 failed.
+        assert released == [8]
+        fail_tab_7 = False
+        driver.set_network("online")
+        assert released == [8, 7]
+        driver.terminate()
+
+
+def test_mock_response_rejects_header_control_characters(broker):
+    from optics_framework.optics import Optics
+
+    with FakeExtensionHost(label="Work", handler=FakeNetwork().handler):
+        cfg = {
+            "driver_sources": [{"chrome": {"enabled": True, "capabilities": ATTACH}}],
+            "elements_sources": [{"chrome_screen": {"enabled": True}}],
+        }
+        with Optics(cfg) as sdk:
+            sdk.launch_app()
+            with pytest.raises(OpticsError, match="content_type") as bad:
+                sdk.mock_response("/api/orders", "200", "{}", "application/json\r\nX-Evil: 1")
+            assert bad.value.code == Code.E0403
