@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -18,6 +19,14 @@ def test_unset_or_empty_variable_stops_with_its_name(env, tmp_path, value):
     folder = str(tmp_path)
     with pytest.raises(OpticsError, match=re.escape(value)):
         resolve_config_file({"key": value}, folder)
+
+
+def test_a_line_of_unclosed_references_resolves_in_one_read(tmp_path):
+    value = "https://h/?token=" + "${a:-" * 16000
+    started = time.perf_counter()
+    resolved = resolve_config_file({"key": value}, str(tmp_path))
+    assert time.perf_counter() - started < 2
+    assert resolved == {"key": value}
 
 
 def test_playwright_url_and_headers_are_left_for_the_driver(env, tmp_path):
