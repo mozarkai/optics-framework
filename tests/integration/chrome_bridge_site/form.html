@@ -10,15 +10,15 @@
   <select id="plan" aria-label="Billing plan"><option value="free">Free</option><option value="pro">Pro</option><option value="team">Team monthly</option><option value="team">Team yearly</option></select>
   <button id="go" onclick="document.getElementById('out').textContent = 'ran:' + document.getElementById('search').value + ':' + document.getElementById('plan').value; console.warn('e2e-console-warn');">Submit</button>
   <button id="confirm-btn" onclick="document.getElementById('out').textContent = 'confirm:' + String(confirm('Proceed?'))">Confirm Action</button>
-  <button id="open-modal" onclick="document.getElementById('promo').hidden = false">Open Promo</button>
+  <button id="open-modal" onclick="document.getElementById('promo').showModal()">Open Promo</button>
   <a id="next-link" href="page2.html">Go Page 2</a>
   <input id="upload" type="file" aria-label="Attachment">
   <label><input id="updates" type="checkbox"> Email me updates</label>
   <div id="out">ready</div>
-  <div id="promo" role="dialog" aria-modal="true" aria-label="Promo Offer" hidden style="position:fixed;inset:20%;background:#fff;border:1px solid #333;padding:16px">
+  <dialog id="promo" aria-label="Promo Offer" style="position:fixed;inset:20%;background:#fff;border:1px solid #333;padding:16px">
     <p>Special Offer</p>
-    <button id="dismiss-promo" onclick="document.getElementById('promo').hidden = true">No thanks</button>
-  </div>
+    <button id="dismiss-promo" onclick="document.getElementById('promo').close()">No thanks</button>
+  </dialog>
   <div style="height:3000px"></div>
 </body>
 </html>

@@ -1,25 +1,4 @@
-"""Interactive builder for a project-specific ``config.yaml``.
-
-Asks the beginner only about the platform they picked (a Selenium user never
-sees an Appium question), then renders a fully commented config file that keeps
-the explanatory comments of the ``_STARTER_CONFIG`` template in
-``initialize.py`` — which is why the output is built as text rather than
-serialised from a model with ``yaml.dump``.
-
-Answers schema (normalised):
-  platform:       "android" | "ios" | "desktop" | "web-playwright" | "web-chrome" | "web-selenium" | "bluetooth" | "mainframe"
-  mainframe:      tn3270_url, tn3270_model, tn3270_codepage, tn3270_lu_name
-  android:        device_name, platform_name, app_package, app_activity,
-                  appium_url
-  ios:            device_name, platform_name, bundle_id, appium_url
-  desktop:        platform_name (Mac | Linux | Windows), app, appium_url
-  web-selenium:   selenium_url
-  web-playwright: browser, headless (bool)
-  web-chrome:     chrome_profile (a selector from `optics chrome status`; blank for the default browser)
-  bluetooth:      ble_platform, ble_serial, width, height, ble_screen (camera | usb | none),
-                  camera_url
-  common:         ocr (bool), log_level (str, default "INFO")
-"""
+"""Interactive ``config.yaml`` builder; rendered as text rather than ``yaml.dump`` to preserve explanatory comments."""
 import os
 import sys
 from pathlib import Path
@@ -32,8 +11,6 @@ from optics_framework.common.config_handler import load_project_yaml
 from optics_framework.engines.vision_models.ocr_models import preferred_local_engine
 from optics_framework.helper.onboarding import blank_line
 
-# Every platform maps to exactly ONE action driver; that driver owns the
-# matching ``<driver>_*`` elements sources.
 _DRIVER_BY_PLATFORM = {
     "android": "appium",
     "ios": "appium",
@@ -64,6 +41,7 @@ _SOURCE_GROUP_TITLES = {
 }
 
 _CAPABILITIES_KEY = "      capabilities:"
+_ENABLED = "      enabled: true"
 _BLE_PLATFORMS = ["ios", "android", "macos", "windows", "linux"]
 
 _PLATFORMS_BY_DOMAIN = {
@@ -83,8 +61,7 @@ def _this_desktop() -> str:
 
 
 def _quote(value: object) -> str:
-    """Render a value as a double-quoted YAML scalar (embedded quotes folded
-    to singles so the generated file always stays parseable)."""
+    """Render a double-quoted YAML scalar, folding embedded quotes to singles."""
     return '"' + str(value).replace("\\", "\\\\").replace('"', "'") + '"'
 
 
@@ -116,6 +93,44 @@ def _detected_dongle() -> str:
         return ""
     found = airhand.serial_numbers()
     return found[0] if len(found) == 1 else ""
+
+
+def _sound_devices() -> tuple[list[str], list[str], list[str]] | None:
+    """This computer's sound inputs, its outputs, and its default input and output; None when it cannot list them."""
+    try:
+        import sounddevice
+    except (ImportError, OSError):
+        return None
+    try:
+        devices = sounddevice.query_devices()
+    except (sounddevice.PortAudioError, ValueError):
+        return None
+    names = [[device["name"] for device in devices if device[f"max_{kind}_channels"] > 0] for kind in ("input", "output")]
+    if not any(names):
+        return None
+    defaults = [devices[index]["name"] if isinstance(index, int) and index >= 0 else "none" for index in sounddevice.default.device]
+    return list(dict.fromkeys(names[0])), list(dict.fromkeys(names[1])), defaults
+
+
+def _ask_audio(answers: dict) -> None:
+    ways = ["no", "board", "computer"] if answers["platform"] == "bluetooth" else ["no", "computer"]
+    answers["audio"] = _ask("Hear and speak to the device?", choices=ways, default="no")
+    if answers["audio"] != "computer":
+        return
+    if answers.get("sound_input") or answers.get("sound_output"):
+        return
+    found = _sound_devices()
+    if found is None:
+        heard = _ask("Sound input (empty: none)", default="").strip()
+        spoken = _ask("Sound output (empty: none)", default="").strip()
+    else:
+        inputs, outputs, (heard, spoken) = found
+        heard = _ask("Sound input", choices=[*inputs, "none"], default=heard if heard in inputs else "none")
+        spoken = _ask("Sound output", choices=[*outputs, "none"], default=spoken if spoken in outputs else "none")
+        heard, spoken = ("" if name == "none" else name for name in (heard, spoken))
+    answers["sound_input"], answers["sound_output"] = heard, spoken
+    if not (heard or spoken):
+        answers["audio"] = "no"
 
 
 def _ask_mainframe(answers: dict) -> None:
@@ -159,7 +174,7 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
 
     Question order (stable — callers' tests rely on it): platform (unless
     ``platform`` is given), then only that platform's fields, then the shared
-    OCR / log-level questions."""
+    OCR and log-level questions and, except for mainframe, the audio questions."""
     platform = platform or ask_platform(domain)
     answers: dict = {"platform": platform}
     if platform == "desktop":
@@ -177,9 +192,6 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
             default="com.example.app.MainActivity")
         answers["appium_url"] = _ask_appium_url()
     elif platform == "ios":
-        # iOS launches apps by bundle identifier — appPackage/appActivity are
-        # Android-only capabilities and would be ignored (or rejected) by
-        # XCUITest.
         answers["device_name"] = _ask(
             "Device or simulator name", default="iPhone 15")
         answers["platform_name"] = _ask(
@@ -210,6 +222,8 @@ def prompt_project_config(domain: str | None = None, platform: str | None = None
     answers["log_level"] = _ask(
         "Log level", choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         default="INFO")
+    if platform != "mainframe":
+        _ask_audio(answers)
     return answers
 
 
@@ -420,14 +434,47 @@ def _vision_sections(answers: dict) -> list[str]:
     ]
 
 
-def render_project_config(answers: dict) -> str:
-    """Render the commented ``config.yaml`` TEXT for the given answers.
+def _hears(answers: dict) -> bool:
+    return answers.get("audio") == "board" or bool(answers.get("audio") == "computer" and answers.get("sound_input"))
 
-    Pure function — no prompts, no filesystem. Missing keys fall back to the
-    same example values the interactive flow suggests. Exactly one driver plus
-    its matching elements sources end up ``enabled: true`` (plus the
-    ``answers["ocr_engine"]`` OCR engine when ``answers["ocr"]``); every other entry stays listed
-    but disabled so the file doubles as a reference."""
+
+def _speaks(answers: dict) -> bool:
+    return answers.get("audio") == "board" or bool(answers.get("audio") == "computer" and answers.get("sound_output"))
+
+
+def _voice() -> str:
+    """macOS has a voice of its own; elsewhere kokoro makes the speech."""
+    return "system_voice" if sys.platform == "darwin" else "kokoro"
+
+
+def audio_extras(answers: dict) -> list[str]:
+    """The ``optics setup --install`` names that the audio answers need."""
+    needed = {
+        "host_sound": answers.get("audio") == "computer",
+        "faster_whisper": _hears(answers),
+        "kokoro": _speaks(answers) and _voice() == "kokoro",
+    }
+    return [name for name, wanted in needed.items() if wanted]
+
+
+def _audio_sections(answers: dict) -> list[str]:
+    if answers.get("audio") == "board":
+        source = ["  # The phone's media sound and calls, through the board of the ble driver.", "  - airhand:", _ENABLED]
+    elif _hears(answers) or _speaks(answers):
+        devices = [f"        {kind}: {_quote(answers[f'sound_{kind}'])}" for kind in ("input", "output") if answers.get(f"sound_{kind}")]
+        source = ["  # A sound device of this computer.", ocr_entry("host_sound"), _ENABLED, _CAPABILITIES_KEY, *devices]
+    else:
+        return []
+    lines = ["audio_sources:", *source, ""]
+    if _hears(answers):
+        lines += ["speech_to_text:", ocr_entry("faster_whisper"), _ENABLED, _CAPABILITIES_KEY, "        language: en", ""]
+    if _speaks(answers):
+        lines += ["text_to_speech:", ocr_entry("kokoro") if _voice() == "kokoro" else "  - system_voice:", _ENABLED, ""]
+    return lines
+
+
+def render_project_config(answers: dict) -> str:
+    """Purely render commented ``config.yaml`` text with one platform enabled and other entries disabled as reference."""
     platform = answers.get("platform")
     if platform not in _DRIVER_BY_PLATFORM:
         platform = "android"
@@ -438,6 +485,7 @@ def render_project_config(answers: dict) -> str:
         *_driver_sources_section(answers, driver),
         *_elements_sources_section(driver, answers),
         *_vision_sections(answers),
+        *_audio_sections(answers),
         f"log_level: {answers.get('log_level') or 'INFO'}",
         "json_log: true",
         "file_log: true",
@@ -453,13 +501,7 @@ def enables_platform(config_path: str, platform: str) -> bool:
 
 
 def write_project_config(folder: str, text: str) -> str:
-    """Write ``text`` with the project's ``name`` to ``<folder>/config.yaml``
-    (creating ``folder`` if needed) and return the written path.
-
-    The name is the one the replaced config.yaml held, else the folder's name,
-    so the report keeps it wherever the project is unpacked. Overwrites
-    unconditionally — the caller owns any confirm-before-overwrite UX (see
-    ``quickstart.py``, which asks before clobbering a template)."""
+    """Unconditionally write ``<folder>/config.yaml``, preserving any existing ``name:`` (else the folder name)."""
     path = os.path.join(folder, "config.yaml")
     safe_fs.write_text(path, _with_name(text, _project_name(path)))
     return path

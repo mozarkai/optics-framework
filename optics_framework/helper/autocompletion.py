@@ -353,13 +353,7 @@ def _manual_instruction(rc_file: Path, source_line: str) -> str:
 
 
 def update_shell_rc(shell: Optional[str] = None):
-    """Enable shell autocompletion — with consent.
-
-    The ``~/.optics/optics_completion.*`` scripts are always generated. The
-    rc-file mutation itself is gated: with a TTY stdin the user is asked
-    before anything is appended, and a decline (or a non-TTY stdin, which
-    cannot answer prompts) leaves the rc file untouched and prints the manual
-    ``source`` line instead."""
+    """Generate completion scripts and, if stdin is a TTY and user confirms, append the ``source`` line to the shell rc file."""
     zsh_path, bash_path = write_completion_scripts()
     home = Path.home()
     if shell is None:
@@ -376,7 +370,6 @@ def update_shell_rc(shell: Optional[str] = None):
         print("Unsupported shell. Only bash and zsh are supported.")
         return
 
-    # Avoid duplicate source lines
     if rc_file.exists():
         with open(rc_file, "r", encoding="utf-8") as f:
             lines = f.readlines()

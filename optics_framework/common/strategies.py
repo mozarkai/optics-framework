@@ -1,10 +1,12 @@
 from abc import ABC, abstractmethod
-from contextlib import contextmanager, nullcontext
+import ast
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
+import textwrap
 import time
-from typing import Callable, Iterator, List, NamedTuple, Tuple, Generator, Set, Optional, Any
+from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
 import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
@@ -15,6 +17,7 @@ from optics_framework.common.logging_config import internal_logger, execution_lo
 from optics_framework.common.execution_tracer import execution_tracer
 from optics_framework.engines.vision_models.base_methods import match_and_annotate
 from optics_framework.common.error import Code, ElementNotFound, OpticsError, plain
+from optics_framework.common.error_detection import extract_visible_text
 from optics_framework.common.session_liveness import raise_if_session_dead
 from optics_framework.common.text_match import TextMatch, find_text
 
@@ -123,6 +126,14 @@ class LocateValueWithFrame(NamedTuple):
     annotated_frame: Optional[Any]
 
 
+class ScreenText(NamedTuple):
+    """Visible text read from the current screen, with whichever raw artifact produced it."""
+    text: str
+    timestamp: str | None = None
+    page_source: str | None = None
+    frame: Optional[np.ndarray] = None
+
+
 class LocatorStrategy(ABC):
     """Abstract base class for element location strategies."""
 
@@ -135,13 +146,7 @@ class LocatorStrategy(ABC):
     def locate(
         self, element: str, index: int = 0
     ) -> Optional[object | Tuple[int, int] | LocateValueWithFrame]:
-        """Locates an element and returns either an element object or coordinates (x, y).
-
-        :param element: The element identifier (e.g., XPath, text, image path).
-        :param index: The index of the element if multiple matches are found.
-        :return: Either an element object, a tuple of (x, y) coordinates,
-            a LocateValueWithFrame (vision strategies), or None if not found.
-        """
+        """Locates an element: an element handle, ``(x, y)`` coordinates, a ``LocateValueWithFrame`` (vision strategies), or ``None`` when not found."""
         pass
 
     @abstractmethod
@@ -157,50 +162,22 @@ class LocatorStrategy(ABC):
     @staticmethod
     @abstractmethod
     def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        """Determines if this strategy supports the given element type and source.
-
-        :param element_type: The type of element (e.g., 'XPath', 'Text', 'Image').
-        :param element_source: The source to check compatibility with.
-        :return: True if supported, False otherwise.
-        """
+        """Determines if this strategy supports the given element type and source."""
         pass
 
     @staticmethod
     def _is_method_implemented(element_source: ElementSourceInterface, method_name: str) -> bool:
-        """Checks if the method is implemented and not a stub.
-
-        :param element_source: The source to inspect.
-        :param method_name: The name of the method to check.
-        :return: True if implemented, False if abstract or a stub.
-        """
+        """Whether the source has ``method_name`` and no statement of it raises NotImplementedError."""
         if not hasattr(element_source, method_name):
-            # The method is not implemented at all
             return False
         method = getattr(element_source, method_name)
         if inspect.isabstract(method):
             return False
         try:
-            source = inspect.getsource(method)
-            # Check if the method is just a stub (entire method body is just raise NotImplementedError)
-            lines = [line.strip() for line in source.split('\n') if line.strip() and not line.strip().startswith('#')]
-            # Filter out docstrings and function definition
-            body_lines = []
-            in_docstring = False
-            for line in lines:
-                if line.startswith('def '):
-                    continue
-                if '"""' in line or "'''" in line:
-                    in_docstring = not in_docstring
-                    continue
-                if not in_docstring and not line.startswith('"""') and not line.startswith("'''"):
-                    body_lines.append(line)
-
-            # If any body line raises NotImplementedError, it's not implemented
-            if any("raise NotImplementedError" in line for line in body_lines):
-                return False
+            tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
+        except (OSError, TypeError, SyntaxError):
             return True
-        except (OSError, TypeError):
-            return True
+        return not any(isinstance(node, ast.Raise) and ast.unparse(node).startswith("raise NotImplementedError") for node in ast.walk(tree))
 
     def _annotated_screen(self, elements: list[str]) -> np.ndarray | None:
         """The current screen with ``elements`` boxed, when captures are saved and a screenshot can be taken."""
@@ -219,71 +196,135 @@ class LocatorStrategy(ABC):
         return frame.copy() if boxed is None else boxed
 
 
-class XPathStrategy(LocatorStrategy):
+class _DirectLocatorStrategy(LocatorStrategy):
+    """Strategy that delegates locate and assertions directly to the element source."""
+
+    _element_types: tuple[str, ...] = ()
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+        self._element_source = element_source
+        self._strategy_manager = strategy_manager
+
+    @property
+    def element_source(self) -> ElementSourceInterface:
+        return self._element_source
+
+    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
+        return self.element_source.locate(element, index)
+
+    def can_assert(self, element: str) -> bool:
+        return self.element_source.can_locate(element)
+
+    def check_elements(
+        self, elements: list[str], visible: bool, frame: np.ndarray | None
+    ) -> tuple[list[bool], np.ndarray | None]:
+        return self.element_source.check_elements(elements, visible), None
+
+    @classmethod
+    def supports(cls, element_type: str, element_source: ElementSourceInterface) -> bool:
+        return element_type in cls._element_types and LocatorStrategy._is_method_implemented(element_source, "locate")
+
+
+class XPathStrategy(_DirectLocatorStrategy):
     """Strategy for locating elements via XPath."""
 
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
+    _element_types = ("XPath",)
+
+
+class TextElementStrategy(_DirectLocatorStrategy):
+    """Strategy for locating text, CSS and class elements directly via the element source."""
+
+    _element_types = ("Text", "CSS", "Class")
+
+
+def _valid_point(point: Any) -> bool:
+    return point is not None and not (
+        isinstance(point, tuple) and len(point) == 2 and point[0] is None and point[1] is None
+    )
+
+
+def _valid_box(bbox: Any) -> bool:
+    return bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None
+
+
+class _VisionLocatorStrategy(LocatorStrategy):
+    """Shared base for screenshot-based vision strategies."""
+
+    _aoi_label: str = ""
+
+    def __init__(self, element_source: ElementSourceInterface, strategy_manager):
         self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
-
-    @staticmethod
-    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        return element_type == "XPath" and LocatorStrategy._is_method_implemented(element_source, "locate")
-
-
-class TextElementStrategy(LocatorStrategy):
-    """Strategy for locating text elements directly via the element source."""
-
-    def __init__(self, element_source: ElementSourceInterface, strategy_manager=None):
-        self._element_source = element_source
-        self._strategy_manager = strategy_manager
-
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
-
-    def locate(self, element: str, index: int = 0) -> Optional[object | Tuple[int, int]]:
-        return self.element_source.locate(element, index)
-
-    def can_assert(self, element: str) -> bool:
-        return self.element_source.can_locate(element)
-
-    def check_elements(
-        self, elements: list[str], visible: bool, frame: np.ndarray | None
-    ) -> tuple[list[bool], np.ndarray | None]:
-        return self.element_source.check_elements(elements, visible), None
-
-    @staticmethod
-    def supports(element_type: str, element_source: ElementSourceInterface) -> bool:
-        # Supports Text, CSS and Class types since element sources handle CSS and Class selectors too
-        return element_type in ("Text", "CSS", "Class") and LocatorStrategy._is_method_implemented(element_source, "locate")
-
-class TextDetectionStrategy(LocatorStrategy):
-    """Strategy for locating text elements using text detection."""
-
-    def __init__(self, element_source: ElementSourceInterface, text_detection, strategy_manager):
-        self._element_source = element_source
-        self.text_detection = text_detection
         self.strategy_manager = strategy_manager
 
     @property
     def element_source(self) -> ElementSourceInterface:
         return self._element_source
+
+    @abstractmethod
+    def _require_engine(self) -> None:
+        pass
+
+    @abstractmethod
+    def _find_in_frame(self, screenshot: Any, element: str, index: int) -> Any:
+        pass
+
+    def locate_with_aoi(
+        self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0
+    ) -> Optional[LocateValueWithFrame]:
+        """Locate an element within an Area of Interest (AOI).
+
+        ``aoi_x``/``aoi_y`` (top-left corner) and ``aoi_width``/``aoi_height`` are percentages in 0-100 of the
+        screenshot. The coordinates returned are in the driver's window space. Raises E0205 for an invalid AOI.
+        """
+        self._require_engine()
+        full_screenshot = screen_of(self.element_source)
+        try:
+            cropped_screenshot, aoi_bounds = utils.crop_screenshot_to_aoi(
+                full_screenshot, aoi_x, aoi_y, aoi_width, aoi_height
+            )
+        except ValueError as e:
+            internal_logger.debug(f"AOI cropping failed for {type(self).__name__}: {e}")
+            raise OpticsError(Code.E0205, message=f"Invalid AOI parameters: {e}")
+
+        found = self._find_in_frame(cropped_screenshot, element, index)
+        if found is None:
+            return None
+        _, coor, bbox = found
+        if not _valid_point(coor):
+            return None
+
+        try:
+            adjusted_coor = utils.adjust_coordinates_for_aoi(coor, aoi_bounds)
+            internal_logger.debug(
+                f"{self._aoi_label} element '{element}' found at AOI coordinates {coor}, adjusted to full screenshot coordinates {adjusted_coor}"
+            )
+            annotated_frame = None
+            if _valid_box(bbox):
+                adjusted_tl = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
+                adjusted_br = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
+                annotated_frame = utils.annotate(full_screenshot.copy(), [(adjusted_tl, adjusted_br)])
+            window_coor = utils.screenshot_point_to_window(self.element_source, full_screenshot, adjusted_coor)
+            return LocateValueWithFrame(window_coor, annotated_frame)
+        except ValueError as e:
+            internal_logger.debug(f"Coordinate adjustment failed for {type(self).__name__}: {e}")
+            raise OpticsError(Code.E0205, message=f"Coordinate adjustment failed: {e}")
+
+
+class TextDetectionStrategy(_VisionLocatorStrategy):
+    """Strategy for locating text elements using text detection."""
+
+    _aoi_label = "Text"
+
+    def __init__(self, element_source: ElementSourceInterface, text_detection, strategy_manager):
+        super().__init__(element_source, strategy_manager)
+        self.text_detection = text_detection
+
+    def _require_engine(self) -> None:
+        if self.text_detection is None:
+            raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+
+    def _find_in_frame(self, screenshot: Any, element: str, index: int) -> Any:
+        return self.text_detection.find_element(screenshot, _ocr_text(element), index=index, strict=self._strict())
 
     def _skip_terminal_ocr(self, element: str) -> bool:
         return bool(
@@ -293,8 +334,7 @@ class TextDetectionStrategy(LocatorStrategy):
         )
 
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
-        if self.text_detection is None:
-            raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        self._require_engine()
         hit = self.read(screen_of(self.element_source), element, index)
         return self.located(hit) if hit is not None else None
 
@@ -306,11 +346,9 @@ class TextDetectionStrategy(LocatorStrategy):
         if found is None:
             return None
         _, coor, bbox = found
-        if coor is None or (
-            isinstance(coor, tuple) and len(coor) == 2 and coor[0] is None and coor[1] is None
-        ):
+        if not _valid_point(coor):
             return None
-        has_box = bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None
+        has_box = _valid_box(bbox)
         box = bbox if has_box else ((coor[0] - _NO_BOX_HALF_PX, coor[1] - _NO_BOX_HALF_PX), (coor[0] + _NO_BOX_HALF_PX, coor[1] + _NO_BOX_HALF_PX))
         return ScreenHit(screenshot, coor, box, has_box)
 
@@ -318,57 +356,6 @@ class TextDetectionStrategy(LocatorStrategy):
         """``hit`` in the driver's window, with the frame annotated; may ask the driver, so the caller's thread runs it."""
         annotated_frame = utils.annotate(hit.frame.copy(), [hit.box]) if hit.drawn else None
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, hit.frame, hit.point), annotated_frame)
-
-    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: float = 0) -> Optional[LocateValueWithFrame]:
-        """
-        Locate text element within a specified Area of Interest (AOI).
-
-        :param element: The text element to locate
-        :param aoi_x: X percentage of AOI top-left corner (0-100)
-        :param aoi_y: Y percentage of AOI top-left corner (0-100)
-        :param aoi_width: Width percentage of AOI (0-100)
-        :param aoi_height: Height percentage of AOI (0-100)
-        :return: Coordinates in the driver's window space
-        """
-        if self.text_detection is None:
-            raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
-        # Capture full screenshot
-        full_screenshot = screen_of(self.element_source)
-
-        # Crop screenshot to AOI
-        try:
-            cropped_screenshot, aoi_bounds = utils.crop_screenshot_to_aoi(
-                full_screenshot, aoi_x, aoi_y, aoi_width, aoi_height
-            )
-        except ValueError as e:
-            internal_logger.debug(f"AOI cropping failed for TextDetectionStrategy: {e}")
-            raise OpticsError(Code.E0205, message=f"Invalid AOI parameters: {e}")
-
-        # Find element in cropped screenshot
-        found = self.text_detection.find_element(cropped_screenshot, _ocr_text(element), index=index, strict=self._strict())
-        if found is None:
-            return None
-        _, coor, bbox = found
-
-        if coor is None or (
-            isinstance(coor, tuple) and len(coor) == 2 and coor[0] is None and coor[1] is None
-        ):
-            return None
-
-        # Adjust coordinates back to full screenshot
-        try:
-            adjusted_coor = utils.adjust_coordinates_for_aoi(coor, aoi_bounds)
-            internal_logger.debug(f"Text element '{element}' found at AOI coordinates {coor}, adjusted to full screenshot coordinates {adjusted_coor}")
-            annotated_frame = None
-            if bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None:
-                adjusted_tl = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
-                adjusted_br = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
-                annotated_frame = utils.annotate(full_screenshot.copy(), [(adjusted_tl, adjusted_br)])
-            window_coor = utils.screenshot_point_to_window(self.element_source, full_screenshot, adjusted_coor)
-            return LocateValueWithFrame(window_coor, annotated_frame)
-        except ValueError as e:
-            internal_logger.debug(f"Coordinate adjustment failed for TextDetectionStrategy: {e}")
-            raise OpticsError(Code.E0205, message=f"Coordinate adjustment failed: {e}")
 
     def screen_elements(self) -> List[dict]:
         """Every text OCR reads on the screen, in window coordinates and reading order, as tappable rows."""
@@ -405,8 +392,7 @@ class TextDetectionStrategy(LocatorStrategy):
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
     ) -> tuple[list[bool], np.ndarray | None]:
-        if self.text_detection is None:
-            raise OpticsError(Code.E0201, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        self._require_engine()
         texts = [None if self._skip_terminal_ocr(el) else _ocr_text(el) for el in elements]
         ocr_texts = [t for t in texts if t is not None]
         if not ocr_texts:
@@ -505,17 +491,14 @@ def _timed(strategy: LocatorStrategy, started: float) -> None:
     keyword_outcome.timed(strategy, time.monotonic() - started)
 
 
-class ImageDetectionStrategy(LocatorStrategy):
+class ImageDetectionStrategy(_VisionLocatorStrategy):
     """Strategy for locating image elements using image detection."""
 
-    def __init__(self, element_source: ElementSourceInterface, image_detection, strategy_manager):
-        self._element_source = element_source
-        self.image_detection = image_detection
-        self.strategy_manager = strategy_manager
+    _aoi_label = "Image"
 
-    @property
-    def element_source(self) -> ElementSourceInterface:
-        return self._element_source
+    def __init__(self, element_source: ElementSourceInterface, image_detection, strategy_manager):
+        super().__init__(element_source, strategy_manager)
+        self.image_detection = image_detection
 
     def _require_engine(self) -> None:
         if self.image_detection is None:
@@ -525,68 +508,20 @@ class ImageDetectionStrategy(LocatorStrategy):
                 hint="Add an image_detection engine, for example templatematch, to config.yaml.",
             )
 
+    def _find_in_frame(self, screenshot: Any, element: str, index: int) -> Any:
+        return self.image_detection.find_element(screenshot, element, index)
+
     def locate(self, element: str, index: int = 0) -> Optional[LocateValueWithFrame]:
         self._require_engine()
         screenshot = screen_of(self.element_source)
-        found = self.image_detection.find_element(screenshot, element, index)
+        found = self._find_in_frame(screenshot, element, index)
         if found is None:
             return None
         _, centre, bbox = found
-        if centre is None:
+        if not _valid_point(centre):
             return None
-        annotated_frame = None
-        if bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None:
-            annotated_frame = utils.annotate(screenshot.copy(), [bbox])
+        annotated_frame = utils.annotate(screenshot.copy(), [bbox]) if _valid_box(bbox) else None
         return LocateValueWithFrame(utils.screenshot_point_to_window(self.element_source, screenshot, centre), annotated_frame)
-
-    def locate_with_aoi(self, element: str, aoi_x: float, aoi_y: float, aoi_width: float, aoi_height: float, index: int = 0) -> Optional[LocateValueWithFrame]:
-        """
-        Locate image element within a specified Area of Interest (AOI).
-
-        :param element: The image element to locate
-        :param aoi_x: X percentage of AOI top-left corner (0-100)
-        :param aoi_y: Y percentage of AOI top-left corner (0-100)
-        :param aoi_width: Width percentage of AOI (0-100)
-        :param aoi_height: Height percentage of AOI (0-100)
-        :param index: Zero-based index when multiple matches exist (default 0)
-        :return: Coordinates in the driver's window space, or (coords, annotated_frame)
-        """
-        self._require_engine()
-        # Capture full screenshot
-        full_screenshot = screen_of(self.element_source)
-
-        # Crop screenshot to AOI
-        try:
-            cropped_screenshot, aoi_bounds = utils.crop_screenshot_to_aoi(
-                full_screenshot, aoi_x, aoi_y, aoi_width, aoi_height
-            )
-        except ValueError as e:
-            internal_logger.debug(f"AOI cropping failed for ImageDetectionStrategy: {e}")
-            raise OpticsError(Code.E0205, message=f"Invalid AOI parameters: {e}")
-
-        # Find element in cropped screenshot
-        found = self.image_detection.find_element(cropped_screenshot, element, index)
-        if found is None:
-            return None
-        _, centre, bbox = found
-
-        if centre is None:
-            return None
-
-        # Adjust coordinates back to full screenshot
-        try:
-            adjusted_centre = utils.adjust_coordinates_for_aoi(centre, aoi_bounds)
-            internal_logger.debug(f"Image element '{element}' found at AOI coordinates {centre}, adjusted to full screenshot coordinates {adjusted_centre}")
-            annotated_frame = None
-            if bbox is not None and len(bbox) == 2 and bbox[0] is not None and bbox[1] is not None:
-                adjusted_tl = utils.adjust_coordinates_for_aoi(bbox[0], aoi_bounds)
-                adjusted_br = utils.adjust_coordinates_for_aoi(bbox[1], aoi_bounds)
-                annotated_frame = utils.annotate(full_screenshot.copy(), [(adjusted_tl, adjusted_br)])
-            window_centre = utils.screenshot_point_to_window(self.element_source, full_screenshot, adjusted_centre)
-            return LocateValueWithFrame(window_centre, annotated_frame)
-        except ValueError as e:
-            internal_logger.debug(f"Coordinate adjustment failed for ImageDetectionStrategy: {e}")
-            raise OpticsError(Code.E0205, message=f"Coordinate adjustment failed: {e}")
 
     def check_elements(
         self, elements: list[str], visible: bool, frame: np.ndarray | None
@@ -729,11 +664,7 @@ class PagesourceStrategy:
         self.element_source: ElementSourceInterface = element_source
 
     def capture_pagesource(self) -> Optional[Tuple[str, str]]:
-        """
-        Capture pagesource and timestamp from the element source.
-        Returns:
-            Optional[Tuple[str, str]]: (page_source, timestamp) or None
-        """
+        """The source's ``(page_source, timestamp)``; raises E0403 when the source gives none."""
         try:
             result = self.element_source.get_page_source()
             if result is None:
@@ -829,21 +760,6 @@ class StrategyFactory:
         strategies.sort(key=lambda x: x[1])  # Sort by priority value
         return [strategy for strategy, _ in strategies]
 
-class PagesourceFactory:
-    def __init__(self):
-        self._registry = [(PagesourceStrategy, {})]
-
-    def create_strategies(self, element_source: ElementSourceInterface) -> List[PagesourceStrategy]:
-        return [cls(element_source, **args) for cls, args in self._registry if cls.supports(element_source)]
-
-
-class ScreenshotFactory:
-    def __init__(self):
-        self._registry = [(ScreenshotStrategy, {})]
-
-    def create_strategies(self, element_source: ElementSourceInterface) -> List[ScreenshotStrategy]:
-        return [cls(element_source, **args) for cls, args in self._registry if cls.supports(element_source)]
-
 
 class LocateResult:
     """Wrapper for location results from a strategy."""
@@ -872,8 +788,6 @@ class StrategyManager:
         # A screenshot per passed assertion is only worth its transfer when it gets saved.
         self.annotate_assertions = annotate_assertions
         self.locator_factory = StrategyFactory(text_detection, image_detection, strategy_manager=self)
-        self.screenshot_factory = ScreenshotFactory()
-        self.pagesource_factory = PagesourceFactory()
         self.locator_strategies = self._build_locator_strategies()
         self.screenshot_strategies = self._build_screenshot_strategies()
         self.pagesource_strategies = self._build_pagesource_strategies()
@@ -882,7 +796,7 @@ class StrategyManager:
 
     def _release(self) -> None:
         self.locator_strategies, self.screen_element_supplements = [], []
-        self.screenshot_strategies, self.pagesource_strategies = set(), set()
+        self.screenshot_strategies, self.pagesource_strategies = [], []
 
     def _build_locator_strategies(self) -> List[LocatorStrategy]:
         strategies = []
@@ -890,18 +804,19 @@ class StrategyManager:
             strategies.extend(self.locator_factory.create_strategies(instance))
         return strategies
 
-    def _build_screenshot_strategies(self) -> Set[ScreenshotStrategy]:
-        strategies = set()
-        for instance in self.element_source.instances:
-            strategies.update(self.screenshot_factory.create_strategies(instance))
-        return strategies
+    def _build_screenshot_strategies(self) -> List[ScreenshotStrategy]:
+        return [
+            ScreenshotStrategy(instance)
+            for instance in self.element_source.instances
+            if ScreenshotStrategy.supports(instance)
+        ]
 
-    def _build_pagesource_strategies(self) -> Set[PagesourceStrategy]:
-        strategies = set()
-        for instance in self.element_source.instances:
-            if not _supplements_screen_elements(instance):
-                strategies.update(self.pagesource_factory.create_strategies(instance))
-        return strategies
+    def _build_pagesource_strategies(self) -> List[PagesourceStrategy]:
+        return [
+            PagesourceStrategy(instance)
+            for instance in self.element_source.instances
+            if not _supplements_screen_elements(instance) and PagesourceStrategy.supports(instance)
+        ]
 
     def _build_screen_element_supplements(self) -> List[PagesourceStrategy]:
         return [
@@ -1018,7 +933,12 @@ class StrategyManager:
         if not self.sees_screen:
             raise OpticsError(Code.E0501, message=NO_SCREEN_MSG)
 
-    def locate(self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0) -> Generator[LocateResult, None, None]:
+    def locate(
+        self, element: str, aoi_x=None, aoi_y=None, aoi_width=None, aoi_height=None, index: int = 0,
+        later: Sequence[str] = (),
+    ) -> Generator[LocateResult, None, None]:
+        """The results of each strategy for ``element``, in ladder order. A web lookup that waits for it stops waiting
+        once one of ``later``, the values the step tries after this one, is on the screen."""
         self.require_screen()
         effective_element, text_only = utils.parse_text_only_prefix(element)
         if not text_only:
@@ -1031,13 +951,15 @@ class StrategyManager:
         last_error: Exception | None = None
         blind: Exception | None = None
         strategies = self._locate_strategies(text_only, effective_element)
+        later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
-                locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
-                    strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
-                )
+                with _ending_on(strategy, later):
+                    locate_result = reading.look(strategy) if reading.handles(strategy) else self._try_strategy_locate(
+                        strategy, effective_element, element_type, use_aoi, aoi_x, aoi_y, aoi_width, aoi_height, index
+                    )
             except Exception as e:
                 raise_if_session_dead(e)
                 last_error, blind = _missed(e, strategy, text_only, last_error, blind)
@@ -1284,6 +1206,70 @@ class StrategyManager:
         internal_logger.debug("No screenshot captured.")
         raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error)
 
+    def _ocr_detector(self) -> Any:
+        detector = self.locator_factory.text_detection
+        if detector is None:
+            return None
+        if isinstance(detector, InstanceFallback) and not detector.instances and not detector.session_ended:
+            return None
+        return detector
+
+    @property
+    def has_ocr(self) -> bool:
+        return self._ocr_detector() is not None
+
+    @staticmethod
+    def _join_ocr_text(result: Any) -> str:
+        if result is None or result[1] is None:
+            raise OpticsError(Code.X0401, message="OCR returned no result for the screenshot")
+        return " ".join(str(text).strip() for _, text, _ in result[1] if text and str(text).strip())
+
+    def read_screenshot_text(self, frame: np.ndarray) -> str:
+        """Read an acquired frame with the configured OCR, without capturing again."""
+        detector = self._ocr_detector()
+        if detector is None:
+            raise OpticsError(Code.E0501, message=TEXT_DETECTION_NOT_AVAILABLE_MSG)
+        try:
+            result = detector.detect_text(frame)
+        except OpticsError:
+            raise
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            raise OpticsError(Code.X0401, message="OCR could not read the screenshot", cause=exc) from exc
+        return self._join_ocr_text(result)
+
+    def _try_pagesource_text(self) -> tuple[ScreenText | None, Exception | None]:
+        if not self.pagesource_strategies:
+            return None, None
+        try:
+            page_source, timestamp = self.capture_pagesource()
+        except Exception as exc:
+            raise_if_session_dead(exc)
+            return None, exc
+        if page_source and page_source.strip():
+            return ScreenText(extract_visible_text(page_source), timestamp, page_source=page_source), None
+        return None, None
+
+    def _read_ocr_screen_text(self, on_frame: Callable[[np.ndarray], None] | None) -> ScreenText:
+        frame = self.capture_screenshot()
+        if frame is None:
+            raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG)
+        if on_frame is not None:
+            on_frame(frame)
+        return ScreenText(self.read_screenshot_text(frame), utils.capture_time_stamp(), frame=frame)
+
+    def read_screen_text(self, *, on_frame: Callable[[np.ndarray], None] | None = None) -> ScreenText:
+        """Read visible screen text from page source, falling back to screenshot OCR when no usable page source exists."""
+        self.require_screen()
+        page_text, page_error = self._try_pagesource_text()
+        if page_text is not None:
+            return page_text
+        if self.screenshot_strategies and (self.has_ocr or not self.pagesource_strategies):
+            return self._read_ocr_screen_text(on_frame)
+        if page_error is not None:
+            raise page_error
+        return ScreenText(text="")
+
     def capture_screenshot_bytes(self) -> bytes:
         """Return the current screen as encoded PNG bytes.
 
@@ -1441,6 +1427,37 @@ def _kept_error(kept: Exception | None, new: Exception) -> Exception:
     return kept if kept is not None and _is_blind(kept) else new
 
 
+def _ending_on(strategy: "LocatorStrategy", later: Sequence[str]) -> AbstractContextManager[None]:
+    """For a lookup that waits in the app, an end to the wait once one of ``later`` is on the screen of its source."""
+    source = strategy.element_source
+    if not later or getattr(source, "polls_for_element", False) is not True or not _session_setting(source, "fallbacks_while_waiting"):
+        return nullcontext()
+    return poll_wait.ending_when(lambda: _any_shown(source, later))
+
+
+def _as_looked_up(values: Sequence[Any]) -> tuple[str, ...]:
+    """``values`` as a source in the app looks them up (an ``id:`` as its XPath), without the ones only a screen read
+    finds (an image, a ``text_only:`` value) or that name nothing."""
+    looked_up = []
+    for value in values:
+        if not isinstance(value, str) or utils.parse_text_only_prefix(value)[1] or utils.determine_element_type(value) == "Image":
+            continue
+        try:
+            looked_up.append(utils.resolve_locator(value))
+        except OpticsError:
+            continue
+    return tuple(looked_up)
+
+
+def _any_shown(source: ElementSourceInterface, elements: Sequence[str]) -> bool:
+    try:
+        return any(source.check_elements(list(elements), True))
+    # A check that fails is no reason to stop waiting; a dead session is.
+    except Exception as e:  # noqa: BLE001
+        raise_if_session_dead(e)
+        return False
+
+
 def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tuple[Any, Any]:
     """The web lookup that polls for a Text element and the OCR strategy after it that may read during its polls,
     or (None, None). Other lookups answer at once, so there is no wait to spend."""
@@ -1448,7 +1465,7 @@ def _ocr_during_polls(strategies: list, element_type: str, element: str) -> tupl
         return None, None
     for place, strategy in enumerate(strategies):
         if isinstance(strategy, TextElementStrategy) and getattr(strategy.element_source, "polls_for_element", False) is True \
-                and _ocr_while_waiting(strategy.element_source) and strategy.supports(element_type, strategy.element_source):
+                and _session_setting(strategy.element_source, "ocr_while_waiting") and strategy.supports(element_type, strategy.element_source):
             ocr = next((s for s in strategies[place + 1:] if isinstance(s, TextDetectionStrategy) and _reads_locally(s)
                         and s.supports(element_type, s.element_source) and s.can_assert(element)), None)
             return (strategy, ocr) if ocr is not None else (None, None)
@@ -1470,10 +1487,10 @@ def _reads_locally(strategy: "TextDetectionStrategy") -> bool:
         and all(getattr(engine, "runs_locally", True) is True for engine in engines)
 
 
-def _ocr_while_waiting(source: Any) -> bool:
-    """Whether the session of ``source`` asked for OCR during web lookups (Config.ocr_while_waiting)."""
+def _session_setting(source: Any, name: str) -> bool:
+    """Whether the session of ``source`` turned on the Config flag ``name``."""
     try:
-        return source.driver.event_sdk.config_handler.config.ocr_while_waiting is True
+        return getattr(source.driver.event_sdk.config_handler.config, name) is True
     except AttributeError:
         return False
 

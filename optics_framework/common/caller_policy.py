@@ -67,6 +67,23 @@ def refuse_host_clipboard(config: Any, driver: Any) -> None:
         )
 
 
+def refuse_unscoped_logs(config: Any, driver: Any) -> bool:
+    """Refuse a remote caller a log source that holds other apps' or tabs' lines; return whether to read its own lines only.
+
+    A fallback chain is checked whole, since a read the first driver refuses moves on to the next."""
+    if not _is_remote(config):
+        return False
+    drivers = driver.instances if isinstance(driver, InstanceFallback) else [driver]
+    for each in drivers:
+        if each.supports("read_logs") and (reason := each.unscoped_logs()):
+            raise OpticsError(
+                Code.E0501,
+                f"A remote session reads only the logs of its own app or browser; {reason}",
+                hint="Read these logs from a project run (optics execute) or a local stdio MCP server.",
+            )
+    return True
+
+
 def _local_scheme(target: Any) -> str | None:
     """The scheme of a URL that opens a local resource of the browser's machine, else None."""
     if not isinstance(target, str):
@@ -152,11 +169,6 @@ def _parse_allowed_entry(raw: str, env_var: str = ENV_API_ALLOWED_HOSTS) -> tupl
 def _allowed_hosts(env_var: str) -> list[tuple[str, int | None]]:
     raw = os.environ.get(env_var, "")
     return [_parse_allowed_entry(item, env_var) for item in raw.split(",") if item.strip()]
-
-
-def api_allowed_hosts() -> list[tuple[str, int | None]]:
-    """Operator-allowed outbound API hosts from ``OPTICS_API_ALLOWED_HOSTS`` (comma-separated host or host:port)."""
-    return _allowed_hosts(ENV_API_ALLOWED_HOSTS)
 
 
 def _entry_matches(host: str, port: int, pattern: str, allowed_port: int | None) -> bool:
@@ -448,6 +460,13 @@ def post_remote_endpoint(
     addresses = refuse_remote_endpoint(name, url)
     with open_api_session(_REMOTE_CONFIG, addresses, requests.cookies.RequestsCookieJar()) as session:
         return session.post(url, json=payload, timeout=timeout, allow_redirects=False)
+
+
+def refuse_private_websocket(config: Any, name: str, url: str) -> tuple[str, ...]:
+    """Refuse, for a remote caller, a private ws:// or wss:// URL that its driver's server handed back to connect to."""
+    if not _is_remote(config):
+        return ()
+    return _refuse_private_url(url, schemes=_WS_ONLY_SCHEMES, env_var=ENV_DRIVER_ALLOWED_HOSTS, label=f"{name} endpoint")
 
 
 def resolve_remote_cdp_url(
