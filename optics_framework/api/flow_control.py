@@ -350,6 +350,23 @@ class StepFailed(OpticsError):
         return cls((module, step), error)
 
 
+def loop_values(iterable: str, variable: str = "") -> list[Any]:
+    """The values ``Run Loop`` iterates for a text iterable: a JSON list when the text starts with ``[`` and parses,
+    else each value between ``|``, stripped, else the text as one value (none for empty text). With ``variable``, a
+    text that starts with ``[`` but is not JSON is logged as read as text for that loop variable."""
+    if iterable.lstrip().startswith("["):
+        try:
+            # The runner expands ${name} inside these values before they arrive, so a key may hold a secret.
+            return parse_json(iterable, f"the values of '{variable}'", code=Code.E0403, show_key=False)
+        except json.JSONDecodeError:
+            if variable:
+                internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
+    if '|' in iterable:
+        return [value.strip() for value in iterable.split('|')]
+    # Read Data stores a result of one row as its text, so that text is one value, not an error.
+    return [iterable] if iterable else []
+
+
 def _max_loop_iterations() -> int:
     """Maximum iterations a Run Loop call (including nested loops) may execute; 0 disables the cap."""
     raw = os.environ.get(ENV_MAX_LOOP_ITERATIONS, "").strip()
@@ -629,16 +646,7 @@ class FlowControl:
     def _parse_single_iterable(self, iterable: Any, variable: str) -> List[Any]:
         """Parses a single iterable: a JSON list, pipe-separated values, a list, or else one value."""
         if isinstance(iterable, str):
-            if iterable.lstrip().startswith("["):
-                try:
-                    # The runner expands ${name} inside these values before they arrive, so a key may hold a secret.
-                    return parse_json(iterable, f"the values of '{variable}'", code=Code.E0403, show_key=False)
-                except json.JSONDecodeError:
-                    internal_logger.warning(f"[RUN_LOOP] The iterable for '{variable}' starts with '[' but is not a JSON list, so it is read as text.")
-            if '|' in iterable:
-                return [value.strip() for value in iterable.split('|')]
-            # Read Data stores a result of one row as its text, so that text is one value, not an error.
-            return [iterable] if iterable else []
+            return loop_values(iterable, variable)
         elif isinstance(iterable, list):
             # Handle case where we get a list with a single string that contains pipe-separated values
             if len(iterable) == 1 and isinstance(iterable[0], str) and '|' in iterable[0]:
