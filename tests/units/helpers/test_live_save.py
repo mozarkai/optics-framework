@@ -88,25 +88,38 @@ def test_allowed_names_are_saved_as_typed(c, test_case, module, expected_tc, exp
 
 
 @pytest.mark.parametrize(
-    ("relative_path", "content"),
+    "files",
     [
-        (
-            "test_data/elements.csv",
-            b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n",
-        ),
-        (
-            "test_data/elements.csv",
-            b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n",
-        ),
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID,\xff\nSeven,//button[@id='Seven'],value\n"
+            ),
+        },
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n"
+            ),
+        },
+        {
+            "test_data/elements.csv": (
+                b"Element_Name,Element_ID\nSeven,//button[@id='Seven']\n"
+            ),
+            "data/legacy-elements.csv": (
+                b"Element_Name,Element_ID\nDescription," + b"A" * 20000 + b"\xe9\n"
+            ),
+        },
     ],
-    ids=["invalid header", "invalid body after a valid header"],
+    ids=[
+        "invalid header",
+        "invalid body after a valid header",
+        "invalid body in non-preferred elements file",
+    ],
 )
-def test_invalid_utf8_csv_does_not_write_partial_suite(
-    c, tmp_path, relative_path, content
-):
-    broken = tmp_path / relative_path
-    broken.parent.mkdir()
-    broken.write_bytes(content)
+def test_invalid_utf8_csv_does_not_write_partial_suite(c, tmp_path, files):
+    for relative_path, content in files.items():
+        broken = tmp_path / relative_path
+        broken.parent.mkdir(parents=True, exist_ok=True)
+        broken.write_bytes(content)
     c.recorded = [("launch_app", [])]
 
     with pytest.raises(OpticsError) as failure:

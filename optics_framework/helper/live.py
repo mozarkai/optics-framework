@@ -1084,12 +1084,16 @@ class LiveController:
             csv.writer(fh).writerow(["Element_Name", "Element_ID"])
 
     def _validated_elements_csv(self) -> Optional[str]:
-        """Find the elements CSV and ensure all of it can be read before saving starts."""
+        """Find the elements CSV and ensure every discovered elements CSV can be read before saving starts."""
+        existing = self._find_elements_csvs()
+        reader = CSVDataReader()
+        for path in existing:
+            reader.read_file(path)
         self.ensure_elements_loaded()
-        existing = self._find_elements_csv()
-        if existing is not None:
-            CSVDataReader().read_file(existing)
-        return existing
+        preferred = os.path.join(self.folder_path, "test_data", "elements.csv")
+        if preferred in existing:
+            return preferred
+        return min(existing) if existing else None
 
     def _write_elements(self, existing: Optional[str]) -> str:
         """Append new session elements to the project's elements CSV, else write the agent's to a new one."""
@@ -1103,8 +1107,8 @@ class LiveController:
         self._append_new_elements(elements_path, only=self._agent_elements)
         return elements_path
 
-    def _find_elements_csv(self) -> Optional[str]:
-        """Return an existing elements CSV by content header, preferring ``test_data/elements.csv`` then lexicographically first."""
+    def _find_elements_csvs(self) -> List[str]:
+        """Return every existing elements CSV identified by its content header."""
         matches: List[str] = []
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
@@ -1113,12 +1117,7 @@ class LiveController:
                 path = os.path.join(root, fname)
                 if "elements" in identify_file_content(path):
                     matches.append(path)
-        if not matches:
-            return None
-        preferred = os.path.join(self.folder_path, "test_data", "elements.csv")
-        if preferred in matches:
-            return preferred
-        return min(matches)
+        return matches
 
     def _existing_element_names(self, path: str) -> set[str]:
         """Return lowercased element names already present in ``path`` (case-insensitive header match)."""
