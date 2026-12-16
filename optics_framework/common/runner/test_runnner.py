@@ -1489,9 +1489,12 @@ def runner():
         if self._stop is not None:
             raise self._stop
 
+        succeeded = result == 0 and not any(
+            case.status in ("FAIL", "ERROR") for case in self.result_printer.test_state.values()
+        )
         log, log_msg, status, msg = (
             (internal_logger.info, "Pytest execution completed successfully", EventStatus.PASS, "Pytest execution completed")
-            if result == 0
+            if succeeded
             else (internal_logger.error, _PYTEST_FAILED, EventStatus.FAIL, _PYTEST_FAILED)
         )
         log(log_msg)

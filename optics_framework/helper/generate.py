@@ -35,6 +35,7 @@ from optics_framework.helper.execute import device_problems, merge_project_popup
 
 _KWARG = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 _ERROR_DEFS_KEY = "error_definitions"
+_ROBOT_END = "    END"
 # The texts that the config's bool reads as false.
 _OFF = frozenset({"0", "off", "f", "false", "n", "no"})
 
@@ -523,12 +524,25 @@ _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items(
 _PYTEST_ERROR_SETUP = "    optics.add_error_definitions(SESSION_DATA['error_definitions'])\n"
 
 
+def _pytest_detect_expr(devices: Mapping[str, Any]) -> str:
+    if devices:
+        targets = "[" + ", ".join(repr(name) for name in devices) + "]"
+        return f"[err for name in {targets} for err in optics.device(name).capture_and_detect(raise_on_error=True)]"
+    return "optics.capture_and_detect(raise_on_error=True)"
+
+
+def _step_calls_quit(step_name: str, modules: Modules, seen: Optional[set[str]] = None) -> bool:
+    if "_".join(step_name.lower().split()) == "quit":
+        return True
+    visited = seen if seen is not None else set()
+    if step_name in visited or step_name not in modules:
+        return False
+    visited.add(step_name)
+    return any(_step_calls_quit(keyword, modules, visited) for keyword, _ in modules[step_name])
+
+
 def _pytest_error_teardown(devices: Mapping[str, Any]) -> str:
-    detect_expr = (
-        "[err for name in (" + ", ".join(repr(name) for name in devices) + ") for err in optics.device(name).capture_and_detect()]"
-        if devices
-        else "optics.capture_and_detect()"
-    )
+    detect_expr = _pytest_detect_expr(devices)
     return (
         "    try:\n"
         "        yield optics\n"
@@ -555,10 +569,10 @@ class PytestGenerator(TestFrameworkGenerator):
         devices = _devices(config)
         session = _session_data(modules, elements, config, error_definitions)
         has_errors = bool(session.get(_ERROR_DEFS_KEY))
-        session_setup = (_PYTEST_SESSION_SETUP if session else "") + (
-            _PYTEST_ERROR_SETUP if has_errors else ""
-        )
-        teardown = _pytest_error_teardown(devices) if has_errors else _PYTEST_DEFAULT_TEARDOWN
+        quit_in_tests = self._any_quit_in_tests(test_cases, modules)
+        session_setup = self._session_setup_code(session, has_errors)
+        teardown = _pytest_error_teardown(devices) if has_errors and not quit_in_tests else _PYTEST_DEFAULT_TEARDOWN
+        module_funcs = {name: names.module(name) for name in modules}
         code_parts = [
             _PYTEST_HEADER,
             self._generate_config(elements, config),
@@ -566,21 +580,46 @@ class PytestGenerator(TestFrameworkGenerator):
             *([f"SESSION_DATA = {_python_literal(session)}\n"] if session else []),
             _PYTEST_SETUP.format(session=session_setup, teardown=teardown),
             "# Module functions\n",
+            *(
+                self._generate_module_function(module_funcs[name], steps, elements, module_funcs, runtime_names)
+                for name, steps in modules.items()
+            ),
+            "# Test functions\n",
+            *self._generate_test_functions(test_cases, modules, module_funcs, names, devices, has_errors, quit_in_tests),
         ]
-        module_funcs = {name: names.module(name) for name in modules}
-        for module_name, steps in modules.items():
-            code_parts.append(
-                self._generate_module_function(module_funcs[module_name], steps, elements, module_funcs, runtime_names)
-            )
-        code_parts.append("# Test functions\n")
-        for test_case_name, steps in test_cases.items():
-            code_parts.append(
-                self._generate_test_function(
-                    names.test(test_case_name),
-                    [(names.module(step), getattr(step, "device", None) if devices else None) for step in steps],
-                )
-            )
         return "\n".join(code_parts)
+
+    @staticmethod
+    def _any_quit_in_tests(test_cases: TestCases, modules: Modules) -> bool:
+        return any(_step_calls_quit(str(step), modules) for steps in test_cases.values() for step in steps)
+
+    @staticmethod
+    def _session_setup_code(session: Dict[str, Any], has_errors: bool) -> str:
+        base = _PYTEST_SESSION_SETUP if session else ""
+        return base + (_PYTEST_ERROR_SETUP if has_errors else "")
+
+    def _generate_test_functions(
+        self,
+        test_cases: TestCases,
+        modules: Modules,
+        module_funcs: Mapping[str, str],
+        names: _Identifiers,
+        devices: Mapping[str, Any],
+        has_errors: bool,
+        quit_in_tests: bool,
+    ) -> list[str]:
+        detect_expr = _pytest_detect_expr(devices) if has_errors and quit_in_tests else ""
+        return [
+            self._generate_test_function(
+                names.test(test_case_name),
+                [
+                    (module_funcs[step], getattr(step, "device", None) if devices else None, _step_calls_quit(str(step), modules))
+                    for step in steps
+                ],
+                detect_expr=detect_expr,
+            )
+            for test_case_name, steps in test_cases.items()
+        ]
 
     def _generate_config(self, elements: Elements, config: Config) -> str:
         sections = _written_sections(elements, self._sanitize_config(config))
@@ -654,13 +693,21 @@ class PytestGenerator(TestFrameworkGenerator):
             )
         return "\n".join(lines) + "\n"
 
-    def _generate_test_function(self, func_name: str, calls: list[tuple[str, Optional[str]]]) -> str:
+    def _generate_test_function(
+        self,
+        func_name: str,
+        calls: list[tuple[str, Optional[str], bool]],
+        detect_expr: str = "",
+    ) -> str:
         """One test function; a module of a step that names a device gets the handle of that device."""
         lines = [f"def {func_name}(optics):"]
-        lines.extend(
-            f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
-            for module_func, device in calls
-        )
+        for module_func, device, calls_quit in calls:
+            if detect_expr and calls_quit:
+                lines.append(f"    detected = {detect_expr}")
+                lines.append("    assert not detected, f\"On-screen errors detected: {detected}\"")
+            lines.append(
+                f"    {module_func}(optics.device({_python_literal(device)}))" if device else f"    {module_func}(optics)"
+            )
         return "\n".join(lines) + "\n"
 
 
@@ -812,7 +859,44 @@ class RobotGenerator(TestFrameworkGenerator):
         devices: List[str] | None = None,
     ) -> str:
         has_errors = bool(session.get(_ERROR_DEFS_KEY))
-        lines = [
+        lines = [*self._robot_setup_lines(session, has_errors), *self._robot_quit_lines(has_errors, devices or []), ""]
+        for module_name, steps in modules.items():
+            lines.append(_robot_cell(str(module_name)))
+            for keyword, params in steps:
+                self._append_robot_step(lines, keyword, params, modules, keys, runtime_names)
+            lines.append("")
+        return "\n".join(lines)
+
+    def _append_robot_step(
+        self,
+        lines: list[str],
+        keyword: str,
+        params: list[str],
+        modules: Modules,
+        keys: dict[str, str],
+        runtime_names: set[str],
+    ) -> None:
+        method = self._method_name(keyword)
+        name = " ".join(keyword.split())
+        if method == "evaluate" and keyword not in modules:
+            # Robot also has a built-in Evaluate with a different signature.
+            name = "optics_framework.optics.Optics.Evaluate"
+        clean_params, store_as = split_store_as(params)
+        # The runner keeps nothing from a step that runs a module, so neither does the suite.
+        store_as = None if keyword in modules else store_as
+        args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
+        if store_as:
+            # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
+            # stored as a secret; Run And Store stores it first and returns nothing. Qualified, as Evaluate is,
+            # since a project module named Run And Store would otherwise take the call.
+            cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
+                     f"store_as={_robot_cell(store_as)}"]
+        else:
+            cells = [_robot_cell(name), *args]
+        lines.append("    " + "    ".join(cells))
+
+    def _robot_setup_lines(self, session: Dict[str, Any], has_errors: bool) -> List[str]:
+        return [
             "*** Keywords ***",
             "Setup Optics",
             "    ${config}=    BuiltIn.Evaluate    optics_framework.common.config_handler.resolve_config_file(json.loads($OPTICS_CONFIG_JSON))    modules=json,optics_framework.common.config_handler",
@@ -820,48 +904,23 @@ class RobotGenerator(TestFrameworkGenerator):
             "    Setup    config=${config}",
             *(self._session_setup(has_errors=has_errors) if session else []),
             "",
-            *self._robot_quit_lines(has_errors, devices or []),
-            "",
         ]
-        for module_name, steps in modules.items():
-            lines.append(_robot_cell(str(module_name)))
-            for keyword, params in steps:
-                method = self._method_name(keyword)
-                name = " ".join(keyword.split())
-                if method == "evaluate" and keyword not in modules:
-                    # Robot also has a built-in Evaluate with a different signature.
-                    name = "optics_framework.optics.Optics.Evaluate"
-                clean_params, store_as = split_store_as(params)
-                # The runner keeps nothing from a step that runs a module, so neither does the suite.
-                store_as = None if keyword in modules else store_as
-                args = self._resolve_params(clean_params, keys, method, runtime_names, lines, free_named=bool(store_as))
-                if store_as:
-                    # Robot cannot pass Store Element a call, and a "${var}=" assignment logs the value before it is
-                    # stored as a secret; Run And Store stores it first and returns nothing. Qualified, as Evaluate is,
-                    # since a project module named Run And Store would otherwise take the call.
-                    cells = ["optics_framework.optics.Optics.Run And Store", _robot_cell(" ".join(keyword.split())), *args,
-                             f"store_as={_robot_cell(store_as)}"]
-                else:
-                    cells = [_robot_cell(name), *args]
-                lines.append("    " + "    ".join(cells))
-            lines.append("")
-        return "\n".join(lines)
 
     @staticmethod
     def _robot_quit_lines(has_errors: bool, devices: List[str]) -> List[str]:
         if not has_errors:
             return ["Quit Optics", "    Quit"]
         if not devices:
-            detect = ["    ${detected}=    Capture And Detect Errors"]
+            detect = ["    ${detected}=    Capture And Detect Errors    raise_on_error=${True}"]
         else:
             cells = "    ".join(_robot_cell(d) for d in devices)
             detect = [
                 "    ${detected}=    BuiltIn.Create List",
                 f"    FOR    ${{dev}}    IN    {cells}",
                 "        Use Device    ${dev}",
-                "        ${found}=    Capture And Detect Errors",
+                "        ${found}=    Capture And Detect Errors    raise_on_error=${True}",
                 "        Collections.Append To List    ${detected}    @{found}",
-                "    END",
+                _ROBOT_END,
             ]
         return [
             "Quit Optics",
@@ -876,12 +935,12 @@ class RobotGenerator(TestFrameworkGenerator):
             "    ${session_data}=    BuiltIn.Evaluate    json.loads($OPTICS_SESSION_JSON)    modules=json",
             "    FOR    ${name}    ${steps}    IN    &{session_data}[modules]",
             "        Add Module    ${name}    ${steps}",
-            "    END",
+            _ROBOT_END,
             "    FOR    ${name}    ${values}    IN    &{session_data}[elements]",
             "        FOR    ${value}    IN    @{values}",
             "            Add Element    ${name}    ${value}",
             "        END",
-            "    END",
+            _ROBOT_END,
         ]
         if has_errors:
             lines.extend([

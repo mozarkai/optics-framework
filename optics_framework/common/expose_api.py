@@ -21,7 +21,7 @@ from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_error_definitions, parse_popup_rules
+from optics_framework.common.models import ApiData, ElementData, ErrorDefinitions, ModuleData, parse_error_definitions, parse_popup_rules
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.execution import KeywordParams, run_keyword_method
 from optics_framework.common.popup_guard import PopupRun
@@ -836,6 +836,10 @@ async def create_session(config: SessionConfig):
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
 
 
+def _session_error_definitions(config: SessionConfig) -> Optional[ErrorDefinitions]:
+    return parse_error_definitions(config.error_definitions) if config.error_definitions else None
+
+
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
     """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     server_state.refuse_new_session()
@@ -883,7 +887,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         # A schema check can take seconds, so it runs beside the event loop rather than on it.
         apis = await asyncio.to_thread(_session_apis, config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
-        error_definitions = parse_error_definitions(config.error_definitions) if config.error_definitions else None
+        error_definitions = _session_error_definitions(config)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
         counted = not server_reads_allowed

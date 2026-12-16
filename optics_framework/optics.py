@@ -630,6 +630,7 @@ class Optics:
         self,
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
+        raise_on_error: bool = False,
     ) -> List[Dict[str, Any]]:
         """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
@@ -642,8 +643,7 @@ class Optics:
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``
-        instead of raising — this is a diagnostic primitive and must never
-        break the surrounding workflow.
+        instead of raising unless ``raise_on_error`` is set.
         """
         target = self._target()
         if target is None:
@@ -652,6 +652,7 @@ class Optics:
             return target.keywords.verifier.capture_and_detect(
                 context_label=context_label,
                 test_case=test_case,
+                raise_on_error=raise_on_error,
             )
 
     ### AppManagement Methods ###

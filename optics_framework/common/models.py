@@ -403,6 +403,25 @@ def parse_api_data(content: Any, source: str, hint: Optional[str] = None) -> Api
         raise OpticsError(Code.E0501, message=f"{source}: {invalid_fields(e, content)}", hint=hint) from None
 
 
+def _add_code_definitions(definitions: ErrorDefinitions, code: str, raw_rows: Any) -> None:
+    rows = raw_rows if isinstance(raw_rows, list) else [raw_rows]
+    if not rows:
+        definitions.errors[code] = []
+        return
+    for meta in rows:
+        if not isinstance(meta, dict):
+            raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] must map to a rule dict or list of rule dicts")
+        match_string = str(meta.get("match_string", ""))
+        if not match_string.strip():
+            raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] requires a non-empty 'match_string'")
+        definitions.add_match(
+            code,
+            match_string=match_string,
+            description=str(meta.get("description", "")),
+            severity=str(meta.get("severity", "")),
+        )
+
+
 def parse_error_definitions(source: Any) -> ErrorDefinitions:
     """Validate and convert ``ErrorDefinitions`` or ``{code: rule | [rule, ...]}`` into ``ErrorDefinitions``."""
     if isinstance(source, ErrorDefinitions):
@@ -413,17 +432,5 @@ def parse_error_definitions(source: Any) -> ErrorDefinitions:
     for code, raw_rows in source.items():
         if not isinstance(code, str) or not code.strip():
             raise OpticsError(Code.E0501, message="error_definitions keys must be non-empty error code strings")
-        rows = raw_rows if isinstance(raw_rows, list) else [raw_rows]
-        for meta in rows:
-            if not isinstance(meta, dict):
-                raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] must map to a rule dict or list of rule dicts")
-            match_string = str(meta.get("match_string", ""))
-            if not match_string.strip():
-                raise OpticsError(Code.E0501, message=f"error_definitions['{code}'] requires a non-empty 'match_string'")
-            definitions.add_match(
-                code,
-                match_string=match_string,
-                description=str(meta.get("description", "")),
-                severity=str(meta.get("severity", "")),
-            )
+        _add_code_definitions(definitions, code, raw_rows)
     return definitions

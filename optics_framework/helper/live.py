@@ -1282,7 +1282,10 @@ class LiveController:
         if caps is not None:
             caps["udid"] = udid
             caps["deviceName"] = udid
-        existing_elements, existing_modules, existing_apis = self.session.elements, self.session.modules, self.session.apis
+        existing_elements = self.session.elements
+        existing_modules = self.session.modules
+        existing_apis = self.session.apis
+        existing_error_defs = self.session.error_definitions
         self.manager.terminate_session(self.session_id)
         self.session_id = self.manager.create_session(
             self.config,
@@ -1291,6 +1294,7 @@ class LiveController:
             existing_elements if existing_elements is not None else ElementData(),
             existing_apis,
             self.templates,
+            error_definitions=existing_error_defs,
         )
         session = self.manager.get_session(self.session_id)
         if session is None:  # pragma: no cover - defensive

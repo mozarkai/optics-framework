@@ -99,8 +99,15 @@ def test_verifier_capture_and_detect_returns_empty_when_unconfigured_or_screen_f
     assert verifier.capture_and_detect() == []
 
     verifier.add_error_definitions({"E500": {_MATCH: _ERR_TEXT}})
+    assert verifier.capture_and_detect()
+    verifier.add_error_definitions({"E500": []})
+    assert verifier.capture_and_detect() == []
+
+    verifier.add_error_definitions({"E500": {_MATCH: _ERR_TEXT}})
     verifier.strategy_manager.read_screen_text.side_effect = RuntimeError("driver lost")
     assert verifier.capture_and_detect() == []
+    with pytest.raises(RuntimeError):
+        verifier.capture_and_detect(raise_on_error=True)
 
 
 def test_pytest_runner_detects_end_of_run_screen_error(tmp_path, monkeypatch):
@@ -238,6 +245,10 @@ def test_live_controller_loads_error_definitions_and_registers_keywords(tmp_path
         assert controller.session.error_definitions.get_all()["E500"][0][_MATCH] == _ERR_TEXT
         keywords = build_keywords(controller.session, device=True)
         assert {_ADD_ERR, _CAP_DETECT} <= keywords.keyword_map.keys()
+
+        monkeypatch.setattr(controller, "supports_device_switching", lambda: True)
+        controller.switch_device("emulator-5554")
+        assert controller.session.error_definitions.get_all()["E500"][0][_MATCH] == _ERR_TEXT
     finally:
         controller.manager.terminate_session(controller.session_id)
 
@@ -249,8 +260,10 @@ def test_generate_emits_error_detection_only_when_definitions_present(tmp_path, 
 
     generate_test_file(str(tmp_path), framework=framework)
     plain = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.{ext}").read_text(encoding="utf-8")
-    assert _ADD_ERR not in plain and "Add Error Definitions" not in plain
-    assert _CAP_DETECT not in plain and "Capture And Detect Errors" not in plain
+    assert _ADD_ERR not in plain
+    assert "Add Error Definitions" not in plain
+    assert _CAP_DETECT not in plain
+    assert "Capture And Detect Errors" not in plain
 
     (tmp_path / _ERR_CSV).write_text(RULES_CSV, encoding="utf-8")
     generate_test_file(str(tmp_path), framework=framework)
@@ -259,8 +272,34 @@ def test_generate_emits_error_detection_only_when_definitions_present(tmp_path, 
     if framework == "pytest":
         ast.parse(with_errors)
         assert "optics.add_error_definitions(SESSION_DATA['error_definitions'])" in with_errors
-        assert "optics.capture_and_detect()" in with_errors
+        assert "optics.capture_and_detect(raise_on_error=True)" in with_errors
     else:
         assert "Add Error Definitions" in with_errors
         assert "Capture And Detect Errors" in with_errors
         assert "Should Be Empty" in with_errors
+
+
+def test_generate_pytest_single_device_and_quit_teardown_order(tmp_path):
+    _write_project(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        "devices:\n  phone:\n    driver_sources: [{appium: {enabled: true}}]\n    elements_sources: []\n",
+        encoding="utf-8",
+    )
+    (tmp_path / _ERR_CSV).write_text(RULES_CSV, encoding="utf-8")
+    generate_test_file(str(tmp_path), framework="pytest", on=["phone"])
+    single_dev = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+    ast.parse(single_dev)
+    assert "in ['phone']" in single_dev
+
+    (tmp_path / "modules.csv").write_text(
+        "module_name,module_step,param_1,param_2\nPassMod,Evaluate,${ok},1\nCloseMod,Quit,,\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_cases.csv").write_text(
+        "test_case,test_step\nCheckout,PassMod\nSuite Teardown,CloseMod\n",
+        encoding="utf-8",
+    )
+    generate_test_file(str(tmp_path), framework="pytest", on=["phone"])
+    with_quit = (tmp_path / "generated" / "Tests" / f"test_{tmp_path.name}.py").read_text(encoding="utf-8")
+    ast.parse(with_quit)
+    assert with_quit.index("capture_and_detect(raise_on_error=True)") < with_quit.index("closemod(optics.device('phone'))")

@@ -624,6 +624,7 @@ class Verifier:
         self,
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
+        raise_on_error: bool = False,
     ) -> List[dict[str, Any]]:
         """Capture visible screen text (page source or OCR fallback) and match configured error definitions."""
         error_defs = getattr(self.session, "error_definitions", None)
@@ -639,4 +640,6 @@ class Verifier:
             )
         except Exception as e:
             internal_logger.warning("capture_and_detect failed: %s", e)
+            if raise_on_error:
+                raise
             return []
