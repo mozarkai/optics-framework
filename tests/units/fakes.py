@@ -432,10 +432,11 @@ def phone_screen(phone, ocr=False, images=False, sources=None):
 
 
 def phone_keywords(phone, output, rules=(), modules=None, llm=None, ocr=False, images=False, camera=False, second=None, popups=None,
-                   decisions=None, heals=None):
+                   decisions=None, heals=None, save_captures=True):
     """The keywords of a session on ``phone``, and on a ``second`` phone's driver too, built by build_keywords as every
     entry point builds them."""
-    config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None)
+    config = Config(popup_rules=list(rules), execution_output_path=str(output), ai_self_heal=llm is not None,
+                    save_captures=save_captures)
     optics = PhoneBuilder(phone, config, llm, ocr, images, camera, second, decisions)
     session = SimpleNamespace(optics=optics, modules=ModuleData(modules=modules or {}),
                               elements=ElementData(), config_handler=ConfigHandler(config))

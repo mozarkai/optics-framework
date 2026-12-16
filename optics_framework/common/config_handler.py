@@ -2,7 +2,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 from urllib.parse import urlsplit
 
 import yaml
@@ -474,7 +474,7 @@ class Config(BaseModel):
     speech_audio_to_llm: bool = False
     file_log: bool = False
     json_log: bool = False
-    save_captures: bool = True
+    save_captures: Union[bool, Literal["always", "on_failure", "off"]] = True
     remote_caller: bool = False
     json_path: Optional[str] = None
     log_level: str = "INFO"
@@ -663,10 +663,37 @@ class Config(BaseModel):
         }
         return sources_of_device(sources, drivers, identifier)
 
+    @field_validator("save_captures", mode="before")
+    @classmethod
+    def _read_save_captures(cls, value: Any) -> Any:
+        """Read the capture policy, which also accepts the words true and false that a YAML file may hold as text."""
+        if isinstance(value, str):
+            word = value.strip().lower()
+            if word in {"true", "yes", "on"}:
+                return True
+            if word in {"false", "no"}:
+                return False
+            return word
+        return value
+
+    @property
+    def capture_policy(self) -> str:
+        """How much evidence a step saves: ``always``, ``on_failure`` or ``off``.
+
+        ``save_captures: true`` is ``always`` and ``false`` is ``off``, so an existing project reads the same as before.
+        ``on_failure`` keeps the frame in memory and writes it only when the step fails: no image per passing step, and
+        a screenshot of every step that broke.
+        """
+        if self.save_captures is True:
+            return "always"
+        if self.save_captures is False:
+            return "off"
+        return str(self.save_captures)
+
     @property
     def capture_dir(self) -> Optional[str]:
         """Where screenshots, page sources and other screen captures go; None when captures are off."""
-        return self.execution_output_path if self.save_captures else None
+        return None if self.capture_policy == "off" else self.execution_output_path
 
     def get(self, key: str, default: Any = None) -> Any:
         """
