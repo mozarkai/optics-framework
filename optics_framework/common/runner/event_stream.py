@@ -78,7 +78,9 @@ class EventStreamPrinter(EventSubscriber):
         self.case_on_device = case_on_device
         # Bound now: pytest swaps sys.stdout while the pytest runner's cases run.
         self.stream = stream or sys.stdout
-        self._run_reported = False
+        # By device: a pool shares one printer across entries, and each entry's run-level
+        # failure is its own record, as a sequential run's fresh printer reported per entry.
+        self._run_reported: set[str | None] = set()
         # By device: a pool run's devices report at once, and each step's reason belongs to its own device.
         self._last_reason: dict[str | None, str | None] = {}
 
@@ -86,9 +88,10 @@ class EventStreamPrinter(EventSubscriber):
         if event.entity_type not in _LABELS or _popup_fields(event).get("verdict") == "none":
             return
         if event.entity_type == EntityType.EXECUTION:
-            if event.status not in _PROBLEMS or self._run_reported:
+            device = event.extra.get("device")
+            if event.status not in _PROBLEMS or device in self._run_reported:
                 return
-            self._run_reported = True
+            self._run_reported.add(device)
         line = self.format_jsonl(event) if self.mode is OutputMode.JSONL else self.format_plain(event)
         self._write(line)
 
