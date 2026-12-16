@@ -21,6 +21,7 @@ from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_or
 from urllib.parse import urlsplit, urlunsplit
 import ipaddress
 import inspect
+from functools import lru_cache
 from optics_framework.common.logging_config import (
     SENSITIVE_PREFIX, internal_logger, execution_logger, register_secret, holding_logs_for_secret, mask_secrets,
     mask_secret_values, register_marked_secret,
@@ -103,6 +104,43 @@ def raw_param_indices(method: Any) -> set[int]:
     return set(getattr(method, "_raw_param_indices", ()))
 
 
+_RECEIVER = object()
+
+
+def _stops_unwrap(function: Any) -> bool:
+    return hasattr(function, "__signature__") or isinstance(function, types.MethodType)
+
+
+@lru_cache(maxsize=1024)
+def _function_signature(function: types.FunctionType, bound: bool) -> Optional[inspect.Signature]:
+    return _read_signature(types.MethodType(function, _RECEIVER) if bound else function)
+
+
+def _read_signature(method: Callable) -> Optional[inspect.Signature]:
+    try:
+        return inspect.signature(method)
+    except (TypeError, ValueError):
+        return None
+
+
+def cached_signature(method: Callable) -> Optional[inspect.Signature]:
+    """``inspect.signature(method)``, remembered per plain function and whether it is bound.
+
+    One step asks for the same keyword's signature several times, and each read walks every wrapper.
+    The cache key is never the bound method or its wrapper: they hold the instance, so the cache would keep
+    a whole session alive. Builtins, partials and other callables are read uncached.
+    """
+    try:
+        target = inspect.unwrap(method, stop=_stops_unwrap)
+    except ValueError:
+        return None
+    if isinstance(target, types.MethodType) and isinstance(target.__func__, types.FunctionType):
+        return _function_signature(target.__func__, True)
+    if isinstance(target, types.FunctionType):
+        return _function_signature(target, False)
+    return _read_signature(method)
+
+
 class ElementStore(Protocol):
     """What the ``${name}`` helpers need from a project's elements; ``models.ElementData`` gives it."""
     secrets: set[str]
@@ -116,7 +154,8 @@ def _inline_targets(method: Any, params: list) -> set[int]:
     if getattr(method, "_substitutes_own_vars", False):
         return set()
     raw = raw_param_indices(method)
-    names = list(inspect.signature(method).parameters) if raw else []
+    signature = cached_signature(method) if raw else None
+    names = list(signature.parameters) if signature else []
     # As step_arguments binds them: name=value is the param it names, and the others fill the positional params in order.
     slots, position = [], 0
     for param in params:
