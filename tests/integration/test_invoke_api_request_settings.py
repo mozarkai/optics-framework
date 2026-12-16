@@ -31,6 +31,7 @@ class _Server(ThreadingHTTPServer):
     seen_requests: list[dict]
     release_slow: threading.Event
     release_late: threading.Event
+    tenants: list[list[str]]
 
 
 class _Backend(BaseHTTPRequestHandler):
@@ -56,6 +57,7 @@ class _Backend(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen_paths.append(self.path)
+        self.server.tenants.append(self.headers.get_all("X-Tenant") or [])
         if self.path == "/v1/slow":
             self.server.release_slow.wait(timeout=5)
         if self.path in ("/v1/late", "/v1/hop"):
@@ -90,6 +92,7 @@ def backend():
     server.seen_requests = []
     server.release_slow = threading.Event()
     server.release_late = threading.Event()
+    server.tenants = []
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield server
@@ -99,31 +102,36 @@ def backend():
     server.server_close()
 
 
-def _write_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> None:
-    collection = {
-        "name": "Orders",
-        "base_url": f"http://127.0.0.1:{backend.server_port}/v1/",
-        "apis": {"call": api_def},
-    }
-    if global_headers:
-        collection["global_headers"] = global_headers
+def _orders(backend: _Server, **fields) -> dict:
+    return {"collections": {"orders": {"name": "Orders", "base_url": f"http://127.0.0.1:{backend.server_port}/v1/", **fields}}}
+
+
+def _write_project(tmp_path, api_file: dict) -> None:
     (tmp_path / "test_cases").mkdir(exist_ok=True)
     (tmp_path / "modules").mkdir(exist_ok=True)
     (tmp_path / "config.yaml").write_text(_CONFIG)
-    (tmp_path / "api.yaml").write_text(json.dumps({"api": {"collections": {"orders": collection}}}))
+    (tmp_path / "api.yaml").write_text(json.dumps(api_file))
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID\norder_id,101\n")
     (tmp_path / "modules" / "modules.csv").write_text("module_name,module_step,param_1\nCall,Invoke API,orders.call\n")
     (tmp_path / "test_cases" / "test_cases.csv").write_text("test_case,test_step\nCheck API,Call\n")
 
 
-def _run_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> ET.Element:
-    _write_api_project(tmp_path, backend, api_def, global_headers)
+def _write_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> None:
+    _write_project(tmp_path, {"api": _orders(backend, apis={"call": api_def}, **({"global_headers": global_headers} if global_headers else {}))})
+
+
+def _run_written_project(tmp_path) -> ET.Element:
     run_project(str(tmp_path), use_printer=False)
     suite = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot().find("testsuite")  # nosec B314
     assert suite is not None
     case = suite.find("testcase")
     assert case is not None
     return case
+
+
+def _run_api_project(tmp_path, backend: _Server, api_def: dict, global_headers: dict | None = None) -> ET.Element:
+    _write_api_project(tmp_path, backend, api_def, global_headers)
+    return _run_written_project(tmp_path)
 
 
 def test_an_escaped_placeholder_goes_as_the_literal_name_in_the_url(tmp_path, backend):
@@ -293,3 +301,14 @@ def test_har_records_the_bytes_of_an_empty_raw_body(tmp_path, backend):
     har = json.loads((tmp_path / "execution_output" / "api_details.har").read_text(encoding="utf-8"))
     entry = next(e for e in har["log"]["entries"] if e["request"]["url"].endswith("/echo"))
     assert (entry["request"]["bodySize"], entry["request"]["postData"]["text"]) == (len(sent), "")
+
+
+def test_a_request_header_replaces_a_global_header_two_api_sections_spell_differently(tmp_path, backend):
+    call = {"name": "Call", "endpoint": "/orders/101", "request": {"method": "GET", "headers": {"X-Tenant": "us"}}}
+    api_file = {
+        "api": _orders(backend, global_headers={"X-Tenant": "eu"}, apis={"call": call}),
+        "apis": _orders(backend, global_headers={"x-tenant": "eu"}),
+    }
+    _write_project(tmp_path, api_file)
+    case = _run_written_project(tmp_path)
+    assert (case.find("failure"), backend.tenants) == (None, [["us"]])
