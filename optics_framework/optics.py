@@ -1086,6 +1086,11 @@ class Optics:
     def clear_mocks(self) -> None:
         """Remove every mock of Mock Response."""
 
+    @keyword("Use Virtual Authenticator")
+    @_forwards("action_keyword")
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+
     @keyword("Get Clipboard Text")
     @_forwards("action_keyword")
     def get_clipboard_text(self) -> str:

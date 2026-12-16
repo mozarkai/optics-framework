@@ -69,6 +69,8 @@ _SCROLL_DIRECTIONS: dict[str, tuple[int, int]] = {
     "left": (-1, 0),
 }
 
+_PASSKEY = {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}
 _SCROLL_ONE_SCREEN = """const at = [scrollX, scrollY], end = document.documentElement.scrollHeight - innerHeight;
 scrollBy({top: scrollY > 0 && scrollY >= end ? -innerHeight : innerHeight, behavior: 'instant'}); return at;"""
 
@@ -582,6 +584,9 @@ class Chrome(DriverInterface):
 
     def clear_mocks(self) -> None:
         self._release("mocks")
+
+    def use_virtual_authenticator(self) -> None:
+        self._hold("passkey", [["WebAuthn.enable", {}], ["WebAuthn.addVirtualAuthenticator", {"options": _PASSKEY}]], [])
 
     def vary_screen(self, change: ScreenChange, size: tuple[int, int] | None = None) -> Callable[[], None]:
         undo = self._change_screen(change, size)
