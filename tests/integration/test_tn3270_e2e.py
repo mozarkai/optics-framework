@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 
 from optics_framework.common import screen_snapshot, utils
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
-from optics_framework.common.error import Code, ElementNotFound, OpticsError
+from optics_framework.common.error import Code, ElementNotFound, NotActed, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
@@ -560,52 +561,75 @@ def test_a_line_of_an_unformatted_screen_is_read_only_while_its_field_takes_text
             driver.terminate()
 
 
-def _connected_transport(server: MockTn3270Server) -> TnzTransport:
-    transport = TnzTransport(ConnectionSpec(host="127.0.0.1", port=server.port, settle_quiet_s=0.03))
-    transport.connect()
-    return transport
-
-
-def _screen_of(transport: TnzTransport) -> Screen3270:
-    planes = transport.read_planes()
-    return Screen3270.from_planes(
-        planes.rows, planes.cols, planes.curadd, planes.locked,
-        planes.plane_fa, planes.plane_dc, planes.plane_fg, planes.plane_bg, planes.plane_eh,
-        model=planes.model, lu_name=planes.lu_name,
-    )
-
-
-def test_writing_a_screen_with_no_fields_keeps_its_attribute_plane() -> None:
+@pytest.mark.parametrize("write", [
+    pytest.param(lambda driver, field: driver.enter_text_element(field, "HELLO"), id="enter_text_element"),
+    pytest.param(lambda driver, field: (driver.press_element(field), driver.enter_text("HELLO")), id="enter_text"),
+])
+def test_typing_on_a_screen_with_no_fields_keeps_it_without_fields(write) -> None:
     """tnz sets the MDT bit at plane_fa[-1] when the cursor has no field, which turns the last cell into one."""
     with MockTn3270Server() as server:
-        transport = _connected_transport(server)
+        driver, screen_src = _new_driver(server.url)
         try:
-            transport.send_aid("CLEAR")  # the host answers with a screen that has no field attributes
-            blank = transport.read_planes()
-            assert not any(blank.plane_fa)
+            driver.launch_app()
+            driver.press_keycode("CLEAR")
+            assert 'formatted="false"' in screen_src.get_page_source()[0]
 
-            transport.write_at(1, 1, "HELLO")
+            write(driver, screen_src.locate("//field[@id='line1']"))
 
-            after = transport.read_planes()
-            assert not any(after.plane_fa)
-            assert after.plane_dc[:5] == "HELLO".encode("cp037")
+            planes = driver._transport.read_planes()  # type: ignore[union-attr]
+            assert not any(planes.plane_fa)
+            assert screen_src.locate("//line[@row='1']").text.startswith("HELLO")
         finally:
-            transport.close()
+            driver.terminate()
 
 
-def test_a_write_refuses_a_field_that_moved_while_the_keyboard_was_locked() -> None:
+def _moved_down_a_row(fa: bytes, cols: int) -> bytes:
+    return fa[-cols:] + fa[:-cols]
+
+
+@pytest.mark.parametrize("replacement", [
+    pytest.param(_moved_down_a_row, id="the field moved"),
+    pytest.param(lambda fa, cols: b"\xe0" + bytes(len(fa) - 1), id="a protected broadcast"),
+    pytest.param(lambda fa, cols: bytes(len(fa)), id="a screen with no fields"),
+])
+def test_a_write_waits_out_a_locked_keyboard_and_refuses_the_screen_the_host_sent_instead(replacement) -> None:
     with MockTn3270Server() as server:
-        transport = _connected_transport(server)
+        driver, screen_src = _new_driver(server.url)
         try:
-            screen = _screen_of(transport)
-            writable = [f for f in screen.fields if not f.protected]
-            target, elsewhere = writable[0], next(f for f in writable if f.start_addr != writable[0].start_addr)
+            driver.launch_app()
+            password = screen_src.locate("label=PASSWORD")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            fa = replacement(bytes(client.plane_fa), client.maxcol)
 
-            with pytest.raises(OpticsError) as err:
-                transport.write_at(target.row, target.col, "X", field_data_addr=elsewhere.start_addr)
-            assert err.value.code == Code.E0201
+            def host_answers() -> None:
+                client.plane_fa[:] = fa
+                client.pwait = False
 
-            transport.write_at(target.row, target.col, "Z", field_data_addr=target.start_addr)
-            assert _screen_of(transport).field_at(target.row, target.col).text.startswith("Z")
+            client.pwait = True
+            answer = threading.Timer(0.2, host_answers)
+            answer.start()
+            try:
+                with pytest.raises(NotActed):
+                    driver.enter_text_element(password, "SYS1")
+            finally:
+                answer.join()
+            assert "SYS1".encode("cp037") not in bytes(client.plane_dc)
         finally:
-            transport.close()
+            driver.terminate()
+
+
+def test_a_write_lands_once_the_keyboard_unlocks_on_the_same_screen() -> None:
+    with MockTn3270Server() as server:
+        driver, screen_src = _new_driver(server.url)
+        try:
+            driver.launch_app()
+            user = screen_src.locate("label=USERID")
+            client = driver._transport._tnz  # type: ignore[union-attr]
+            client.pwait = True
+            answer = threading.Timer(0.2, lambda: setattr(client, "pwait", False))
+            answer.start()
+            driver.enter_text_element(user, "ALICE")
+            answer.join()
+            assert driver.get_text_element(screen_src.locate("label=USERID")).startswith("ALICE")
+        finally:
+            driver.terminate()

@@ -22,6 +22,7 @@ from optics_framework.engines.drivers.tn3270_model import CELL_H, CELL_W, Field3
 from optics_framework.engines.drivers.tn3270_popup import Tn3270PopupScreen
 from optics_framework.engines.drivers.tn3270_transport import (
     AID_KEYS,
+    NO_FIELD,
     ConnectionSpec,
     Tn3270SessionLost,
     TnzTransport,
@@ -361,18 +362,20 @@ class Tn3270(DriverInterface):
         if event_name:
             self.event_sdk.capture_event(event_name)
 
-    def _resolve_writable_field(self, element: Any) -> Field3270:
+    def _resolve_writable_field(self, element: Any) -> tuple[Field3270, int]:
+        """The input field ``element`` names, and the data address a write checks it by after the keyboard wait."""
         if isinstance(element, PFKey):
             raise OpticsError(Code.E0405, message=f"Cannot modify PF key '{element.key}'.")
         if not isinstance(element, Field3270):
             raise OpticsError(Code.E0403, message=f"Expected Field3270 handle, got {type(element).__name__}.")
-        target = self.snapshot(drain=False).resolve_input_field(element)
+        screen = self.snapshot(drain=False)
+        target = screen.resolve_input_field(element)
         if target is None:
             raise OpticsError(Code.E0405, message=f"Field '{element.id}' is protected and has no paired input field.")
-        return target
+        return target, target.start_addr if screen.formatted else NO_FIELD
 
     def enter_text_element(self, element: Any, text: str | utils.SpecialKey, event_name: Optional[str] = None) -> None:
-        target = self._resolve_writable_field(element)
+        target, data_addr = self._resolve_writable_field(element)
         if isinstance(text, utils.SpecialKey):
             self._require_transport().set_cursor(target.row, target.col)
             self._bump()
@@ -388,7 +391,7 @@ class Tn3270(DriverInterface):
             plain,
             erase=True,
             strict_overflow=self.capabilities.strict_overflow,
-            field_data_addr=target.start_addr,
+            field_data_addr=data_addr,
         )
         self._bump()
         if event_name:
@@ -411,8 +414,8 @@ class Tn3270(DriverInterface):
             self.event_sdk.capture_event(event_name)
 
     def clear_text_element(self, element: Any, event_name: Optional[str] = None) -> None:
-        target = self._resolve_writable_field(element)
-        self._require_transport().erase_at(target.row, target.col, field_data_addr=target.start_addr)
+        target, data_addr = self._resolve_writable_field(element)
+        self._require_transport().erase_at(target.row, target.col, field_data_addr=data_addr)
         self._bump()
         if event_name:
             self.event_sdk.capture_event(event_name)

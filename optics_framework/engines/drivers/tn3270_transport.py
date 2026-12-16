@@ -10,7 +10,7 @@ import ssl
 import time
 from typing import Any, Callable, Optional, Protocol
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, NotActed, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 _MODEL_SIZES: dict[str, tuple[int, int, str]] = {
@@ -164,22 +164,23 @@ def _assert_writable_cursor(client: Any) -> tuple[int, int]:
     return addr0, faddr
 
 
+NO_FIELD = -1
+"""The field address of a cursor on a screen with no field attributes, as ``tnz``'s ``field()`` reports it."""
+
+
 def _require_same_field(client: Any, expected_data_addr: int | None) -> None:
     """Refuse when the host replaced the screen while the step waited for the keyboard, so the field moved.
 
     ``expected_data_addr`` is the first data address of the field the step resolved before the wait (its field
-    attribute sits one cell before, wrapping at the buffer end); a screen with no field keeps the positional
-    write, since everything on it is unprotected.
+    attribute sits one cell before, wrapping at the buffer end), or ``NO_FIELD`` when that screen had none.
+    Nothing has been typed yet, so the step may locate the field again.
     """
     if expected_data_addr is None:
         return
-    _, faddr = _assert_writable_cursor(client)
-    expected = (expected_data_addr - 1) % client.buffer_size
-    if faddr >= 0 and faddr != expected:
-        raise OpticsError(
-            Code.E0201,
-            message="The host changed the screen while the step waited; the field that was resolved is gone.",
-        )
+    faddr, _ = client.field(client.curadd)
+    expected = NO_FIELD if expected_data_addr == NO_FIELD else (expected_data_addr - 1) % client.buffer_size
+    if faddr != expected:
+        raise NotActed("The host changed the screen while the step waited; the field that was resolved is gone.")
 
 
 def _field_capacity(client: Any, addr0: int, faddr: int) -> int:
