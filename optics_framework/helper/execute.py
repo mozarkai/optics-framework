@@ -10,13 +10,13 @@ import sys
 import asyncio
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from functools import partial
-from typing import AsyncIterable, Collection, Optional, Tuple, List, Dict, Set, Any, NoReturn, Iterator
+from typing import AsyncIterable, Collection, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, List, Dict, Set, Any, NoReturn
 from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
-from optics_framework.api.keywords import device_keyword_names
-from optics_framework.common import test_context
+from optics_framework.api.keywords import device_keyword_names, keyword_shapes
+from optics_framework.common import test_context, utils
 from optics_framework.common.config_handler import (
     Config, DependencyConfig, config_from, is_devices_block, load_project_yaml, resolve_config_file,
 )
@@ -51,6 +51,7 @@ from optics_framework.common.models import (
     PopupRule,
     merge_popup_rules,
 )
+from optics_framework.common.runner.step_params import readable_signature, split_params_by_signature, step_candidates
 from optics_framework.common.utils import SKIP_SCAN_DIRS as SKIP_SCAN_DIRS, walk_project
 from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_test_cases
@@ -1063,20 +1064,12 @@ class BaseRunner:
         )
 
     def _needs_driver(self) -> bool:
-        device_keywords = device_keyword_names()
-        modules = self.modules_data.modules
-        pending = [name for steps in self.filtered_test_cases.values() for name in steps]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop().removeprefix("!").strip()
-            if name in seen or name not in modules:
-                continue
-            seen.add(name)
-            for keyword, params in modules[name]:
-                if "_".join(keyword.split()).lower() in device_keywords:
-                    return True
-                pending.extend([keyword, *params])
-        return False
+        return project_uses_keywords(
+            self.filtered_test_cases,
+            self.modules_data.modules,
+            device_keyword_names(),
+            self.elements_data,
+        )
 
     async def run(self, mode: str):
         token = test_context.repeat_recorder.set(self.repeat_recorder)
@@ -1309,3 +1302,82 @@ def _warn_replaced_config(file_path: str, previous_path: str | None) -> None:
         internal_logger.warning(
             f"More than one config file in the project: {file_path} replaces {previous_path}."
         )
+
+
+def _known_names(elements: ElementData, token: str) -> List[str]:
+    """The names a run can read ``token`` as: every value of a whole ``${name}``, else ``token`` with known ``${name}`` filled in."""
+    return [str(name).strip() for name in utils.with_known_values(elements, [token])]
+
+
+def _condition_targets(written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``Condition`` step can run: a module used as a condition, each branch target and the else target."""
+    called: List[str] = []
+    for i, token in enumerate(written):
+        is_condition = i % 2 == 0 and i < len(written) - 1
+        for name in _known_names(elements, token):
+            called.append(name.removeprefix("!").strip() if is_condition else name)
+    return called
+
+
+def _bound_modules(method: Any, param: str, written: List[str], elements: ElementData) -> List[str]:
+    """Every module a ``runs_module`` keyword can bind to ``param``, trying each value the fallback ladder tries."""
+    signature = readable_signature(method)
+    if signature is None:
+        return []
+    try:
+        candidates = step_candidates(method, written, elements)
+    except OpticsError:  # an undefined ${name} fails the step before it runs a module
+        return []
+    first = [options[0] for options in candidates]
+    targets: List[str] = []
+    for index, options in enumerate(candidates):
+        for option in options:
+            positional, named = split_params_by_signature(method, [*first[:index], option, *first[index + 1:]])
+            try:
+                bound = signature.bind(*positional, **named).arguments.get(param)
+            except TypeError:  # params the keyword cannot take fail the step before it runs a module
+                continue
+            if isinstance(bound, str):
+                targets.extend(_known_names(elements, bound))
+    return targets
+
+
+def _invoked_modules(
+    keyword: str,
+    params: List[str],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    builtins: Mapping[str, Any],
+    elements: ElementData,
+) -> List[str]:
+    """Modules that ``FlowControl._execute_single_keyword`` can run for this step: a keyword wins over a same-named module."""
+    name = "_".join(keyword.split()).lower()
+    method = builtins.get(name)
+    if method is None:
+        return [keyword] if keyword in modules else []
+    written, _ = utils.split_store_as(params)
+    if name == "condition":
+        return _condition_targets(written, elements)
+    param = getattr(method, "_runs_module", None)
+    return [] if param is None else _bound_modules(method, param, written, elements)
+
+
+def project_uses_keywords(
+    test_cases: Mapping[str, Iterable[Any]],
+    modules: Mapping[str, Sequence[Tuple[str, List[str]]]],
+    target_keywords: Collection[str],
+    elements: ElementData,
+) -> bool:
+    """True when a module the test cases can reach runs one of ``target_keywords``."""
+    builtins = keyword_shapes()
+    pending = [str(step) for steps in test_cases.values() for step in steps]
+    seen: Set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in modules:
+            continue
+        seen.add(name)
+        for keyword, params in modules[name]:
+            if "_".join(keyword.split()).lower() in target_keywords:
+                return True
+            pending.extend(_invoked_modules(keyword, params, modules, builtins, elements))
+    return False
