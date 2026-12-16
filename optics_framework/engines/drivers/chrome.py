@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from optics_framework.common import poll_wait, utils
-from optics_framework.common.driver_interface import DriverInterface
+from optics_framework.common.driver_interface import DriverInterface, ScreenChange
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -67,6 +68,9 @@ _SCROLL_DIRECTIONS: dict[str, tuple[int, int]] = {
     "right": (1, 0),
     "left": (-1, 0),
 }
+
+_SCROLL_ONE_SCREEN = """const at = [scrollX, scrollY], end = document.documentElement.scrollHeight - innerHeight;
+scrollBy({top: scrollY > 0 && scrollY >= end ? -innerHeight : innerHeight, behavior: 'instant'}); return at;"""
 
 _ELEMENT_REFUSALS = frozenset({"element_gone", "not_found", "covered"})
 _SESSION_LOST = frozenset({"not_connected", "no_tab", "version_skew", "unauthorized", "duplicate_instance", "control_disabled"})
@@ -172,6 +176,14 @@ def _mid_run_error(exc: BridgeError) -> OpticsError:
     return OpticsError(optics_code, message=_refusal(exc, code), cause=exc)
 
 
+def _network_conditions(offline: bool) -> list[Any]:
+    return ["Network.emulateNetworkConditions", {"offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1}]
+
+
+def _color_scheme(*value: str) -> list[Any]:
+    return ["Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": v} for v in value]}]
+
+
 def _tab_ref(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
@@ -234,6 +246,7 @@ class Chrome(DriverInterface):
         self._logs = SessionLog()
         self._network = ChromeNetwork(self._rpc) if self.capabilities.capture_responses else None
         self._network_action_active = False
+        self._held: dict[str, dict[str, Any]] = {}
 
     @property
     def driver(self) -> BridgeClient | None:
@@ -347,6 +360,8 @@ class Chrome(DriverInterface):
             tab.lock_id = self._lock_tab(tab_id)
         self._tabs[tab_id] = tab
         self._rpc("tabs.own", {"tabId": tab_id, "capture": True, "fresh": fresh})
+        for held in self._held.values():
+            self._rpc("cdp.hold", {"tabId": tab_id, **held})
         if not owned:
             tab.log_seq = int(self._rpc("page.logs", {"tabId": tab_id, "sinceSeq": None}).get("nextSeq") or 0)
         self._tab_id = tab_id
@@ -365,7 +380,7 @@ class Chrome(DriverInterface):
         internal_logger.warning("[Chrome] The page was still loading after %s ms; the run goes on.", limit)
 
     def _open_owned_tab(self, url: str | None) -> None:
-        params: dict[str, Any] = {"url": url, "active": True}
+        params: dict[str, Any] = {"url": url, "active": True, "holds": list(self._held.values())}
         if self._network is not None and url:
             # The tab opens blank and is armed before it loads the URL, so the requests the page makes as it loads count.
             params["network"] = NETWORK_BUFFERS
@@ -523,6 +538,63 @@ class Chrome(DriverInterface):
         self._launched = True
         self._capture_event(event_name)
 
+    def _on_tabs(self, method: str, params: dict[str, Any]) -> None:
+        for tab_id in list(self._tabs):
+            try:
+                self._rpc(method, {"tabId": tab_id, **params})
+            except OpticsError as exc:
+                if not _tab_gone(exc, tab_id):
+                    raise
+                self._forget_tab(tab_id)
+        # The tab the run is on can be one that closed; the step then fails as any other step does.
+        self._bound_tab()
+
+    def _hold(self, key: str, commands: list[Any], undo: list[Any], data: Any = None) -> None:
+        """Keep CDP ``commands`` in force on every tab of the run, and on each tab it takes later, until ``_release`` sends ``undo``."""
+        self._bound_tab()
+        self._held[key] = {"key": key, "commands": commands, "data": data, "undo": undo}
+        try:
+            self._on_tabs("cdp.hold", self._held[key])
+        except OpticsError:
+            self._release(key)
+            raise
+
+    def _release(self, key: str) -> None:
+        held = self._held.pop(key, None)
+        if held is not None:
+            self._on_tabs("cdp.release", {"key": key, "commands": held["undo"]})
+
+    @_network_action
+    def set_network(self, state: str, event_name: str | None = None) -> None:
+        """Take every tab of the run offline or back online; a tab it takes later goes offline when it takes it."""
+        if state == "offline":
+            self._hold("network", [["Network.enable", NETWORK_BUFFERS], _network_conditions(True)], [_network_conditions(False)])
+        else:
+            self._release("network")
+        self._capture_event(event_name)
+
+    def vary_screen(self, change: ScreenChange, size: tuple[int, int] | None = None) -> Callable[[], None]:
+        undo = self._change_screen(change, size)
+        self._settle()
+        return undo
+
+    def _change_screen(self, change: ScreenChange, size: tuple[int, int] | None) -> Callable[[], None]:
+        if change is ScreenChange.VIEWPORT:
+            if size is None:
+                raise OpticsError(Code.E0403, message="A viewport change needs a width and a height.")
+            metrics = {"width": size[0], "height": size[1], "deviceScaleFactor": 0, "mobile": False}
+            self._hold("viewport", [["Emulation.setDeviceMetricsOverride", metrics]], [["Emulation.clearDeviceMetricsOverride", {}]])
+            return lambda: self._release("viewport")
+        if change is ScreenChange.COLOR_SCHEME:
+            dark = self.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches")
+            self._hold("color_scheme", [_color_scheme("light" if dark else "dark")], [_color_scheme()])
+            return lambda: self._release("color_scheme")
+        if change is ScreenChange.SCROLL:
+            x, y = self.execute_script(_SCROLL_ONE_SCREEN)
+            return lambda: self.execute_script(f"scrollTo({{left: {x}, top: {y}, behavior: 'instant'}})")
+        self.execute_script("location.reload()")
+        return lambda: None
+
     def _arm_network(self) -> None:
         if self._network is not None and self._tab_id is not None:
             self._network.arm(self._tab_id)
@@ -615,6 +687,7 @@ class Chrome(DriverInterface):
                 self._release_lock(tab_id, tab)
             self._tabs.clear()
             self._tab_id = None
+            self._held.clear()
             if self._network is not None:
                 self._network.forget()
 

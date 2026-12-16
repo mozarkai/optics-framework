@@ -36,6 +36,14 @@ const NETWORK_EVENTS = new Set([
   'Network.loadingFinished',
   'Network.loadingFailed',
 ]);
+// What a run may keep in force on a tab. Chrome drops each one when the tab's debugger session ends.
+const HELD_METHODS = new Set([
+  'Network.enable',
+  'Network.emulateNetworkConditions',
+  'Emulation.setDeviceMetricsOverride',
+  'Emulation.clearDeviceMetricsOverride',
+  'Emulation.setEmulatedMedia',
+]);
 const MAX_CLOSED_TABS = 50;
 // The press keywords take a repeat of up to 100.
 const MAX_REPEAT = 100;
@@ -354,6 +362,8 @@ const RPC_HANDLERS = {
   'cdp.type': (p) => cdpType(p),
   'cdp.wheel': (p) => cdpWheel(p),
   'cdp.uploadFiles': (p) => cdpUploadFiles(p),
+  'cdp.hold': (p) => cdpHold(p, true),
+  'cdp.release': (p) => cdpHold(p, false),
   'network.arm': (p) => networkArm(p),
   'network.take': (p) => networkTake(p),
   'network.body': (p) => networkBody(p),
@@ -558,6 +568,7 @@ async function setControl(enabled) {
   if (!controlEnabled) {
     await revokeDialogControl();
     await revokeNetworkCapture();
+    await Promise.all([...debuggerSessions.keys()].map(dropHolds));
   }
   refreshBadge();
   notifyProfileUpdate();
@@ -604,7 +615,7 @@ async function releaseTab(tabId) {
   if (!state) return;
   if (state.policy) await applyPolicy(tabId, null).catch(() => {});
   await disarmNetwork(tabId);
-  await detachDebugger(tabId);
+  await dropHolds(tabId);
   tabStates.delete(tabId);
 }
 
@@ -691,23 +702,27 @@ async function tabCreate(params) {
   if (params.url) assertOriginAllowed(params.url, params);
   // With network capture the tab opens blank and is armed before it loads, so the requests of the load count.
   const network = params.url && params.network && typeof params.network === 'object' ? params.network : null;
+  // What the run holds on its tabs is in force on this one before it loads, for the same reason.
+  const holds = params.url && Array.isArray(params.holds) ? params.holds : [];
+  const blank = network || holds.length;
   const options = { active: params.active !== false };
-  if (params.url) options.url = network ? 'about:blank' : params.url;
+  if (params.url) options.url = blank ? 'about:blank' : params.url;
   const created = await chrome.tabs.create(options);
   // The run's from its first moment: a popup that the page opens while it loads is the run's too.
   tabState(created.id).owned = true;
   if (!params.url) return { tab: tabBrief(created), loaded: true };
   try {
     let armed = {};
+    if (blank) await blankLoaded(created.id);
+    for (const hold of holds) await cdpHold({ ...hold, tabId: created.id }, true); // NOSONAR: the holds go on in the order the run took them.
     if (network) {
-      await blankLoaded(created.id);
       // A tab Chrome lets no extension debug still loads; the run learns why its responses cannot be read.
       armed = await armNetwork(created.id, { ...network, allowedOrigins: params.allowedOrigins }).then(
         (value) => ({ network: value }),
         (error) => ({ networkError: chromeErrorText(error) }),
       );
     }
-    const result = network
+    const result = blank
       ? await navigateAndWait(created.id, params, () => chrome.tabs.update(created.id, { url: params.url }))
       : await loadOutcome(created.id, waitForTabLoad(created.id, remainingMs(params)));
     assertOriginAllowed(result.tab?.url || params.url, params);
@@ -1657,7 +1672,7 @@ async function attachDebuggerSession(tabId) {
   const current = debuggerSessions.get(tabId);
   if (current) return current.ready;
   const session = {
-    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, detaching: null,
+    tabId, target: { tabId }, ready: null, idleTimer: null, pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false, holds: new Map(), detaching: null,
   };
   debuggerSessions.set(tabId, session);
   session.ready = chrome.debugger.attach(session.target, DEBUGGER_PROTOCOL_VERSION).then(
@@ -1673,9 +1688,9 @@ async function attachDebuggerSession(tabId) {
   return session.ready;
 }
 
-// A tab keeps its debugger session while Handle Dialogs or Wait For Response needs it.
+// A tab keeps its debugger session while Handle Dialogs, Wait For Response or something a run holds needs it.
 function held(session) {
-  return session.pinned || session.networkPinned;
+  return session.pinned || session.networkPinned || session.holds.size > 0;
 }
 
 function touchDebugger(session) {
@@ -1729,6 +1744,36 @@ function steadyViewport(tabId) {
 
 function cdpSend(target, method, params = {}) {
   return chrome.debugger.sendCommand(target, method, params);
+}
+
+// Run the commands that turn on, or off, what a run holds on a tab under `key`; `data` is what the tab keeps for it.
+async function cdpHold(params, hold) {
+  const tab = await resolveTab(params, { checkOrigin: hold });
+  const commands = Array.isArray(params.commands) ? params.commands : [];
+  if (!commands.every(([method]) => HELD_METHODS.has(method))) fail('bad_params', 'A tab holds only the commands of HELD_METHODS.');
+  // A tab with no session holds nothing, and a session only to say so would show Chrome's infobar.
+  if (!hold && !debuggerSessions.has(tab.id)) return { held: [] };
+  const key = String(params.key);
+  return withDebugger(tab.id, async (target, session) => {
+    // A tab that holds the key already takes only its new data: its commands are in force, and some must not run twice.
+    const again = hold && session.holds.has(key);
+    if (hold) session.holds.set(key, params.data ?? null);
+    else session.holds.delete(key);
+    try {
+      for (const [method, args] of again ? [] : commands) await cdpSend(target, method, args); // NOSONAR: the commands of a hold run in order.
+      // A pause that came while the commands ran found no hold to drop.
+      if (hold && !controlEnabled) failPaused();
+    } catch (error) {
+      session.holds.delete(key);
+      throw error;
+    }
+    return { held: [...session.holds.keys()] };
+  });
+}
+
+async function dropHolds(tabId) {
+  debuggerSessions.get(tabId)?.holds.clear();
+  await detachDebugger(tabId);
 }
 
 async function networkArm(params) {

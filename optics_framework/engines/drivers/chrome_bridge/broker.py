@@ -60,6 +60,8 @@ LOCKED_METHODS = frozenset({
     "cdp.type",
     "cdp.wheel",
     "cdp.uploadFiles",
+    "cdp.hold",
+    "cdp.release",
     "dialog.arm",
     "dialog.disarm",
     # A tab's response capture is the run's that holds it: another run neither resets nor reads it.
