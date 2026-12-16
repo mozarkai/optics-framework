@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import socket
 import threading
+import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -15,7 +17,7 @@ from optics_framework.common.error import Code, ElementNotFound, NotActed, Optic
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.tn3270 import Tn3270
 from optics_framework.engines.drivers.tn3270_model import CRT_BG_BGR, PFKey, Screen3270
-from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, TnzTransport
+from optics_framework.engines.drivers.tn3270_transport import ConnectionSpec, Tn3270SessionLost, TnzTransport
 from optics_framework.engines.elementsources.tn3270_screen import Tn3270Screen
 from optics_framework.helper.execute import run_project
 from optics_framework.samples.mainframe.mock_mainframe import MockTn3270Server
@@ -633,3 +635,27 @@ def test_a_write_lands_once_the_keyboard_unlocks_on_the_same_screen() -> None:
             assert driver.get_text_element(screen_src.locate("label=USERID")).startswith("ALICE")
         finally:
             driver.terminate()
+
+
+def test_closing_the_transport_ends_a_connect_to_a_host_that_never_answers() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        transport = TnzTransport(ConnectionSpec(host="127.0.0.1", port=listener.getsockname()[1], connect_timeout_s=30))
+        failed: list[BaseException] = []
+
+        def connect() -> None:
+            try:
+                transport.connect()
+            except BaseException as exc:  # noqa: BLE001 - the test reads what the connect ended with
+                failed.append(exc)
+
+        connecting = threading.Thread(target=connect, daemon=True)
+        connecting.start()
+        host, _ = listener.accept()  # the host takes the connection and never sends a screen
+        with host:
+            started = time.monotonic()
+            transport.close()
+            closed_in = time.monotonic() - started
+            connecting.join(timeout=5)
+    assert closed_in < 2
+    assert not connecting.is_alive()
+    assert [type(exc) for exc in failed] == [Tn3270SessionLost]
