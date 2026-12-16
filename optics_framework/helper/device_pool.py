@@ -703,11 +703,16 @@ class _DryForward(EventSubscriber):
 
 
 def _dry_run_stop_wait(link: Connection) -> None:
-    """Raise a stop the pool forwards in this worker's main thread, as a terminal stop does."""
+    """Raise a stop the pool forwards in this worker's main thread, as a terminal stop does.
+
+    The pipe closing without a stop means the pool is gone (killed outright): stop as
+    SIGTERM stops a terminal run, so no orphan worker outlives its parent to overwrite
+    a retry's report at the same entry path.
+    """
     try:
         (signum,) = link.recv()
     except (EOFError, OSError):
-        return
+        signum = signal.SIGTERM
     if sys.platform == "win32":
         signal.raise_signal(signal.SIGINT)
     else:

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import signal
+import sys
+import threading
 import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
 
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.helper.device_pool import dry_run_pool_main
+from optics_framework.helper.device_pool import _dry_run_stop_wait, dry_run_pool_main
 
 CONFIG = """\
 elements_sources:
@@ -88,3 +91,28 @@ def test_parallel_dry_run_jsonl_lines_are_whole_and_named_by_entry(tmp_path, mon
         ("Case A", "first"), ("Case B", "first"), ("Case A", "second"), ("Case B", "second"),
     }
     assert sorted(_reports(project)) == ["first", "second"]
+
+
+def test_a_worker_stops_itself_when_the_parents_stop_pipe_closes():
+    # A parent killed outright cannot forward a stop: its closing pipe must end the worker
+    # too, or the orphan would finish later and overwrite a retry's report at the same path.
+    received: list[int] = []
+    signum = signal.SIGINT if sys.platform == "win32" else signal.SIGTERM
+    previous = signal.signal(signum, lambda _signum, _frame: received.append(_signum))
+
+    class _Closed:
+        def recv(self):
+            raise EOFError
+
+    try:
+        watcher = threading.Thread(target=_dry_run_stop_wait, args=(_Closed(),), daemon=True)
+        watcher.start()
+        watcher.join(timeout=2)
+        for _ in range(100):
+            if received:
+                break
+            threading.Event().wait(0.01)
+    finally:
+        signal.signal(signum, previous)
+
+    assert received == [int(signum)]
