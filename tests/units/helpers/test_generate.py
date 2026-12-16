@@ -185,6 +185,25 @@ class TestGenerateTestFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "1 passed" in result.stdout
 
+    @pytest.mark.parametrize("framework,extension", [("pytest", "py"), ("robot", "robot")])
+    def test_an_element_in_two_files_keeps_the_locators_of_both(self, csv_project, framework, extension):
+        if framework == "robot":
+            pytest.importorskip("robot")
+        pytest.importorskip("playwright.async_api")
+        _write(csv_project, "config.yaml",
+               "driver_sources: [{playwright: {enabled: true}}]\nelements_sources: []\n")
+        (csv_project / "elements.csv").unlink()
+        (csv_project / "elements").mkdir()
+        _write(csv_project / "elements", "a.csv", "Element_Name,Element_ID\nn,1\n")
+        _write(csv_project / "elements", "b.csv", "Element_Name,Element_ID\nn,5\n")
+        _write(csv_project, "test_cases.csv", "test_case,test_step\nRuntime,Check\n")
+        _write(csv_project, "modules.csv", "module_name,module_step,param_1,param_2\n"
+               "Check,Assert Equality,${n},1\n")
+
+        result = self._run_generated(csv_project, framework, extension)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "'n': ['1', '5']" in _generated_output(csv_project, framework).replace('"', "'")
+
     @staticmethod
     def _run_generated(csv_project, framework, extension):
         generate_test_file(str(csv_project), framework=framework)
