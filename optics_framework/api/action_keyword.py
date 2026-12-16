@@ -1500,7 +1500,7 @@ class ActionKeyword:
             with one_capture_per_source():
                 drop, owner = self._located(target, "drag_element_target", target_at)
                 frames = held_frames()
-                results, screenshot_np = self._look(
+                results, screenshot_np, step_deadline = self._look(
                     element, "drag_element", _NO_AOI, element_at, False, later=fallback.later_values(element)
                 )
                 if read_again(frames):
@@ -1519,7 +1519,8 @@ class ActionKeyword:
                     internal_logger.info(f"Dragging '{element}' onto '{target}'")
                     self.driver.drag(located, drop, event_name=event_name)
 
-                self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
+                with poll_wait.within_deadline(step_deadline):
+                    self._act_until_success(results, act, element, "drag_element", (target,), screenshot_np, heal=False)
 
         self._popup_step("drag_element", element, attempt)
 
