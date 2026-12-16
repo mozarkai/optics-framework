@@ -105,8 +105,8 @@ class EventManager:
         while self._running:
             try:
                 event = await self.event_queue.get()
-                internal_logger.debug(
-                    f"Processing event: {event.model_dump()}")
+                if internal_logger.isEnabledFor(logging.DEBUG):
+                    internal_logger.debug(f"Processing event: {event.model_dump()}")
                 for subscriber_id, subscriber in self.subscribers.items():
                     internal_logger.debug(
                         f"Dispatching to subscriber {subscriber_id}: {subscriber}")
@@ -126,7 +126,8 @@ class EventManager:
     async def publish_event(self, event: Event):
         """Publish an event to the queue."""
         event = redact_event(event)
-        internal_logger.debug(f"Publishing event: {event.model_dump()}")
+        if internal_logger.isEnabledFor(logging.DEBUG):
+            internal_logger.debug(f"Publishing event: {event.model_dump()}")
         await self.event_queue.put(event)
         # The put never suspends, and a runner calls its keywords inside the loop: the subscribers get the event now.
         await asyncio.sleep(0)
