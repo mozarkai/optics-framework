@@ -16,6 +16,7 @@ from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import invalid_fields
 from optics_framework.common.popup_screen import BlankScreen, PopupScreen
 from optics_framework.engines.drivers.ble_popup import OCRPopupScreen
+from optics_framework.engines.drivers.web_keys import written_key
 
 try:
     import airhand
@@ -544,7 +545,7 @@ class BLEDriver(DriverInterface):
         self.enter_text(text, event_name)
 
     def press_keycode(self, keycode: str, event_name: Optional[str] = None) -> None:
-        name = utils.strip_sensitive_prefix(str(keycode)).strip().lower()
+        name = _dongle_key(utils.strip_sensitive_prefix(str(keycode)))
         if not name or any(char.isspace() for char in name):
             raise OpticsError(Code.E0403, message="A key name is empty or holds a space or line break")
         if name in NO_HID_KEY:
@@ -1018,6 +1019,16 @@ def _direction(direction: str) -> tuple[int, int]:
     if direction not in DIRECTIONS:
         raise OpticsError(Code.E0403, message=f"Unknown swipe direction '{direction}'")
     return DIRECTIONS[direction]
+
+
+def _dongle_key(written: str) -> str:
+    """The dongle's name for a written key: each part of a chord stripped, and a key name in any case, with or
+    without ``<...>``, ``_``, an Android ``KEYCODE_`` prefix or a common synonym; any other name as written."""
+    parts = [part.strip() for part in written.strip().split("+")]
+    if len(parts) > 1 and all(parts):
+        return "+".join([*(part.lower() for part in parts[:-1]), _dongle_key(parts[-1])])
+    key = written_key(written.strip())
+    return key.value if isinstance(key, utils.SpecialKey) else written.strip().lower()
 
 
 def _key(text: str) -> str:

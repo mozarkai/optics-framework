@@ -30,6 +30,7 @@ from selenium.common.exceptions import (
 from appium.webdriver.mobilecommand import MobileCommand
 from appium.options.android.uiautomator2.base import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
+from appium.webdriver.extensions.android.nativekey import AndroidKey
 from selenium.webdriver.common.action_chains import ActionChains  # type: ignore
 from selenium.webdriver.common.actions.action_builder import ActionBuilder  # type: ignore
 from selenium.webdriver.common.actions.pointer_input import PointerInput  # type: ignore
@@ -55,6 +56,7 @@ from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium_UI_helper import UIHelper
 from optics_framework.engines.drivers.appium_failure_recording import AndroidFailureRecording
 from optics_framework.engines.drivers import appium_browser_view, appium_fields, tv_page_source
+from optics_framework.engines.drivers.web_keys import key_names, written_key
 from optics_framework.engines.drivers.appium_network import (
     AppiumNetwork, TRANSPORT_TIMEOUTS, can_keep_chromedriver, command_deadline, enable_performance_log,
     execute_cdp, network_action, remaining_command_time, UNSUPPORTED_CAPTURE,
@@ -114,6 +116,14 @@ _NUM_PAD_KEYS = {
 _W3C_KEYS = {
     key: getattr(Keys, key.name) for key in SpecialKey if hasattr(Keys, key.name) and key is not SpecialKey.PAUSE
 } | _NUM_PAD_KEYS
+# Keys Android presses with a keycode of its own beyond KEYCODE_MAP's, for a name that `written_key` reads.
+_ANDROID_KEYS: dict[SpecialKey, int] = {
+    SpecialKey.LEFT: AndroidKey.DPAD_LEFT, SpecialKey.RIGHT: AndroidKey.DPAD_RIGHT,
+    SpecialKey.UP: AndroidKey.DPAD_UP, SpecialKey.DOWN: AndroidKey.DPAD_DOWN,
+    SpecialKey.DELETE: AndroidKey.FORWARD_DEL, SpecialKey.INSERT: AndroidKey.INSERT, SpecialKey.END: AndroidKey.MOVE_END,
+    SpecialKey.PAGE_UP: AndroidKey.PAGE_UP, SpecialKey.PAGE_DOWN: AndroidKey.PAGE_DOWN,
+    **{SpecialKey(f"f{n}"): getattr(AndroidKey, f"F{n}") for n in range(1, 13)},
+}
 _WEB_RECT_JS = "const r = arguments[0].getBoundingClientRect(); return [r.left, r.top, r.width, r.height];"
 # An invisible, untouchable box over the visual viewport: its native rect maps the page's CSS pixels to the screen.
 # It goes inside an open modal, because WebKit hides everything outside one from accessibility.
@@ -1788,7 +1798,29 @@ class Appium(DriverInterface):
         elif profile.keycode_strategy == KEYCODE_CHORD:
             driver.execute_script(_XA11Y_CHORD, {"keys": utils.strip_sensitive_prefix(str(keycode))})
         else:
-            driver.press_keycode(int(utils.strip_sensitive_prefix(keycode)))
+            driver.press_keycode(self._android_keycode(keycode))
+
+    def _android_keycode(self, keycode: str) -> int:
+        """The Android keycode ``keycode`` names: a number, an Android key name with or without ``KEYCODE_`` or ``<...>``,
+        a key name ``written_key`` reads, or one character."""
+        written = utils.strip_sensitive_prefix(str(keycode)).strip()
+        if written.isdigit():
+            return int(written)
+        named = getattr(AndroidKey, written.strip("<>").upper().removeprefix("KEYCODE_"), None)
+        if isinstance(named, int):
+            return named
+        key = written_key(written)
+        if isinstance(key, SpecialKey):
+            code = self.KEYCODE_MAP.get(key, _ANDROID_KEYS.get(key))
+        else:
+            code = self.get_char_as_keycode(key) if key else None
+        if code is None:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Unknown Android key '{written}'. Use a keycode number, an Android key name such as "
+                        f"KEYCODE_ENTER, one character or a key name: {key_names()}.",
+            )
+        return code
 
     def _handle_special_key_keyboard_input(self, driver: WebDriver, text: SpecialKey) -> None:
         """Send a SpecialKey via keycode or mobile:type fallback."""
