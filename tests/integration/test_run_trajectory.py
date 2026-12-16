@@ -1,0 +1,103 @@
+"""``save_trajectory: true`` makes ``optics execute`` write the run as an ATIF trajectory."""
+import contextlib
+import json
+import pathlib
+
+import pytest
+
+from optics_framework.common.error import OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.optics_builder import OpticsBuilder
+from optics_framework.helper.execute import dryrun_main, run_project
+from tests.atif import atif_problems
+from tests.units.fakes import ScriptedModel
+
+pytestmark = pytest.mark.black_box
+
+STORE = (pathlib.Path(__file__).parent / "web_fixture" / "index.html").as_uri()
+BROWSER = "driver_sources: [{playwright: {enabled: true, capabilities: {headless: true}}}]\n"
+CONFIG = (
+    BROWSER + "elements_sources:\n  - playwright_find_element: {enabled: true}\n"
+    "  - playwright_page_source: {enabled: true}\n  - playwright_screenshot: {enabled: true}\n"
+    "ai_self_heal: true\nsave_trajectory: true\nelement_timeout_ms: 1000\n"
+)
+SIGN_IN = [
+    ("Launch App", STORE), ("Enter Text", "#email", "asha@example.com"), ("Enter Text", "#password", "${password}"),
+    ("Enter Text", "#password", "typed pw 42"), ("Enter Text", "#email", "@:marked one"), ("Press Element", "Log me in"),
+]
+HEAL = {"action": "keyword", "keyword": "press_element", "params": ["Sign in"], "completed": True, "reason": "Sign in submits the form"}
+SECRETS = ("hunter2-pass", "typed pw 42", "marked one")
+
+
+def _project(folder, steps, config=CONFIG, cases="test_case,test_step\nSign in,Steps\n"):
+    (folder / "config.yaml").write_text(config)
+    (folder / "elements.csv").write_text("Element_Name,Element_ID\npassword,hunter2-pass\n")
+    (folder / "modules.csv").write_text("module_name,module_step,param_1,param_2\n" + "".join(
+        ",".join(["Steps", *step, *[""] * (3 - len(step))]) + "\n" for step in steps))
+    (folder / "test_cases.csv").write_text(cases)
+    return str(folder)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    scripted = ScriptedModel(HEAL)
+    monkeypatch.setattr(OpticsBuilder, "get_llm", lambda _self: InstanceFallback([scripted]))
+    return scripted
+
+
+@pytest.mark.parametrize("runner", ["test_runner", "pytest"])
+def test_a_healed_run_is_written_step_by_step_without_its_secrets(tmp_path, chromium, model, runner):
+    folder = _project(tmp_path, [*SIGN_IN, ("Assert Presence", "Nowhere to be seen", "1"), ("Press Element", "Email")])
+
+    with contextlib.suppress(OpticsError):  # the pytest runner raises for a failed suite
+        run_project(folder, runner=runner, use_printer=False)
+
+    text = (tmp_path / "execution_output" / "trajectory.json").read_text()
+    document = json.loads(text)
+    assert atif_problems(document) == []
+    assert document["agent"]["extra"] == {"surface": "execute"}
+    asked, *ran, ended = document["steps"]
+    assert asked["message"] == "Run the test case: Sign in"
+    assert [(step["tool_calls"][0]["function_name"], step["observation"]["results"][0]["content"].split("\n")[0]) for step in ran] == [
+        ("launch_app", "ok"), ("enter_text", "ok"), ("enter_text", "ok"), ("enter_text", "ok"), ("enter_text", "ok"),
+        ("press_element", "ok"), ("assert_presence", "FAIL")]
+    assert ended["observation"]["results"][0]["content"].startswith("FAIL: ")
+    assert ran[1]["tool_calls"][0]["arguments"] == {"params": ["#email", "asha@example.com"]}
+    assert '"Sign in"' in ran[0]["observation"]["results"][0]["content"]
+    heal, = document["subagent_trajectories"]
+    assert heal["steps"][1]["reasoning_content"] == "Sign in submits the form"
+    assert ran[5]["observation"]["results"][0]["subagent_trajectory_ref"] == [{"trajectory_id": heal["trajectory_id"]}]
+    assert [secret for secret in SECRETS if secret in text] == []
+
+
+def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_never_ran_shows_no_value(tmp_path, chromium):
+    devices = "devices:\n" + "".join(f"  {name}:\n    {BROWSER}" for name in ("buyer", "seller"))
+    config = devices + CONFIG.removeprefix(BROWSER).replace("ai_self_heal: true\n", "")
+    folder = _project(tmp_path, [("Launch App", STORE)], config, "test_case,test_step,device\nShop,Steps,buyer\nShop,Type,seller\nShop,Lost,buyer\n")
+    with (tmp_path / "modules.csv").open("a") as modules:
+        modules.write(f"Type,Launch App,{STORE},\nType,Enter Text,#email,asha@example.com\nLost,Enter Text,${{gone}},typed pw 42\n")
+
+    run_project(folder, use_printer=False)
+
+    text = (tmp_path / "execution_output" / "trajectory.json").read_text()
+    document = json.loads(text)
+    buyer, seller, typed, lost = document["steps"][1:-1]
+    assert atif_problems(document) == []
+    assert [step["message"].split(" (")[0] for step in (buyer, seller, typed, lost)] == [
+        "buyer: Launch App", "seller: Launch App", "seller: Enter Text", "buyer: Enter Text"]
+    assert '= "asha@example.com"' in typed["observation"]["results"][0]["content"]
+    assert "tool_calls" not in lost
+    assert lost["observation"]["results"][0]["content"].startswith("FAIL")
+    assert "typed pw 42" not in text
+
+
+@pytest.mark.parametrize(("run", "config"), [
+    (dryrun_main, CONFIG),
+    (run_project, CONFIG.replace("save_trajectory: true\n", "")),
+], ids=["a dry run", "a project that does not ask"])
+def test_no_trajectory_is_written_for(tmp_path, chromium, run, config):
+    folder = _project(tmp_path, SIGN_IN[:1], config.replace("ai_self_heal: true\n", ""))
+
+    run(folder, use_printer=False)
+
+    assert list(tmp_path.rglob("trajectory.json")) == []

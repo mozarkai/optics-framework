@@ -532,6 +532,7 @@ class Config(BaseModel):
     file_log: bool = False
     json_log: bool = False
     save_captures: bool = True
+    save_trajectory: bool = False
     remote_caller: bool = False
     json_path: Optional[str] = None
     log_level: str = "INFO"

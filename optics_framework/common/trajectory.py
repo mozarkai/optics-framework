@@ -2,10 +2,11 @@
 
 One place turns what each surface already records into an ATIF-v1.8 document
 (https://docs.harborframework.com/agents/atif): the steps of an ``AgentSession`` (the MCP server and
-``optics live`` natural-language runs), the keywords a person typed in ``optics live``, and every AI
-self-heal that ran inside any of them, embedded as a subagent trajectory under the step that healed.
+``optics live`` natural-language runs), the keywords a person typed in ``optics live``, the suite steps of
+an ``optics execute`` run whose project sets ``save_trajectory``, and every AI self-heal that ran inside
+any of them, embedded as a subagent trajectory under the step that healed.
 
-Nothing here writes on its own. A surface builds a document when a person asks for it, every text in
+Nothing here writes on its own. A surface builds a document when a person or a project asks for it, every text in
 it is passed through the log masking (``mask_secrets``) with the session's secret values, and screens
 are the text rows the agent read, never screenshots: a screenshot cannot be redacted.
 """
