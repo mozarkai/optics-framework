@@ -474,5 +474,5 @@ def test_a_suite_that_waits_for_a_response_reads_it_unless_its_config_turns_capt
     case = ElementTree.parse(tmp_path / "execution_output" / "junit_output.xml").find(".//testcase")
     assert case is not None
     failure = case.find(".//failure")
-    assert (case.get("status"), failure is not None and "Set capture_responses: true" in failure.get("message", "")) == (
-        ("PASS", False) if passed else ("FAIL", True))
+    assert case.get("status") == ("PASS" if passed else "FAIL")
+    assert (failure is not None and "Set capture_responses: true" in failure.get("message", "")) == (not passed)
