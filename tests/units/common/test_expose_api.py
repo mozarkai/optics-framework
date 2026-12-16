@@ -277,7 +277,7 @@ def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(sess
 
 
 @pytest.mark.parametrize(("token", "authorization", "path", "status"), [
-    ("", None, "variables", 200),
+    (None, None, "variables", 200),
     ("s3cret", None, "variables", 401),
     ("s3cret", "Bearer wrong", "variables", 401),
     ("s3cret", "Basic s3cret", "variables", 401),
@@ -288,7 +288,11 @@ def test_request_templates_whose_names_sanitize_alike_keep_their_own_images(sess
 ], ids=["no token set", "no credential", "wrong token", "wrong scheme", "right token", "health check", "liveness probe",
         "readiness probe"])
 def test_a_set_api_token_guards_every_route_but_the_health_check(monkeypatch, client, session, token, authorization, path, status):
-    monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
+    # "No token set" is the variable absent; set-but-blank is a misconfiguration (test_api_callers).
+    if token is None:
+        monkeypatch.delenv(http_guard.ENV_API_TOKEN, raising=False)
+    else:
+        monkeypatch.setenv(http_guard.ENV_API_TOKEN, token)
     headers = {"Authorization": authorization} if authorization else {}
     url = path if path.startswith("/") else f"/v1/sessions/{session.session_id}/{path}"
     resp = client.get(url, headers=headers)

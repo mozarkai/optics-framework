@@ -100,7 +100,16 @@ class HostGuard:
 
 def api_token() -> str:
     """Token a request must send as ``Authorization: Bearer``, from ``OPTICS_API_TOKEN``; none by default."""
-    return os.environ.get(ENV_API_TOKEN, "").strip()
+    raw = os.environ.get(ENV_API_TOKEN)
+    if raw is None:
+        return ""
+    token = raw.strip()
+    if not token:
+        # Set-but-blank (an empty template expansion) must not read as "no token configured":
+        # that would silently serve every endpoint without authentication, unlike
+        # OPTICS_API_TOKENS, whose nameless list already refuses below.
+        raise OpticsError(Code.E0501, f"{ENV_API_TOKEN} is set but blank; give it a token or unset it")
+    return token
 
 
 def api_callers() -> dict[str, str]:
@@ -164,11 +173,11 @@ class TokenGuard:
             return
         try:
             callers = api_callers()
+            shared = api_token()
         except OpticsError as e:
             internal_logger.error("Refusing a request: %s", e)
             await JSONResponse({"detail": "The server's API tokens are misconfigured"}, status_code=500)(scope, receive, send)
             return
-        shared = api_token()
         if not callers and not shared:
             await self.app(scope, receive, send)
             return
