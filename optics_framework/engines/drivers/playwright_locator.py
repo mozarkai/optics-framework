@@ -48,17 +48,20 @@ _BATCH_PROBE_JS = r"""(els, arg) => {
     const rects = (""" + VISIBLE_RECTS_JS + r""")(els, arg.onScreen);
     const norm = (s) => (s == null ? "" : String(s).replace(/\s+/g, " ").trim());
     const fullText = (el) => norm(el.innerText !== undefined ? el.innerText : el.textContent);
+    const labelledByText = (el) => {
+        const labelledby = el.getAttribute("aria-labelledby");
+        if (!labelledby) return "";
+        return labelledby.split(/\s+/).filter(Boolean).map((id) => {
+            const ref = el.ownerDocument.getElementById(id);
+            return ref ? ref.textContent : "";
+        }).join(" ");
+    };
     const labelText = (el) => {
+        if (el.tagName === "LABEL") return "";  // get_by_label returns the labelled control, never the label
         const aria = el.getAttribute("aria-label");
         if (aria) return aria;
-        const labelledby = el.getAttribute("aria-labelledby");
-        if (labelledby) {
-            const t = labelledby.split(/\s+/).filter(Boolean).map((id) => {
-                const ref = el.ownerDocument.getElementById(id);
-                return ref ? ref.textContent : "";
-            }).join(" ");
-            if (norm(t)) return t;
-        }
+        const by = labelledByText(el);
+        if (norm(by)) return by;
         if (el.id) for (const lab of el.ownerDocument.querySelectorAll("label")) if (lab.htmlFor === el.id) return lab.textContent;
         const wrap = el.closest("label");
         return wrap ? wrap.textContent : "";
@@ -66,8 +69,12 @@ _BATCH_PROBE_JS = r"""(els, arg) => {
     const accName = (el) => {
         const aria = el.getAttribute("aria-label");
         if (aria) return aria;
-        if (el.tagName === "INPUT") return el.value || el.getAttribute("alt") || "";
-        return el.innerText !== undefined ? el.innerText : el.textContent || "";
+        const by = labelledByText(el);
+        if (norm(by)) return by;
+        if (el.tagName === "INPUT") return el.value || el.getAttribute("alt") || el.getAttribute("title") || "";
+        const own = el.innerText !== undefined ? el.innerText : el.textContent || "";
+        const alts = Array.from(el.querySelectorAll("img")).map((img) => img.getAttribute("alt") || "").join(" ");
+        return norm(own + " " + alts) ? own + " " + alts : el.getAttribute("title") || "";
     };
     const textCache = new Map();
     const fullTextOf = (i) => {
@@ -83,10 +90,13 @@ _BATCH_PROBE_JS = r"""(els, arg) => {
         return accName(el);
     };
     const roleOk = (el, kind) => {
-        if (kind === "button") return el.tagName === "BUTTON" || el.getAttribute("role") === "button"
+        if (kind !== "button" && kind !== "link") return true;
+        if (el.closest('[aria-hidden="true"]')) return false;  // get_by_role skips the hidden subtree
+        const role = el.getAttribute("role");
+        if (role) return role === kind;  // an explicit role replaces the native one
+        if (kind === "button") return el.tagName === "BUTTON"
             || (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase()));
-        if (kind === "link") return (el.tagName === "A" && el.hasAttribute("href")) || el.getAttribute("role") === "link";
-        return true;
+        return el.tagName === "A" && el.hasAttribute("href");
     };
     const isMatch = (el, spec, i) => {
         if (!roleOk(el, spec.kind)) return false;
@@ -102,9 +112,11 @@ _BATCH_PROBE_JS = r"""(els, arg) => {
         const innermost = spec.kind === "text"
             ? matched.filter((i) => !matched.some((j) => j !== i && els[i].contains(els[j])))
             : matched;
-        const visible = innermost.filter((i) => rects[i] !== null);
-        // Ranks within this candidate's own matches, the indexes locator.nth() picks by.
-        return visible.map((_el, rank) => rank);
+        // Positions within this candidate's full match list: the indexes locator.nth() picks by
+        // (a hidden match before a visible one still occupies its position, as in probing).
+        const positions = [];
+        innermost.forEach((elIndex, position) => { if (rects[elIndex] !== null) positions.push(position); });
+        return positions;
     });
 }"""
 

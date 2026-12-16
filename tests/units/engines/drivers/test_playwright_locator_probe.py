@@ -61,10 +61,11 @@ def batched(scope, locators, index=0):
 
 
 def test_the_first_candidate_with_a_visible_match_wins():
-    # Hits are ranks within each candidate's own matches, as locator.nth() counts them.
+    # Hits are positions in each candidate's full match list, as locator.nth() counts them
+    # (the label candidate's second visible match sits at position 2, after a hidden one).
     locators = [FakeLocator("text"), FakeLocator("label"), FakeLocator("button")]
 
-    scope = FakeScope(hits=[[], [0, 1], [0]])
+    scope = FakeScope(hits=[[], [0, 2], [0]])
     match, count = batched(scope, locators)
 
     assert scope.batch_calls == 1  # one evaluate_all for every candidate, not one per candidate
@@ -77,16 +78,16 @@ def test_the_first_candidate_with_a_visible_match_wins():
 def test_an_index_past_one_candidate_falls_through_with_the_same_index():
     locators = [FakeLocator("text"), FakeLocator("label")]
 
-    match, count = batched(FakeScope(hits=[[0], [0, 1]]), locators, index=1)
+    match, count = batched(FakeScope(hits=[[1], [0, 2]]), locators, index=1)
 
-    assert match == ("label", 1)
+    assert match == ("label", 2)
     assert count == 2
 
 
 def test_no_match_counts_only_the_first_candidate_that_matches_anything():
     locators = [FakeLocator("text"), FakeLocator("label")]
 
-    match, count = batched(FakeScope(hits=[[], [0, 1]]), locators, index=5)
+    match, count = batched(FakeScope(hits=[[], [0, 2]]), locators, index=5)
 
     assert match is None
     assert count == 2
