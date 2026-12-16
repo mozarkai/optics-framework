@@ -116,9 +116,15 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
 
 
 def test_live_save_preserves_json_mock_response_clear_mocks_and_virtual_authenticator(tmp_path, driverless_session):
+    from optics_framework.api.action_keyword import ActionKeyword
     from optics_framework.common.runner.data_reader import CSVDataReader
 
     c = _Controller(str(tmp_path), driverless_session())
+    c.keyword_map.update({
+        "use_virtual_authenticator": ActionKeyword.use_virtual_authenticator.__get__(object()),
+        "mock_response": ActionKeyword.mock_response.__get__(object()),
+        "clear_mocks": ActionKeyword.clear_mocks.__get__(object()),
+    })
     c.device = ""
     json_body = '{"error": "down", "items": [1, 2], "note": "a, b"}'
     c.recorded = [
