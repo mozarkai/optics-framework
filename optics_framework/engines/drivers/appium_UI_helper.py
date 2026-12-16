@@ -10,7 +10,7 @@ from optics_framework.common.logging_config import execution_logger, internal_lo
 from optics_framework.common import utils
 from optics_framework.common.error import Code, ElementNotFound, OpticsError
 from optics_framework.common.page_masking import masked_appium_source
-from optics_framework.common.text_match import close_label, holds_words, same_label
+from optics_framework.common.text_match import close_label, holds_phrase, same_label
 from optics_framework.common.xpath_index import XPathIndex
 
 # A resource id goes first: an accessibility description can hold a reading, an id never does.
@@ -407,9 +407,24 @@ def _same_attribute(attr: str, have: str, wanted: str) -> bool:
     return name == have_name and _same_app(package, have_package)
 
 
+# A press that finds no label as written tries these in order, the closest first.
+_NEAR_RULES: tuple[Callable[[str, str], bool], ...] = (same_label, close_label, holds_phrase)
+
+
+def _press_rules(element: str, strict: bool) -> list[Callable[[str, str], bool]]:
+    """The rungs a press tries in order, each given a strategy and a value: ``element`` as written (or a ``pkg/name``
+    suffix), then, unless ``strict``, each of ``_NEAR_RULES``."""
+    exact: list[Callable[[str, str], bool]] = [lambda strategy, value: value == element or _suffix_match(strategy, value, element)]
+    return exact if strict else exact + [lambda _, value, rule=rule: rule(value, element) for rule in _NEAR_RULES]
+
+
+def _warn_replaced(element: str, locator: str) -> None:
+    execution_logger.warning(f"'{element}' is not on the screen as written; using '{locator}'.")
+
+
 def _holds(attr: str, have: str, wanted: str) -> bool:
-    """A resource-id holds ``wanted`` anywhere, as ``btn_login`` in ``btn_login2``; a label holds its whole words."""
-    return wanted in have if attr == "resource-id" else holds_words(have, wanted, ignore_case=False)
+    """A resource-id holds ``wanted`` anywhere, as ``btn_login`` in ``btn_login2``; a label holds a phrase of its words."""
+    return wanted in have if attr == "resource-id" else holds_phrase(have, wanted, ignore_case=False)
 
 
 class XPathUniquenessIndex(XPathIndex):
@@ -581,8 +596,8 @@ class UIHelper:
         return "/".join(simplified)
 
     def find_partial(self, xpath):
-        """The first element the XPath finds once each label must only hold the written words, whole, side by side and in the same case,
-        and each resource-id the written one."""
+        """The first element the XPath finds once each label must only hold the written phrase, whole words side by side in the
+        same case, and each resource-id the written one."""
         wanted, loose = {}, xpath
         for attribute in ("content-desc", "resource-id", "name", "value", "label", "text"):
             value = self.extract_attribute(xpath, attribute)
@@ -659,20 +674,17 @@ class UIHelper:
         return None
 
     def get_locator_and_strategy(self, element, strict: bool = False):
-        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized, else with typos."""
+        """The first element whose label is ``element`` as written, else, unless ``strict``, once normalized, with typos, or
+        holding ``element`` as a phrase of two or more words."""
         _, time_stamp = self.get_page_source()
         strategies = ["text", "resource-id", "content-desc", "name", "value", "label", "hint", *dom_strategies(self.root)]
-        exact = self._first_match(
-            strategies, time_stamp, lambda strategy, value: value == element or _suffix_match(strategy, value, element)
-        )
-        if exact is not None or strict:
-            return exact
-        near = self._first_match(strategies, time_stamp, lambda _, value: same_label(value, element)) or self._first_match(
-            strategies, time_stamp, lambda _, value: close_label(value, element)
-        )
-        if near is not None:
-            execution_logger.warning(f"'{element}' is not on the screen as written; using '{near['locator']}'.")
-        return near
+        for loose, rule in enumerate(_press_rules(element, strict)):
+            found = self._first_match(strategies, time_stamp, rule)
+            if found is not None:
+                if loose:
+                    _warn_replaced(element, found["locator"])
+                return found
+        return None
 
     def get_view_locator(self, strategy, locator):
         """The full XPath of the first element whose ``strategy`` attribute equals ``locator``, as Appium accepts it."""
@@ -749,22 +761,20 @@ class UIHelper:
         strategy = desired_match["strategy"]
         locator = desired_match["value"]
         if desired_match["loose"]:
-            execution_logger.warning(f"'{element}' is not on the screen as written; using '{locator}'.")
-        same_value = [tree.getpath(n) for n in self._nodes_with(strategy, locator)]
-        node_path = tree.getpath(desired_match["node"])
-        occurrence = same_value.index(node_path) + 1 if node_path in same_value else 1
-
+            _warn_replaced(element, locator)
         internal_logger.debug(f"Returning strategy: {strategy}, locator: {locator}")
-        return {"strategy": strategy, "locator": locator, "count": len(matches), "occurrence": occurrence}
+        return {"strategy": strategy, "locator": locator, "count": len(matches), "occurrence": self._occurrence(tree, desired_match)}
+
+    def _occurrence(self, tree, match: dict) -> int:
+        """Which of the nodes holding the match's value the match is, counted from 1."""
+        same_value = [tree.getpath(node) for node in self._nodes_with(match["strategy"], match["value"])]
+        node_path = tree.getpath(match["node"])
+        return same_value.index(node_path) + 1 if node_path in same_value else 1
 
     @staticmethod
     def _index_matches(tree, all_elements: list, element: str, strict: bool) -> list:
-        """One match per node: exact (or ``pkg/name`` suffix), else, unless ``strict``, the same label once normalized,
-        else with typos. Like a press without an index, never a label that only holds the words."""
-        rules: list[Callable[[str, str], bool]] = [lambda strategy, value: value == element or _suffix_match(strategy, value, element)]
-        if not strict:
-            rules += [lambda _, value: same_label(value, element), lambda _, value: close_label(value, element)]
-        for loose, rule in enumerate(rules):
+        """One match per node, from the first rung of ``_press_rules`` that matches any."""
+        for loose, rule in enumerate(_press_rules(element, strict)):
             # A node matched through two attributes (text and content-desc) is one element.
             unique: dict = {}
             for elem in all_elements:
