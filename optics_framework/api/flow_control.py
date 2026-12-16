@@ -1,5 +1,5 @@
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Optional, Any, Tuple, Callable, List
 import ast
 import itertools
@@ -1378,7 +1378,7 @@ class FlowControl:
         if isinstance(value, date):
             return value.isoformat()
         if isinstance(value, dict):
-            return {key: FlowControl._iso_dates(item) for key, item in value.items()}
+            return {FlowControl._iso_dates(key): FlowControl._iso_dates(item) for key, item in value.items()}
         if isinstance(value, list):
             return [FlowControl._iso_dates(item) for item in value]
         return value
@@ -1568,7 +1568,10 @@ class FlowControl:
         elements = self._get_or_create_session_elements()
         for value in values:
             if len(value) >= min_length:
-                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1], requests.utils.requote_uri(value)})
+                elements.secrets.update({value, repr(value)[1:-1], json.dumps(value)[1:-1]})
+                # A lone surrogate, half of an emoji, has no UTF-8 bytes, so no URL can carry the value.
+                with suppress(UnicodeEncodeError):
+                    elements.secrets.add(requests.utils.requote_uri(value))
         use_secrets(elements.secrets)
 
     def _write_api_log(self, log_file_path, method, url, headers, body, response, elapsed_ms):

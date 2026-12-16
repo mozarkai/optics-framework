@@ -106,6 +106,9 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
     pytest.param({}, {"body": '{"max": 1e999}'}, {"Content-Type": _JSON}, b'{"max": 1e999}', id="out_of_range_number_text_body"),
     pytest.param({}, {"body": '{"n": 1e2}'}, {"Content-Type": _JSON}, b'{"n": 1e2}', id="exponent_number_text_body"),
     pytest.param({}, {"body": "null"}, {"Content-Type": _JSON}, b"null", id="null_text_body"),
+    # A secret the text escapes as half of an emoji is learned without stopping the call.
+    pytest.param({}, {"body": '{"password": "the-pass\\ud83dword"}'}, {"Content-Type": _JSON}, rb'{"password": "the-pass\ud83dword"}',
+                 id="secret_with_a_lone_surrogate_escape"),
     pytest.param({}, {}, {"Content-Type": None}, None, id="omitted_body"),
     # Under a content type that is not JSON, the text is the body.
     pytest.param({}, {"headers": {"content-type": _FORM}, "body": "sku=A1&qty=${qty}"}, {"Content-Type": _FORM}, b"sku=A1&qty=2",
@@ -124,6 +127,7 @@ _Dumper.add_representer(_Unquoted, lambda dumper, text: dumper.represent_scalar(
     # Unquoted, YAML reads these as a date and a timestamp.
     pytest.param({}, {"body": {"checkin": datetime.date(2026, 12, 24), "at": [datetime.datetime(2026, 12, 24, 9, 30)]}},
                  {"Content-Type": _JSON}, {"checkin": "2026-12-24", "at": ["2026-12-24T09:30:00"]}, id="date_and_timestamp_body"),
+    pytest.param({}, {"body": {datetime.date(2026, 12, 24): "open"}}, {"Content-Type": _JSON}, {"2026-12-24": "open"}, id="date_key_body"),
 ])
 def test_an_api_call_sends_what_its_file_writes(tmp_path, backend, collection_headers, request_fields, sent_headers, sent_body):
     _project(tmp_path, backend.server_port, collection_headers, request_fields)
