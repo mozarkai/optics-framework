@@ -5,7 +5,6 @@ import difflib
 import functools
 import inspect
 import io
-import itertools
 import math
 import re
 import shlex
@@ -791,7 +790,7 @@ def _locator_secrets(secrets: Collection[str]) -> set[str]:
     for value in secrets:
         if len(value) >= LEARNED_SECRET_MIN_LENGTH:
             forms.add(css_id_value(value))
-            forms.add(utils.xpath_literal(value))
+            forms.add(utils.xpath_concat_value(value))
     return forms
 
 
@@ -892,6 +891,8 @@ class Recorder:
             rows.append((row.keyword, {**row.replay, **moved}))
 
         elements, aliases, notes = self._export_elements(exported, held, secrets)
+        if exported and not elements:
+            return "", "", notes
         modules = []
         for keyword, params in rows:
             values = {key: _export_value(v, aliases) for key, v in params.items()}
@@ -909,8 +910,11 @@ class Recorder:
     ) -> tuple[list[list[str]], dict[str, str], list[str]]:
         # A generated name can contain the label of the very locator we are hiding.
         taken = {*self.existing, *exported, *secrets}
-        candidates = (f"item_{i}" for i in itertools.count(1))
-        names = (n for n in candidates if n not in taken and not saved_as_secret(n, secrets))
+        # Short names cannot contain an embedded secret long enough to match.
+        # Allow one candidate for each occupied name plus one for every row.
+        limit = min(len(taken) + len(exported), 16 ** (LEARNED_SECRET_MIN_LENGTH - 2) - 1)
+        candidates = (f"v{i:x}" for i in range(1, limit + 1))
+        names = (n for n in candidates if n not in taken)
         locator_secrets = _locator_secrets(secrets)
         notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
         elements = []
@@ -918,7 +922,10 @@ class Recorder:
         for name, values in exported.items():
             safe = [] if name in held else [v for v in values if not saved_as_secret(v, locator_secrets, literal=True)]
             if saved_as_secret(name, secrets) or (name not in held and not safe):
-                aliases[name] = next(names)
+                alias = next(names, None)
+                if alias is None:
+                    return [], {}, ["Recording withheld because no safe element name was available."]
+                aliases[name] = alias
             shown = aliases.get(name, name)
             elements.append([shown, *(safe or [REDACTED])])
             if name in held:

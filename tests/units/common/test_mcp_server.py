@@ -552,38 +552,40 @@ def test_steps_identify_locators_that_need_repair_without_masking_replay_names(d
     desktop.rows.append(_row(label, "button"))
     replies = _calls(("tap", {"target": label}), _answer("@:private-answer"))
     assert not any(reply.is_error for reply in replies)
-    elements.secrets.add(label)
+    elements.secrets.update({label, "v1"})
     monkeypatch.setattr(logging_config, "_process_order", ("secret_value",))
     steps = _steps_of(S1)
     assert label not in json.dumps(steps)
-    assert "${item_1}" in steps["modules_csv"]
-    assert "item_1,<redacted>" in steps["elements_csv"]
-    assert any("item_1" in note and "locator" in note for note in steps["notes"])
+    assert "${v2}" in steps["modules_csv"]
+    assert "v2,<redacted>" in steps["elements_csv"]
+    assert any("v2" in note and "locator" in note for note in steps["notes"])
     assert "privatecredential_button" in mcp_server._STATES[S1].session.recorder.elements
     assert any("${secret_value}" in note for note in steps["notes"])
 
 
-def test_a_literal_locator_fallback_is_not_a_module_reference(desktop, monkeypatch):
+@pytest.mark.parametrize("locator", ["css=.save", "/hierarchy/save"])
+def test_a_literal_locator_fallback_is_not_a_module_reference(desktop, monkeypatch, locator):
     from optics_framework.common.models import ElementData
 
     elements = ElementData()
     monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
     label = "${unknown}"
-    rid = 'session"fixture-token'
-    button = _row(label, "button")
-    button["loc"] = "css=.save"
-    button["extra"]["resource-id"] = rid
+    token = "session\"fixture-token'abc"
+    button = _row(label, "Button")
+    button["loc"] = locator if locator.startswith("css=") else ""
+    button["locators"] = [locator]
+    button["extra"]["resource-id"] = f"prefix-{token}-suffix"
     desktop.rows.append(button)
     reply, = _calls(("tap", {"target": label}))
     assert not reply.is_error
     before = _steps_of(S1)["elements_csv"]
     assert label in before
     assert "fixture-token" in before
-    elements.secrets.update({label, rid})
+    elements.secrets.update({label, token})
     steps = _steps_of(S1)
     assert label not in json.dumps(steps)
     assert "fixture-token" not in json.dumps(steps)
-    assert "css=.save" in steps["elements_csv"]
+    assert locator in steps["elements_csv"]
     assert any("locator" in note for note in steps["notes"])
 
 
