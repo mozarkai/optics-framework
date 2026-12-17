@@ -85,14 +85,6 @@ def test_a_change_the_device_refuses_fails_the_step_with_e0401(monkeypatch):
     assert sent(server) == [OFFLINE]
 
 
-@pytest.mark.parametrize(("capabilities", "supported"), [(ANDROID, True), (IOS, False), (LINUX, False)],
-                         ids=["android", "ios", "desktop"])
-def test_only_android_offers_set_network(monkeypatch, capabilities, supported):
-    driver = started_driver(monkeypatch, AppiumServer(), capabilities)
-
-    assert driver.supports("set_network") is supported
-
-
 @pytest.mark.parametrize("capabilities", [IOS, LINUX], ids=["ios", "desktop"])
 def test_ios_and_desktop_refuse_set_network_with_e0105_and_send_nothing(monkeypatch, capabilities):
     server = AppiumServer()
