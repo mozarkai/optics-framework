@@ -118,3 +118,17 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")
     assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
+
+
+PASSKEY = """const key = {challenge: new Uint8Array(16), userVerification: 'required'};
+const made = await navigator.credentials.create({publicKey: {...key, rp: {name: 'Shop'},
+  user: {id: new Uint8Array(8), name: 'ada', displayName: 'Ada'}, pubKeyCredParams: [{type: 'public-key', alg: -7}],
+  authenticatorSelection: {residentKey: 'required'}}});
+return (await navigator.credentials.get({publicKey: key})).id === made.id;"""
+
+
+def check_virtual_authenticator_creates_and_uses_passkey(sdk, url):
+    sdk.launch_app(url)
+    sdk.use_virtual_authenticator()
+    signed_in = sdk.execute_script(f"return (async () => {{ {PASSKEY} }})()")
+    assert signed_in is True
