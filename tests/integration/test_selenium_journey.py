@@ -505,12 +505,12 @@ def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, browser_
 def test_wait_filters_the_status_and_method_and_reports_the_response_seen(tmp_path, browser_server, shop):
     project = _network_project(tmp_path, browser_server, shop, [
         "Press Element,Load broken",
-        "Wait For Response,/api/fail,POST,status=200,timeout=1",
+        "Wait For Response,/api/fail,POST,status=200,timeout=3",
     ])
 
     assert run_project(project, use_printer=False) is False
     failure = _failure(project)
-    assert "No POST 200 response to '/api/fail' came within 1s" in failure
+    assert "No POST 200 response to '/api/fail' came within 3s" in failure
     assert f"GET 500 {shop}/api/fail" in failure
 
 
