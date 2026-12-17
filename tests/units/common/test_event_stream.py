@@ -1,7 +1,9 @@
 import asyncio
 import io
 
+from optics_framework.common import locator_health
 from optics_framework.common.events import Event, EventStatus
+from optics_framework.common.keyword_outcome import LocatorUse, Missed
 from optics_framework.common.runner.event_stream import EventStreamPrinter, OutputMode
 
 
@@ -39,3 +41,15 @@ def test_a_non_breaking_space_in_a_failure_stays_visible(monkeypatch):
     )
     asyncio.run(printer.on_event(failure))
     assert "Price:\\u00a0" in stream.getvalue()
+
+
+def test_plain_stream_appends_fallback_rescue_details():
+    stream = _Stream()
+    printer = EventStreamPrinter(OutputMode.PLAIN, stream)
+    rescued = locator_health.step_extra([
+        LocatorUse("sign_in", "css=#new", 2, 2, (Missed("css=#old", 1, "E0201", 1.5),)),
+    ])
+    asyncio.run(printer.on_event(Event(
+        entity_type="keyword", entity_id="k", name="Press Element", status=EventStatus.PASS, extra=rescued,
+    )))
+    assert "${sign_in} passed on 'css=#new' (locator 2 of 2) after 'css=#old' missed (1.5s)" in stream.getvalue()

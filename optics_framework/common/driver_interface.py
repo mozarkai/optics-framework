@@ -298,6 +298,10 @@ class DriverInterface(ABC):
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
         return not _only_refuses(getattr(type(self), capability))
 
+    def session_notes(self) -> list[str]:
+        """What the driver learned at the start of the session that its user must know, one sentence each."""
+        return []
+
     def _unsupported(self, capability: str) -> NoReturn:
         raise OpticsError(
             Code.E0105,

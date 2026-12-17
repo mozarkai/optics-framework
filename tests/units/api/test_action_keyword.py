@@ -30,6 +30,29 @@ class TestLongPressElement:
         assert (refused.value.code, phone.lookups, phone.holds) == (Code.E0403, [], [])
 
 
+class TestExecuteScript:
+    @pytest.mark.parametrize(("written", "ran"), [
+        pytest.param("mobile: pressKey", ("mobile: pressKey", []), id="a plain script"),
+        pytest.param('{"script": "mobile: pressKey", "args": {"keycode": 3}}', ("mobile: pressKey", [{"keycode": 3}]),
+                     id="the JSON form"),
+        pytest.param('{"script": "a", "script": "b"} // note', ('{"script": "a", "script": "b"} // note', []),
+                     id="text that only starts like JSON"),
+    ])
+    def test_the_step_runs_the_script_it_was_given(self, keywords, written, ran):
+        phone, action = keywords()
+        action.execute_script(written)
+        assert phone.scripts == [ran]
+
+    def test_a_key_written_twice_in_the_json_form_is_refused_before_anything_runs(self, keywords):
+        phone, action = keywords()
+        with pytest.raises(OpticsError) as refused:
+            action.execute_script('{"script": "return 1", "token-9f2a": 1, "token-9f2a": 2}')
+        assert refused.value.code == Code.E0403
+        assert "Execute Script's JSON form: a key is written twice" in refused.value.message
+        assert "token-9f2a" not in refused.value.message
+        assert phone.scripts == []
+
+
 class TestEnterText:
     FIELDS = (Node("field", (5, 50)), Node("field", (50, 20)), Node("field", (50, 80)))
 
