@@ -274,6 +274,8 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
             return 302, (("Location", "/dashboard"), ("Set-Cookie", "sid=new-secret-cookie; Path=/")), None
         if path == "/login-307":
             return 307, (("Location", "/dashboard"),), None
+        if path == "/logout":
+            return 302, (("Location", "/dashboard"), ("Set-Cookie", "sid=; Max-Age=0; Path=/")), None
         return 200, (), {"method": method, "path": path}
 
     srv = _start_server(responder)
@@ -293,14 +295,19 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
                                     "endpoint": "/login-302",
                                     "request": {
                                         "method": "POST",
-                                        "headers": {"X-Api-Key": "same-origin-key", "Cookie": "sid=old-cookie"},
+                                        "headers": {"X-Api-Key": "same-origin-key", "Cookie": "sid=old-cookie; theme=dark"},
                                         "timeout": 2,
                                     },
+                                },
+                                "logout": {
+                                    "name": "Logout",
+                                    "endpoint": "/logout",
+                                    "request": {"method": "GET", "headers": {"Cookie": "sid=old-cookie; theme=dark"}, "timeout": 2},
                                 },
                                 "r307": {
                                     "name": "R307",
                                     "endpoint": "/login-307",
-                                    "request": {"method": "POST", "body": {"k": "v"}, "timeout": 2},
+                                    "request": {"method": "POST", "headers": {"Cookie": "sid=kept-cookie"}, "body": {"k": "v"}, "timeout": 2},
                                 },
                             },
                         }
@@ -314,7 +321,7 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
             assert resp.json()["data"]["body"] == {"method": "GET", "path": "/dashboard"}
             second_headers = srv.requests_seen[1][2]
             assert second_headers["x-api-key"] == "same-origin-key"
-            assert second_headers.get("cookie") == "sid=new-secret-cookie"
+            assert second_headers.get("cookie") == "theme=dark; sid=new-secret-cookie"
             session = expose_api.session_manager.get_session(session_id)
             assert session is not None
             assert "new-secret-cookie" in session.elements.secrets
@@ -322,6 +329,10 @@ def test_same_origin_redirect_preserves_headers_and_cookies_and_honors_302_vs_30
             resp307 = _invoke(client, session_id, "internal.r307")
             assert resp307.status_code == 200, resp307.text
             assert resp307.json()["data"]["body"] == {"method": "POST", "path": "/dashboard"}
+            assert [headers.get("cookie") for _, _, headers in srv.requests_seen[2:]] == ["sid=kept-cookie", "sid=kept-cookie"]
+
+            assert _invoke(client, session_id, "internal.logout").status_code == 200
+            assert srv.requests_seen[-1][2].get("cookie") == "theme=dark"
         finally:
             client.delete(f"/v1/sessions/{session_id}/stop")
     finally:
