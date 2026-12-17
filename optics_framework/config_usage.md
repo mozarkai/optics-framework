@@ -378,6 +378,13 @@ decision_models:
       model: gemini-2.5-flash
 ```
 
+### nl_agent.assert_on_done
+- What it does: In `optics live`, append a final `Assert Presence` to a verified natural-language recording, after step curation. It is off by default. Only goal checks that can be represented by existing presence locators are recorded; the run reports when other checks need to be added manually (for example, absence checks or literal text containing an unsupported `|` separator).
+```yaml
+nl_agent:
+  assert_on_done: true
+```
+
 ### project_path
 - What it does: Root directory for test project files.
 ```bash
