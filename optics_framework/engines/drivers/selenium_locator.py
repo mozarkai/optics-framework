@@ -63,7 +63,10 @@ def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_scre
         if visible_only and matches:
             flags = webdriver.execute_script(_VISIBLE_FLAGS, matches, on_screen, file_inputs)
             matches = [match for match, shown in zip(matches, flags) if shown]
-    except (InvalidSelectorException, StaleElementReferenceException):
+    except InvalidSelectorException:
+        return []
+    except StaleElementReferenceException:
+        poll_wait.read_failed()
         return []
     return matches
 
