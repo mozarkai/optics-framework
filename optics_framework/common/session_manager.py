@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 import importlib.util
 import os
 import shutil
@@ -233,31 +234,57 @@ class Session:
                 raise OpticsError(code, message=f"Device {identifier} did not connect", cause=error) from error
             connected()
 
-    def _case_driver(self) -> DriverInterface:
-        instances = self.driver.instances if self.driver else ()
-        if len(instances) != 1:
-            raise OpticsError(Code.E0501, "case_isolation requires exactly one driver per device.")
-        return instances[0]
+    def _case_drivers(self) -> list[DriverInterface]:
+        drivers = self.driver.instances if self.driver else []
+        if not drivers:
+            raise OpticsError(Code.E0501, "A fresh session needs a driver, and this device has none.")
+        return drivers
+
+    def _start_first_driver(self) -> None:
+        """Start the first driver that can, and end the session that each driver after it holds, so a step that falls
+        back to one finds nothing of the case before."""
+        drivers = self._case_drivers()
+        for number, driver in enumerate(drivers, 1):
+            try:
+                driver.start_isolated_case()
+            except Exception:
+                # A start that failed half way can leave the session of the case before open, and a later step that
+                # falls back to this driver would use it: end it, so that step starts a new one.
+                with suppress(Exception):
+                    driver.terminate()
+                if number == len(drivers):
+                    raise
+                internal_logger.warning("%s could not start a fresh session; trying the next driver", type(driver).__name__)
+                continue
+            for spare in drivers[number:]:
+                spare.terminate()
+            return
 
     def validate_case_isolation(self) -> None:
         for part in self.devices.values() if self.devices else (self,):
             try:
-                part._case_driver().validate_case_isolation()
+                for driver in part._case_drivers():
+                    driver.validate_case_isolation()
             except OpticsError as error:
                 prefix = f"Device {part.device}: " if part.device else ""
                 raise OpticsError(Code.E0501, f"{prefix}{error.message}") from error
 
+    def start_fresh(self) -> None:
+        """Start this session's browser afresh, for a caller that already holds its device, as the step around a keyword
+        does: ``on_device`` takes a lock that the same thread cannot take twice."""
+        try:
+            self._start_first_driver()
+        except Exception as error:
+            device = f" on device {self.device}" if self.device else ""
+            raise OpticsError(
+                Code.E0102, f"Could not start a fresh session for the case{device}",
+                cause=error, meta={"device": self.device} if self.device else None,
+            ) from error
+
     def start_isolated_case(self, devices: set[str] | None) -> None:
         parts = (self,) if devices is None else (part for name, part in self.devices.items() if name in devices)
         for part in parts:
-            try:
-                part.on_device(part._case_driver().start_isolated_case)
-            except Exception as error:
-                device = f" on device {part.device}" if part.device else ""
-                raise OpticsError(
-                    Code.E0102, f"Could not start a fresh session for the case{device}",
-                    cause=error, meta={"device": part.device} if part.device else None,
-                ) from error
+            part.on_device(part.start_fresh)
 
     def _artifact_drivers(self) -> Iterator[tuple["Session", DriverInterface, str]]:
         for part in self.devices.values() if self.devices else (self,):

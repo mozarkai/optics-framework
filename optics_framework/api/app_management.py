@@ -39,6 +39,7 @@ class AppManagement:
 
     def __init__(self, builder: OpticsBuilder):
         self.driver: InstanceFallback = builder.get_driver()
+        self._session = builder.session
         self._config = builder.session_config
         self._event_sdk = builder.event_sdk
         if self.driver is None:
@@ -120,6 +121,20 @@ class AppManagement:
         EventSDK events are flushed when the owning Optics session ends.
         """
         self.driver.terminate()
+
+    def start_fresh_session(self) -> None:
+        """
+        Starts a fresh session on the device in use, so the next steps see nothing that the steps before left there.
+
+        A web browser opens with a new profile: no cookies, site storage or tabs. Open the page with Launch App
+        afterwards. Stored values, data on the app's server and files on this computer stay.
+
+        Refused, and nothing is reset, when the session is not Optics' own to reset: a browser that Optics attached
+        to, a profile that is kept, or a driver that cannot start afresh, such as Appium.
+        """
+        for driver in self.driver.instances:
+            driver.validate_case_isolation()
+        self._session.start_fresh()
 
     def force_terminate_app(self, app_name: str, event_name: Optional[str] = None) -> None:
         """

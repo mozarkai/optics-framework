@@ -504,6 +504,7 @@ class SessionConfig(BaseModel):
     strict_element_match: Optional[bool] = None
     ocr_while_waiting: Optional[bool] = None
     fallbacks_while_waiting: Optional[bool] = None
+    case_isolation: Optional[bool] = None  # a server session has no test cases, so true is refused
     popup_rules: List[Dict[str, Any]] = []
     modules_csv: str = ""  # module_name,module_step,param_n rows, for a popup rule that runs a module
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
@@ -829,6 +830,14 @@ async def create_session(config: SessionConfig):
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
 
 
+def _refuse_case_isolation(config: SessionConfig) -> None:
+    if config.case_isolation:
+        raise OpticsError(
+            Code.E0501, "case_isolation has no effect here: a server session does not know where a test case starts",
+            hint="Remove it, and send the keyword Start Fresh Session where each test case starts.",
+        )
+
+
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
     """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     server_state.refuse_new_session()
@@ -842,6 +851,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         image_detection = normalized.get(KEY_IMAGE_DETECTION, [])
         ai_self_heal, llm_models = _resolve_self_heal_settings(config)
 
+        _refuse_case_isolation(config)
         if config.project_path and not server_reads_allowed:
             raise OpticsError(Code.E0501, "project_path names a server folder; upload templates with POST /v1/sessions/{session_id}/templates instead")
         devices = await asyncio.to_thread(config.device_entries)
