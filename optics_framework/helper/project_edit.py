@@ -22,7 +22,7 @@ from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import SENSITIVE_PREFIX
 from optics_framework.common.models import DeviceStep
 from optics_framework.common.runner.data_reader import (
-    CSVDataReader, YAMLDataReader, is_element_id_column, parse_module_step,
+    CSVDataReader, YAMLDataReader, column_keys, is_element_id_column, param_columns, parse_module_step,
 )
 from optics_framework.common.runner.step_params import split_params_by_signature
 from optics_framework.common.utils import SKIP_SCAN_DIRS, escape_csv_value, skip_scan_dir
@@ -418,10 +418,11 @@ class _CsvEdit:
         found = _NEWLINE.search(text)
         self.newline = found.group() if found else newline
         self.records = list(self._records())
-        self.header = [cell.strip().lower() for cell in self.records[0][2]] if self.records else []
+        self.header = column_keys(self.records[0][2]) if self.records else []
+        self.width = len(self.records[0][2]) if self.records else 0
         rows = self.records[1:]
         self.quote_all = bool(rows) and all(self._raw(start, end) == self._row(cells, csv.QUOTE_ALL) for start, end, cells in rows)
-        self.padded = bool(rows) and all(len(cells) == len(self.header) for _, _, cells in rows)
+        self.padded = bool(rows) and all(len(cells) == self.width for _, _, cells in rows)
         self.new = bool(new_kind)
         if new_kind:
             self._start(CSV_HEADERS[new_kind])
@@ -459,7 +460,9 @@ class _CsvEdit:
             cells = [row.get(column, "") for column in self.header]
             if more:
                 cells += list(more)
-            elif not self.padded:
+            elif self.padded:
+                cells += [""] * (self.width - len(cells))
+            else:
                 while cells and not cells[-1]:
                     cells.pop()
             lines.append(self._row(cells, csv.QUOTE_ALL if self.quote_all else csv.QUOTE_MINIMAL))
@@ -469,7 +472,8 @@ class _CsvEdit:
         """A new file's header row."""
         self.text = self._row(header, csv.QUOTE_MINIMAL) + self.newline
         self.records = list(self._records())
-        self.header = [cell.lower() for cell in header]
+        self.header = column_keys(header)
+        self.width = len(header)
         self.padded, self.quote_all = False, False
 
     def _after(self, column: str, name: str) -> int | None:
@@ -480,21 +484,23 @@ class _CsvEdit:
             return ends[-1]
         return self.records[-1][1] if self.records else None
 
-    def _spread(self, values: Sequence[str], is_column: Callable[[str], bool]) -> tuple[dict[str, str], list[str]]:
-        """Values in the header's columns of one family, in order; those past them as cells after the last column."""
-        columns = [column for column in self.header if is_column(column)]
+    @staticmethod
+    def _spread(values: Sequence[str], columns: Sequence[str]) -> tuple[dict[str, str], list[str]]:
+        """Values in ``columns``, in order; those past them as cells after the last column."""
         return dict(zip(columns, values)), list(values[len(columns):])
 
     def add_steps(self, module: str, steps: Sequence[tuple[str, list[str]]], _modules: set[str]) -> str:
         rows, extra = [], []
         for keyword, tokens in steps:
-            cells, more = self._spread([escape_csv_value(token) for token in tokens], lambda c: c.startswith("param_"))
+            cells, more = self._spread([escape_csv_value(token) for token in tokens], param_columns(self.header))
             rows.append({"module_name": module, "module_step": keyword, **cells})
             extra.append(more)
         return self._write(rows, extra, self._after("module_name", module))
 
     def add_element(self, name: str, locators: list[str]) -> str:
-        cells, more = self._spread([escape_csv_value(locator) for locator in locators], is_element_id_column)
+        cells, more = self._spread(
+            [escape_csv_value(locator) for locator in locators], [column for column in self.header if is_element_id_column(column)]
+        )
         return self._write([{"element_name": name, **cells}], [more], None)
 
     def add_test_step(self, test_case: str, module: str, device: str) -> str:
