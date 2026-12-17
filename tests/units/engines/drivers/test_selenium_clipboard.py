@@ -119,13 +119,10 @@ def test_ending_a_session_empties_the_clipboard_only_when_it_used_it(
     assert any("may still hold" in text for _, text in internal_log) is warned
 
 
-def test_only_a_headed_browser_uses_its_machine_clipboard():
-    assert session(args=()).uses_host_clipboard() is True
-
-
 @pytest.mark.parametrize(
     ("chrome_options", "host"),
     [
+        ({"args": []}, True),
         ({"args": ["--headless"]}, False),
         ({"args": ["--headless=new"]}, False),
         ({"args": ["--headless=false"]}, True),
@@ -134,6 +131,7 @@ def test_only_a_headed_browser_uses_its_machine_clipboard():
         ({"args": "not-a-list"}, True),
     ],
     ids=[
+        "headed",
         "headless",
         "headless=new",
         "bogus headless=false",
