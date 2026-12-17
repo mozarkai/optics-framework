@@ -962,6 +962,7 @@ class StrategyManager:
         later = _as_looked_up(later)
         reading = _ReadDuringPolls(self, strategies, effective_element, element_type, index, use_aoi)
         for strategy in strategies:
+            poll_wait.check_stopped()  # OCR and image matching read for seconds without a poll
             execution_logger.debug(f"Trying strategy: {type(strategy).__name__} for element: {effective_element}")
             try:
                 with _ending_on(strategy, later):
