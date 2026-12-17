@@ -351,6 +351,12 @@ json_log: true
 json_path: "./logs/test_logs.json"
 ```
 
+### save_trajectory
+- What it does: Makes `optics execute` write the run as `trajectory.json` in the output folder, in the [ATIF](https://docs.harborframework.com/agents/atif) format, to study a run or train a model on it. It holds each step of each test case, the keywords that a loop, a condition or a module ran inside it, the screen it left as text, and each AI self-heal with the model's reasoning. Secret values are written as `<redacted>`, and so is typed text when nothing shows that its field is not secret: text typed inside a loop, a condition or a module, by self-heal, or by a step whose screen cannot be read before or after it. Each step reads the screen once more, so the run takes longer. With `--on`, each device's folder gets its own file. `optics dry_run` writes none. Off by default.
+```bash
+save_trajectory: true
+```
+
 ## Execution Settings
 ### ocr_while_waiting
 - What it does: While a web find-element lookup waits for a text, reads the screen with a local OCR engine and acts on a hit once the text is still in place on a new screenshot. Text only OCR can see (a canvas, an image) is then found in about a second instead of after `element_timeout_ms`. With it on, OCR-visible text wins over a page element that appears after about the first second. On by default; set to `false` to turn off. Cloud OCR engines are never read early.

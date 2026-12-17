@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
@@ -22,7 +22,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
+from optics_framework.common import api_schema, expression, fallback, http_secrets, keyword_outcome, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
@@ -332,6 +332,14 @@ def _append_har_entry(path: str, entry: bytes) -> None:
         f.write(HAR_HEADER + entry + HAR_TRAILER)
 
 
+def _with_held(elements: ElementData, params: Iterable[Any]) -> Iterator[Any]:
+    """``params`` and what each variable in them holds; read only once a step is refused."""
+    for param in params:
+        yield param
+        for ref in utils.var_refs(str(param)):
+            yield from elements.get_element(ref.name.strip()) or []
+
+
 class StepFailed(OpticsError):
     """A step inside a module failed; ``steps`` is the path from the outermost module down to that step."""
 
@@ -477,12 +485,16 @@ class FlowControl:
         params, store_as = utils.split_store_as(params)
 
         def attempt(combo: tuple[Any, ...]) -> Any:
-            positional, named = step_arguments(method, combo, elements)
-            bind_params(keyword, method, positional, named)
+            with keyword_outcome.refusing(_with_held(elements, combo)):
+                positional, named = step_arguments(method, combo, elements)
+                bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
+            keyword_outcome.called(method, positional, named, nested=True)
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
-        return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")
+        with keyword_outcome.refusing(_with_held(elements, params)):
+            candidates = step_candidates(method, params, elements)
+        return fallback.run(candidates, attempt, f"keyword '{keyword}'")
 
     def _execute_single_keyword(
         self, module_name: str, keyword: str, params: List[Any]

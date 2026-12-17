@@ -1095,6 +1095,11 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
     Optional template_images: names to base64 image data for vision-based keywords.
     Returns execution status and result.
     """
+    return await run_session_keyword(session_id, request, HealRecord())
+
+
+async def run_session_keyword(session_id: str, request: ExecuteRequest, heals: HealRecord) -> ExecutionResponse:
+    """the keyword endpoint for a caller in this process, which reads the trajectories of its heals from ``heals``."""
     session = _require_session(session_id)
 
     if request.mode != MODE_KEYWORD or not request.keyword:
@@ -1113,7 +1118,6 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         ).model_dump())
 
         _one_device(session)
-        heals = HealRecord()
         keywords = build_keywords(session, popups=PopupRun(), heals=heals)
 
         keyword_slug = "_".join(request.keyword.split()).lower()

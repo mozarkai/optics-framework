@@ -13,6 +13,7 @@ import sys
 import logging
 from collections import Counter
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any, AsyncIterable, AsyncIterator, Callable, Dict, List, NoReturn, Optional
 import pytest
 from optics_framework.api.flow_control import StepFailed
@@ -60,6 +61,8 @@ from optics_framework.common.runner.step_params import (
 )
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.popup_guard import PopupRun, Verdict
+from optics_framework.common.runner.run_trajectory import RunTrajectory, StepRun
+from optics_framework.common.screen_snapshot import read_screen
 from optics_framework.common.strategies import StrategyManager
 from optics_framework.common import fallback, keyword_outcome, locator_health, utils
 from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
@@ -321,6 +324,7 @@ def run_step(name: str, method: Callable, candidates: list[list[Any]], elements:
     def attempt(combo: fallback.Combo) -> dict[str, str]:
         positional, keywords = step_arguments(method, combo, elements)
         bind_params(name, method, positional, keywords)
+        keyword_outcome.called(method, positional, keywords)
         return utils.call_and_store(elements, method, positional, keywords, store_as)[1]
 
     return fallback.run(candidates, attempt, f"keyword '{name}'")
@@ -362,6 +366,7 @@ class TestRunner(Runner):
         *,
         popup_run: PopupRun,
         heals: HealRecord,
+        trace: RunTrajectory | None = None,
     ) -> None:
         self.session = session
         self.screen = session
@@ -381,6 +386,8 @@ class TestRunner(Runner):
         self.popup_run = popup_run
         self.heals = heals
         self.locator_health = locator_health.LocatorHealth()
+        self._trace = trace
+        self._outcome: keyword_outcome.Outcome | None = None
         self._project_names: Counter[str] | None = None
         if hasattr(self.modules, "modules"):
             execution_logger.debug(
@@ -397,8 +404,11 @@ class TestRunner(Runner):
             return param
 
     def _step_label(self, keyword: KeywordNode) -> str:
+        return mask_secrets(self._unmasked_label(keyword))
+
+    def _unmasked_label(self, keyword: KeywordNode) -> str:
         params = [str(self._safe_resolve_param(param)) for param in keyword.params]
-        return mask_secrets(f"{keyword.name} ({', '.join(params)})" if params else keyword.name)
+        return f"{keyword.name} ({', '.join(params)})" if params else keyword.name
 
     def _initialize_test_state(self) -> None:
         def _init_keywords(module_node):
@@ -698,6 +708,7 @@ class TestRunner(Runner):
     ):
         try:
             with keyword_outcome.capture() as outcome:
+                self._outcome = outcome
                 stored, healed = self._run_step(keyword_node.name, method, param_candidates, store_as)
         except Exception as exc:
             await self._handle_keyword_failure(
@@ -985,11 +996,46 @@ class TestRunner(Runner):
             if dry_run:
                 passed = await self._dry_run_step(current, module_node, test_case_result)
             else:
+                self._outcome = None
+                # read before the step, which can store over a value it names; the trajectory masks it whole
+                label = self._unmasked_label(current) if self._trace else ""
                 passed = await self._execute_keyword(current, module_node, test_case_result)
+                if self._trace is not None:
+                    self._trace_step(self._trace, label, current, self._find_result(test_case_result.name, module_node, current.id))
             if not passed:
                 return False
             current = current.next
         return True
+
+    def _trace_step(self, trace: RunTrajectory, label: str, keyword_node: KeywordNode, result: Any) -> None:
+        """add the step to the run's trajectory; one that cannot be added is logged and never fails the run."""
+        outcome = self._outcome or keyword_outcome.Outcome()
+        try:
+            run = StepRun(
+                keyword_node, label, result.status, result.reason, self._device, outcome.calls,
+                outcome.silent, result.stored, self.heals.take_trajectories(), outcome.refused,
+            )
+            trace.step(run, self._read_rows() if outcome.calls else None)
+        except Exception as e:
+            internal_logger.warning("Step '%s' left out of the trajectory: %s", keyword_node.name, e)
+
+    def _read_rows(self) -> list[dict] | None:
+        """the rows of the current device's screen, or None when it cannot be read, as after a step closed the app."""
+        try:
+            if not self._screen_readable(self.screen):
+                return None
+            return read_screen(SimpleNamespace(
+                strategy_manager=self._strategy_manager(self.screen), element_source=self.screen.optics.get_element_source(),
+            ))
+        except Exception as e:
+            internal_logger.debug("Screen for the trajectory unreadable: %s", e)
+            return None
+
+    def _write_trajectory(self) -> None:
+        if self._trace is not None:
+            stores = [self.elements, *(screen.elements for screen, _ in self._devices.values())]
+            secrets = set().union(*(store.secrets for store in stores if store is not None))
+            self._trace.write(self.config.execution_output_path, self.session_id, secrets)
 
     def _case_entered(self, kind: CaseKind) -> float:
         """The start of what this case can hear: a setup or a test hears what the setups directly before it made the device say."""
@@ -1051,6 +1097,8 @@ class TestRunner(Runner):
             test_case_result, "RUNNING", time.time() - start_time, test_case_result.name
         )
 
+        if self._trace is not None:
+            self._trace.case_started(current.name)
         case_ready = self._start_case_scope(current, dry_run)
         if not (case_ready and await self._run_case_modules(current, test_case_result, dry_run)):
             current.state = State.COMPLETED_FAILED
@@ -1065,6 +1113,8 @@ class TestRunner(Runner):
                 elapsed=time.time() - start_time,
             )
             self._update_status(test_case_result, "FAIL", time.time() - start_time, test_case_result.name)
+            if self._trace is not None:
+                self._trace.case_ended(current.name, "FAIL", self._last_failure_reason)
             # After the result: a waiting device that is slow to answer holds the capture, and must not hold the result.
             if case_ready and not dry_run:
                 self._capture_failure_artifacts(current.name)
@@ -1082,6 +1132,8 @@ class TestRunner(Runner):
         self._update_status(
             test_case_result, "PASS", time.time() - start_time, test_case_result.name
         )
+        if self._trace is not None:
+            self._trace.case_ended(current.name, "PASS", None)
         return test_case_result
 
     async def _run_case_modules(
@@ -1267,6 +1319,7 @@ class TestRunner(Runner):
         finally:
             self._write_failed_steps_elements()
             self._log_summaries()
+            self._write_trajectory()
             if cases is not None:
                 state = self.result_printer.test_state
                 self.result_printer.test_state = {name: result for name, result in state.items() if result.status != "NOT_RUN"}
@@ -1328,6 +1381,7 @@ class PytestRunner(TestRunner):
         *,
         popup_run: PopupRun,
         heals: HealRecord,
+        trace: RunTrajectory | None = None,
     ):
         super().__init__(
             session,
@@ -1337,6 +1391,7 @@ class PytestRunner(TestRunner):
             devices,
             popup_run=popup_run,
             heals=heals,
+            trace=trace,
         )
         self._guard = SetupGuard()
         self._stop: Optional[BaseException] = None
@@ -1397,7 +1452,10 @@ class PytestRunner(TestRunner):
     async def run_all(self, cases: AsyncIterable[TestCaseNode] | None = None) -> None:
         if cases is not None:
             raise OpticsError(Code.E0503, message="The pytest runner runs its own queue and takes no test cases from outside it.")
-        exit_code = await self._run_pytest(list(self._cases), dry_run=False)
+        try:
+            exit_code = await self._run_pytest(list(self._cases), dry_run=False)
+        finally:
+            self._write_trajectory()
         reported_failure = (
             test_context.repeat_recorder.get() is not None
             and any(case.status not in ("PASS", "NOT_RUN") for case in self.result_printer.test_state.values())
