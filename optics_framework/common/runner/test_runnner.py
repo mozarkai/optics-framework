@@ -707,6 +707,8 @@ class TestRunner(Runner):
         keyword_result.stored = stored
         keyword_node.state = State.COMPLETED_PASSED
         self.locator_health.add(outcome.locators, self._device)
+        rescued = locator_health.step_extra(outcome.locators)
+        keyword_result.warning = "; ".join(map(locator_health.describe, locator_health.rescues(rescued)))
         await self._send_event(
             EntityType.KEYWORD,
             keyword_node,
@@ -719,7 +721,7 @@ class TestRunner(Runner):
             stored=stored,
             healed=healed,
             lookups=outcome.lookup_s,
-            rescued=locator_health.step_extra(outcome.locators),
+            rescued=rescued,
         )
         self._update_status(keyword_result, "PASS", time.time() - start_time, test_case_result.name)
         return True
@@ -1278,7 +1280,10 @@ class TestRunner(Runner):
             guard.stop(f"Run stopped by a popup: {self.popup_run.stop}")
 
     def _log_summaries(self) -> None:
-        for line in [*self.popup_run.summary_lines(), *self.locator_health.summary_lines()]:
+        health = self.locator_health.summary_lines()
+        if health:
+            self.result_printer.show_locator_health(health)
+        for line in [*self.popup_run.summary_lines(), *health]:
             execution_logger.info(line)
 
     async def _queued(self) -> AsyncIterator[TestCaseNode]:

@@ -85,13 +85,17 @@ class BatchExecutor(Executor):
                 failed = not all_passed
                 status = EventStatus.PASS if all_passed else EventStatus.FAIL
                 message = "All test cases completed" if all_passed else "Some test cases failed"
+            extra = {"session_id": session.session_id}
+            if health := runner.locator_health.summary_lines():
+                # A pool worker sees first-choice successes too. Rescue events alone would overstate the miss rate.
+                extra["locator_health"] = "\n".join(health)
             await event_manager.publish_event(Event(
                 entity_type=EntityType.EXECUTION,
                 entity_id=session.session_id,
                 name="Execution",
                 status=status,
                 message=message,
-                extra={"session_id": session.session_id}
+                extra=extra
             ))
             return runner.result_printer.test_state
         except Exception as e:

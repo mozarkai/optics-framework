@@ -335,10 +335,11 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
     from playwright.sync_api import sync_playwright
 
     name = 'Quote <b>draft</b>'
+    _write_csv(tmp_path / 'elements.csv', ('Element_Name', 'Element_ID', 'Element_ID_2'), [('review', 'css=#stale', 'css=#review')])
     quote = FIXTURE.with_name('repeat_quote.html').as_uri()
     out = _project(tmp_path, 'single', [(name, 'Review')], [
         ('Review', 'Launch App', quote),
-        ('Review', 'Press Element', 'css=#review'),
+        ('Review', 'Press Element', '${review}'),
         ('Review', 'Assert Presence', 'css=#ready', '0'),
     ])
     config = tmp_path / 'config.yaml'
@@ -352,6 +353,9 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
     event, = [row for row in events if row['entity_type'] == 'flaky_case']
     assert event['name'] == name
     assert event['details']['failing_runs'] == [2, 4]
+    rescue, = event['details']['fallback']
+    assert (rescue['missed'], rescue['passed']) == ('css=#stale', 'css=#review')
+    assert (rescue['passing_runs'], rescue['failing_runs']) == ([1, 3], [2, 4])
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='chrome', headless=True)
         try:
@@ -359,6 +363,7 @@ def test_repeat_cli_writes_one_flaky_jsonl_event_and_escapes_the_report(tmp_path
             page.goto((out / 'report.html').as_uri())
             flaky = page.locator('section').filter(has=page.get_by_role('heading', name='Flaky', exact=True))
             assert flaky.get_by_role('heading', name=name, exact=True).count() == 1
+            assert 'css=#stale' in flaky.inner_text()
             failed = page.get_by_role('row').filter(has=page.get_by_role('rowheader', name=f'{name} [run 2]', exact=True))
             failed.get_by_role('button').click()
             detail = page.locator('#' + failed.get_by_role('button').get_attribute('aria-controls'))

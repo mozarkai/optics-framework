@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from optics_framework.common.error import Code
+from optics_framework.common.locator_health import rescue_lines
 from optics_framework.common.runner.event_stream import OutputMode, resolve_output_mode
 from optics_framework.common.runner.flaky_causes import compare
 
@@ -178,13 +179,33 @@ def _compare_runs(runs: Runs, passed: list[TraceRow], failed: list[TraceRow], sp
     return {'causes': causes, 'comparisons_at_split': comparisons, 'comparison_count': count}
 
 
+def _rescued_runs(runs: Runs, attempts: list[TraceRow]) -> list[dict]:
+    """Group observations by step and locator pair, without claiming a miss caused a failure."""
+    groups = {}
+    for attempt in attempts:
+        result = 'passing_runs' if attempt['status'] == 'PASS' else 'failing_runs'
+        misses = ((step, use, miss) for step in runs.steps.get(attempt['execution_id'], ())
+                  for use in step.row.get('fallback', ()) for miss in use['missed'])
+        for step, use, miss in misses:
+            key = (step.path, use['element'], miss['locator'], use['locator'])
+            group = groups.setdefault(key, {
+                'path': step.row['path'], 'element': use['element'], 'missed': miss['locator'],
+                'passed': use['locator'], 'passing_runs': [], 'failing_runs': [],
+            })
+            indices = group[result]
+            if not indices or indices[-1] != attempt['repeat_index']:
+                indices.append(attempt['repeat_index'])
+    return list(groups.values())
+
+
 def _mixed(runs: Runs) -> Iterator[dict]:
     for attempts in runs.cases.values():
         passed = [run for run in attempts if run['status'] == 'PASS']
         failed = [run for run in attempts if run['status'] == 'FAIL' and run.get('code') not in _INFRASTRUCTURE_FAILURES]
         if passed and failed:
             split = _first_split(runs, passed, failed)
-            yield {'case': attempts[0]['case'], 'passed': len(passed), 'failed': len(failed),
+            rescues = _rescued_runs(runs, sorted([*passed, *failed], key=lambda run: run['repeat_index']))
+            yield {**({'fallback': rescues} if rescues else {}), 'case': attempts[0]['case'], 'passed': len(passed), 'failed': len(failed),
                    'unscored': len(attempts) - len(passed) - len(failed),
                    'passing_runs': sorted(run['repeat_index'] for run in passed),
                    'failing_runs': sorted(run['repeat_index'] for run in failed),
@@ -230,3 +251,5 @@ def emit_flaky_cases(flaky: list[dict], output: OutputMode) -> None:
         names = ', '.join(item['kind'].replace('_', ' ') for item in case['causes'])
         cause = f"likely {names} ({case['causes'][0]['summary']})" if names else 'cause unresolved'
         _write_line(f"Flaky {case['case']} · {case['failed']}/{case['passed'] + case['failed']} failed · {location} · {cause}")
+        for line in rescue_lines(case):
+            _write_line(f"  {line}")

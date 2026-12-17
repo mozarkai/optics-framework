@@ -113,6 +113,21 @@ def test_each_device_runs_the_suite_with_its_own_values_and_the_report_holds_a_s
         1, True, True, ["PH1", "PH2"], [])
 
 
+def test_device_pool_reports_which_backup_locator_saved_a_step(tmp_path, cli, chromium):
+    config = _devices("PH1", "PH2").replace("channel: chrome", "element_timeout_ms: 200")
+    modules = SHOP_MODULES.replace("Is Rider,Assert Presence,rider@example.com,1", "Is Rider,Assert Presence,${login},1")
+    folder = _project(tmp_path, config, [SHOP[0], SHOP[2], SHOP[3]], modules)
+    (folder / "elements.csv").write_text("Element_Name,Element_ID\nlogin,#missing\nlogin,Sign in\n")
+    result = cli("execute", str(folder), "--on", "ph*", "--output", "tree")
+    assert result.returncode == 0, result.stdout + result.stderr
+    page = (folder / "execution_output" / "report.html").read_text(encoding="utf-8")
+    for device in ("PH1", "PH2"):
+        assert f"{device}: Locator health:" in result.stdout
+        assert f"<b>{device}</b> Locator health:" in page
+    assert "locator 2 of 2" in result.stdout
+    assert "#missing (E0201" in page
+
+
 def _wrapped(tests):
     """What a device that took ``tests`` runs: its suite setup, each test in its own setup and teardown, its suite teardown."""
     if not tests:

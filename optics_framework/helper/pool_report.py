@@ -14,6 +14,7 @@ from typing import Optional
 from urllib.parse import quote
 from xml.etree.ElementTree import Element  # nosec B405 - builds nothing from outside data
 
+from optics_framework.common.locator_health import rescue_lines
 from optics_framework.common.utils import capture_file_label
 
 _PROBLEMS = ("FAIL", "ERROR")
@@ -45,6 +46,7 @@ class PoolRun:
     case_order: tuple[str, ...] = ()
     flaky: list[dict] = field(default_factory=list)
     solo: bool = False
+    health: dict[str, str] = field(default_factory=dict)
 
 
 def write_report(run: PoolRun) -> Path:
@@ -145,7 +147,7 @@ def _page(run: PoolRun, cases: list[str], outcomes: dict[str, dict[str, Outcome]
 <header><p class="eyebrow">{heading}</p><h1>{escape(run.project)}</h1>
 <p class="meta">{escape(scope)} · {run.elapsed:.1f}s</p>
 <ul class="stats">{stats}</ul></header>
-{_flaky(run.flaky) if run.repeat > 1 else _differs(cases, outcomes, run.devices)}{_notes(run.notes)}
+{_flaky(run.flaky) if run.repeat > 1 else _differs(cases, outcomes, run.devices)}{_notes(run.notes)}{_locator_health(run)}
 <section><h2>{'Test cases' if run.solo else 'Test cases by device'}</h2><div class="scroll">{_matrix(cases, outcomes, run.devices)}</div></section>
 <section><h2>Timeline</h2>{_timeline(outcomes, run.devices or [''])}</section>
 </main><script>{_SCRIPT}</script></body></html>
@@ -184,8 +186,9 @@ def _flaky(cases: list[dict]) -> str:
         location = escape(_flaky_location(case['split']))
         comparisons = case['causes'] or case['comparisons_at_split']
         measurements = ''.join(_comparison(item) for item in comparisons)
+        rescues = "".join(f"<p>{escape(line)}</p>" for line in rescue_lines(case))
         verdict = 'Likely causes' if case['causes'] else 'Cause unresolved'
-        items.append(f"<li><h3>{escape(case['case'])}</h3><p>{counts} · {location}</p>"
+        items.append(f"<li><h3>{escape(case['case'])}</h3><p>{counts} · {location}</p>{rescues}"
                      f"<b>{verdict}</b>{f'<ul>{measurements}</ul>' if measurements else ''}</li>")
     return f'<section class="callout"><h2>Flaky</h2><ul class="differs">{"".join(items)}</ul></section>'
 
@@ -204,6 +207,19 @@ def _differs(cases: list[str], outcomes: dict[str, dict[str, Outcome]], devices:
         return ""
     return f'<section class="callout"><h2>Differs by device</h2><p>These passed on some devices and failed on others: ' \
            f'a bug that only some devices have.</p><ul class="differs">{"".join(rows)}</ul></section>'
+
+
+def _locator_health(run: PoolRun) -> str:
+    items = [f"<li><b>{escape(device)}</b> {escape(line)}</li>"
+             for device in run.devices for line in run.health.get(device, "").splitlines()]
+    for suite in run.suites.iter("testsuite"):
+        device = "" if run.solo else suite.get("device") or suite.get("id", "")
+        for case in suite.iterfind("testcase"):
+            for use in case.iter("fallback"):
+                missed = ", ".join(f"{m.get('locator')} ({m.get('code')}, {m.get('time')}s)" for m in use.iterfind("missed"))
+                where = " · ".join(filter(None, (device, case.get("name"), use.get("element"))))
+                items.append(f"<li><b>{escape(where)}</b> {escape(missed)} missed. Passed on {escape(use.get('locator', ''))}.</li>")
+    return f'<section class="notes"><h2>Locator health</h2><ul>{"".join(items)}</ul></section>' if items else ""
 
 
 def _notes(notes: dict[str, list[str]]) -> str:
