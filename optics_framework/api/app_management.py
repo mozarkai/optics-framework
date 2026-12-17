@@ -1,6 +1,6 @@
 import time
 from typing import Optional
-from optics_framework.common import utils
+from optics_framework.common import keyword_outcome, utils
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.caller_policy import refuse_local_resource, refuse_private_navigation, refuse_unscoped_logs
@@ -165,6 +165,7 @@ class AppManagement:
                 raise _no_window(title, titles)
             time.sleep(_WINDOW_POLL_S)
         self.driver.switch_window(found)
+        keyword_outcome.matched()
         if event_name:
             self._event_sdk.capture_event(event_name)
 
@@ -182,6 +183,8 @@ class AppManagement:
             if found is None:
                 raise _no_window(title, titles)
         self.driver.close_window(found)
+        if title:
+            keyword_outcome.matched()
         if event_name:
             self._event_sdk.capture_event(event_name)
 

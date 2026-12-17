@@ -34,7 +34,7 @@ from optics_framework.common.caller_policy import (
 )
 from optics_framework.common.config_handler import env_names, expand_env
 from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, nth_press
-from optics_framework.common.error import OpticsError, Code, NotActed, plain
+from optics_framework.common.error import OpticsError, Code, ElementNotFound, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.network_capture import NetworkCapture, RawResponse, RequestStart, network_action, url_matches
@@ -1085,7 +1085,7 @@ class Playwright(DriverInterface):
                 return False
             await select.select_option(label=option, timeout=self.element_timeout_s() * 1000)
         except PlaywrightTimeoutError as exc:
-            raise OpticsError(Code.E0201, f"Could not select option {option!r} in the native dropdown") from exc
+            raise ElementNotFound(option, cause=exc, hint="Check the visible label in the native dropdown.") from exc
         finally:
             with contextlib.suppress(PlaywrightError):
                 await found.dispose()
