@@ -11,7 +11,7 @@ from optics_framework.common.logging_config import internal_logger
 T = TypeVar("T")
 
 
-_LAUNCH_METHODS = ("launch_app", "launch_other_app")
+_LAUNCH_METHODS = ("launch_app", "launch_other_app", "connect", "start_isolated_case")
 
 
 def _session_survived(instance: object, attr: str, error: OpticsError) -> bool:
@@ -105,6 +105,18 @@ class InstanceFallback(BaseModel, Generic[T]):
         # A lost session may still own resources or be reopened by an explicit launch.
         return id(instance) not in self.unavailable or attr in _LAUNCH_METHODS or attr in ("terminate", "force_terminate_app")
 
+    def _record_failure(self, instance: T, attr: str, error: Exception) -> None:
+        code = _unavailable_code(instance, attr, error)
+        if code is not None:
+            self.unavailable[id(instance)] = code
+            internal_logger.warning(
+                f"Skipping {type(instance).__name__} for subsequent operations: {error}")
+            return
+        if attr in _LAUNCH_METHODS and isinstance(error, OpticsError) and error.code == Code.E0102:
+            # The backend confirmed recovery even though navigation failed.
+            self.unavailable.pop(id(instance), None)
+        internal_logger.error(f"Error calling '{attr}' on {instance}: {error}")
+
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):
             if self.session_ended:
@@ -126,14 +138,7 @@ class InstanceFallback(BaseModel, Generic[T]):
                     return result
                 except Exception as e:
                     last_exception = e
-                    code = _unavailable_code(instance, attr, e)
-                    if code is not None:
-                        self.unavailable[id(instance)] = code
-                        internal_logger.warning(
-                            f"Skipping {type(instance).__name__} for subsequent operations: {e}")
-                        continue
-                    internal_logger.error(
-                        f"Error calling '{attr}' on {instance}: {e}")
+                    self._record_failure(instance, attr, e)
             self.current_instance = None
             if last_exception:
                 raise last_exception

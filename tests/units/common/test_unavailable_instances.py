@@ -7,6 +7,7 @@ import pytest
 from optics_framework.common.async_utils import run_async
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.session_manager import Session
 
 
 @pytest.mark.parametrize("code", [Code.E0102, Code.E0106])
@@ -140,3 +141,24 @@ def test_explicit_launch_rechecks_a_startup_failure(method):
     driver.read.assert_not_called()
     assert retry("app") == "started"
     assert fallback.read() is driver.read.return_value
+
+
+def test_fresh_isolated_case_restores_the_only_driver(monkeypatch):
+    session = Session.__new__(Session)
+    session.device = None
+    monkeypatch.setattr(session, "on_device", lambda call: call())
+    driver = Mock()
+    driver.read.side_effect = [OpticsError(Code.E0106), "fresh"]
+    session.driver = InstanceFallback([driver])
+    with pytest.raises(OpticsError):
+        session.driver.read()
+    assert session.driver.active_instance is None
+    session.start_isolated_case(None)
+    driver.start_isolated_case.assert_called_once()
+    assert session.driver.read() == "fresh"
+
+    session.driver = InstanceFallback([driver, Mock()])
+    with pytest.raises(OpticsError) as caught:
+        session.start_isolated_case(None)
+    assert caught.value.__cause__.code == Code.E0501
+    driver.start_isolated_case.assert_called_once()

@@ -200,9 +200,8 @@ class Runner:
         driver_fallback = getattr(screen, "driver", None)
         if driver_fallback is None:
             return False
-        active_driver = getattr(driver_fallback, "active_instance", None)
-        driver = active_driver if active_driver is not None else driver_fallback
-        return all(
+        driver = getattr(driver_fallback, "active_instance", driver_fallback)
+        return driver is not None and all(
             getattr(driver, attr) is not None
             for attr in ("page", "driver")
             if hasattr(driver, attr)
