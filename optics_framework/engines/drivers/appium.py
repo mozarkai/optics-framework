@@ -38,7 +38,7 @@ from selenium.webdriver.common.actions.wheel_input import ScrollOrigin  # type: 
 from selenium.webdriver.common.keys import Keys  # type: ignore
 from selenium.webdriver.remote.command import Command
 from optics_framework.common.caller_policy import refuse_private_driver_url, remote_webdriver_connection
-from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
+from optics_framework.common.driver_interface import NETWORK_PRESETS, DriverInterface, StepObservation, nth_press
 from optics_framework.common.popup_screen import PopupScreen
 from optics_framework.common.permissions import android_permissions
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -1918,6 +1918,8 @@ class Appium(DriverInterface):
         """Offline turns Wi-Fi and mobile data off. Online turns airplane mode off and turns back on the radios that
         were on before the first change, or both when neither was. A device that adb reaches over Wi-Fi loses the
         session when Wi-Fi goes off, so drive it over USB."""
+        if state in NETWORK_PRESETS:
+            raise OpticsError(Code.E0105, f"Set Network {state} is not supported on a phone; use offline or online.")
         driver = self._require_driver()
         device = self._network_owner(driver)
         before = self._network_before.get(device)

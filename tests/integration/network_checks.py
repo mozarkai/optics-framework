@@ -118,3 +118,24 @@ def check_a_mock_answers_a_request_until_the_mocks_are_cleared(sdk):
     sdk.execute_script("fetch('/api/orders')")
     served = sdk.wait_for_response("/api/orders")
     assert (served["status"], served["body"]["items"]) == (200, ["tea", "milk", "rice"])
+
+
+REQUEST_MS = """(async () => {
+  const start = performance.now();
+  try { await fetch(location.href, {cache: 'no-store'}); } catch { return -1; }
+  return performance.now() - start;
+})()"""
+
+
+def check_the_network_slows_down_and_recovers(set_network, request_ms, open_tab) -> None:
+    """Every change between the states, with a tab that the page opens while the network is slow."""
+    set_network("slow-3g")
+    assert request_ms() >= 1900
+    open_tab()
+    assert request_ms() >= 1900, "the new tab is not slowed down"
+    set_network("offline")
+    assert request_ms() == -1
+    set_network("fast-4g")
+    assert 150 <= request_ms() < 1500
+    set_network("online")
+    assert 0 <= request_ms() < 150

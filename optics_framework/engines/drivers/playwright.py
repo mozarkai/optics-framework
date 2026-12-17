@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
 from playwright.async_api import (
     async_playwright,
+    CDPSession,
     ConsoleMessage,
     Dialog,
     Download,
@@ -33,7 +34,7 @@ from optics_framework.common.caller_policy import (
     resolve_remote_cdp_url,
 )
 from optics_framework.common.config_handler import env_names, expand_env
-from optics_framework.common.driver_interface import DriverInterface, ScreenChange, StepObservation, nth_press
+from optics_framework.common.driver_interface import NETWORK_PRESETS, DriverInterface, ScreenChange, StepObservation, nth_press
 from optics_framework.common.error import OpticsError, Code, NotActed, plain
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.common.logging_config import internal_logger
@@ -264,6 +265,8 @@ class Playwright(DriverInterface):
         self._tracing = False
         self._network = NetworkCapture()
         self._mocks: dict[str, dict[str, Any]] = {}
+        self._network_preset: str | None = None
+        self._slowed: list[CDPSession] = []
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
@@ -537,6 +540,7 @@ class Playwright(DriverInterface):
     def _follow_pages(self):
         """Keep ``self.page`` on the tab in front: a tab or popup the page opens, and its opener once it closes."""
         self._context.on("page", self._on_page_opened)
+        self._context.on("page", self._slow_new_page)
         # On the context, not each page: a popup logs while it loads, before _on_page_opened runs.
         self._context.on("console", self._on_console)
         self._context.on("weberror", self._on_web_error)
@@ -546,6 +550,12 @@ class Playwright(DriverInterface):
             self._context.on("request", self._repeat_request_started)
             self._context.on("requestfinished", self._repeat_request_ended)
             self._context.on("requestfailed", self._repeat_request_ended)
+
+    async def _slow_new_page(self, page: Page) -> None:
+        try:
+            await self._slow_down(page)
+        except PlaywrightError as e:
+            internal_logger.warning("[Playwright] A new tab is not slowed down: %s", plain(e))
 
     def _on_page_opened(self, page: Page):
         self._watch(page)
@@ -1690,8 +1700,8 @@ class Playwright(DriverInterface):
 
     @network_action
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
-        """Take the browser context offline or back online: every page of the session, a tab or popup it opens later
-        included. A browser that Launch App starts again comes up online."""
+        """Take the browser context offline, slow it down or bring it back online: every page of the session, a tab or
+        popup it opens later included. A browser that Launch App starts again comes up online."""
         self.run(self._set_network_async(state))
         if event_name and self.event_sdk:
             self.event_sdk.capture_event(event_name)
@@ -1699,11 +1709,37 @@ class Playwright(DriverInterface):
     async def _set_network_async(self, state: str) -> None:
         if self._context is None:
             raise OpticsError(Code.E0102, self.PAGE_NOT_INITIALIZED_MSG)
+        browser = self._setting("browser", "chromium")
+        if state in NETWORK_PRESETS and browser != "chromium":
+            raise OpticsError(Code.E0105, f"Set Network {state} is not supported in {browser}; use chromium.")
         try:
+            # the last session to set the conditions of a page wins, so the old speed goes before anything else is set
+            await self._full_speed()
             await self._context.set_offline(state == "offline")
+            if state in NETWORK_PRESETS:
+                self._network_preset = state
+                for page in self._context.pages:
+                    await self._slow_down(page)
         except PlaywrightError as e:
             raise_if_session_dead(e)
             raise OpticsError(Code.E0401, f"Could not set the network {state}: {plain(e)}", cause=e) from e
+
+    async def _slow_down(self, page: Page) -> None:
+        if self._network_preset is None or page.is_closed():
+            return
+        speed = NETWORK_PRESETS[self._network_preset]
+        session = await self._context.new_cdp_session(page)
+        self._slowed.append(session)
+        await session.send("Network.emulateNetworkConditions", {
+            "offline": False, "latency": speed.latency_ms,
+            "downloadThroughput": speed.download, "uploadThroughput": speed.upload})
+
+    async def _full_speed(self) -> None:
+        self._network_preset = None
+        slowed, self._slowed = self._slowed, []
+        for session in slowed:
+            with contextlib.suppress(PlaywrightError):  # its tab is closed
+                await session.detach()
 
     def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
         self.run(self._mock_async(url, {"status": status, "body": body, "content_type": content_type}))
@@ -1958,6 +1994,7 @@ class Playwright(DriverInterface):
     def _reset_context_state(self) -> None:
         self._blocked_navigation = None
         self._mocks = {}
+        self._network_preset, self._slowed = None, []
         self._downloads.clear()
         self._network.clear()
         self._started.clear()

@@ -17,6 +17,7 @@ from optics_framework.common.strategies import (
     NoLocatorSource, StrategyManager, boxed_frame, changing_screen, drop_held_frames, held_frames, holding_view,
     one_capture_per_source, read_again,
 )
+from optics_framework.common.driver_interface import NETWORK_PRESETS
 from optics_framework.common.elementsource_interface import ScreenPoint
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common import fallback, keyword_outcome, poll_wait, test_context, trajectory, utils
@@ -199,7 +200,7 @@ _NO_AOI = (0.0, 0.0, 100.0, 100.0)
 # The round trip, reopening the app included, must finish inside one Appium request (300 s) and one MCP call (100 s by default).
 _MAX_BACKGROUND_S = 60
 _ORIENTATIONS = ("portrait", "landscape")
-_NETWORK_STATES = ("offline", "online")
+_NETWORK_STATES = ("offline", "online", *NETWORK_PRESETS)
 
 
 def _bounded(value: Any, name: str, low: int, high: int, parse: Callable[[Any], Any] = int) -> Any:
@@ -1645,18 +1646,23 @@ class ActionKeyword:
 
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
         """
-        Cut the network or give it back, as a person who loses the connection mid-journey and gets it back.
+        Cut the network, slow it down or give it back, as a person who loses the connection mid-journey or is on
+        a weak one.
 
         The steps after ``offline`` show how the app copes, such as an offline banner or a retry; after
-        ``online``, whether it picks up where it stopped, such as syncing a saved order.
+        ``online``, whether it picks up where it stopped, such as syncing a saved order. After ``slow-3g``,
+        ``slow-4g`` or ``fast-4g``, each request takes as long as with the preset of that name in Chrome DevTools, so
+        a loading state or a timeout shows; give the steps that wait for the app a longer timeout.
 
         Supported on Appium Android sessions (Wi-Fi and mobile data go off, then back on, and are put back as they
         were when the session ends), Playwright sessions in every browser, Selenium sessions in Chrome, and the
         chrome driver, where a frame from another site and a worker stay online. Other drivers and browsers raise
         E0105. A phone can take a few seconds to reconnect after ``online``, so check the app with an assertion
-        that waits.
+        that waits. Chromium browsers only (Playwright, Selenium in Chrome and the chrome driver) take the three
+        presets; elsewhere a preset raises E0105. On Playwright, a tab that the app opens is slowed down once it is
+        open, so its first requests can be fast.
 
-        :param state: offline or online.
+        :param state: offline, online, slow-3g, slow-4g or fast-4g.
         :param event_name: The event triggering the change.
         """
         wanted = _choice(state, "state", _NETWORK_STATES)

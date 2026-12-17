@@ -68,6 +68,14 @@ def test_a_test_can_take_the_phone_offline_and_back_online(phone):
         ("mobile: setConnectivity", {"airplaneMode": False, "wifi": True, "data": True})]
 
 
+def test_a_phone_refuses_a_slow_network_instead_of_staying_fast(phone):
+    optics, server = phone
+    with pytest.raises(OpticsError) as refused:
+        optics.set_network("slow-3g")
+    assert refused.value.code == Code.E0105
+    assert server.commands("mobile: getConnectivity", "mobile: setConnectivity") == []
+
+
 @pytest.mark.parametrize(("keyword", "value"), [
     ("rotate_device", "upside down"),
     ("send_app_to_background", "61"),

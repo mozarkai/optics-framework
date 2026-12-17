@@ -39,7 +39,7 @@ from optics_framework.common.caller_policy import (
     remote_webdriver_connection,
 )
 from optics_framework.common.utils import TEXT_OR_VALUE_JS, SpecialKey, strip_sensitive_prefix
-from optics_framework.common.driver_interface import DriverInterface, StepObservation, nth_press
+from optics_framework.common.driver_interface import NETWORK_PRESETS, DriverInterface, NetworkSpeed, StepObservation, nth_press
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead
 from optics_framework.common.session_logs import LogRecord, SessionLog, log_record
 from optics_framework.common.logging_config import internal_logger, redact_secret_values
@@ -849,16 +849,18 @@ class SeleniumDriver(DriverInterface):
 
     @network_action
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
-        """Take Chrome offline or back online through chromedriver's network conditions, which hold for the tab in
+        """Take Chrome offline, slow it down or bring it back online through chromedriver's network conditions, which hold for the tab in
         use and each tab the session switches to; geckodriver has none, so Firefox refuses."""
         browser = self._browser_name()
         if browser != "chrome":
             raise OpticsError(Code.E0105, f"Set Network is not supported in {browser or 'this browser'}; use chrome.")
         driver = self.require_webdriver()
         try:
-            if state == "offline":
+            if state != "online":
+                speed = NETWORK_PRESETS.get(state, NetworkSpeed(0, -1, -1))
                 driver.execute("setNetworkConditions", {"network_conditions": {
-                    "offline": True, "latency": 0, "download_throughput": -1, "upload_throughput": -1}})
+                    "offline": state == "offline", "latency": speed.latency_ms,
+                    "download_throughput": speed.download, "upload_throughput": speed.upload}})
                 self._network_conditions = True
             elif self._network_conditions:
                 self._delete_network_conditions(driver)

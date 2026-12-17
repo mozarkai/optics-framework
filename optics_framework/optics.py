@@ -1077,7 +1077,7 @@ class Optics:
     @keyword("Set Network")
     @_forwards("action_keyword")
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
-        """Cut the network (offline) or give it back (online)."""
+        """Cut the network (offline), slow it down (slow-3g, slow-4g or fast-4g) or give it back (online)."""
 
     @keyword("Mock Response")
     @_forwards("action_keyword")

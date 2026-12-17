@@ -28,6 +28,20 @@ def nth_press(done: int, repeat: int) -> Iterator[None]:
         raise_if_session_dead(e)
         raise PartlyActed(f"The press failed after {done} of {repeat} presses: {plain(e)}", cause=e) from e
 
+class NetworkSpeed(NamedTuple):
+    latency_ms: float
+    download: int  # bytes per second, as uploads
+    upload: int
+
+
+# the presets of chrome devtools, which a tester can pick by hand to compare
+NETWORK_PRESETS = {
+    "slow-3g": NetworkSpeed(2000, 50_000, 50_000),
+    "slow-4g": NetworkSpeed(562.5, 180_000, 84_375),
+    "fast-4g": NetworkSpeed(165, 1_012_500, 168_750),
+}
+
+
 class StepObservation(NamedTuple):
     source_kind: str
     source: str | None
@@ -201,7 +215,8 @@ class DriverInterface(ABC):
         self._unsupported("background_app")
 
     def set_network(self, state: str, event_name: Optional[str] = None) -> None:
-        """Cut the session's network (``offline``) or give it back (``online``)."""
+        """Cut the session's network (``offline``), slow it down (one of ``NETWORK_PRESETS``) or give it back
+        (``online``); a driver that cannot slow it down refuses a preset with E0105."""
         self._unsupported("set_network")
 
     def get_clipboard_text(self) -> str:

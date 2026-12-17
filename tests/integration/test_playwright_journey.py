@@ -2052,6 +2052,35 @@ def test_a_journey_goes_offline_fails_to_sync_and_syncs_once_back_online(tmp_pat
     assert run_project(project, use_printer=False) is True
 
 
+def test_a_preset_slows_every_tab_down_until_the_network_is_back(fixture_site):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        network_checks.check_the_network_slows_down_and_recovers(
+            driver.set_network, lambda: driver.execute_script(network_checks.REQUEST_MS),
+            lambda: driver.press_element("text=Open in a new tab"))
+    finally:
+        driver.terminate()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "webkit"])
+def test_a_browser_that_cannot_slow_its_network_down_refuses_and_stays_as_it_is(fixture_site, engine):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    _require_browser(engine)
+    driver = Playwright({"capabilities": {"browser": engine, "headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        driver.set_network("offline")
+        with pytest.raises(OpticsError) as refused:
+            driver.set_network("slow-3g")
+        assert (refused.value.code, driver.execute_script(network_checks.REQUEST_MS)) == (Code.E0105, -1)
+    finally:
+        driver.terminate()
+
+
 async def test_mcp_offers_and_runs_set_network(fixture_site):
     fastmcp = pytest.importorskip("fastmcp")
     from optics_framework.helper.mcp_server import build_server
