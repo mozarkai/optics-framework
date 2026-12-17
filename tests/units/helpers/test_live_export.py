@@ -43,7 +43,7 @@ def _controller(tmp_path, keyword_map, elements=None):
     ctrl.session = _session(elements or ElementData())
     ctrl.device, ctrl.config = None, SimpleNamespace(devices={})
     ctrl.session_id, ctrl.folder_path, ctrl._session_stamp = "live-1", str(tmp_path), STAMP
-    ctrl._secret_names, ctrl._agent_elements = set(), set()
+    ctrl._secret_names, ctrl._agent_elements, ctrl._typed_secrets = set(), set(), set()
     return ctrl
 
 

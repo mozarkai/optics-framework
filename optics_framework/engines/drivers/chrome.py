@@ -541,7 +541,7 @@ class Chrome(DriverInterface):
         self._capture_event(event_name)
 
     def _on_tabs(self, method: str, params: dict[str, Any]) -> None:
-        for tab_id in list(self._tabs):  # NOSONAR: _forget_tab mutates _tabs
+        for tab_id in list(self._tabs):  # NOSONAR - _forget_tab mutates _tabs
             try:
                 self._rpc(method, {"tabId": tab_id, **params})
             except OpticsError as exc:
@@ -586,7 +586,7 @@ class Chrome(DriverInterface):
         held = self._held.pop(key, None)
         pending = self._pending_releases.pop(key, None)
         if held is not None:
-            self._release_tabs(key, held["undo"], list(self._tabs))  # NOSONAR: _forget_tab mutates _tabs
+            self._release_tabs(key, held["undo"], list(self._tabs))  # NOSONAR - _forget_tab mutates _tabs
         elif pending is not None:
             undo, tabs = pending
             self._release_tabs(key, undo, [tab_id for tab_id in tabs if tab_id in self._tabs])

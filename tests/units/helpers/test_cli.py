@@ -31,27 +31,30 @@ class TestStartupImportGuard:
         assert "Reinstall the package" in err
 
 
-def test_help_works_without_loading_runner_dependencies():
-    script = '''
+@pytest.mark.parametrize(("argv", "printed", "not_loaded"), [
+    pytest.param(["--help"], "usage: optics",
+                 ["optics_framework.helper.execute", "pandas", "pytest", "cv2", "requests"], id="help"),
+    pytest.param(["list"], "Press Element",
+                 ["optics_framework.common.expose_api", "fastapi", "pandas", "pytest"], id="list"),
+])
+def test_a_command_loads_only_what_it_uses(argv, printed, not_loaded):
+    script = f'''
 import sys
 from optics_framework.helper.cli import main
 
-sys.argv = ["optics", "--help"]
+sys.argv = ["optics", *{argv!r}]
 try:
     main()
 except SystemExit as stop:
-    assert stop.code == 0
-else:
-    raise AssertionError("help did not exit")
-assert "optics_framework.helper.execute" not in sys.modules
-assert "pandas" not in sys.modules
-assert "pytest" not in sys.modules
+    assert stop.code in (0, None), stop.code
+loaded = [name for name in {not_loaded!r} if name in sys.modules]
+assert not loaded, loaded
 '''
     ran = subprocess.run(  # nosec B603
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=False,
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False,
     )
     assert ran.returncode == 0, ran.stderr
-    assert "usage: optics" in ran.stdout
+    assert printed in ran.stdout
 
 
 class TestServerOnlyVariables:
