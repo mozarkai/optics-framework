@@ -1,11 +1,15 @@
+import asyncio
 import csv
 import os
+from types import SimpleNamespace
 
 import pytest
 
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import ElementData
 from optics_framework.helper.live import LiveController, SaveConflictError
+from optics_framework.helper import live_tui
+from optics_framework.helper.execute import run_project
 
 
 class _Controller(LiveController):
@@ -113,3 +117,20 @@ def test_resave_appends_no_duplicate_element_rows(tmp_path, driverless_session):
         {"Element_Name": "Heading", "Element_ID": "//h1"},
         {"Element_Name": "Submit_Button", "Element_ID": "//button[@type='submit']"},
     ]
+
+
+@pytest.mark.usefixtures("pt_app_session")
+def test_save_takes_quoted_names_with_spaces_and_the_saved_case_runs(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("driver_sources: []\nelements_sources: []\n", encoding="utf-8")
+    controller = LiveController(str(tmp_path))
+    tui = live_tui.LiveTUI(controller)
+    monkeypatch.setattr(live_tui, "get_app", lambda: SimpleNamespace(invalidate=lambda: None, create_background_task=asyncio.run))
+    try:
+        tui._submit("Evaluate ${total} 1+2")
+        tui._submit('/save "Pay Now" "Checkout Steps"')
+    finally:
+        controller.teardown()
+
+    assert tui.entries[-1].raw.startswith("Saved 1 step(s) → module 'Checkout Steps'")
+    assert _rows(str(tmp_path / "test_cases" / "test_cases.csv")) == [{"test_case": "Pay Now", "test_step": "Checkout Steps"}]
+    assert run_project(str(tmp_path), use_printer=False, include=["Pay Now"]) is True
