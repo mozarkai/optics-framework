@@ -1131,8 +1131,23 @@ class FlowControl:
             raise OpticsError(Code.E0401, message=f"'{own_rule}' does not hold: {said}.")
         return said
 
+    def _check_expression(self, param2: str | None, _deferred: frozenset[str]) -> list[str]:
+        """A dry run's check of ``Evaluate``: raise what every run raises for an expression that does not parse or that is refused.
+
+        Only when the value of each ``${name}`` in it is known, since a run pastes the values into the text before it parses it.
+        """
+        if param2 is None:
+            return []
+        try:
+            text = self._expression_text(param2)
+        except OpticsError:
+            return []
+        expression.check_syntax(text)
+        return []
+
     @defines_variables(_first_param_variable)
     @resolves_names(_expression, _unknown_in_expression)
+    @checked_in_dry_run("param2", _check_expression)
     @substitutes_own_vars
     @raw_params(0)
     def evaluate(self, param1: str, param2: str) -> Any:
@@ -1146,13 +1161,13 @@ class FlowControl:
         self._ensure_session()
         var_name = _unwrap_var_name(param1, "EVALUATE", "param1")
         runner_elements = self._get_or_create_session_elements()
-        result = self._compute_expression(param2)
+        result = self._safe_eval(self._expression_text(param2))
         runner_elements.remove_element(var_name)
         runner_elements.add_element(var_name, str(result))
         return result
 
-    def _compute_expression(self, param2: str) -> Any:
-        """Computes an expression by resolving variables and evaluating it."""
+    def _expression_text(self, param2: str) -> str:
+        """The expression with the value of each ``${name}`` in it, as ``Evaluate`` parses it."""
         runner_elements = getattr(self.session, "elements", None)
         if not isinstance(runner_elements, ElementData):
             raise OpticsError(Code.E0702, message=NO_SESSION_ELEMENT_PRESENT)
@@ -1163,7 +1178,7 @@ class FlowControl:
                 raise _unknown_in_expression(ref, param2)
             return str(value)
 
-        return self._safe_eval(utils.substitute_vars(param2, replace_var))
+        return utils.substitute_vars(param2, replace_var)
 
     def _safe_eval(self, text: str, values: dict[str, Any] | None = None) -> Any:
         """Evaluate ``text`` with session variables and ``values`` as names, through the restricted evaluator."""
