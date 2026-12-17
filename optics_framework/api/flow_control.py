@@ -6,7 +6,7 @@ import itertools
 import operator
 import os
 import re
-from urllib.parse import urlparse, parse_qsl, urljoin
+from urllib.parse import urljoin
 import os.path
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
@@ -42,21 +42,11 @@ HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework"
 HAR_TRAILER = b"\n]}}\n"
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 DEFAULT_MEDIA_TYPE = "application/json"
-_SENSITIVE_API_HEADERS = frozenset({
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "set-cookie",
-    "x-api-key",
-    "api-key",
-    "x-auth-token",
-    "x-zosmf-csrf-header",
-})
 
 
 def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {
-        k: ("***" if k.lower() in _SENSITIVE_API_HEADERS else v)
+        k: ("***" if k.lower() in http_secrets.SECRET_HEADERS else v)
         for k, v in headers.items()
     }
 
@@ -1314,7 +1304,7 @@ class FlowControl:
         body, is_json = self._response_body(response)
         self._learn_secrets(http_secrets.received_secrets(response, body), literals)
         self._remember_secret_extracts(response.status_code, body if is_json else None, api_def)
-        self._write_api_details(started, elapsed_ms, api_def.request.method, url, headers, payload, response, body)
+        self._write_api_details(started, elapsed_ms, api_def.request.method, url, headers, payload, response, (body, is_json))
         try:
             self._process_response(response, api_def, elapsed_ms)
         except Exception:
@@ -1530,29 +1520,30 @@ class FlowControl:
 
     def _write_api_details(
         self, started: datetime, elapsed_ms: float, method: str, url: str, headers: Mapping[str, str], payload: bytes | None,
-        response: requests.Response, received: Any,
+        response: requests.Response, received: tuple[Any, bool],
     ) -> None:
-        """Add the call to ``api_details.log`` and ``api_details.har`` in the execution output, when there is one;
-        ``received`` is the response's JSON, else its text."""
+        """Add the call, masked, to ``api_details.log`` and ``api_details.har`` in the execution output, when there is
+        one; ``received`` is the response's JSON and True, or its text and False."""
         api_log_dir = self.config_handler.config.execution_output_path
         if not api_log_dir:
             return
         os.makedirs(api_log_dir, exist_ok=True)
         body = None if payload is None else payload.decode(self._body_charset(headers))
-        self._write_api_log(os.path.join(api_log_dir, "api_details.log"), method, url, headers, body, response, received, elapsed_ms)
-        self._write_api_har(os.path.join(api_log_dir, "api_details.har"), started, elapsed_ms, method, url, headers, body, response)
+        call = http_secrets.masked_call(url, headers, body, response, received)
+        self._write_api_log(os.path.join(api_log_dir, "api_details.log"), method, call, response, elapsed_ms)
+        self._write_api_har(os.path.join(api_log_dir, "api_details.har"), started, elapsed_ms, method, call, payload, response)
 
-    def _write_api_log(self, log_file_path, method, url, headers, body, response, received, elapsed_ms):
+    def _write_api_log(self, log_file_path, method, call: http_secrets.MaskedCall, response, elapsed_ms):
         """Append one JSON object per call, so no URL or response text can forge another record."""
         record = {
             "timestamp": datetime.now().isoformat(),
             "method": method,
-            "url": url,
-            "headers": _redact_headers(headers),
-            "body": body,
+            "url": call.url,
+            "headers": call.request_headers,
+            "body": call.request_body,
             "status_code": response.status_code,
             "elapsed_ms": elapsed_ms,
-            "response_body": received,
+            "response_body": call.response_body,
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")
@@ -1563,49 +1554,45 @@ class FlowControl:
         start_time,
         time_taken,
         method,
-        url,
-        headers,
-        body,
+        call: http_secrets.MaskedCall,
+        payload,
         response,
     ):
-        """Writes API request/response details to a HAR file, with the body as sent."""
-        parsed_url = urlparse(url)
-        query_string = [{"name": k, "value": v} for k, v in parse_qsl(parsed_url.query)]
-        safe_req_headers = _redact_headers(headers)
-        safe_resp_headers = _redact_headers(response.headers)
+        """Writes API request/response details to a HAR file, masked as ``call`` is, with sizes as sent and received."""
+        query_string = [{"name": k, "value": v} for k, v in call.query]
 
         post_data = None
-        if body is not None:
-            post_data = {"mimeType": http_message.header(headers, "content-type"), "text": body}
+        if call.request_body is not None:
+            post_data = {"mimeType": http_message.header(call.request_headers, "content-type"), "text": call.request_body}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "time": time_taken,
             "request": {
                 "method": method,
-                "url": url,
+                "url": call.url,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
-                "headers": [{"name": k, "value": v} for k, v in safe_req_headers.items()],
+                "headers": [{"name": k, "value": v} for k, v in call.request_headers.items()],
                 "queryString": query_string,
                 "postData": post_data,
                 "headersSize": -1,
-                "bodySize": 0 if body is None else len(body.encode(self._body_charset(headers))),
+                "bodySize": 0 if payload is None else len(payload),
             },
             "response": {
                 "status": response.status_code,
-                "statusText": response.reason,
+                "statusText": call.status_text,
                 "httpVersion": "HTTP/1.1",
                 "cookies": [],
                 "headers": [
-                    {"name": k, "value": v} for k, v in safe_resp_headers.items()
+                    {"name": k, "value": v} for k, v in call.response_headers.items()
                 ],
                 "content": {
                     "size": len(response.content),
-                    "mimeType": response.headers.get("Content-Type", ""),
-                    "text": response.text,
+                    "mimeType": http_message.header(call.response_headers, "content-type"),
+                    "text": call.response_text,
                 },
-                "redirectURL": response.headers.get("Location", ""),
+                "redirectURL": http_message.header(call.response_headers, "location"),
                 "headersSize": -1,
                 "bodySize": len(response.content),
             },
