@@ -1501,6 +1501,15 @@ def test_a_frame_row_has_the_bounds_the_browser_draws_it_at():
     ("loc=css:#email", "hit css"),
     ("loc=role:button[name='Save changes']", "hit save"),
     ("loc=href:/pricing", "hit href"),
+    ("(Optional)", "hit optional"),
+    ("(N/A)", "hit unknown"),
+    ("(*)", "hit required"),
+    ("(//button)[2]", "hit alt"),
+    ("(.//button[@title='Close dialog'])[last()]", "hit title"),
+    ("(descendant::button)", "hit save"),
+    ("(html/body/a | html/body/button)[2]", "hit alt"),
+    ("(html/body/button[@title='Close dialog'])", "hit title"),
+    ("(//button[@title='a >> b'] | //button[@title='Close dialog'])[1] >> nth=0", "hit title"),
 ])
 def test_suite_presses_by_each_locator_form(tmp_path, locator, reaction):
     project = _project(tmp_path, [

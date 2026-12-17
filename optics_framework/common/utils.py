@@ -392,6 +392,46 @@ def dom_text_xpath(text: str) -> str:
     return f"//*[{named}][not(.//*[{named}])]"
 
 
+_XPATH_AXES = (
+    "ancestor-or-self|ancestor|attribute|child|descendant-or-self|descendant|following-sibling|following"
+    "|namespace|parent|preceding-sibling|preceding|self"
+)
+_XPATH_FIRST_STEP = re.compile(rf"[(\s]*(?:/|\.\.?(?=\s*(?:[/)\[|]|$))|(?:{_XPATH_AXES})\s*::)")
+_XPATH_IN_GROUP = re.compile(r"[\w*)\]]\s*\[|\s\[@|//|\|\s*/")
+_XPATH_TAIL = re.compile(r"\s*(?:\[|/[\w/*@.]|>>)")
+
+
+def _group_end(element: str) -> int | None:
+    """Where the "(" that starts ``element`` closes, past quoted literals; None when it never does."""
+    depth, quote = 0, ""
+    for i, char in enumerate(element):
+        depth, quote = _nesting(char, depth, quote)
+        if depth == 0 and char == ")" and not quote:
+            return i
+    return None
+
+
+def _is_parenthesized_xpath(element: str) -> bool:
+    """Whether ``element`` is an XPath that starts with "(". It is when
+    - its first step is a path (``/``, ``.``, ``..``) or an axis (``descendant::``),
+    - its group holds a predicate or a path (``(button[@title='x'])``, ``(input | //textarea)``), or
+    - the group is followed by a predicate, a step or a Playwright ``>>`` chain (``(button)[2]``).
+
+    So "(Optional)", "(N/A)", "(*)", "(Yes | No)" and "(2 items)" are text, and a mistyped XPath
+    such as "(//a)[1" stays XPath, so a miss names what is wrong with it. A bare relative group
+    such as "(html/body/button)" is text, as "html/body/button" is: it has the shape of "(km/h)".
+    """
+    if not element.startswith("("):
+        return False
+    if _XPATH_FIRST_STEP.match(element):
+        return True
+    end = _group_end(element)
+    if end is None:
+        return False
+    group, tail = element[:end], element[end + 1:]
+    return bool(_XPATH_IN_GROUP.search(group) or _XPATH_TAIL.match(tail))
+
+
 def determine_element_type(element):
     element = element.strip()
     el = element.lower()
@@ -404,7 +444,7 @@ def determine_element_type(element):
         return "Image"
     if el.startswith("css="):
         return "CSS"
-    if el.startswith(XPATH_PREFIX) or element.startswith(("/", "//", "(")):
+    if el.startswith(XPATH_PREFIX) or element.startswith("/") or _is_parenthesized_xpath(element):
         return "XPath"
     if el.startswith(("android.", "xcui")):
         return "Class"
