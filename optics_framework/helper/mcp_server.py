@@ -28,7 +28,7 @@ from starlette.routing import Match, Route
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.keywords import DEVICE_KEYWORD_SOURCES, _humanize_keyword
-from optics_framework.common import expose_api, keyword_outcome, locator_routes, sound_match, trajectory, utils
+from optics_framework.common import expose_api, keyword_outcome, locator_health, locator_routes, sound_match, trajectory, utils
 from optics_framework.common.audio_recorder import LAG_S
 from optics_framework.common.utils import env_number, promote_appium_options
 from optics_framework.common.strategies import LocatorStrategy
@@ -864,6 +864,7 @@ def _step_notes(step: Step, keyword: str) -> list[str]:
     if step.ok and keyword in NON_VERIFYING_KEYWORDS and step.unchanged:
         lines.append(f"note: {keyword} reports ok even when nothing moved, and the screen did not change")
     lines += _row_notes(step, row) if row is not None else []
+    lines += [f"fallback: {locator_health.describe(use)}" for use in step.rescued]
     if verdict.vision:
         named = step.action.target or step.action.until or next(iter(step.prepared.tried), "")
         lines.append(f'note: "{named}" was found by {step.strategy}, not by an exact locator')

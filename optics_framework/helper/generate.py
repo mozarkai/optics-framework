@@ -490,11 +490,19 @@ from optics_framework.common.config_handler import resolve_config_file
 from optics_framework.common.utils import load_config
 """
 _PYTEST_SETUP = """@pytest.fixture(scope='module')
-def optics():
+def optics(request):
     optics = Optics()
     optics.setup(config=CONFIG)
 {session}    yield optics
-    optics.quit()
+    try:
+        terminal = request.config.pluginmanager.get_plugin("terminalreporter")
+        for line in optics.locator_health_summary():
+            if terminal is not None:
+                terminal.write_line(line)
+            else:
+                print(line)
+    finally:
+        optics.quit()
 """
 _PYTEST_SESSION_SETUP = """    for name, steps in SESSION_DATA['modules'].items():
         optics.add_module(name, steps)
@@ -776,7 +784,11 @@ class RobotGenerator(TestFrameworkGenerator):
             *(self._session_setup() if session else []),
             "",
             "Quit Optics",
-            "    Quit",
+            "    [Teardown]    Quit",
+            "    @{health}=    optics_framework.optics.Optics.Locator Health Summary",
+            "    FOR    ${line}    IN    @{health}",
+            "        BuiltIn.Log To Console    ${line}",
+            "    END",
             "",
         ]
         for module_name, steps in modules.items():
