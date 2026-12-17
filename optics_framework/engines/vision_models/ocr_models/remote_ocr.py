@@ -57,9 +57,10 @@ class RemoteOCR(TimedTextInterface):
 
     def detect_text(self, input_data: str | np.ndarray) -> Optional[Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]]:
         """Detect text via REST API; ``input_data`` is a base64-encoded image string (not a file path) or a NumPy image array."""
-        return self._run_bounded(self._recognize, input_data, pass_time_left=True)
+        return self._run_bounded(self._recognize, input_data)
 
-    def _recognize(self, input_data: str | np.ndarray, time_left: float) -> Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]:
+    def _recognize(self, input_data: str | np.ndarray) -> Tuple[str, List[Tuple[List[Tuple[int, int]], str, float]]]:
+        remaining = self._timeout_s
         try:
             image_b64 = self._encode_image(input_data)
             payload = {
@@ -67,12 +68,13 @@ class RemoteOCR(TimedTextInterface):
                 "image": image_b64,
                 "language": self.language
             }
+            remaining = self._time_left_or_raise()
             response = post_remote_endpoint(
                 self._remote_caller,
                 self.NAME,
                 f"{self.ocr_url}/detect-text",
                 payload=payload,
-                timeout=time_left,
+                timeout=remaining,
             )
             response.raise_for_status()
             result = response.json()
@@ -81,10 +83,10 @@ class RemoteOCR(TimedTextInterface):
         except OpticsError:
             raise
         except requests.exceptions.Timeout as e:
-            internal_logger.error(f"Text detection API request timed out after {time_left:g}s: {str(e)}")
+            internal_logger.error(f"Text detection API request timed out after {remaining:g}s: {str(e)}")
             raise OpticsError(
                 Code.E0401,
-                message=f"{self.engine_name}: OCR request timed out after {time_left:g}s.",
+                message=f"{self.engine_name}: OCR request timed out after {remaining:g}s.",
             ) from e
         except requests.exceptions.RequestException as e:
             internal_logger.error(f"Failed to detect text via API: {str(e)}")

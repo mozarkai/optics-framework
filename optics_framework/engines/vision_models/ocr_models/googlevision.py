@@ -50,9 +50,9 @@ class GoogleVisionHelper(TimedTextInterface):
 
     def detect_text(self,frame: np.ndarray):
         """Detect text via Google Vision and return ``(None, results)`` of ``(bbox, text, None)`` tuples, where ``bbox`` is a list of ``(x, y)`` vertices (at least 4)."""
-        return self._run_bounded(self._recognize, frame, pass_time_left=True)
+        return self._run_bounded(self._recognize, frame)
 
-    def _recognize(self, frame: np.ndarray, time_left: float):
+    def _recognize(self, frame: np.ndarray):
         if frame is None or not isinstance(frame, np.ndarray):
             raise ValueError("Invalid frame provided. Ensure it's a valid NumPy array.")
 
@@ -62,14 +62,15 @@ class GoogleVisionHelper(TimedTextInterface):
         image = vision.Image(content=image_bytes)
 
         client = self._annotator()
-        kwargs = {"timeout": time_left} if accepts_kwarg(client.text_detection, "timeout") else {}
+        remaining = self._time_left_or_raise()
+        kwargs = {"timeout": remaining} if accepts_kwarg(client.text_detection, "timeout") else {}
         try:
             response = client.text_detection(image=image, **kwargs)
         except Exception as exc:
             if _is_timeout_error(exc):
                 raise OpticsError(
                     Code.E0401,
-                    message=f"{self.engine_name}: OCR request timed out after {time_left:g}s.",
+                    message=f"{self.engine_name}: OCR request timed out after {remaining:g}s.",
                 ) from exc
             raise
         _check_response_error(response)

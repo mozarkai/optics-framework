@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import sys
 import threading
 import time
@@ -14,8 +15,15 @@ import pytest
 import requests
 
 from optics_framework.common import ocr_probe as ocr_probe_mod
+from optics_framework.common import text_interface as text_interface_mod
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
+from optics_framework.common.logging_config import (
+    LogCaptureBuffer,
+    internal_logger,
+    register_marked_secret,
+    use_secrets,
+)
 from optics_framework.common.ocr_probe import OcrProbe
 from optics_framework.common.strategies import ImageDetectionStrategy, StrategyManager, TextDetectionStrategy
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneImages, PhoneOCR, PhoneSource
@@ -81,6 +89,7 @@ def _make_gate():
         block=False,
         delay_s=0.0,
         failure=None,
+        detected_text="Continue",
         calls=0,
         sequence=[],
         workers=[],
@@ -115,7 +124,7 @@ def _make_gate():
 def _stub_easyocr(monkeypatch, state, gate, tag):
     fake = SimpleNamespace(
         Reader=lambda _langs: SimpleNamespace(
-            readtext=lambda img: (gate(img), [([[20, 20], [120, 20], [120, 60], [20, 60]], "Continue", 0.9)])[1]
+            readtext=lambda img: (gate(img), [([[20, 20], [120, 20], [120, 60], [20, 60]], state.detected_text, 0.9)])[1]
         )
     )
     mod = _load_module(monkeypatch, "optics_framework/engines/vision_models/ocr_models/easyocr.py", f"easyocr_{tag}", {"easyocr": fake})
@@ -142,7 +151,7 @@ def _stub_rapidocr(monkeypatch, state, gate, tag):
 def _stub_pytesseract(monkeypatch, state, gate, tag):
     def image_to_data(img, config="", output_type=None, timeout=0):
         gate(img, timeout=timeout)
-        return {"text": ["Continue"], "left": [20], "top": [20], "width": [100], "height": [40], "conf": ["90"]}
+        return {"text": [state.detected_text], "left": [20], "top": [20], "width": [100], "height": [40], "conf": ["90"]}
 
     fake = SimpleNamespace(Output=SimpleNamespace(DICT="dict"), image_to_data=image_to_data)
     mod = _load_module(
@@ -232,6 +241,7 @@ def _stub_googlevision(monkeypatch, state, gate, tag):
         name="googlevision",
         default_timeout_s=30.0,
         state=state,
+        module=mod,
         build=lambda caps=None: mod.GoogleVisionHelper({"capabilities": caps} if caps is not None else None),
     )
 
@@ -645,3 +655,198 @@ def test_ocr_probe_completes_within_budget_when_engine_times_out(monkeypatch):
         assert second_probe.hit.point == (50, 50)
     finally:
         second_probe.close()
+
+
+class _FailingCopyArray(np.ndarray):
+    def copy(self, order="C"):
+        raise MemoryError("simulated oom")
+
+
+class _FailingCopyBytes(bytearray):
+    def copy(self):
+        raise MemoryError("simulated oom")
+
+
+class _ClockAdvancingArray(np.ndarray):
+    def __new__(cls, shape, on_copy):
+        obj = np.zeros(shape, dtype=np.uint8).view(cls)
+        obj._on_copy = on_copy
+        return obj
+
+    def copy(self, order="C"):
+        self._on_copy()
+        return np.zeros(self.shape, dtype=self.dtype)
+
+
+def _install_fake_clock(monkeypatch, step_after_worker_start: float = 0.0):
+    now = [100.0]
+    waits: list[float] = []
+    real_event = threading.Event
+    real_thread = threading.Thread
+
+    def tracked_event():
+        evt = real_event()
+        orig_wait = evt.wait
+
+        def wait(timeout=None):
+            waits.append(timeout)
+            return orig_wait(timeout)
+
+        evt.wait = wait
+        return evt
+
+    def tracked_thread(*args, **kwargs):
+        worker = real_thread(*args, **kwargs)
+        orig_start = worker.start
+
+        def start():
+            orig_start()
+            if step_after_worker_start:
+                now[0] += step_after_worker_start
+
+        worker.start = start
+        return worker
+
+    monkeypatch.setattr(text_interface_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(
+        text_interface_mod,
+        "threading",
+        SimpleNamespace(
+            TIMEOUT_MAX=threading.TIMEOUT_MAX,
+            Lock=threading.Lock,
+            RLock=threading.RLock,
+            Event=tracked_event,
+            Thread=tracked_thread,
+        ),
+    )
+    return now, waits
+
+
+@pytest.mark.parametrize("engine_name", ["easyocr", "pytesseract"])
+def test_worker_preserves_caller_context_for_runtime_secret_masking(monkeypatch, engine_name):
+    harness = _make_harness(engine_name, monkeypatch, tag=f"secret_{engine_name}")
+    secret_text = "RuntimeOnlySecretToken42"
+    harness.state.detected_text = secret_text
+    use_secrets(set())
+    register_marked_secret(f"@:{secret_text}")
+
+    capture = LogCaptureBuffer()
+    capture.setLevel(logging.DEBUG)
+    old_level = internal_logger.level
+    internal_logger.setLevel(logging.DEBUG)
+    internal_logger.addHandler(capture)
+    engine = harness.build()
+    try:
+        engine.detect_text(FRAME)
+        messages = "\n".join(rec.getMessage() for rec in capture.get_records())
+    finally:
+        internal_logger.removeHandler(capture)
+        internal_logger.setLevel(old_level)
+
+    assert "****" in messages
+    assert secret_text not in messages
+
+
+def test_numpy_copy_memory_error_releases_inflight_slot(monkeypatch):
+    harness = _make_harness("easyocr", monkeypatch, tag="copy_oom_np")
+    engine = harness.build({"timeout_s": 0.5})
+    failing_frame = np.zeros((16, 16, 3), dtype=np.uint8).view(_FailingCopyArray)
+
+    with pytest.raises(MemoryError, match="simulated oom"):
+        engine.detect_text(failing_frame)
+
+    assert harness.state.calls == 0
+    assert engine.detect_text(FRAME)[1][0][1] == "Continue"
+    assert harness.state.calls == 1
+
+
+def test_bytearray_copy_memory_error_releases_inflight_slot(monkeypatch):
+    harness = _make_harness("remote_ocr", monkeypatch, tag="copy_oom_bytes")
+    engine = harness.build({"timeout_s": 0.5})
+    failing_bytes = _FailingCopyBytes(b"raw-frame-bytes")
+
+    with pytest.raises(MemoryError, match="simulated oom"):
+        engine.detect_text(failing_bytes)
+
+    assert harness.state.calls == 0
+    assert engine.detect_text(FRAME)[1][0][1] == "Continue"
+    assert harness.state.calls == 1
+
+
+def test_done_wait_receives_only_remaining_budget_after_frame_prep(monkeypatch):
+    now, waits = _install_fake_clock(monkeypatch)
+    harness = _make_harness("easyocr", monkeypatch, tag="prep_partial")
+    engine = harness.build({"timeout_s": 0.10})
+    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: now.__setitem__(0, now[0] + 0.04))
+
+    assert engine.detect_text(timed_frame)[1][0][1] == "Continue"
+    assert waits == [pytest.approx(0.06, abs=1e-6)]
+
+
+@pytest.mark.parametrize("engine_name", ["pytesseract", "googlevision", "remote_ocr"])
+def test_prep_exhausting_budget_raises_e0401_without_waiting_or_outbound_call(monkeypatch, engine_name):
+    now, waits = _install_fake_clock(monkeypatch)
+    harness = _make_harness(engine_name, monkeypatch, tag=f"prep_exhaust_{engine_name}")
+    engine = harness.build({"timeout_s": 0.10})
+    exhaust_step = [0.12]
+    timed_frame = _ClockAdvancingArray((16, 16, 3), lambda: now.__setitem__(0, now[0] + exhaust_step[0]))
+
+    with pytest.raises(OpticsError, match="timed out") as err:
+        engine.detect_text(timed_frame)
+
+    assert err.value.code == Code.E0401
+    assert waits == []
+    assert harness.state.calls == 0
+
+    exhaust_step[0] = 0.0
+    assert engine.detect_text(FRAME)[1][0][1] == "Continue"
+    assert harness.state.calls == 1
+
+
+def test_post_start_exhaustion_skips_done_wait_and_worker_releases_inflight(monkeypatch):
+    _, waits = _install_fake_clock(monkeypatch, step_after_worker_start=0.12)
+    harness = _make_harness("easyocr", monkeypatch, tag="post_start_exhaust")
+    harness.state.block = True
+    engine = harness.build({"timeout_s": 0.10})
+
+    try:
+        with pytest.raises(OpticsError, match="timed out") as err:
+            engine.detect_text(FRAME)
+        assert err.value.code == Code.E0401
+        assert waits == []
+    finally:
+        _join_all(harness.state)
+
+    harness.state.block = False
+    _install_fake_clock(monkeypatch, step_after_worker_start=0.0)
+    assert engine.detect_text(FRAME + 1)[1][0][1] == "Continue"
+
+
+@pytest.mark.parametrize("engine_name", ["pytesseract", "googlevision", "remote_ocr"])
+def test_outbound_dispatch_uses_recomputed_remaining_deadline(monkeypatch, engine_name):
+    now, _ = _install_fake_clock(monkeypatch)
+    harness = _make_harness(engine_name, monkeypatch, tag=f"worker_deadline_{engine_name}")
+    engine = harness.build({"timeout_s": 0.10})
+    prep_cost = [0.04]
+
+    def advance():
+        now[0] += prep_cost[0]
+        return b"ok"
+
+    if engine_name == "pytesseract":
+        orig = harness.module.cv2.threshold
+        monkeypatch.setattr(harness.module.cv2, "threshold", lambda *a, **kw: (now.__setitem__(0, now[0] + prep_cost[0]), orig(*a, **kw))[1])
+    elif engine_name == "googlevision":
+        monkeypatch.setattr(harness.module.cv2, "imencode", lambda _ext, _frame: (True, np.frombuffer(advance(), dtype=np.uint8)))
+    else:
+        monkeypatch.setattr(engine, "_encode_image", lambda _data: advance().decode())
+
+    engine.detect_text(FRAME)
+    assert harness.state.recorded_timeouts[0] == pytest.approx(0.06, abs=1e-6)
+
+    prep_cost[0] = 0.12
+    with pytest.raises(OpticsError, match="timed out") as err:
+        engine.detect_text(FRAME + 1)
+
+    assert err.value.code == Code.E0401
+    assert harness.state.calls == 1

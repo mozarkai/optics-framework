@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from functools import wraps
 from typing import Any, Optional, Tuple, List
 
@@ -199,23 +199,38 @@ class TimedTextInterface(TextInterface):
         self._timeout_s = timeout_s
         self._inflight = threading.Lock()
 
-    def _run_bounded(
-        self,
-        read_fn: Callable[..., Any],
-        input_data: Any,
-        *,
-        pass_time_left: bool = False,
-    ) -> Any:
-        # The read slot is held here, so the worker is busy only while a read that already timed out runs.
-        time_left = read_time_left(self._timeout_s)
-        if time_left <= 0 or not self._inflight.acquire(blocking=False):
-            raise self._busy_read_error()
-        done, results, errors = threading.Event(), [], []
-        payload = input_data.copy() if isinstance(input_data, (np.ndarray, bytearray)) else input_data
+    def _time_left_or_raise(self) -> float:
+        """Seconds left on the active read deadline; raises ``E0401`` once exhausted."""
+        remaining = read_time_left(self._timeout_s)
+        if remaining <= 0:
+            raise OpticsError(
+                Code.E0401,
+                message=f"{self.engine_name}: OCR request timed out after {self._timeout_s:g}s.",
+            )
+        return remaining
 
+    @contextmanager
+    def _read_deadline_scope(self):
+        existing = _read_deadline.get()
+        deadline = (time.monotonic() + self._timeout_s) if existing is None else existing
+        token = _read_deadline.set(deadline) if existing is None else None
+        try:
+            yield deadline
+        finally:
+            if token is not None:
+                _read_deadline.reset(token)
+
+    def _spawn_worker(
+        self,
+        read_fn: Callable[[Any], Any],
+        payload: Any,
+        errors: list[Exception],
+        results: list[Any],
+        done: threading.Event,
+    ) -> None:
         def read(frame: Any) -> None:
             try:
-                results.append(read_fn(frame, time_left) if pass_time_left else read_fn(frame))
+                results.append(read_fn(frame))
             except Exception as error:
                 # A traceback must not keep native/framework buffers alive on the caller's thread.
                 errors.append(error.with_traceback(None))
@@ -223,25 +238,37 @@ class TimedTextInterface(TextInterface):
                 self._inflight.release()
                 done.set()
 
-        try:
-            worker = threading.Thread(
-                target=read,
-                args=(payload,),
-                daemon=True,
-                name=f"{self.engine_name} OCR",
-            )
-            worker.start()
-        except BaseException:
-            self._inflight.release()
-            raise
-        if not done.wait(time_left):
-            raise OpticsError(
-                Code.E0401,
-                message=(
-                    f"{self.engine_name}: OCR request timed out after {self._timeout_s:g}s; "
-                    "the worker call may still be running."
-                ),
-            )
-        if errors:
-            raise errors[0]
-        return results[0]
+        ctx = copy_context()
+        worker = threading.Thread(
+            target=ctx.run,
+            args=(read, payload),
+            daemon=True,
+            name=f"{self.engine_name} OCR",
+        )
+        worker.start()
+
+    def _run_bounded(self, read_fn: Callable[[Any], Any], input_data: Any) -> Any:
+        # The read slot is held here, so the worker is busy only while a read that already timed out runs.
+        with self._read_deadline_scope() as deadline:
+            if deadline - time.monotonic() <= 0 or not self._inflight.acquire(blocking=False):
+                raise self._busy_read_error()
+            done, results, errors = threading.Event(), [], []
+            try:
+                payload = input_data.copy() if isinstance(input_data, (np.ndarray, bytearray)) else input_data
+                self._time_left_or_raise()
+                self._spawn_worker(read_fn, payload, errors, results, done)
+            except BaseException:
+                self._inflight.release()
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not done.wait(remaining):
+                raise OpticsError(
+                    Code.E0401,
+                    message=(
+                        f"{self.engine_name}: OCR request timed out after {self._timeout_s:g}s; "
+                        "the worker call may still be running."
+                    ),
+                )
+            if errors:
+                raise errors[0]
+            return results[0]
