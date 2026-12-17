@@ -1422,3 +1422,22 @@ def test_a_run_goes_offline_changes_its_screen_and_signs_in_with_a_passkey(bridg
 @network_checks.decoded_sizes
 def test_decoded_size_controls_response_capture(orders_sdk, route, expected):
     network_checks.check_decoded_size_controls_response_capture(orders_sdk, route, expected)
+
+
+KILLED_RUN = """import sys
+from optics_framework.engines.drivers.chrome import Chrome
+driver = Chrome({"capabilities": {"auto_launch": False}})
+driver.launch_app()
+driver.set_network("offline")
+print(driver.execute_script("return fetch(location.href, {cache: 'no-store'}).then(() => true, () => false)"), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_killed_run_leaves_nothing_on_the_tab_of_the_user(bridge, user_tab):
+    run = subprocess.Popen([sys.executable, "-c", KILLED_RUN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)  # nosec B603
+    with run:
+        assert run.stdout.readline().strip() == "False"
+        run.kill()
+    wait_until(lambda: bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [], timeout=15.0, what="the tab to be handed back")
+    assert bridge.value(user_tab, REACHES_ITS_SERVER) is True

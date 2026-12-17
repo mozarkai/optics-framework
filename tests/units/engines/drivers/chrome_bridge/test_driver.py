@@ -4,6 +4,8 @@ from __future__ import annotations
 import io
 import subprocess  # nosec B404
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -78,6 +80,37 @@ def test_tab_lock_contention_and_dead_owner(broker, client):
         successor = Chrome({"capabilities": ATTACH})
         assert successor.launch_app() is not None
         successor.terminate()
+
+
+def test_another_run_gets_the_tab_of_a_killed_one_only_once_it_is_handed_back(broker, client):
+    asked, answer = threading.Event(), threading.Event()
+
+    def quits(method: str, params: dict[str, Any]) -> Any:
+        if method == "tabs.disown":
+            away.hang_up()
+            asked.set()
+        return tab_handler(method, params)
+
+    def answers_late(method: str, params: dict[str, Any]) -> Any:
+        if method == "tabs.disown":
+            answer.wait(20.0)
+        return tab_handler(method, params)
+
+    def take():
+        return client.acquire_lock(TAB["tab"]["id"], target="inst-work", ttl_ms=60_000)
+
+    with FakeExtensionHost("inst-work", handler=quits) as away:
+        holder = REAL_POPEN([sys.executable, "-c", HOLDER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        with holder:
+            kill_pid(int(holder.stdout.readline().split()[1]))
+            holder.kill()
+        assert asked.wait(15.0), "the broker never asked for the tab back"
+    with ThreadPoolExecutor(1) as pool, FakeExtensionHost("inst-work", handler=answers_late):
+        taken = pool.submit(take)
+        with pytest.raises(TimeoutError):
+            taken.result(timeout=1.0)
+        answer.set()
+        assert taken.result(timeout=10.0)
 
 
 @pytest.mark.parametrize(("wire_code", "optics_code"), [

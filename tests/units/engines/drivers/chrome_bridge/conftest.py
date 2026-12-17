@@ -1,6 +1,7 @@
 """Isolation for the Chrome Bridge tests: a temp home and broker address, a recorded launch boundary and fake extension hosts."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -389,12 +390,15 @@ class FakeExtensionHost:
         except FakeError as err:
             return {"error": {"code": err.code, "message": str(err), **err.data}}
 
-    def close(self) -> None:
+    def hang_up(self) -> None:
+        """End the connection as a browser that quits does, also while the handler still works on a call."""
         if self._sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+
+    def close(self) -> None:
+        self.hang_up()
+        if self._sock is not None:
             self._sock.close()
         if self._thread.is_alive():
             self._thread.join(timeout=5.0)
