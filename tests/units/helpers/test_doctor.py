@@ -43,6 +43,13 @@ devices:
 """
 
 
+PLAYWRIGHT_CONFIG = """\
+driver_sources:
+  - playwright: {enabled: true, capabilities: {browser: chromium}}
+elements_sources:
+  - playwright_find_element: {enabled: true}
+"""
+
 def _write_config(tmp_path, answers=None, raw=None) -> str:
     folder = str(tmp_path / "demo")
     os.makedirs(folder, exist_ok=True)
@@ -72,3 +79,26 @@ class TestValidateProject:
         rows = {shown.name: shown for shown in doctor.validate_project(_write_config(tmp_path, raw=raw))}
         assert (rows[row].status, detail in rows[row].detail) == (status, True)
         assert ("config: project" in rows) is runnable
+
+    @pytest.mark.parametrize(("test_cases", "modules", "status", "detail"), [
+        ("T,M", "M,Evaluate,y,1", "ok", "optics dry_run passes 1 test case(s)"),
+        ("T,Nope", "M,Evaluate,y,1", "fail", "'Nope' is not a keyword or a module. (test case T, module Nope)"),
+        ("T,M", "M,Bogus Keyword,x,", "fail", "'Bogus Keyword' is not a keyword. (test case T, module M)"),
+        ("T,M", "M,Evaluate,y,${nope}", "fail",
+         "${nope} is not defined in the project's elements (test case T, module M)"),
+        ("T,M\nU,M", "M,Evaluate,y,1,a,b", "fail",
+         "Evaluate cannot take these params: too many positional arguments (test case T, module M); "
+         "1 more test case(s) fail"),
+        ("", "", None, None),
+    ], ids=["steps that run", "a module that is not defined", "a keyword that does not exist",
+            "a name that is not defined", "too many params, in two test cases", "a new project with no test case"])
+    def test_the_steps_are_checked_as_optics_dry_run_checks_them(self, tmp_path, test_cases, modules, status, detail):
+        folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG)
+        with open(os.path.join(folder, "test_cases.csv"), "w", encoding="utf-8") as fh:
+            fh.write(f"test_case,test_step\n{test_cases}\n")
+        with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8") as fh:
+            fh.write(f"module_name,module_step,param_1,param_2,param_3,param_4\n{modules}\n")
+        rows = {row.name: row for row in doctor.validate_project(folder)}
+        steps = rows.get("project: steps")
+        assert (steps and (steps.status, steps.detail)) == (status and (status, detail))
+        assert sorted(os.listdir(folder)) == ["config.yaml", "modules.csv", "test_cases.csv"]
