@@ -14,9 +14,7 @@ services:
       - PYTHONUNBUFFERED=1
       - OPTICS_ALLOWED_HOSTS=localhost
     healthcheck:
-      # The image installs the release its Dockerfile pins, whose server has no /readyz yet: keep /health until the
-      # pin includes the probes, then curl -f http://localhost:8000/readyz as dev does.
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/readyz"]
       interval: 45s
       timeout: 10s
       retries: 5
@@ -62,9 +60,7 @@ services:
       - PYTHONUNBUFFERED=1
       - OPTICS_ALLOWED_HOSTS=localhost
     healthcheck:
-      # The image installs the release its Dockerfile pins, whose MCP server has no /readyz yet: check the port
-      # until the pin includes the probes, then curl -f http://localhost:8090/readyz as mcp-dev does.
-      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('127.0.0.1',8090),2); s.close()\""]
+      test: ["CMD", "curl", "-f", "http://localhost:8090/readyz"]
       interval: 45s
       timeout: 10s
       retries: 5
