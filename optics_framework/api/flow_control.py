@@ -1241,10 +1241,10 @@ class FlowControl:
         self._get_or_create_session_elements().store(var_name, result)
         return result
 
-    def _api_named(self, identifier: str) -> tuple[ApiCollection, ApiDefinition]:
+    def _api_named(self, identifier: str, api_data: ApiData | None = None) -> tuple[ApiCollection, ApiDefinition]:
         """The collection and the definition ``collection.api_name`` names."""
         collection_name, api_name = self._parse_api_identifier(identifier)
-        collection = self._get_api_collection(collection_name)
+        collection = self._get_api_collection(collection_name, api_data)
         return collection, self._get_api_definition(collection, api_name, collection_name)
 
     def _api_extracts(self, identifier: str | None, deferred: frozenset[str]) -> list[str]:
@@ -1303,11 +1303,12 @@ class FlowControl:
         """
         internal_logger.debug(f"[INVOKE_API] Called with api_identifier={api_identifier}")
         self._ensure_session()
-        collection, api_def = self._api_named(api_identifier)
+        api_data = self.session.apis
+        collection, api_def = self._api_named(api_identifier, api_data)
         literals = _escaped_literals([api_def.endpoint, collection.global_headers, api_def.request.headers, api_def.request.body])
 
         try:
-            default_max_ms = self._default_api_max_ms()
+            default_max_ms = self._default_api_max_ms(api_data)
             url, headers, payload = self._prepare_request_details(collection, api_def, literals)
         finally:
             self._forget_extracts(api_def)
@@ -1347,15 +1348,16 @@ class FlowControl:
             raise OpticsError(Code.E0403, message=f"Invalid API identifier format: '{identifier}'. Expected 'collection.api_name'.")
         return parts[0], parts[1]
 
-    def _get_api_collection(self, name: str) -> ApiCollection:
+    def _get_api_collection(self, name: str, api_data: ApiData | None = None) -> ApiCollection:
         """Retrieves an API collection from the session."""
         if self.session is None:
             raise OpticsError(Code.E0702, message=NO_SESSION_PRESENT)
-        if not isinstance(self.session.apis, ApiData):
+        api_data = self.session.apis if api_data is None else api_data
+        if not isinstance(api_data, ApiData):
             raise OpticsError(Code.E0702, message="session instance does not have a valid 'apis' attribute.")
-        collection = self.session.apis.collections.get(name)
+        collection = api_data.collections.get(name)
         if not collection:
-            collections = self.session.apis.collections
+            collections = api_data.collections
             more = utils.did_you_mean(name, list(collections)) if collections else " The project defines no API collections."
             raise OpticsError(Code.E0601, message=f"API collection '{name}' not found.{more}")
         return collection
@@ -1646,20 +1648,12 @@ class FlowControl:
 
         _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
 
-    def _default_api_max_ms(self) -> int | None:
-        """A project-wide response deadline, overridden by an API's own max_ms.
-
-        Both `global_defaults.max_ms` and
-        `global_defaults.expected_result.max_ms` are accepted.
-        """
-        api_data = getattr(self.session, "apis", None)
-        defaults = api_data.global_defaults if isinstance(api_data, ApiData) else {}
-        nested = defaults.get("expected_result")
-        source = nested if isinstance(nested, dict) and nested.get("max_ms") is not None else defaults
-        max_ms = source.get("max_ms")
-        if max_ms is not None and (type(max_ms) is not int or max_ms <= 0):
-            raise OpticsError(Code.E0503, message="API global_defaults.max_ms must be a positive integer.")
-        return max_ms
+    def _default_api_max_ms(self, api_data: ApiData) -> int | None:
+        """Read the deadline from the same configuration as the API definition."""
+        try:
+            return api_data.default_max_ms
+        except ValueError as error:
+            raise OpticsError(Code.E0503, message=str(error)) from None
 
     @staticmethod
     def _check_api_elapsed_limit(
