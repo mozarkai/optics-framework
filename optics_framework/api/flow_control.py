@@ -930,8 +930,7 @@ class FlowControl:
                 # If the parsed JSON is a scalar (not list/dict), return as string
                 if not isinstance(json_data, (list, dict)):
                     return pd.DataFrame(), str(json_data)
-                normalized_data = self._normalize_json_data(json_data)
-                return pd.json_normalize(normalized_data), None
+                return _json_rows(self._normalize_json_data(json_data), f"environment variable '{env_var}'"), None
             except json.JSONDecodeError:
                 # Fall through to CSV parsing
                 pass
@@ -1005,7 +1004,7 @@ class FlowControl:
         with open(file_path, 'r', encoding='utf-8') as f:
             json_data = parse_json(f.read(), file_path, parse_int=str, parse_float=str)
         internal_logger.debug(f"[READ_DATA] Loaded JSON file: {file_path}")
-        return pd.json_normalize(self._normalize_json_data(json_data))
+        return _json_rows(self._normalize_json_data(json_data), f"'{file_path}'")
 
     def _ensure_df_string(self, df):
         if df is not None and not df.empty:
@@ -1916,3 +1915,13 @@ def _send_api_request(
             cookies = requests.cookies.RequestsCookieJar()
         current_url = next_url
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _json_rows(data: Any, source: str) -> pd.DataFrame:
+    """The rows of JSON that Read Data reads: a list of objects, one row each."""
+    if not isinstance(data, list) or not all(row is None or isinstance(row, dict) for row in data):
+        raise OpticsError(
+            Code.E0501,
+            message=f"Read Data cannot read the JSON of {source} as rows: write a list of objects, or an object that holds one.",
+        )
+    return pd.json_normalize(data)
