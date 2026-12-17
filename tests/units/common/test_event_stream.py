@@ -2,7 +2,6 @@ import asyncio
 import io
 import json
 
-
 from optics_framework.common import locator_health
 from optics_framework.common.events import Event, EventStatus
 from optics_framework.common.keyword_outcome import LocatorUse, Missed
