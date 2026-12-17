@@ -3,6 +3,7 @@
 Uses ``load_project_yaml`` instead of ``ConfigHandler`` so inspecting a project
 never creates ``execution_output/`` as a side effect.
 """
+import asyncio
 import contextlib
 import errno
 import importlib
@@ -47,7 +48,7 @@ from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATIO
 from optics_framework.helper.console import can_encode, safe_console
 from optics_framework.helper.environment import describe as describe_environment
 from optics_framework.helper.environment import detect as detect_environment
-from optics_framework.helper.execute import DryRunRunner, RunnerArgs, find_files, load_test_cases, run_until_stopped
+from optics_framework.helper.execute import DryRunRunner, RunnerArgs, find_files, load_test_cases
 from optics_framework.helper import updates
 from optics_framework.helper.setup import ALL_ENGINES, DISTRIBUTION_NAME, EngineBackend
 
@@ -532,7 +533,8 @@ def _step_rows(folder: str) -> list[Check]:
             if not load_test_cases(find_files(folder)[0]):
                 return []
             args = RunnerArgs(folder_path=folder, use_printer=False, output=OutputMode.NONE, output_dir=output)
-            results = run_until_stopped(DryRunRunner(args).execute())
+            # Without run_until_stopped's stop handlers: a stop must end doctor, not read as a project that cannot start.
+            results = asyncio.run(DryRunRunner(args).execute())
         except OpticsError as exc:
             return [Check(_PROJECT_STEPS, "fail", exc.message, see_why)]
         except SystemExit:
