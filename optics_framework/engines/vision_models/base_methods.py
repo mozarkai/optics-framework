@@ -1,8 +1,8 @@
 import base64
 import numpy as np
-import cv2
 from typing import Optional
 from optics_framework.common import utils
+from optics_framework.common.utils import cv2
 from optics_framework.common.error import OpticsError
 from optics_framework.common.image_decode import decode_image, read_image
 from optics_framework.common.logging_config import internal_logger

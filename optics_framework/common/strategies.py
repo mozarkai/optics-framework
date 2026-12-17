@@ -7,11 +7,11 @@ import inspect
 import textwrap
 import time
 from typing import Callable, Iterator, List, NamedTuple, Sequence, Tuple, Generator, Optional, Any
-import cv2
 import numpy as np
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common import keyword_outcome, poll_wait, utils
+from optics_framework.common.utils import cv2
 from optics_framework.common.ocr_probe import OcrProbe, ScreenHit, region_unchanged
 from optics_framework.common.logging_config import internal_logger, execution_logger
 from optics_framework.common.execution_tracer import execution_tracer
