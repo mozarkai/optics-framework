@@ -38,6 +38,7 @@ from optics_framework.common.screen_snapshot import (
     Snapshot,
     TargetError,
     Verdict,
+    css_id_value,
     element_name,
     is_secret,
     ladder,
@@ -784,6 +785,16 @@ def _replacement_note(name: str) -> str:
     )
 
 
+def _locator_secrets(secrets: Collection[str]) -> set[str]:
+    """Match a secret as written and as the locator builders quote it for replay."""
+    forms = set(secrets)
+    for value in secrets:
+        if len(value) >= LEARNED_SECRET_MIN_LENGTH:
+            forms.add(css_id_value(value))
+            forms.add(utils.xpath_literal(value))
+    return forms
+
+
 def _export_value(value: str, aliases: Mapping[str, str]) -> str:
     """Rename only real element references, leaving escaped literals alone."""
     def rename(ref: utils.VarRef) -> str:
@@ -898,12 +909,14 @@ class Recorder:
     ) -> tuple[list[list[str]], dict[str, str], list[str]]:
         # A generated name can contain the label of the very locator we are hiding.
         taken = {*self.existing, *exported, *secrets}
-        names = (f"item_{i}" for i in itertools.count(1) if f"item_{i}" not in taken)
+        candidates = (f"item_{i}" for i in itertools.count(1))
+        names = (n for n in candidates if n not in taken and not saved_as_secret(n, secrets))
+        locator_secrets = _locator_secrets(secrets)
         notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
         elements = []
         aliases = {}
         for name, values in exported.items():
-            safe = [] if name in held else [v for v in values if not saved_as_secret(v, secrets, literal=True)]
+            safe = [] if name in held else [v for v in values if not saved_as_secret(v, locator_secrets, literal=True)]
             if saved_as_secret(name, secrets) or (name not in held and not safe):
                 aliases[name] = next(names)
             shown = aliases.get(name, name)

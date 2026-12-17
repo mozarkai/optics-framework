@@ -569,14 +569,21 @@ def test_a_literal_locator_fallback_is_not_a_module_reference(desktop, monkeypat
     elements = ElementData()
     monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
     label = "${unknown}"
-    desktop.rows.append(dict(_row(label, "button"), loc="//button[@id='save']"))
+    rid = 'session"fixture-token'
+    button = _row(label, "button")
+    button["loc"] = "css=.save"
+    button["extra"]["resource-id"] = rid
+    desktop.rows.append(button)
     reply, = _calls(("tap", {"target": label}))
     assert not reply.is_error
-    assert label in _steps_of(S1)["elements_csv"]
-    elements.secrets.add(label)
+    before = _steps_of(S1)["elements_csv"]
+    assert label in before
+    assert "fixture-token" in before
+    elements.secrets.update({label, rid})
     steps = _steps_of(S1)
     assert label not in json.dumps(steps)
-    assert "//button[@id='save']" in steps["elements_csv"]
+    assert "fixture-token" not in json.dumps(steps)
+    assert "css=.save" in steps["elements_csv"]
     assert any("locator" in note for note in steps["notes"])
 
 
