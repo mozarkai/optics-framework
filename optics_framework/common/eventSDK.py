@@ -2,8 +2,6 @@ import json
 import time
 from datetime import datetime, timezone, timedelta
 
-import requests
-
 from optics_framework.common.config_handler import ConfigHandler
 from optics_framework.common.logging_config import (
     execution_logger, internal_logger, is_secret_name, register_config_secret,
@@ -95,6 +93,8 @@ class EventSDK:
         }
 
     def send_batch_events(self, event_data) -> bool | None:
+        import requests
+
         if not event_data:
             execution_logger.info("No events to send.")
             return None
