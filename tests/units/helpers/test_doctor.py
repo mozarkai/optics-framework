@@ -100,7 +100,10 @@ class TestValidateProject:
     ], ids=["steps that run", "a module that is not defined", "a keyword that does not exist",
             "a name that is not defined", "too many params, in two test cases", "a new project with no test case"])
     def test_the_steps_are_checked_as_optics_dry_run_checks_them(self, tmp_path, test_cases, modules, status, detail):
-        folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG)
+        reports = tmp_path / "demo" / "reports"
+        folder = _write_config(tmp_path, raw=PLAYWRIGHT_CONFIG + f"json_log: true\njson_path: '{reports / 'logs.json'}'\n"
+                                                                  f"log_path: '{reports / 'run.log'}'\n")
+        reports.mkdir()
         with open(os.path.join(folder, "test_cases.csv"), "w", encoding="utf-8") as fh:
             fh.write(f"test_case,test_step\n{test_cases}\n")
         with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8") as fh:
@@ -109,6 +112,7 @@ class TestValidateProject:
         rows = {row.name: row for row in doctor.validate_project(folder)}
         steps = rows.get("project: steps")
         assert (steps and (steps.status, steps.detail)) == (status and (status, detail))
-        assert sorted(os.listdir(folder)) == ["config.yaml", "modules.csv", "test_cases.csv"]
+        assert sorted(os.listdir(folder)) == ["config.yaml", "modules.csv", "reports", "test_cases.csv"]
+        assert os.listdir(reports) == []
         # Windows cannot remove a folder holding a file that is still open, so the dry run's logs must be closed.
         assert _file_logs() == logs_before

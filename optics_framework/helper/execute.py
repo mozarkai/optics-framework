@@ -779,8 +779,8 @@ class RunnerArgs(BaseModel):
     leased_from: str | None = None
     leased_capabilities: dict[str, Any] | None = None
     repeat: int = Field(default=1, ge=1, strict=True)
-    # Where the run writes its report and captures in place of the project's execution_output, for a caller such as
-    # optics doctor that must leave the project as it found it.
+    # Where the run writes its report, captures and log files in place of where the project puts them, for a caller
+    # such as optics doctor that must leave the project as it found it.
     output_dir: str | None = None
 
     @field_validator("folder_path")
@@ -844,6 +844,9 @@ class BaseRunner:
             self.config = Config()
         if args.output_dir is not None:
             self.config.execution_output_path = args.output_dir
+            for field in ("json_path", "log_path"):
+                if path := getattr(self.config, field):
+                    setattr(self.config, field, os.path.join(args.output_dir, Path(path).name))
         if self.selection_override:
             self.config.include = args.include
             self.config.exclude = args.exclude
