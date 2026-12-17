@@ -102,6 +102,7 @@ class _FakeResponse:
             text = str(json_data) if json_data is not None else ""
         self.text = text
         self.content = self.text.encode()
+        self.history = []
 
     def json(self):
         if self._json_data is None:

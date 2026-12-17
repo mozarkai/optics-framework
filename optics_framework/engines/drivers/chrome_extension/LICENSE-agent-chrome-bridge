@@ -1,0 +1,43 @@
+Parts of the Optics Chrome Bridge are derived from agent-chrome-bridge
+(https://github.com/agent-sh/agent-chrome-bridge), used under the MIT License
+reproduced below.
+
+Derived from upstream extension/ files:
+  runtime-worker.js   from extension/runtime-worker.js
+  content-bridge.js   from extension/content-bridge.js
+  page-hook.js        from extension/page-hook.js
+  dialog-relay.js     from extension/dialog-relay.js
+  manifest.json       from extension/manifest.json
+
+Python modules that re-implement upstream designs
+(optics_framework/engines/drivers/chrome_bridge/):
+  broker.py           from bin/broker.js
+  native_host.py      from bin/native-host.js
+  protocol.py         from lib/socket-path.js and lib/app-home.js
+  install.py          from lib/native-host-config.js
+  browsers.py         from lib/native-host-config.js and lib/chrome-launcher.js
+  client.py           from lib/broker-client.js
+
+---
+
+MIT License
+
+Copyright (c) 2026 Avi Fenesh
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

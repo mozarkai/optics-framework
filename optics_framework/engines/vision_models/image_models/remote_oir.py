@@ -15,7 +15,6 @@ class RemoteImageDetection(ImageInterface):
     NAME = "remote_oir"
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """Initialize the Remote Image Detection client with configuration."""
         if not config:
             internal_logger.error(
                 f"No configuration provided for {self.DEPENDENCY_TYPE}: {self.NAME}")
@@ -31,21 +30,7 @@ class RemoteImageDetection(ImageInterface):
         self.method: str = self.capabilities.get("method", "template_matching")
 
     def detect_images(self, image_base64: str, template_base64: str, detection_method: str) -> List[Dict[str, Any]]:
-        """
-        Detect template images in a source image via REST API.
-
-        Args:
-            image_base64 (str): Base64 encoded source image string
-            template_base64 (str): Base64 encoded template image string
-            detection_method (str): Name of the image detection method
-
-        Returns:
-            List[Dict[str, Any]]: List of detected image matches with their coordinates and bounding boxes
-                                 Each dict contains: {'center': Tuple[int, int], 'bbox': List[Tuple[int, int]], 'confidence': float}
-
-        Raises:
-            RuntimeError: If API request fails
-        """
+        """Detect template matches via REST API, returning ``{'center': (x, y), 'bbox': [...], 'confidence': float}`` dicts; raises ``RuntimeError`` if the API request or response parsing fails."""
         try:
             payload = {
                 "method": detection_method,
@@ -66,7 +51,6 @@ class RemoteImageDetection(ImageInterface):
             for item in result.get("results", []):
                 formatted_results.append({
                     "center": tuple(item.get("center", (0, 0))),
-                    # Expected: [(x1,y1), (x2,y2)]
                     "bbox": item.get("bbox", []),
                     "confidence": item.get("confidence", 0.0)
                 })
@@ -87,19 +71,7 @@ class RemoteImageDetection(ImageInterface):
                 "Invalid response format from image detection API") from e
 
     def find_element(self, input_data: str | np.ndarray, image: str, index: Optional[int] = None) -> Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-        """
-        Locate multiple instances of a template image in the given source image using remote detection
-        and return the center coordinates and bounding box of the match at the given index.
-
-        Parameters:
-        - input_data (str | np.ndarray): Base64 encoded source image string, or the frame itself
-        - image (str): Template image path or identifier
-        - index (int): The index of the match to retrieve (default: None, returns first match)
-
-        Returns:
-        - Optional[Tuple[bool, Tuple[int, int], Tuple[Tuple[int, int], Tuple[int, int]]]]:
-            Tuple of (success, center coordinates, bounding box) if found, None if not found or index out of bounds
-        """
+        """Locate a template remotely in ``input_data`` (base64 image string or NumPy frame) and return ``(True, center, (top_left, bottom_right))`` at ``index`` (first match if ``None``), or ``None``."""
         try:
             if image is None:
                 internal_logger.error("Template image path or identifier is None.")
@@ -110,7 +82,6 @@ class RemoteImageDetection(ImageInterface):
             internal_logger.error(f"Failed to load or encode template image: {str(e)}")
             return None
 
-        # Get all detected images
         try:
             frame_base64 = input_data if isinstance(input_data, str) else utils.encode_numpy_to_base64(input_data)
             detected_images = self.detect_images(frame_base64, template_base64, self.method)
@@ -129,7 +100,6 @@ class RemoteImageDetection(ImageInterface):
                 bottom_right = (int(bbox[1][0]), int(bbox[1][1]))
                 matching_elements.append((True, center, (top_left, bottom_right)))
 
-        # Determine the result
         result = None
         if not matching_elements:
             internal_logger.debug("Template image not found in the source image")
@@ -147,51 +117,18 @@ class RemoteImageDetection(ImageInterface):
         return result
 
     def element_exist(self, input_data, reference_data: str) -> tuple[Literal[False], tuple[None, None], None] | tuple[Literal[True], tuple[int, int], list[tuple[int, int]]]:
-        """
-        Check if reference image exists in the input frame.
-
-        Args:
-            input_data: Image data to search in
-            reference_data: Template image to search for
-
-        Returns:
-            Tuple[int, int] | None: Coordinates if found, None otherwise
-        """
         raise NotImplementedError(
             "The 'element_exist' method is not implemented for RemoteImageDetection. Use 'find_element' instead.")
 
     def locate(self, frame, element, index=None) -> Tuple[int, int] | None:
-        """
-        Locate an element in the frame.
-
-        Args:
-            frame: Image data
-            element: Element to locate
-            index: Index of match to return
-
-        Returns:
-            Tuple[int, int] | None: Coordinates if found, None otherwise
-        """
         raise NotImplementedError(
             "The 'locate' method is not implemented for RemoteImageDetection. Use 'find_element' instead.")
 
     def assert_elements(self, input_data, elements, rule="any") -> Tuple[bool, np.ndarray]:
-        """
-        Assert that one or more template images are present in the given frame using remote detection.
-
-        Args:
-            input_data (np.ndarray): The source image/frame to search in.
-            elements (list): List of template image names or paths to locate.
-            rule (str, optional): Rule to apply for matching; "any" (default) returns True if any template matches,
-                      "all" returns True only if all templates match.
-
-        Returns:
-            None
-        """
+        """Assert template presence under ``rule`` (``"any"`` for at least one match, ``"all"`` for every template) and return ``(matched, annotated_frame)``."""
         annotated_frame = input_data.copy()
         found_status = []
 
-        # encode frame to base64
         frame_base64 = utils.encode_numpy_to_base64(input_data)
         encoded_templates = self._prepare_encoded_templates(elements)
 
