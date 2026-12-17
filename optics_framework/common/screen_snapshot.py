@@ -337,22 +337,32 @@ def digest(rows: Iterable[Row]) -> str:
 
 def _identity(
     fields: dict, window_bounds: tuple | None, context: tuple, following: tuple[str, ...], own_id: bool = False,
+    unique_loc: bool = False,
 ) -> tuple:
-    """A row's key: its strong loc plus the rows before it (ids repeat), else its place and neighbours; never a value."""
+    """A row's key: its id or strong loc (a native or repeated loc with the rows before it), else its place and neighbours; never a value."""
     loc, label, holds_value = fields["loc"], fields["label"], fields["holds_value"]
     if own_id and not fields["web"]:
         # A native id that no other row on the screen has names the control, whatever the text around it does.
         # A field is told apart by its hint, since its label is the text it holds: two forms can reuse one id.
         return ("id", "", fields["cls"], fields["rid"], (), fold(fields["hint"] if holds_value else label))
     if _strong_loc(loc) and not (holds_value and _VALUE_ATTR_RE.search(_unquoted(loc))):
-        named = _names_by_text(loc, label) or (holds_value and _names_by_text(loc, fields["hint"]))
-        return ("loc", loc, fields["cls"], fields["rid"], () if named else context, "")
+        return _loc_identity(fields, context, unique_loc)
     if holds_value:
         # A field has the same key empty and filled, and what it filters below it does not move it.
         context = (*context, "")
     elif not label:
         context = (*context, "", *following)
     return ("pos", window_bounds, fields["cls"], fields["rid"], context, "" if holds_value else fold(label))
+
+
+def _loc_identity(fields: dict, context: tuple, unique_loc: bool) -> tuple:
+    """A strong loc's key: the loc alone when it is a web loc no other row has, or names the row by its own text."""
+    loc, label, holds_value = fields["loc"], fields["label"], fields["holds_value"]
+    # A web loc was checked in the DOM to match only this node, so text shown above it does not move it.
+    # A loc that repeats in one read keeps the rows before it, so a removed copy hands its ref to no other row.
+    named = (fields["web"] and unique_loc) or _names_by_text(loc, label) or (
+        holds_value and _names_by_text(loc, fields["hint"]))
+    return ("loc", loc, fields["cls"], fields["rid"], () if named else context, "")
 
 
 def _context_label(fields: dict) -> str:
@@ -469,6 +479,7 @@ class RefTable:
         seen: Counter = Counter()
         every: list[Row] = []
         ids = Counter(fields["rid"] for _, fields in read if fields["rid"])
+        locs = Counter(fields["loc"] for _, fields in read if fields["loc"])
         areas: dict[tuple[str, str], set[str]] = {}
         for _, fields in read:
             areas.setdefault(_look(fields), set()).add(fields["area"])
@@ -482,7 +493,7 @@ class RefTable:
                 ref = next(ocr_refs)
                 fields = self._ocr_fields(ref, fields)
             else:
-                key = _identity(fields, bounds, context, following, ids[fields["rid"]] == 1)
+                key = _identity(fields, bounds, context, following, ids[fields["rid"]] == 1, locs[fields["loc"]] == 1)
                 ref = self._ref(key, seen[key])
                 seen[key] += 1
             row = Row(ref=ref, window_bounds=bounds, **fields)
