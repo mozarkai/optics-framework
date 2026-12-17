@@ -196,19 +196,6 @@ class _MaskSecretsInRobot:
         result.message = mask_secrets(result.message)
 
 
-def _definition_rows(source: Any) -> Dict[str, List[Dict[str, str]]]:
-    """Each code's definitions, from an ``ErrorDefinitions`` or a dict of one definition or a list of them per code."""
-    if isinstance(source, ErrorDefinitions):
-        return {code: [dict(meta) for meta in rows] for code, rows in source.get_all().items()}
-    if not isinstance(source, dict):
-        raise TypeError("add_error_definitions: source must be a dict or ErrorDefinitions instance")
-    return {
-        code: [{field: meta.get(field, "") for field in ("match_string", "description", "severity")}
-               for meta in (rows if isinstance(rows, list) else [rows])]
-        for code, rows in source.items()
-    }
-
-
 @library(scope="GLOBAL", listener=_MaskSecretsInRobot())
 class Optics:
     """
@@ -590,14 +577,14 @@ class Optics:
     @keyword("Add Error Definitions")
     def add_error_definitions(
         self,
-        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | ErrorDefinitions,
+        source: Dict[str, Dict[str, str] | List[Dict[str, str]]] | str | ErrorDefinitions,
     ) -> None:
         """Load user-defined error strings onto the active session and each of its devices.
 
-        Accepts a raw dict ``{code: {match_string, description, severity}}``, or
-        ``{code: [{...}, {...}]}`` for several match strings per code, or an
-        :class:`ErrorDefinitions` model.  Repeated calls merge into the existing set (later additions
-        overwrite same-code earlier entries).
+        Accepts a raw dict ``{code: {match_string, description, severity}}``,
+        ``{code: [{...}, {...}]}`` for several match strings per code, a JSON object string,
+        or an :class:`ErrorDefinitions` model. Repeated calls merge into the existing set
+        (later additions overwrite same-code earlier entries).
 
         ``match_string`` is matched against on-screen text as a case-insensitive
         substring (not a regex).
@@ -610,15 +597,8 @@ class Optics:
         """
         if not self.session_id or self.session_id not in self.session_manager.sessions:
             raise OpticsError(Code.E0101, message=INVALID_SETUP)
-        rows = _definition_rows(source)
-        sessions = self._sessions()
-        definitions = sessions[0].error_definitions
-        if definitions is None:
-            definitions = ErrorDefinitions()
-            for session in sessions:
-                session.error_definitions = definitions
-
-        definitions.errors.update(rows)
+        # Apply on the group's verifier directly so multi-device setups do not require use_device first.
+        next(iter(self._targets.values())).keywords.verifier.add_error_definitions(source)
 
     @keyword("Add Popup Rules")
     def add_popup_rules(self, rules: list[dict[str, Any] | PopupRule]) -> None:
@@ -650,6 +630,7 @@ class Optics:
         self,
         context_label: str = "end_of_run",
         test_case: Optional[str] = None,
+        raise_on_error: bool | str = False,
     ) -> List[Dict[str, Any]]:
         """Capture visible screen text (page source, or screenshot OCR when no page source is available) and run on-screen error detection.
 
@@ -662,36 +643,17 @@ class Optics:
 
         No files are written; the caller decides where the data lands.
         Wraps all driver I/O in try/except so a flaky session returns ``[]``
-        instead of raising — this is a diagnostic primitive and must never
-        break the surrounding workflow.
+        instead of raising unless ``raise_on_error`` is set.
         """
-        from optics_framework.common.strategies import StrategyManager
-        from optics_framework.common.error_detection import detect_errors_in_text
-
         target = self._target()
         if target is None:
             return []
-        session = target.session
-        error_defs = getattr(session, "error_definitions", None)
-        if not error_defs or not error_defs.get_all():
-            return []
-        try:
-            sm = StrategyManager(
-                session.optics.get_element_source(),
-                session.optics.get_text_detection(),
-                session.optics.get_image_detection(),
-            )
-            with target.idle.busy(target.device):
-                screen = sm.read_screen_text()
-            return detect_errors_in_text(
-                screen.text,
-                error_defs.get_all(),
+        with target.idle.busy(target.device):
+            return target.keywords.verifier.capture_and_detect(
                 context_label=context_label,
                 test_case=test_case,
+                raise_on_error=raise_on_error,
             )
-        except Exception as e:
-            internal_logger.warning("capture_and_detect failed: %s", e)
-            return []
 
     ### AppManagement Methods ###
     @keyword("Launch App")

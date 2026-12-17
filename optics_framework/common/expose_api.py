@@ -14,14 +14,14 @@ import hashlib
 import threading
 import wave
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import Annotated, Literal, Optional, Dict, Any, List, cast, Callable, Tuple
 from fastapi import FastAPI, HTTPException, Query, Body, Depends, Request, Response
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sse_starlette.sse import EventSourceResponse
 from optics_framework.common.session_manager import SessionManager, Session, SessionLimitReached
-from optics_framework.common.models import ApiData, ElementData, ModuleData, parse_popup_rules
+from optics_framework.common.models import ApiData, ElementData, ErrorDefinitions, ModuleData, parse_error_definitions, parse_popup_rules
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.execution import KeywordParams, run_keyword_method
 from optics_framework.common.popup_guard import PopupRun
@@ -196,6 +196,12 @@ class PopupRulesUpdate(BaseModel):
     """Request model for replacing a running session's popup rules."""
 
     popup_rules: List[Dict[str, Any]] = []
+
+
+class ErrorDefinitionsUpdate(BaseModel):
+    """Request model for replacing a running session's on-screen error definitions."""
+
+    error_definitions: Dict[str, Any] = {}
 
 
 class SessionModulesUpdate(BaseModel):
@@ -508,6 +514,7 @@ class SessionConfig(BaseModel):
     modules_csv: str = ""  # module_name,module_step,param_n rows, for a popup rule that runs a module
     elements_csv: str = ""  # Element_Name,Element_ID rows those modules name
     permissions: Dict[str, Literal["allow", "deny"]] = {}  # Android only, applied as the session starts
+    error_definitions: Optional[Dict[str, Any]] = None  # {code: {match_string, description, severity}}
     api_data: Optional[Dict[str, Any]] = None  # Inline API definitions only; file path not supported in REST
     devices: Dict[str, DeviceSources] = {}  # one session for each device; the sessions share one store of ${name} values
 
@@ -829,6 +836,10 @@ async def create_session(config: SessionConfig):
     return await start_session(config, env_number(ENV_CLIENT_IDLE_S, DEFAULT_CLIENT_IDLE_S))
 
 
+def _session_error_definitions(config: SessionConfig) -> Optional[ErrorDefinitions]:
+    return parse_error_definitions(config.error_definitions) if config.error_definitions else None
+
+
 async def start_session(config: SessionConfig, client_idle_s: float = 0) -> SessionResponse:
     """Start the session of ``config``; with ``client_idle_s``, its waiting devices are not kept open once no call came for that long."""
     server_state.refuse_new_session()
@@ -876,6 +887,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
         # A schema check can take seconds, so it runs beside the event loop rather than on it.
         apis = await asyncio.to_thread(_session_apis, config)
         modules, elements = _read_session_modules(config.modules_csv, config.elements_csv)
+        error_definitions = _session_error_definitions(config)
         caller = current_caller()
         # optics mcp over stdio serves one local client, so it has no limit; every other server counts its sessions.
         counted = not server_reads_allowed
@@ -889,6 +901,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
             elements=elements,
             apis=apis,
             templates=templates,
+            error_definitions=error_definitions,
             devices=list(devices),
             left_after_s=client_idle_s,
         ))
@@ -1325,6 +1338,35 @@ async def replace_popup_rules(session_id: str, body: PopupRulesUpdate):
     for sharing in _sharing(session):
         sharing.config.popup_rules = rules
     return {"popup_rules": len(rules)}
+
+
+@app.put(
+    "/v1/sessions/{session_id}/error_definitions",
+    responses={
+        400: {"description": "Error definitions that cannot be read (E0501)"},
+        404: {"description": SESSION_NOT_FOUND},
+    },
+)
+async def replace_error_definitions(session_id: str, body: ErrorDefinitionsUpdate):
+    """
+    Replace the session's error definitions used by ``capture_and_detect``.
+    An empty mapping turns on-screen error matching off.
+    """
+    session = _require_session(session_id)
+    with _as_http():
+        parsed = parse_error_definitions(body.error_definitions)
+    group = getattr(session, "group", session)
+    lock = getattr(group, "_error_lock", None) or nullcontext()
+    with lock:
+        shared = _sharing(session)
+        store = next((s.error_definitions for s in shared if s.error_definitions is not None), None)
+        if store is None:
+            store = ErrorDefinitions()
+        store.errors.clear()
+        store.errors.update(parsed.get_all())
+        for sharing in shared:
+            sharing.error_definitions = store
+    return {"error_definitions": len(store.get_all())}
 
 
 @app.put(
