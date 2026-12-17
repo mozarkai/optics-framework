@@ -901,7 +901,8 @@ class Chrome(DriverInterface):
     ) -> None:
         size = self.get_window_size()
         x, y = self._at_percentage(x_percentage, y_percentage, size)
-        self._wheel(x, y, direction, round(min(size["width"], size["height"]) * swipe_length_percentage / 100.0))
+        axis = "width" if _scroll_delta(direction, 1)[0] else "height"
+        self._wheel(x, y, direction, round(size[axis] * swipe_length_percentage / 100.0))
         self._capture_event(event_name)
 
     @_network_action

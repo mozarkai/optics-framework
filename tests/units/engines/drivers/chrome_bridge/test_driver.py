@@ -268,6 +268,20 @@ def test_locator_spellings_map_to_extension_queries(locator, query):
     assert parse_locator(locator) == query
 
 
+@pytest.mark.parametrize(("direction", "scroll"), [("right", (80, 0)), ("left", (-80, 0)), ("down", (0, 60)), ("up", (0, -60))])
+def test_swipe_by_percentage_measures_the_side_it_swipes_along(broker, direction, scroll):
+    def landscape_tab(method: str, params: dict[str, Any]) -> Any:
+        return {"viewport": {"width": 800, "height": 600}} if method == "bridge.info" else tab_handler(method, params)
+
+    with FakeExtensionHost(label="Work", handler=landscape_tab) as host:
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        driver.swipe_percentage(12, 16, direction, 10)
+        driver.terminate()
+    (wheel,) = [m["params"] for m in host.received if m["method"] == "cdp.wheel"]
+    assert (wheel["dx"], wheel["dy"]) == scroll
+
+
 def test_zero_size_element_has_no_box():
     assert ChromeElement.from_bridge({"ref": "r1", "rect": {"x": 5, "y": 5, "width": 0, "height": 20}}).bbox() is None
 
