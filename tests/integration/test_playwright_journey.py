@@ -622,6 +622,24 @@ def test_a_value_past_the_ladders_last_try_is_not_acted_on(tmp_path):
     assert ">Typed nothing<" in source.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("elements", "rule"), [
+    pytest.param("Never shown|//p[@id='toast']", "any", id="any"),
+    pytest.param("//p[@id='toast']|Synced", "all", id="all"),
+])
+def test_an_assertion_looks_for_every_kind_of_locator_at_once(tmp_path, elements, rule):
+    # The toast shows for the first 3 s and "Synced" from 4 s on: an XPath looked for only after a text's wait misses it.
+    page = tmp_path / "toast.html"
+    page.write_text(
+        "<p id='toast'>Saved</p><script>setTimeout(() => document.getElementById('toast').remove(), 3000);"
+        " setTimeout(() => document.body.append(Object.assign(document.createElement('p'), {textContent: 'Synced'})), 4000);"
+        "</script>",
+        encoding="utf-8",
+    )
+    project = _project(tmp_path, [f'Assert Presence,"{elements}",8,{rule}'], launch_url=page.as_uri())
+
+    assert run_project(project, use_printer=False) is True
+
+
 def test_a_wait_for_another_match_index_does_not_cut_the_next_wait_short(tmp_path):
     # The ladder tries #a at index 1, then at index 0, before #b. Only one #a ever shows, 5 s after the page loads: the
     # index-1 try must not leave the index-0 try without its wait for #a.
