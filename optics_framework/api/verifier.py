@@ -427,6 +427,7 @@ class Verifier:
             seconds, rule = int(timeout), checked_rule(rule)
             self._popup_step("validate_screen", elements, lambda: self._assert_common(
                 elements, seconds, rule, event_name, method_name="assert_presence"), capture_failure=False)
+            return True
         except OpticsError as e:
             if e.code in _POPUP_ENDS:
                 self._capture_assertion_failure("validate_screen")
