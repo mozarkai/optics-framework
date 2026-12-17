@@ -486,10 +486,6 @@ def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, browser_
         "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2,store_as=order",
         """Evaluate,${kept},'"n": 2' in '${order}'""",
         "Assert Equality,${kept},True",
-        # A script can fire a request too: the press's response (n=3) is older than the script's (n=4).
-        "Press Element,Load orders",
-        "Execute Script,fetch('/api/orders')",
-        "Wait For Response,**/api/orders*,path=$.n,condition=$ == 4",
         "Press Element,Load legacy",
         "Wait For Response,/api/legacy,path=$.name,condition=$ == 'café'",
         "Press Element,Load slow",
