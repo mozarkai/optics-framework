@@ -485,9 +485,8 @@ class LiveController:
         method = self.keyword_map.get(func_name)
         if method is None:
             return None
-        try:
-            sig = inspect.signature(method)
-        except (TypeError, ValueError):
+        sig = utils.cached_signature(method)
+        if sig is None:
             return None
         parts: List[str] = [func_name]
         for name, param in sig.parameters.items():
@@ -796,8 +795,9 @@ class LiveController:
     def _typed_value(method: Callable[..., Any], func_name: str, params: list[str]) -> str:
         """The literal value a step would type, read without the screen; a ``${name}`` is a reference, not a value."""
         value_param = TYPED_VALUE_PARAMS.get(func_name, "")
+        signature = utils.cached_signature(method)
         try:
-            bound = bind(method, params, hidden=True) if value_param in inspect.signature(method).parameters else {}
+            bound = bind(method, params, hidden=True) if signature is not None and value_param in signature.parameters else {}
         except ValueError:
             return ""
         value = str(bound.get(value_param) or "")

@@ -7,7 +7,6 @@ import re
 import shutil
 import tempfile
 import uuid
-import inspect
 import asyncio
 import warnings
 import hashlib
@@ -1013,7 +1012,9 @@ def _reject_server_env_read(keyword_slug: str, params: Any) -> None:
 def _raw_places(method: Callable[..., Any]) -> set[int | str]:
     """The params a keyword reads as written: their positions, and their names for a params map."""
     raw = utils.raw_param_indices(method)
-    return raw | {utils.STORE_AS} | {name for place, name in enumerate(inspect.signature(method).parameters) if place in raw}
+    signature = utils.cached_signature(method)
+    names = signature.parameters if signature is not None else ()
+    return raw | {utils.STORE_AS} | {name for place, name in enumerate(names) if place in raw}
 
 
 def _held(elements: ElementData, value: str | List[str]) -> str | List[str]:
