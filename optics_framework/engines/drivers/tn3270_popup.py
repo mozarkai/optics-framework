@@ -134,7 +134,8 @@ class Tn3270PopupScreen:
         return "\n".join(lines) if any(lines) else None
 
     def point_of(self, target: str) -> Optional[Tuple[int, int]]:
-        if self.root is None:
+        if self.root is None or target.strip().lower().startswith("key="):
+            # A key target is pressed through the key path, never tapped as a same-named field.
             return None
         nodes = [node for node in self._nodes_of(target) if node.tag != "key"]
         return next((pt for node in nodes if (pt := _parse_bounds_centre(node.get("bounds") or ""))), None)
@@ -163,6 +164,6 @@ class Tn3270PopupScreen:
         if utils.determine_element_type(target) == "XPath":
             return self._xpath_nodes(target)
         low = target.strip().lower()
-        stripped = target.split("=", 1)[1] if low.startswith(("text=", "key=", "field=", "label=")) else target
+        stripped = target.split("=", 1)[1] if low.startswith(("text=", "field=", "label=")) else target
         wanted = stripped.strip().casefold()
         return [node for node in self.root.iter() if self._node_matches_text(node, wanted)]
