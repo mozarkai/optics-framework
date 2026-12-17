@@ -1381,6 +1381,49 @@ def test_stopping_serve_closes_its_browsers():
     assert not browser.is_connected()
 
 
+@pytest.mark.parametrize("keyword,params", [
+    ("Assert Presence", ["css=#missing", "30"]),
+    ("Press Element", ["${missing}"]),
+    ("Get Text", ["css=#missing"]),
+])
+def test_a_step_that_its_session_stop_interrupts_reports_the_stop(keyword, params):
+    """A step waiting for an element when DELETE /stop arrives ends at its next poll and says the session was stopped:
+    it is no miss of the element. The stop finds the step over within its drain, so no browser closes under a step."""
+    from fastapi.testclient import TestClient
+    from optics_framework.common import expose_api
+
+    with TestClient(expose_api.app) as client:
+        started = client.post("/v1/sessions/start", json={
+            "driver_sources": [{"playwright": {"capabilities": {"headless": True}}}],
+            "elements_sources": ["playwright_find_element"],
+            "elements_csv": "Element_Name,Element_ID,Element_ID_2\nmissing,css=#missing,css=#also-missing\n",
+        })
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+        url = f"/v1/sessions/{session_id}"
+        launched = client.post(f"{url}/action", json={"mode": "keyword", "keyword": "Launch App",
+                                                      "params": [(FIXTURE / "state.html").as_uri()]})
+        assert launched.status_code == 200, launched.text
+        session = expose_api.session_manager.get_session(session_id)
+        replies = []
+        step = threading.Thread(target=lambda: replies.append(client.post(
+            f"{url}/action", json={"mode": "keyword", "keyword": keyword, "params": params})))
+        step.start()
+        deadline = time.monotonic() + 30
+        while not session.keyword_lock.locked() and step.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        asked = time.monotonic()
+        stopped = client.delete(f"{url}/stop")
+        took = time.monotonic() - asked
+        step.join(timeout=60)
+
+    assert stopped.status_code == 200, stopped.text
+    assert replies, "the step got no reply"
+    detail = replies[0].json()["detail"]
+    assert (detail["code"], detail["message"]) == ("E0706", "The session was stopped during this step."), detail
+    assert took < expose_api._STOP_DRAIN_TIMEOUT_S, f"the stop waited {took:.1f}s for the step to end"
+
+
 # A page without a meta viewport is zoomed out to fit the phone.
 @pytest.mark.parametrize("page", ["phone.html", "desktop_site.html"])
 @pytest.mark.parametrize("engine,device", TOUCH_PROFILES)

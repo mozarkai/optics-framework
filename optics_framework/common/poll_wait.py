@@ -1,7 +1,8 @@
 """The pause between a web lookup's polls, and between an assertion's rounds. A step can install a waiter that spends
 the pause on something useful (reading the screen) and ends the lookup early once that found the element, a check that
 ends it early once another of the step's values is on the screen, and a check that an assertion runs after each round
-that found nothing."""
+that found nothing. Inside ``stopped_by``, every pause also ends the step once its session was stopped."""
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -15,6 +16,12 @@ _waiter: ContextVar[Waiter | None] = ContextVar("poll_waiter", default=None)
 _round_check: ContextVar[Callable[[], None] | None] = ContextVar("assert_round_check", default=None)
 _elsewhere: ContextVar[Callable[[], bool] | None] = ContextVar("poll_elsewhere", default=None)
 _try: ContextVar["Try | None"] = ContextVar("poll_try", default=None)
+_stop: ContextVar[threading.Event | None] = ContextVar("poll_stop", default=None)
+
+
+class Stopped(BaseException):
+    """The session of the step was stopped. A BaseException, as a cancellation is: every handler that takes an error
+    of a lookup for a miss of the element, and tries the next strategy or value, lets it through."""
 
 
 class Try:
@@ -76,7 +83,20 @@ def checking_rounds(check: Callable[[], None]) -> AbstractContextManager[None]:
     return _holding(_round_check, check)
 
 
+def stopped_by(stop: threading.Event | None) -> AbstractContextManager[None]:
+    """Inside, the pause after a look or an assertion round that missed raises ``Stopped`` once ``stop`` is set."""
+    return _holding(_stop, stop)
+
+
+def check_stopped() -> None:
+    """Raise ``Stopped`` when the session that ``stopped_by`` names was stopped: before work no poll interrupts."""
+    stop = _stop.get()
+    if stop is not None and stop.is_set():
+        raise Stopped()
+
+
 def round_missed() -> None:
+    check_stopped()
     check = _round_check.get()
     if check is not None:
         check()
@@ -86,12 +106,17 @@ def _give_up(interval: float, deadline: float) -> bool:
     """After a poll that missed: True once ``deadline`` (``time.monotonic``) has passed, another value of the step is
     on the screen, or the waiter found the element; otherwise pause and return False. Without a waiter the pause is
     ``interval``, as before; a waiter's pause stops at the deadline."""
+    check_stopped()
     left = deadline - time.monotonic()
     if left <= 0 or _seen_elsewhere():
         return True
     waiter = _waiter.get()
     if waiter is None:
-        time.sleep(interval)
+        stop = _stop.get()
+        if stop is None:
+            time.sleep(interval)
+        elif stop.wait(interval):
+            raise Stopped()
         return False
     return waiter(min(interval, left), left)
 
