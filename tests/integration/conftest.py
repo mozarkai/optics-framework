@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import pytest
 
@@ -72,10 +72,39 @@ def _webdriver_server(browser):
         server.wait()
 
 
+@pytest.fixture(scope="session")
+def chromium_binary() -> str:
+    """A Chromium that accepts --load-extension: OPTICS_CHROME_E2E_BIN, else the one Playwright installed."""
+    override = os.environ.get("OPTICS_CHROME_E2E_BIN")
+    found = override or _playwright_chromium()
+    if found and os.path.isfile(found) and os.access(found, os.X_OK):
+        return found
+    if os.environ.get("CI"):
+        pytest.fail(f"no Chromium for the chrome bridge e2e (OPTICS_CHROME_E2E_BIN={override!r}, Playwright: {found!r})")
+    pytest.skip("no Chromium that accepts --load-extension: set OPTICS_CHROME_E2E_BIN or run `playwright install chromium`")
+
+
+def _playwright_chromium() -> str | None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as playwright:
+        return playwright.chromium.executable_path
+
+
 @pytest.fixture(scope="module")
 def server_url():
     """A chromedriver WebDriver server on a free port, for the Selenium journeys."""
     with _webdriver_server("chrome") as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def chromedriver_url():
+    """The URL of ``server_url``, or None where chromedriver is not installed, for a test that checks other drivers too."""
+    with ExitStack() as stack:
+        try:
+            url = stack.enter_context(_webdriver_server("chrome"))
+        except pytest.skip.Exception:
+            url = None
         yield url
 
 
