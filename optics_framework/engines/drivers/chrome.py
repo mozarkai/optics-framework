@@ -877,8 +877,9 @@ class Chrome(DriverInterface):
 
     @_network_action
     def scroll(self, direction: str, duration: int = 300, event_name: str | None = None) -> None:
-        dx, dy = _scroll_delta(direction, max(100, int(duration or 300)))
-        self._page_rpc("page.scroll", {"dx": dx, "dy": dy})
+        dx, dy = _scroll_delta(direction, 1)
+        viewport = self.get_window_size()
+        self._page_rpc("page.scroll", {"dx": dx * viewport["width"], "dy": dy * viewport["height"]})
         self._capture_event(event_name)
 
     def _wheel(self, x: int, y: int, direction: str, length: int, tab_id: int | None = None) -> None:
