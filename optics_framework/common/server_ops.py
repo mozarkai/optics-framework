@@ -14,8 +14,10 @@ from pydantic import BaseModel
 from optics_framework.common.logging_config import internal_logger
 
 ENV_MAX_SESSIONS = "OPTICS_MAX_SESSIONS"
+ENV_MAX_SESSIONS_PER_DRIVER = "OPTICS_MAX_SESSIONS_PER_DRIVER"
 ENV_DRAIN_TIMEOUT_S = "OPTICS_DRAIN_TIMEOUT_S"
 RETRY_AFTER_S = 5
+_DRIVER_NAMES = frozenset({"appium", "ble", "chrome", "playwright", "selenium", "tn3270"})
 
 Readiness = Literal["ready", "full", "draining"]
 
@@ -37,6 +39,28 @@ def _env_number(name: str, cast: Callable[[str], float]) -> float:
 def max_sessions() -> int:
     """Sessions one process holds at once, from ``OPTICS_MAX_SESSIONS``; 0 (the default) is no limit."""
     return int(_env_number(ENV_MAX_SESSIONS, int))
+
+
+def max_sessions_per_driver() -> dict[str, int]:
+    """Positive driver limits, from comma-separated driver:limit pairs."""
+    raw = os.environ.get(ENV_MAX_SESSIONS_PER_DRIVER, "").strip()
+    if not raw:
+        return {}
+    limits: dict[str, int] = {}
+    for entry in raw.split(","):
+        driver, _, count = (part.strip() for part in entry.partition(":"))
+        if driver not in _DRIVER_NAMES:
+            names = ", ".join(sorted(_DRIVER_NAMES))
+            raise ValueError(f"{ENV_MAX_SESSIONS_PER_DRIVER} expects driver:limit pairs for {names}; got {entry!r}")
+        if driver in limits:
+            raise ValueError(f"{ENV_MAX_SESSIONS_PER_DRIVER} lists driver '{driver}' twice")
+        try:
+            if not (count.isascii() and count.isdecimal()):
+                raise ValueError
+            limits[driver] = int(count)
+        except ValueError as exc:
+            raise ValueError(f"{ENV_MAX_SESSIONS_PER_DRIVER} needs a whole number of 0 or more for '{driver}'") from exc
+    return {driver: cap for driver, cap in limits.items() if cap}
 
 
 def drain_timeout_s() -> float:
@@ -68,10 +92,17 @@ class ServerState:
             )
 
 
-def session_limit_reached(limit: int) -> HTTPException:
+def session_limit_reached(limit: int, driver: str | None = None) -> HTTPException:
+    if driver is None:
+        detail = f"The server holds its limit of {limit} sessions ({ENV_MAX_SESSIONS}); stop one or retry later."
+    else:
+        detail = (
+            f"This start would exceed the capacity of driver '{driver}' "
+            f"({ENV_MAX_SESSIONS_PER_DRIVER} sets a limit of {limit})."
+        )
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=f"The server holds its limit of {limit} sessions ({ENV_MAX_SESSIONS}); stop one or retry later.",
+        detail=detail,
         headers={"Retry-After": str(RETRY_AFTER_S)},
     )
 

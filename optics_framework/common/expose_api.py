@@ -31,7 +31,7 @@ from optics_framework.common.logging_config import (
 from optics_framework.common import session_owners
 from optics_framework.common.http_guard import add_http_guards, check_http_guards, current_caller
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
-from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
+from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, max_sessions_per_driver, session_limit_reached
 from optics_framework.common.image_decode import image_size
 from optics_framework.common import api_schema, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
@@ -67,6 +67,7 @@ async def _end_sessions_on_shutdown(_app: FastAPI):
     """Releases remote browsers and devices now instead of at their provider's idle timeout."""
     check_http_guards()  # here, not at import: every optics command imports this module
     session_owners.max_sessions_per_caller()  # a bad limit stops optics serve at start, not at its first session start
+    session_manager.driver_limits = max_sessions_per_driver()
     session_manager.limit = max_sessions()
     try:
         yield
@@ -809,7 +810,7 @@ def _reserve_session_place(caller: Optional[str]) -> None:
         404: {"description": "Session ended before the app launched"},
         429: {"description": "The caller already runs the sessions OPTICS_MAX_SESSIONS_PER_CALLER allows"},
         500: {"description": "Session creation or app launch failed"},
-        503: {"description": "The server is draining or holds its session limit; retry after Retry-After"},
+        503: {"description": "The server is draining or the start would exceed a global or driver session limit; retry after Retry-After"},
     },
 )
 async def create_session(config: SessionConfig):
@@ -926,7 +927,7 @@ async def start_session(config: SessionConfig, client_idle_s: float = 0) -> Sess
     except HTTPException:
         raise
     except SessionLimitReached as e:
-        raise session_limit_reached(e.limit) from e
+        raise session_limit_reached(e.limit, e.driver) from e
     except OpticsError as e:
         internal_logger.error(f"Failed to create session: {e}")
         raise _http_error(e) from e
