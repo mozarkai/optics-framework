@@ -129,7 +129,9 @@ which runs on the machine that shows the app. Install it there with
 `appium driver install --source=npm appium-xa11y-driver`. `app` is an `.app` path or bundle
 id on macOS and an executable elsewhere; `appName` attaches to a running app
 instead. Locators are XPath over the role tags (`//button[@name="Save"]`),
-`@id` or visible text.
+`@id` or visible text. On macOS, `background: true` keeps the app behind other
+windows and leaves the pointer alone, so a person can use the Mac during the run.
+The start of the session says so; a driver that does not say it keeps the app in front.
     driver_sources:
       - appium:
           enabled: true

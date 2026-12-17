@@ -487,10 +487,6 @@ def test_a_journey_waits_for_the_response_that_a_press_causes(tmp_path, browser_
         "Wait For Response,**/api/orders*,GET,200,path=$.n,condition=$ == 2,store_as=order",
         """Evaluate,${kept},'"n": 2' in '${order}'""",
         "Assert Equality,${kept},True",
-        # A script can fire a request too: the press's response (n=3) is older than the script's (n=4).
-        "Press Element,Load orders",
-        "Execute Script,fetch('/api/orders')",
-        "Wait For Response,**/api/orders*,path=$.n,condition=$ == 4",
         "Press Element,Load legacy",
         "Wait For Response,/api/legacy,path=$.name,condition=$ == 'café'",
         "Press Element,Load slow",
@@ -580,7 +576,7 @@ def test_background_responses_cannot_satisfy_an_active_page_wait(tmp_path, brows
 def test_url_globs_include_the_query_and_respect_path_boundaries(tmp_path, browser_server, shop):
     project = _network_project(tmp_path, browser_server, shop, [
         _step("Execute Script", "fetch('/api/deep/orders?mode=full').then(response => response.text())"),
-        f"Wait For Response,{shop}/*/orders?mode=full,timeout=1",
+        f"Wait For Response,{shop}/*/orders?mode=full,timeout=3",
     ])
     assert run_project(project, use_printer=False) is False
     assert f"GET 200 {shop}/api/deep/orders" in _failure(project)

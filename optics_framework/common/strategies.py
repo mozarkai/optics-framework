@@ -187,7 +187,10 @@ class LocatorStrategy(ABC):
         try:
             frame = strategy_manager.capture_screenshot()
         except Exception as e:
-            internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
+            if _gives_no_screen(e):
+                internal_logger.debug("No screenshot for an assertion: %s", e)
+            else:
+                internal_logger.exception("Failed to capture screenshot for an assertion: %s", e)
             frame = None
         if frame is None:
             return None
@@ -420,6 +423,11 @@ def _match_index(matches: list[TextMatch], box: tuple) -> Optional[int]:
 def _is_blind(error: Exception) -> bool:
     """A camera that cannot see the screen: no other element, strategy or retry finds anything on it."""
     return isinstance(error, OpticsError) and error.code == Code.E0305
+
+
+def _gives_no_screen(error: Exception) -> bool:
+    """A screen that no retry shows: a blind camera, or a session whose screenshots are off. The error says why, so it is raised as it is."""
+    return _is_blind(error) or (isinstance(error, OpticsError) and error.code == Code.E0301)
 
 
 class NoLocatorSource(OpticsError):
@@ -720,7 +728,7 @@ class ScreenshotStrategy:
         try:
             screenshot = screen_of(self.element_source)
         except Exception as e:
-            if _is_blind(e):
+            if _gives_no_screen(e):
                 raise
             internal_logger.debug(f"Error capturing screenshot: {e}")
             raise OpticsError(Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=e)
@@ -1200,7 +1208,7 @@ class StrategyManager:
                 execution_tracer.log_attempt(strategy, "screenshot", "fail", error=str(e))
                 raise_if_session_dead(e)
                 last_error = e
-                blind = e if _is_blind(e) else blind
+                blind = e if _gives_no_screen(e) else blind
         if blind is not None:
             raise blind
         internal_logger.debug("No screenshot captured.")
@@ -1280,6 +1288,7 @@ class StrategyManager:
         """
         self.require_screen()
         last_error: Exception | None = None
+        blind: Exception | None = None
         for strategy in self.screenshot_strategies:
             source = strategy.element_source
             try:
@@ -1293,8 +1302,9 @@ class StrategyManager:
                     "Screenshot bytes via %s failed: %s", source.__class__.__name__, e)
                 raise_if_session_dead(e)
                 last_error = e
-        if last_error is not None and _is_blind(last_error):
-            raise last_error
+                blind = e if _gives_no_screen(e) else blind
+        if blind is not None:
+            raise blind
         raise OpticsError(
             Code.E0303, message=SCREENSHOT_FAILED_MSG, cause=last_error
         )

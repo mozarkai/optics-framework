@@ -729,9 +729,17 @@ class LiveController:
             status=ActionStatus.PASS,
             elapsed=time.time() - start,
             strategy=strategy,
+            message=self._start_notes(func_name),
             value=value,
             stored={name: held.get(name) for name in kept},
         )
+
+    def _start_notes(self, func_name: str) -> str | None:
+        """What the drivers learned when ``launch_app`` started the session, such as an app that stays behind other windows."""
+        if func_name != "launch_app":
+            return None
+        drivers = self.session.optics.get_driver().instances
+        return " ".join(note for driver in drivers for note in driver.session_notes()) or None
 
     def _failure_message(self, func_name: str, exc: Exception) -> str:
         if isinstance(exc, (TypeError, ValueError)):

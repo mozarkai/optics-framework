@@ -412,7 +412,7 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 0.05, raising=False)
     config = CONFIG.replace(
         "        headless: true",
-        "        headless: true\n        trace_on_failure: true\n        action_timeout_ms: 1000",
+        "        headless: true\n        trace_on_failure: true",
     )
     project = _project(tmp_path, ["Assert Presence,Sign in,1"], config=config)
 
@@ -1252,6 +1252,36 @@ async def test_mcp_offers_and_taps_an_option_a_script_handles():
 
     assert '"No meetings" [tap]' in row
     assert "· verified: pass" in tapped.content[0].text
+
+
+async def test_mcp_ref_of_a_repeated_label_is_not_tapped_on_a_different_row():
+    fastmcp = pytest.importorskip("fastmcp")
+    from optics_framework.common import expose_api
+    from optics_framework.helper.mcp_server import build_server
+
+    def delete_refs(seen) -> list[str]:
+        return [line.split()[0] for line in seen.content[0].text.splitlines() if '"Delete"' in line]
+
+    async with fastmcp.Client(build_server("core")) as client:
+        session_id = await _core_session(client, "files.html")
+        try:
+            _alpha, bravo, _charlie = delete_refs(await client.call_tool("observe", {"query": "Delete"}))
+            # The page changes with no action of the session, as a live page does: a note shifts the list, then the list sorts itself.
+            page = expose_api.session_manager.get_session(session_id).driver.active_instance
+            await asyncio.to_thread(page.execute_script, "synced()")
+            shifted = await client.call_tool("tap", {"target": bravo, "expect_present": ["Deleted Bravo"]})
+            alpha, _bravo, _charlie = delete_refs(await client.call_tool("observe", {"query": "Delete"}))
+            await asyncio.to_thread(page.execute_script, "newestFirst()")
+            moved = await client.call_tool("tap", {"target": alpha}, raise_on_error=False)
+            after = await client.call_tool("observe", {"query": "Deleted"})
+        finally:
+            await client.call_tool("terminate_session", {"session_id": session_id})
+
+    assert "· verified: pass" in shifted.content[0].text
+    assert 'p "Synced"' in shifted.content[0].text
+    assert moved.is_error
+    assert f'{alpha} ("Delete" button) is not on the current screen' in moved.content[0].text
+    assert '"Deleted Bravo"' in after.content[0].text
 
 
 async def test_mcp_get_logs_shows_the_newest_lines_when_the_reply_is_cut():
