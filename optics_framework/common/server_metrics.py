@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request, Response, status
 from starlette.middleware import Middleware
 
 from optics_framework.common import keyword_outcome
-from optics_framework.common.error import OpticsError
+from optics_framework.common.error import OpticsError, UnexpectedError
 
 try:
     from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
@@ -81,7 +81,7 @@ def keyword_result(error: Optional[BaseException], silent: Optional[str] = None)
     if error is None:
         # an error logged without a raise fails the keyword, as MCP and live report it (E0401)
         return "fail" if silent else "pass"
-    return "fail" if isinstance(error, OpticsError) else "error"
+    return "fail" if isinstance(error, OpticsError) and not isinstance(error, UnexpectedError) else "error"
 
 
 @contextmanager

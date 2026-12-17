@@ -18,7 +18,7 @@ from optics_framework.common.runner.step_params import declared_signature, new_n
 from optics_framework.common.runner.test_runnner import TestRunner, PytestRunner
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.models import TestCaseNode
-from optics_framework.common.error import OpticsError, Code, explain
+from optics_framework.common.error import OpticsError, UnexpectedError, Code, explain
 from optics_framework.common.utils import _is_list_type
 from optics_framework.api.keywords import build_keywords, keyword_shapes
 from optics_framework.common.events import EntityType, Event, EventManager, EventStatus, get_event_manager
@@ -226,7 +226,7 @@ async def run_keyword_method(
         except Exception as e:
             if isinstance(e, OpticsError):
                 raise
-            raise OpticsError(Code.E0401, message="Keyword execution failed", cause=e) from e
+            raise UnexpectedError(Code.E0401, message="Keyword execution failed", cause=e) from e
         if heal_info:
             return {
                 "result": value,
