@@ -1,11 +1,9 @@
 import json
-from contextvars import ContextVar
 from types import SimpleNamespace
 
 import pytest
 
 from optics_framework.api.flow_control import FlowControl
-from optics_framework.common import test_context
 from optics_framework.common.error import Code, OpticsError, explain
 from optics_framework.common.expression import MAX_CHARS
 from optics_framework.common.models import (
@@ -84,14 +82,15 @@ class TestEvaluate:
 
 
 @pytest.fixture
-def meeting_calls(monkeypatch):
+def meeting_calls(flow_control, monkeypatch):
     calls = []
 
     def meet(*args):
         calls.append(args)
         return {"PH1": "ready", "PH2": "ready"}
 
-    monkeypatch.setattr(test_context, "devices_meeting", ContextVar("test_meeting", default=meet))
+    group = SimpleNamespace(meeting=meet, devices=[])
+    monkeypatch.setattr(flow_control.session, "group", group, raising=False)
     return calls
 
 
