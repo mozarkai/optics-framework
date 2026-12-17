@@ -32,12 +32,13 @@ from optics_framework.common.agent_core import (
     Focus,
     Value,
     bind,
-    element_params,
     keyword_line,
     mask_typed_secret,
     runner_params,
+    saved_as_secret,
     secret_element,
     secret_hint,
+    secret_params,
     typed_secret,
 )
 from optics_framework.common.screen_snapshot import (
@@ -51,7 +52,6 @@ from optics_framework.common.logging_config import (
     is_secret_value,
     use_secrets,
 )
-from optics_framework.common.http_secrets import LEARNED_SECRET_MIN_LENGTH
 from optics_framework.common.models import ElementData, TemplateData
 from optics_framework.common.session_manager import SessionManager, Session
 from optics_framework.common.runner.data_reader import (
@@ -866,10 +866,7 @@ class LiveController:
         bound = self._bound(method, call_params)
         if not bound:
             return self._recorded_tokens(func_name, params)
-        moved = {
-            name: self._secret_reference(str(value), "") for name, value in bound.items()
-            if name not in element_params(func_name) and self._saved_as_secret(str(value))
-        }
+        moved = secret_params(func_name, bound, self._typed_secrets | self._secret_values(), self._secret_reference)
         if not moved:
             return params
         stored = [f"{utils.STORE_AS}={store_as}"] if store_as else []
@@ -896,21 +893,9 @@ class LiveController:
         return any(self._saved_as_secret(str(value)) for value in values)
 
     def _saved_as_secret(self, text: str) -> bool:
-        """Whether /save moves ``text``: it is marked ``@:``, or it is or holds a secret of this session (a token its
-        API calls learned, a value of a secret element, or one it typed as written into a secret field), a longer one
-        anywhere inside it, as in ``Bearer <token>``.
+        return saved_as_secret(text, self._typed_secrets | self._secret_values())
 
-        Only this session's own secrets count. The process masks more in its logs, such as a value a ``${name}`` filled
-        into a secret field, which is the app's or the project's text that a step written elsewhere, such as an
-        assertion of what the app shows, must replay as written. A whole ``${name}`` is never one."""
-        if utils.whole_var_name(text):
-            return False
-        if text.startswith(SENSITIVE_PREFIX):
-            return True
-        secrets = self._typed_secrets | self._secret_values()
-        return text in secrets or any(len(secret) >= LEARNED_SECRET_MIN_LENGTH and secret in text for secret in secrets)
-
-    def _secret_reference(self, value: str, hint: str) -> str:
+    def _secret_reference(self, value: str, hint: str = "") -> str:
         """``${name}`` of the secret element that holds ``value``, written ``<redacted>`` by /save."""
         name = secret_element(self._session_elements().elements, self._secret_names, hint, value, self._taken_names())
         self._agent_elements.add(name)
