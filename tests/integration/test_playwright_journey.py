@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import functools
 import csv
+import http.client
 import http.server
 import io
 import json
@@ -859,6 +860,18 @@ def test_a_headless_run_falls_back_to_the_headless_shell_where_new_headless_cann
     assert "headless" not in received[-1]["user-agent"].lower()
 
 
+def _has_a_tab(port: int) -> bool:
+    """Whether the browser on port lists a tab: Chromium opens its debugging port before its first tab."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/json/list")
+        return any(target.get("type") == "page" for target in json.loads(connection.getresponse().read()))
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
 @pytest.fixture
 def remote_headless_chromium(tmp_path, full_chromium):
     """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
@@ -876,14 +889,13 @@ def remote_headless_chromium(tmp_path, full_chromium):
     )
     try:
         for _ in range(100):
-            with socket.socket() as ready:
-                if ready.connect_ex(("127.0.0.1", port)) == 0:
-                    break
+            if _has_a_tab(port):
+                break
             time.sleep(0.1)
         else:
             if os.environ.get("CI"):
-                pytest.fail("a headless Chromium would not open its debugging port")
-            pytest.skip("a headless Chromium would not open its debugging port")
+                pytest.fail("a headless Chromium would not open its debugging port and first tab")
+            pytest.skip("a headless Chromium would not open its debugging port and first tab")
         yield f"http://127.0.0.1:{port}"
     finally:
         browser.terminate()
@@ -2357,6 +2369,245 @@ def test_a_busy_stream_does_not_push_an_earlier_response_out(tmp_path, shop, eng
         # Events keep their own newest 200, so the oldest one left is the 51st.
         "Wait For Response,/api/chatty,method=EVENT,path=$.n,condition=$ == 51",
     ], config=_browser_config(engine))
+    assert run_project(project, use_printer=False) is True
+
+
+def _existing_tab_config(endpoint):
+    return CONFIG.replace(
+        "      enabled: true\n      capabilities:\n        headless: true",
+        f"      enabled: true\n      url: {endpoint}\n      capabilities:\n        context: existing", 1,
+    )
+
+
+def _load_before_attach(endpoint, url, ready, script=None, frame_ready=None):
+    """Load url in the remote browser's own tab, run script in it and wait for its text, all before Optics attaches."""
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.connect_over_cdp(endpoint)
+            page = browser.contexts[0].pages[0]
+            await page.goto(url)
+            if script:
+                await page.evaluate(script)
+            if ready:
+                await page.get_by_text(ready).wait_for(timeout=5000)
+            if frame_ready:
+                await page.frame_locator("iframe").get_by_text(frame_ready).wait_for(timeout=5000)
+
+    asyncio.run(load())
+
+
+def test_a_stream_a_tab_opened_before_optics_attached_is_claimed(tmp_path, shop, remote_headless_chromium):
+    # The tab opened the stream and listened for order events before Optics attached; Launch App does not navigate it.
+    _load_before_attach(remote_headless_chromium, f"{shop}/events.html", "Stream ready")
+    project = _project(tmp_path, [
+        # The recorder replaces EventSource in the open page, yet the page's earlier stream is still one.
+        "Execute Script,() => updates instanceof EventSource,store_as=still_one",
+        "Assert Equality,${still_one},True",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,store_as=first,timeout=5",
+        """Evaluate,${first_ok},'"event": "order"' in '${first}' and '"n": 1' in '${first}'""",
+        "Assert Equality,${first_ok},True",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 2",
+        "Wait For Response,/api/events,method=EVENT,path=$.kind,condition=$ == 'done'",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_an_event_a_page_listens_for_after_optics_attached_is_claimed_from_an_earlier_stream(
+        tmp_path, shop, remote_headless_chromium):
+    # The stream opened before Optics attached with a message handler only; the page listens for order events later.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {}; }")
+    project = _project(tmp_path, [
+        _step("Execute Script", "() => orders.addEventListener('order', () => {})"),
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_streams_in_a_page_and_its_frame_open_before_optics_attached_are_claimed(tmp_path, shop, remote_headless_chromium):
+    # The page and its frame each opened a stream before Optics attached; the frame opens another after it.
+    before = (
+        "() => { window.main = new EventSource('/api/events?main'); main.onmessage = () => {};"
+        " document.body.append(Object.assign(document.createElement('iframe'), {src: '/events.html'})); }"
+    )
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before, "Stream ready")
+    later = "/api/named?" + urlencode({"name": "update", "data": '{"n": 7}'})
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/press')",
+        # The page listens for messages only, so its first is n=2; the frame listens for order events too.
+        "Wait For Response,/api/events?main,method=EVENT,path=$.n,condition=$ == 2,timeout=5",
+        "Wait For Response,**/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+        _step("Execute Script", "() => { const inner = document.querySelector('iframe').contentWindow;"
+                                f" new inner.EventSource('{later}').addEventListener('update', () => {{}}); }}"),
+        "Wait For Response,/api/named,method=EVENT,path=$.n,condition=$ == 7,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_browser_optics_launches_opens_no_cdp_session_for_its_blank_tab(tmp_path, monkeypatch, shop):
+    opened = []
+    new_cdp_session = playwright_api.BrowserContext.new_cdp_session
+
+    async def counted(self, page):
+        opened.append(page.url)
+        return await new_cdp_session(self, page)
+
+    monkeypatch.setattr(playwright_api.BrowserContext, "new_cdp_session", counted)
+    project = _project(tmp_path, [
+        "Assert Presence,Stream ready,5",
+        "Press Element,Send updates",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1",
+    ], launch_url=f"{shop}/events.html")
+
+    assert run_project(project, use_printer=False) is True
+    assert opened == []
+
+
+def test_a_stream_a_tab_opens_after_optics_attached_is_claimed_without_a_navigation(
+        tmp_path, shop, remote_headless_chromium):
+    # The tab loaded before Optics attached, so no init script ran in it; the stream opens after the attach.
+    page = f"{shop}/named-events.html?" + urlencode({"name": "update", "data": '{"n": 1}'})
+    _load_before_attach(remote_headless_chromium, page, "Waiting")
+    project = _project(tmp_path, [
+        "Press Element,Connect",
+        "Assert Presence,Got update with data,5",
+        "Wait For Response,/api/named,method=EVENT,path=$.n,condition=$ == 1,timeout=3",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def _watch_cdp(monkeypatch, before=None, after=None):
+    """Wrap the CDP sessions the driver opens: before(method, params) runs ahead of each call and may fail it,
+    after(send, method) runs once each call has answered, as page code that runs between two calls would."""
+    new_cdp_session = playwright_api.BrowserContext.new_cdp_session
+
+    async def watched_session(self, page):
+        session = await new_cdp_session(self, page)
+        send = session.send
+
+        async def watched(method, params=None):
+            if before:
+                before(method, params or {})
+            result = await send(method, params)
+            if after:
+                await after(send, method)
+            return result
+
+        session.send = watched
+        return session
+
+    monkeypatch.setattr(playwright_api.BrowserContext, "new_cdp_session", watched_session)
+
+
+def test_a_listener_the_page_adds_while_its_stream_is_adopted_is_recorded(
+        tmp_path, monkeypatch, shop, remote_headless_chromium):
+    # The page listens for order events between the read of its listeners and the rest of the adoption.
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {};"
+                        " window.listenLate = () => orders.addEventListener('order', () => {}); }")
+    late = []
+
+    async def listen_late(send, method):
+        if method == "DOMDebugger.getEventListeners" and not late:
+            late.append(await send("Runtime.evaluate", {"expression": "listenLate()"}))
+
+    _watch_cdp(monkeypatch, after=listen_late)
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+    assert len(late) == 1
+
+
+def test_a_frame_whose_context_is_gone_leaves_the_other_frames_streams_adopted(
+        tmp_path, monkeypatch, shop, remote_headless_chromium):
+    # The page and its frame each listen for order events on a stream opened before Optics attached.
+    before = (
+        "() => { window.main = new EventSource('/api/events?main'); main.addEventListener('order', () => {});"
+        " document.body.append(Object.assign(document.createElement('iframe'), {src: '/events.html'})); }"
+    )
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before, "Stream ready")
+    gone = []
+
+    def first_world_gone(method, params):
+        # The first frame navigates away before the adoption reaches it.
+        if method == "Runtime.evaluate" and "contextId" in params and not gone:
+            gone.append(params["contextId"])
+            raise playwright_api.Error("Cannot find context with specified id")
+
+    _watch_cdp(monkeypatch, before=first_world_gone)
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,**/api/events*,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+    assert len(gone) == 1
+
+
+def test_a_stream_a_frame_in_a_blank_popup_opened_before_optics_attached_is_claimed(tmp_path, shop, remote_headless_chromium):
+    # Before Optics attached, the page opened a blank popup and wrote into it a frame that opened the stream.
+    async def load():
+        async with playwright_api.async_playwright() as pw:
+            context = (await pw.chromium.connect_over_cdp(remote_headless_chromium)).contexts[0]
+            await context.pages[0].goto(f"{shop}/network.html")
+            await context.pages[0].evaluate(
+                "() => { const popup = window.open('', '_blank'); popup.document.title = 'Blank popup';"
+                " popup.document.body.innerHTML = '<iframe src=\"/events.html\"></iframe>'; }")
+            popup = context.pages[-1]
+            await popup.frame_locator("iframe").get_by_text("Stream ready").wait_for(timeout=5000)
+
+    asyncio.run(load())
+    project = _project(tmp_path, [
+        "Switch Window,Blank popup",
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_stream_a_frame_from_another_site_opened_before_optics_attached_is_claimed(
+        tmp_path, shop, remote_headless_chromium):
+    # The frame is another site's, so Chromium runs it in a process of its own; it opened the stream before Optics attached.
+    other_site = shop.replace("127.0.0.1", "localhost")
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed",
+                        f"() => document.body.append(Object.assign(document.createElement('iframe'), {{src: '{other_site}/events.html'}}))",
+                        "Stream ready")
+    project = _project(tmp_path, [
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,**/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_a_page_class_that_extends_event_source_does_not_claim_every_stream(tmp_path, shop):
+    project = _project(tmp_path, [
+        "Assert Presence,Stream ready,5",
+        _step("Execute Script", "() => { class Feed extends EventSource {}; const feed = new Feed('/api/events');"
+                                " const kinds = [updates instanceof Feed, feed instanceof Feed, updates instanceof EventSource];"
+                                " feed.close(); return kinds.join(' '); }", "store_as=kinds"),
+        "Assert Equality,${kinds},false true true",
+    ], launch_url=f"{shop}/events.html")
+    assert run_project(project, use_printer=False) is True
+
+
+def test_adoption_keeps_the_pages_own_add_event_listener_on_an_earlier_stream(tmp_path, shop, remote_headless_chromium):
+    # Before Optics attached, the page wrapped addEventListener on its stream to note each type it listens for.
+    before = (
+        "() => { window.orders = new EventSource('/api/events'); orders.onmessage = () => {}; window.noted = [];"
+        " const own = orders.addEventListener;"
+        " orders.addEventListener = function (type, ...rest) { noted.push(type); return own.call(this, type, ...rest); }; }"
+    )
+    _load_before_attach(remote_headless_chromium, f"{shop}/network.html", "Orders feed", before)
+    project = _project(tmp_path, [
+        _step("Execute Script", "() => orders.addEventListener('order', () => {})"),
+        "Execute Script,() => fetch('/api/press')",
+        "Wait For Response,/api/events,method=EVENT,path=$.n,condition=$ == 1,timeout=5",
+        "Execute Script,() => noted.join(' '),store_as=noted",
+        "Assert Equality,${noted},order",
+    ], config=_existing_tab_config(remote_headless_chromium), launch_url="")
     assert run_project(project, use_printer=False) is True
 
 
