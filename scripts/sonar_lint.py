@@ -21,6 +21,8 @@ HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "api_r
 NOQA = re.compile(
     r"#\s*noqa\s*:\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*(?P<rest>.*)", re.IGNORECASE
 )
+# SonarCloud reads NOSONAR only before a space, "(" or the end, and refuses any other form without suppressing the line.
+MALFORMED_NOSONAR = re.compile(r"NOSONAR[^\s(]")
 MIN_DUPLICATED_LENGTH = 5
 DUPLICATION_THRESHOLD = 3
 CONSECUTIVE_APPENDS = 3
@@ -535,7 +537,9 @@ def suppression_comments(path: Path) -> tuple[set[int], list[Finding]]:
             if tok.type != tokenize.COMMENT:
                 continue
             row = tok.start[0]
-            if "NOSONAR" in tok.string:
+            if bad := MALFORMED_NOSONAR.search(tok.string):
+                findings.append((row, "S7632", f"Fix the syntax of this issue suppression comment: {bad.group()!r} suppresses nothing."))
+            elif "NOSONAR" in tok.string:
                 suppressed.add(row)
             match = NOQA.search(tok.string)
             if match and "," in match.group("rest"):
