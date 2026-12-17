@@ -17,6 +17,7 @@ from functools import partial
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import yaml
@@ -76,6 +77,7 @@ from optics_framework.helper.execute import (
     find_files,
     identify_file_content,
     load_modules,
+    load_test_cases,
     merge_project_popup_rules,
 )
 
@@ -966,6 +968,7 @@ class LiveController:
         modules_path = os.path.join(modules_dir, "modules.csv")
         test_cases_path = os.path.join(test_cases_dir, "test_cases.csv")
 
+        self._refuse_test_case_defined_elsewhere(tc, test_cases_path)
         module_exists = mod in self._existing_names(modules_path, "module_name")
         test_case_exists = tc in self._existing_names(test_cases_path, "test_case")
         if not allow_append:
@@ -1011,6 +1014,18 @@ class LiveController:
         value written before the API call that taught the session it is a secret is moved too; it reads no screen."""
         self._use_session_secrets()
         self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
+
+    def _refuse_test_case_defined_elsewhere(self, tc: str, test_cases_path: str) -> None:
+        """E0503 when another project file defines ``tc``: saving it would make the next run refuse the project."""
+        test_case_files, _, _, _, _, _ = find_files(self.folder_path)
+        for path in test_case_files:
+            if os.path.abspath(path) != os.path.abspath(test_cases_path) and tc in load_test_cases([path]):
+                where = Path(os.path.relpath(path, self.folder_path)).as_posix()
+                raise OpticsError(
+                    Code.E0503,
+                    message=f"Test case '{tc}' is defined in {where}; saving it to test_cases/test_cases.csv would define it twice.",
+                    hint="Save under another test case name.",
+                )
 
     @staticmethod
     def _checked_name(name: str, kind: str) -> str:
