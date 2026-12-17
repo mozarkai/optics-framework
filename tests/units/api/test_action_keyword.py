@@ -20,6 +20,19 @@ class TestPressElement:
         action.press_element("Pay")
         assert phone.taps == [(60, 80)]
 
+    @pytest.mark.parametrize("area", [
+        pytest.param({"aoi_x": "10%"}, id="a percent sign"),
+        pytest.param({"aoi_x": "-10"}, id="left of the screen"),
+        pytest.param({"aoi_x": "100"}, id="at the right edge"),
+        pytest.param({"aoi_y": "50", "aoi_height": "0"}, id="no height"),
+    ])
+    @pytest.mark.parametrize("ocr", [False, True], ids=["read from the app", "read by OCR"])
+    def test_an_area_of_interest_that_is_not_part_of_the_screen_is_refused_before_the_lookup(self, keywords, area, ocr):
+        phone, action = keywords(Node("Pay", (10, 20), ocr=ocr), ocr=ocr)
+        with pytest.raises(OpticsError) as refused:
+            action.press_element("Pay", **area)
+        assert (refused.value.code, phone.lookups, phone.taps) == (Code.E0403, [], [])
+
 
 class TestLongPressElement:
     @pytest.mark.parametrize("duration", ["soon", "-1", "61", "nan"])
