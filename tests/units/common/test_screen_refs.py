@@ -132,3 +132,19 @@ def test_run_loop_takes_its_target_as_a_module_name_not_as_an_element(tmp_path, 
     secret = Action("keyword", keyword="run_loop", params=given("${checkout}"))
     with pytest.raises(Fail, match="cannot take a"):
         prepare(secret, refs, keywords)
+
+
+def test_prepare_checks_only_unescaped_names_in_agent_text():
+    def enter_text(element, text):
+        return None
+
+    refs = RefTable()
+    search = refs.snapshot(_read("Search")).rows[0]
+    keywords = {"enter_text": enter_text}
+    action = Action("type", target=search.ref, text="$${literal} ${query}")
+
+    prepared = prepare(action, refs, keywords, elements={"query": ["hello"]})
+    assert prepared.calls[0].params["text"] == "$${literal} ${query}"
+
+    with pytest.raises(Fail, match="query"):
+        prepare(action, refs, keywords, elements={})
