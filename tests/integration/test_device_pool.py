@@ -779,7 +779,7 @@ def test_repeat_refuses_cross_device_meeting_keywords_with_on(tmp_path, cli, chr
 
 
 @pytest.mark.parametrize(("device", "block_html"), [("", False), ("", True), ("PH1", False)])
-def test_passing_pool_fails_when_a_junit_report_cannot_be_written(tmp_path, cli, device, block_html):
+def test_passing_pool_fails_when_a_junit_report_cannot_be_written(tmp_path, cli, chrome, device, block_html):
     folder = _project(tmp_path, _devices("PH1", "PH2"), [("Passing case", "Pause")])
     report = folder / "execution_output" / device / "junit_output.xml"
     report.mkdir(parents=True)
