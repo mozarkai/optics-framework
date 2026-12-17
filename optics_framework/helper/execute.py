@@ -24,6 +24,7 @@ from optics_framework.common.logging_config import console_logs_to_stderr, inter
 from optics_framework.common.runner.data_reader import (
     CSVDataReader,
     YAMLDataReader,
+    column_key,
     is_elements_header,
     merge_dicts,
     read_api_files,
@@ -319,11 +320,11 @@ def identify_file_content(file_path: str) -> Set[str]:
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """Return lowercased CSV header names as a set, or ``None`` if reading the file fails."""
+    """Return the CSV header names, keyed by ``column_key``, as a set, or ``None`` if reading the file fails."""
     try:
         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
             header = next(csv.reader(f), ())
-            return {h.strip().lower() for h in header}
+            return {column_key(h) for h in header}
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None
@@ -908,11 +909,14 @@ class BaseRunner:
 
     def _load_error_definitions(self, error_definition_files):
         self.error_definitions_data: ErrorDefinitions = ErrorDefinitions()
-        for file_path in error_definition_files:
-            raw = self.csv_reader.read_error_definitions(file_path)
-            for code, definitions in raw.items():
-                for meta in definitions:
-                    self.error_definitions_data.add_match(code, **meta)
+        try:
+            for file_path in error_definition_files:
+                raw = self.csv_reader.read_error_definitions(file_path)
+                for code, definitions in raw.items():
+                    for meta in definitions:
+                        self.error_definitions_data.add_match(code, **meta)
+        except OpticsError as e:
+            _abort_unreadable(e)
 
     def _load_popup_rules(self):
         """Merge each ``popup_rules.json`` in the project into the session config, over any rule of the same name there."""

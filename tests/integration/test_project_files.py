@@ -565,3 +565,81 @@ def test_a_max_ms_not_below_the_request_timeout_is_warned_once_and_the_step_pass
 
 def test_an_api_without_expected_result_passes_the_dry_run_with_no_warning(project, cli):
     assert _dry_run_warnings(project, cli, ("Press Seven,Invoke API,shop.status",)) == ([], [])
+
+
+TWO_MODULES = (
+    "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\nPress Eight,Press Element,${Eight}\n"
+)
+TWO_ELEMENTS = "Element_Name,Element_ID\nSeven,//button[@id='Seven']\nEight,//button[@id='Eight']\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"test_cases.csv": "test_case,test_step,test_step_2\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_column"),
+    pytest.param({"test_cases.csv": "test_case,test_step,Test Step 2\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_written_with_spaces"),
+    pytest.param({"test_cases.csv": "test_case,test_step_2,test_step\nAdd,Press Seven,Press Eight\n"},
+                 id="test_step_2_written_before_test_step"),
+    pytest.param({"modules.csv": "module_name,module_step\nPress Seven,Press Element,${Seven}\n"
+                                 "Press Eight,Press Element,${Eight}\n"}, id="params_past_the_header"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "param1")}, id="param1_column"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "Param 1")}, id="param_1_written_with_a_space"),
+    pytest.param({"modules.csv": TWO_MODULES.replace("param_1", "Param-1")}, id="param_1_written_with_a_hyphen"),
+    pytest.param({"test_cases.csv": "test_case,test_step,,\nAdd,Press Seven,Press Eight,\n"},
+                 id="a_step_under_a_padded_header"),
+    pytest.param({"modules.csv": "module_name,module_step,,\nPress Seven,Press Element,${Seven},\n"
+                                 "Press Eight,Press Element,${Eight},\n"}, id="a_param_under_a_padded_header"),
+    pytest.param({"elements.csv": TWO_ELEMENTS.replace("Element_Name,Element_ID", "Element Name,Element ID")},
+                 id="element_id_written_with_a_space"),
+    pytest.param({"catalog.csv": "label,price,price\nmilk,2,3\n"}, id="an_unrelated_csv_with_two_headers_as_one"),
+])
+def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
+    (project / "test_cases.csv").write_text("test_case,test_step\nAdd,Press Seven\nAdd,Press Eight\n")
+    (project / "modules.csv").write_text(TWO_MODULES)
+    (project / "elements.csv").write_text(TWO_ELEMENTS)
+    for name, content in files.items():
+        (project / name).write_text(content)
+
+    result = dry_run(project)
+
+    assert result.returncode == 0, result.stderr
+    case = ET.parse(project / "execution_output" / "junit_output.xml").find(".//testcase[@name='Add']")  # nosec B314
+    assert [kw.get("name") for kw in case.findall("kw")] == ["Press Seven", "Press Eight"], "every step, in file order"
+
+
+FIX_THE_FILE = "Correct the value in config.yaml or in the test files."
+
+
+@pytest.mark.parametrize(("name", "content", "problem", "hint"), [
+    pytest.param("test_cases.csv", "test_case,test_step\nAdd,Press Seven\n,Press Eight\n",
+                 'row 3 has steps but no test_case (first step: "Press Eight")', FIX_THE_FILE, id="blank_test_case"),
+    pytest.param("modules.csv", "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\n,Press Element,${Eight}\n",
+                 'row 3 has a step but no module_name (step: "Press Element")', FIX_THE_FILE, id="blank_module_name"),
+    pytest.param("modules.csv", "module_name,module_step,param_1\nPress Seven,Press Element,${Seven}\nPress Seven,,${Eight}\n",
+                 "row 3 has params but no module_step", FIX_THE_FILE, id="blank_module_step"),
+    pytest.param("elements.csv", TWO_ELEMENTS.replace("\nEight,", "\n,"),
+                 "row 3 holds a locator but no Element_Name", FIX_THE_FILE, id="blank_element_name"),
+    pytest.param("modules.csv", "module_name,module_step,Param-1,param_1\nPress Seven,Press Element,${Seven},\n",
+                 'has two columns named "Param-1" and "param_1" (columns 3 and 4)', FIX_THE_FILE, id="two_headers_that_name_one_column"),
+    pytest.param("test_cases.csv", "test_case,test_step,Test_Step\n",
+                 'has two columns named "test_step" and "Test_Step" (columns 2 and 3)', FIX_THE_FILE, id="two_step_headers_with_no_rows"),
+    pytest.param("elements.csv", "element_name,element_id,Element_ID\n",
+                 'has two columns named "element_id" and "Element_ID" (columns 2 and 3)', FIX_THE_FILE, id="two_locator_headers_with_no_rows"),
+    pytest.param("error_definitions.csv", "error_code,match_string,MATCH_STRING\n",
+                 'has two columns named "match_string" and "MATCH_STRING" (columns 2 and 3)',
+                 FIX_THE_FILE, id="two_error_definition_headers_with_no_rows"),
+])
+def test_a_project_csv_that_would_drop_a_cell_stops_the_run(project, dry_run, monkeypatch, name, content, problem, hint):
+    monkeypatch.setenv("COLUMNS", "400")
+    (project / "elements.csv").write_text(TWO_ELEMENTS)
+    (project / name).write_text(content)
+
+    result = dry_run(project)
+
+    assert result.returncode != 0
+    assert "Cannot start: E0503" in result.stderr
+    assert f"{name} {problem}" in result.stderr
+    assert hint in result.stderr, "every loader shows the hint"
+    assert "${Eight}" not in result.stderr, "a param's value is not repeated"
+    assert "@id='Eight'" not in result.stderr, "a locator is not repeated"
+    assert not (project / "execution_output" / "junit_output.xml").exists()
