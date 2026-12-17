@@ -35,10 +35,18 @@ class _Lease:
 
 
 @dataclass
-class _Account:
-    """Entries whose devices count against one plan: they start in turn, and wait for a free device together."""
+class _Pace:
+    """When to ask again how many devices are free, after how many answers in a row that none is."""
     next_ask: float = 0.0
     tries: int = 0
+
+
+@dataclass
+class _Account:
+    """Entries whose devices count against one plan: they start in turn, one poll at a time.
+
+    Unless the provider counts free devices per entry, they also wait for a free device together, at one pace."""
+    pace: _Pace = field(default_factory=_Pace)
     # Why the last count of free devices could not be read, as a plan API that failed; None once one is read.
     unavailable: Optional[str] = None
     polling: bool = False
@@ -50,6 +58,7 @@ class _Entry:
     provider: Provider
     wait_s: float
     account: _Account
+    pace: _Pace
 
 
 class Broker:
@@ -62,7 +71,8 @@ class Broker:
             own = config.devices[entry]
             provider = provider_for(own)
             account = accounts.setdefault(provider.account(), _Account())
-            self.entries[entry] = _Entry(provider, own.lease.wait_s if own.lease else 0.0, account)
+            pace = _Pace() if provider.capacity_per_entry else account.pace
+            self.entries[entry] = _Entry(provider, own.lease.wait_s if own.lease else 0.0, account, pace)
         self.leases = {device: _Lease(device, entry) for device, entry in entries.items()}
         self._releases: list[tuple[threading.Thread, list[str]]] = []
         self._notes: dict[str, str] = {}
@@ -101,7 +111,7 @@ class Broker:
             if outcome is not None:
                 result, unavailable = outcome
                 self._apply_free(name, entry, waiting, result, unavailable, now, starting, refused)
-            elif now >= account.next_ask:
+            elif now >= entry.pace.next_ask:
                 self._start_poll(name, entry)
         return starting, refused
 
@@ -163,17 +173,19 @@ class Broker:
         account.unavailable = unavailable
         if result >= 1:
             starting.extend(self._grant(entry, waiting, result))
-            account.tries, account.next_ask = 0, now + entry.provider.ramp_s
+            entry.pace.tries, entry.pace.next_ask = 0, now + entry.provider.ramp_s
         else:
-            self._none_free(account, now)
+            self._none_free(entry, now)
 
-    def _none_free(self, account: _Account, now: float) -> None:
-        """Start wait timers on this account's leases and schedule the next poll with full-jitter exponential backoff."""
+    def _none_free(self, entry: _Entry, now: float) -> None:
+        """Start wait timers on the leases that share the entry's pace and schedule their next poll with full-jitter
+        exponential backoff."""
         for lease in self.leases.values():
-            if lease.state is State.WAITING and self.entries[lease.entry].account is account and lease.refused_at is None:
+            if lease.state is State.WAITING and self.entries[lease.entry].pace is entry.pace and lease.refused_at is None:
                 lease.refused_at = now
-        account.tries += 1
-        account.next_ask = now + random.random() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(account.tries, 4))  # nosec B311 - backoff jitter, not crypto
+        pace = entry.pace
+        pace.tries += 1
+        pace.next_ask = now + random.random() * min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** min(pace.tries, 4))  # nosec B311 - backoff jitter, not crypto
 
     def _grant(self, entry: _Entry, waiting: list[_Lease], free: float) -> list[tuple[str, Optional[dict[str, Any]]]]:
         count = int(min(free, 1 if entry.provider.ramp_s else len(waiting)))
