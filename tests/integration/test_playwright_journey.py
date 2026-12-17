@@ -2559,3 +2559,16 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_presence_requires_all_matches(tmp_path, engine):
+    project = _project(tmp_path, [
+        "Assert Presence,css=#email|css=#password,2,rule=all",
+        "Assert Presence,css=#email|css=#missing,2,rule=any",
+        "Assert Presence,css=#email|css=#missing,2,rule=all",
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is False
+    steps = _report(project).findall(".//kw[@name='Assert Presence']")
+    assert [step.get("status") for step in steps] == ["PASS", "PASS", "FAIL"]
