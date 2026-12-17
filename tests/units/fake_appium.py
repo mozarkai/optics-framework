@@ -12,6 +12,8 @@ from optics_framework.common.config_handler import Config, ConfigHandler
 from optics_framework.common.eventSDK import EventSDK
 from optics_framework.engines.drivers.appium import Appium
 
+_UIAUTOMATOR_DESCRIPTION = re.compile(r'description\("([^"]*)"\)')
+
 
 class Element:
     """A node of the server's page, as the client gets it back from a lookup."""
@@ -95,6 +97,8 @@ class AppiumServer:
             value = f"//*[@class='{value}']"
         elif by == AppiumBy.ACCESSIBILITY_ID:
             value = f"//*[@name='{value}']"
+        elif by == AppiumBy.ANDROID_UIAUTOMATOR:
+            value = f"//*[@content-desc='{_UIAUTOMATOR_DESCRIPTION.search(value).group(1)}']"
         elif by == AppiumBy.CSS_SELECTOR:
             if not value.startswith("#"):
                 raise NotImplementedError(f"the fake page finds CSS ids only, not {value!r}")

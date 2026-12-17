@@ -79,7 +79,7 @@ from optics_framework.engines.drivers.appium_platforms import (
     KEYCODE_CHORD,
     KEYCODE_RC_NAMED,
 )
-from optics_framework.common.error import OpticsError, Code, PartlyActed, plain
+from optics_framework.common.error import NoWebContent, OpticsError, Code, PartlyActed, plain
 from optics_framework.common.session_liveness import is_webdriver_server_unreachable, raise_if_session_dead, restarting
 from optics_framework.common.session_logs import LogRecord, SessionLog
 from optics_framework.engines.drivers.appium_logs import LOG_TYPES, SKIP_CAPTURE, AppLogcat, appium_record
@@ -2312,11 +2312,11 @@ class Appium(DriverInterface):
             driver.switch_to.context(fallback)
             self._ios_web_context = fallback
             return
-        raise OpticsError(
-            Code.E0201,
-            message="No visible web content in the app in front. An app's WKWebView is automatable only when the app "
-                    "sets isInspectable; on a real device, also turn on Web Inspector and Remote Automation in "
-                    "Settings > Apps > Safari > Advanced.",
+        raise self._unreadable_web_content(
+            driver, "ios",
+            "No visible web content in the app in front. An app's WKWebView is automatable only when the app "
+            "sets isInspectable; on a real device, also turn on Web Inspector and Remote Automation in "
+            "Settings > Apps > Safari > Advanced.",
         )
 
     def _reenter_web_context(self, driver: WebDriver, package: str) -> bool:
@@ -2325,6 +2325,10 @@ class Appium(DriverInterface):
         if known is None:
             return False
         context, app_webviews = known
+        if not driver.find_elements(AppiumBy.CLASS_NAME, _WEB_VIEW_CLASS[ANDROID]):
+            # No page on the screen: entering would make Appium restart chromedriver with no page to attach to,
+            # and a failed restart leaves it broken for the rest of the session.
+            return False
         try:
             driver.switch_to.context(context)
             handles = driver.window_handles
@@ -2348,11 +2352,18 @@ class Appium(DriverInterface):
         if owned:
             app_webviews = sum(_is_app_webview_page(page) for webview in owned for page in webview["pages"])
             return _context_name(owned[0]), owned[0]["pages"][0].get("url"), app_webviews
-        raise OpticsError(
-            Code.E0201,
-            message=f"No web content found in the foreground app '{package}'. An app's "
-                    "WebView is automatable only when the app enables WebView debugging.",
+        raise self._unreadable_web_content(
+            driver, ANDROID,
+            f"No web content found in the foreground app '{package}'. An app's "
+            "WebView is automatable only when the app enables WebView debugging.",
         )
+
+    def _unreadable_web_content(self, driver: WebDriver, platform: str, message: str) -> OpticsError:
+        """NoWebContent when the screen shows no web view; a plain E0201 when one is there but cannot be read."""
+        driver.switch_to.context(self.NATIVE_CONTEXT)
+        if self._web_views(driver, platform):
+            return OpticsError(Code.E0201, message=message)
+        return NoWebContent(message=message)
 
     def _focus_window(self, driver: WebDriver, page_url: str | None) -> None:
         """Focus the tab showing the front page, matched by URL in the DevTools target list, which has no tab order."""
@@ -2424,6 +2435,7 @@ class Appium(DriverInterface):
         query = (AppiumBy.ACCESSIBILITY_ID, label) if platform == "ios" else (
             AppiumBy.ANDROID_UIAUTOMATOR, f'new UiSelector().description("{label}");new UiSelector().text("{label}")'
         )
+        page_closed = False
         try:
             driver.switch_to.context(self.NATIVE_CONTEXT)
             try:
@@ -2432,10 +2444,17 @@ class Appium(DriverInterface):
                     # A modal with a transform moves the probe inside it, so take the viewport's own box.
                     box = viewport[:4]
                     rects = web_views = self._unlisted_viewport(driver, *viewport[2:])
+                # Its WebView closed mid-read: going back in would restart chromedriver with no page, which then stays broken.
+                # A page Chrome does not list has no WebView node even while open, so only its viewport can place it.
+                page_closed = platform == ANDROID and not self._page_unlisted and not web_views
             finally:
-                driver.switch_to.context(context)
+                if not page_closed:
+                    driver.switch_to.context(context)
         finally:
-            driver.execute_script(_PROBE_REMOVE_JS, label)
+            if not page_closed:
+                driver.execute_script(_PROBE_REMOVE_JS, label)
+        if page_closed:
+            raise OpticsError(Code.E0201, message="The web page left the screen while it was being read.")
         left, top, width, height = box
         if len(rects) != 1 or not width or not height:
             raise OpticsError(
