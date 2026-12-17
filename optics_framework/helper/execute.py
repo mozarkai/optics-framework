@@ -32,7 +32,7 @@ from optics_framework.common.runner.data_reader import (
 )
 from optics_framework.common.session_manager import SessionManager
 from optics_framework.common.error import OpticsError, Code
-from optics_framework.common.Junit_eventhandler import JUnitEventHandler, get_junit_handler_registry, run_plan
+from optics_framework.common.Junit_eventhandler import get_junit_handler_registry, run_plan
 from optics_framework.common.execution import ExecutionEngine, ExecutionParams
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
@@ -798,11 +798,8 @@ def _abort_unreadable(error: OpticsError) -> NoReturn:
     abort_with_panel([error.message, *(["", error.hint] if error.hint else [])], error.code.value)
 
 
-def report_write_failed(handler: JUnitEventHandler | None) -> bool:
-    if handler is None or not handler.write_failed:
-        return False
-    print(f"Failed to write JUnit report: {handler.output_path}", file=sys.stderr)
-    return True
+def print_report_error(path: Path) -> None:
+    print(f"Failed to write JUnit report: {path}", file=sys.stderr)
 
 
 class BaseRunner:
@@ -1115,7 +1112,12 @@ class BaseRunner:
             self.manager.terminate_session(self.session_id)
         except Exception as e:
             internal_logger.error(f"Failed to terminate session {self.session_id}: {e}")
-        self.report_failed = report_write_failed(handler)
+        if handler is not None and handler.write_failed:
+            self.report_failed = True
+            self._report_write_failure(handler.output_path)
+
+    def _report_write_failure(self, path: Path) -> None:
+        print_report_error(path)
 
 
 class ExecuteRunner(BaseRunner):

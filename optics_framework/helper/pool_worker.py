@@ -8,6 +8,7 @@ import time
 from contextlib import AbstractContextManager, contextmanager, suppress
 from enum import StrEnum
 from multiprocessing.connection import Connection
+from pathlib import Path
 from typing import AsyncIterator, Callable, Iterator, NamedTuple, Optional
 
 from optics_framework.common import test_context
@@ -30,6 +31,7 @@ class Ask(StrEnum):
     """Worker-to-pool messages (events, start problems, case requests/returns, opened sessions)."""
     EVENT = "event"
     PROBLEM = "problem"
+    REPORT_FAILED = "report_failed"
     TAKE = "take"
     BEGIN = "begin"
     GIVE_BACK = "give_back"
@@ -76,6 +78,10 @@ class _Link:
 class _DeviceRun(ExecuteRunner):
     stops: Optional["_Stops"] = None
 
+    def __init__(self, args: RunnerArgs, link: _Link):
+        self.link = link
+        super().__init__(args)
+
     def _setup_session(self) -> None:
         # A device that cannot start is a problem of this device, which the pool reports; the run goes on.
         self._open_session()
@@ -88,6 +94,11 @@ class _DeviceRun(ExecuteRunner):
         if self.stops is not None:
             self.stops.finish()
         super().cleanup()
+
+    def _report_write_failure(self, path: Path) -> None:
+        # The parent owns stderr. A nonzero worker exit would also trigger crash recovery.
+        with suppress(OSError):
+            self.link.send((Ask.REPORT_FAILED, path))
 
 
 class _Stops:
@@ -312,7 +323,7 @@ def work(pipe: Connection, meeting: Connection, stop_link: Connection, assignmen
         leased_from=assignment.entry if assignment.leased else None, leased_capabilities=assignment.capabilities,
     )
     try:
-        runner = _DeviceRun(args)
+        runner = _DeviceRun(args, link)
     except OpticsError as error:
         _report_problem(link, [error.summary], error.code.value)
         return
