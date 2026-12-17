@@ -77,7 +77,6 @@ from optics_framework.helper.execute import (
     find_files,
     identify_file_content,
     load_modules,
-    load_test_cases,
     merge_project_popup_rules,
 )
 
@@ -507,7 +506,7 @@ class LiveController:
                 parts.append(f"[{name}]")
         return " ".join(parts)
 
-    def _iter_element_files(self) -> Iterator[Tuple[str, str]]:
+    def _iter_project_files(self) -> Iterator[Tuple[str, str]]:
         """Yield ``(path, lowercased_name)`` for every CSV/YAML under the project."""
         for root, _dirs, files in walk_project(self.folder_path):
             for fname in files:
@@ -535,7 +534,7 @@ class LiveController:
         csv_reader = CSVDataReader()
         yaml_reader = YAMLDataReader()
         reads: List[Dict[str, List[str]]] = []
-        for path, lname in self._iter_element_files():
+        for path, lname in self._iter_project_files():
             try:
                 if "elements" not in identify_file_content(path):
                     continue
@@ -1016,10 +1015,15 @@ class LiveController:
         self.recorded = [(func_name, self._secret_params(func_name, params)) for func_name, params in self.recorded]
 
     def _refuse_test_case_defined_elsewhere(self, tc: str, test_cases_path: str) -> None:
-        """E0503 when another project file defines ``tc``: saving it would make the next run refuse the project."""
-        test_case_files, _, _, _, _, _ = find_files(self.folder_path)
-        for path in test_case_files:
-            if os.path.abspath(path) != os.path.abspath(test_cases_path) and tc in load_test_cases([path]):
+        """E0503 when another project file defines ``tc``: saving it would make the next run refuse the project.
+
+        A file the run refuses raises its OpticsError, which /save shows while the session goes on.
+        """
+        for path, lname in self._iter_project_files():
+            if os.path.abspath(path) == os.path.abspath(test_cases_path) or "test_cases" not in identify_file_content(path):
+                continue
+            reader = CSVDataReader() if lname.endswith(".csv") else YAMLDataReader()
+            if tc in reader.read_test_cases(path):
                 where = Path(os.path.relpath(path, self.folder_path)).as_posix()
                 raise OpticsError(
                     Code.E0503,
