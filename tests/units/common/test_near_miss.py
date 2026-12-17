@@ -62,4 +62,4 @@ def test_a_secret_on_the_screen_is_masked_before_its_spaces_are_evened_out():
         use_secrets({"Hunter  22\nzeta"})
         return suggestion(ElementNotFound("Hunter 22 zet"), screen(r"Hunter  22\nzeta", "Hunter 23 zetas"))
 
-    assert contextvars.copy_context().run(hint) == "The screen shows 'Hunter 23 zetas', the text closest to 'Hunter 22 zet'."
+    assert contextvars.copy_context().run(hint) == "The screen shows 'Hunter 23 ****s', the text closest to 'Hunter 22 zet'."
