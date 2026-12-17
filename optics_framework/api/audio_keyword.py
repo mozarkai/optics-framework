@@ -198,7 +198,7 @@ class AudioKeyword:
         return samples, rate
 
     def _save(self, clip: Clip, keyword: str) -> None:
-        folder = self.session.config.capture_dir
+        folder = self.session.config.evidence_dir
         if folder is None or not len(clip.samples):
             return
         name = f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S-%f')}-{keyword}.wav"
