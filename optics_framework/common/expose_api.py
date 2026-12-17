@@ -33,7 +33,7 @@ from optics_framework.common.http_guard import add_http_guards, check_http_guard
 from optics_framework.common.server_metrics import add_metrics, observe_keyword
 from optics_framework.common.server_ops import ServerState, add_probes, max_sessions, session_limit_reached
 from optics_framework.common.image_decode import image_size
-from optics_framework.common import api_schema, locator_routes, sound_match
+from optics_framework.common import api_schema, keyword_outcome, locator_routes, sound_match
 from optics_framework.common.audio_recorder import LAG_S, Clip
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common.config_handler import DecisionModelsConfig, DependencyConfig, config_from, env_names
@@ -266,6 +266,9 @@ class ExecutionResponse(BaseModel):
     execution_id: str
     status: str = STATUS_STARTED
     data: Optional[Dict[str, Any]] = None
+    # Seconds each locate strategy spent looking for the keyword, by strategy name (as in junit_output.xml).
+    # Omitted when the keyword looked for nothing.
+    lookup_s: Optional[Dict[str, float]] = None
 
 
 class TerminationResponse(BaseModel):
@@ -1125,7 +1128,7 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         async with session.request_lock:  # a request reads the values that the request before it stored
             params = _with_held_values(session, method, params)
             _reject_server_env_read(keyword_slug, params)
-            with observe_keyword(keyword_slug), holding_logs_for_secret(store_as):
+            with keyword_outcome.capture() as outcome, observe_keyword(keyword_slug), holding_logs_for_secret(store_as):  # observe_keyword reads the run through this capture
                 result = await run_keyword_method(session, request.keyword, method, params, heals)
                 if store_as is not None:
                     utils.store_result(session.elements, store_as, result)
@@ -1139,7 +1142,8 @@ async def execute_keyword(session_id: str, request: ExecuteRequest):
         return ExecutionResponse(
             execution_id=execution_id,
             status=STATUS_SUCCESS,
-            data={KEY_RESULT: result} if not isinstance(result, dict) else result
+            data={KEY_RESULT: result} if not isinstance(result, dict) else result,
+            lookup_s={name: float(f"{seconds:.3f}") for name, seconds in outcome.lookup_s.items()} or None,
         )
 
     except Exception as e:
