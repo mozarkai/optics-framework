@@ -392,7 +392,6 @@ class ExecutionEngine:
             session, params.runner_type, use_printer, event_manager=event_manager, dry_run=params.mode == "dry_run",
         )
         if use_printer:
-            internal_logger.debug("Starting result printer live display")
             runner.result_printer.start_live()
 
         try:
@@ -410,5 +409,7 @@ class ExecutionEngine:
                 raise
             raise OpticsError(Code.E0701, message=EXECUTION_FAILED, cause=e) from e
         finally:
-            internal_logger.debug("Stopping result printer live display")
-            await self._drain_events_and_shutdown(event_manager)
+            try:
+                runner.result_printer.stop_live()
+            finally:
+                await self._drain_events_and_shutdown(event_manager)
