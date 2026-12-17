@@ -189,8 +189,8 @@ def substitute_inline(method: Any, params: list, elements: ElementStore) -> list
     return [substitute(p) if i in targets and whole_var_name(p) is None else p for i, p in enumerate(params)]
 
 
-def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
-    """``values`` with each ``${name}`` that ``elements`` holds replaced as the runner does; any other ``${...}`` stays as written."""
+def with_known_values(elements: ElementStore, values: list[str], *, inline: bool = True) -> list[str]:
+    """``values`` with each held ``${name}`` replaced as the runner does, inside a longer value only when ``inline``; others stay."""
     def known(ref: VarRef) -> str:
         held = elements.get_element(ref.name.strip())
         return str(held[0]) if held else f"${{{ref.name}}}"
@@ -198,7 +198,7 @@ def with_known_values(elements: ElementStore, values: list[str]) -> list[str]:
     for value in values:
         name = whole_var_name(value)
         held = elements.get_element(name) if name else None
-        found.extend(held or [substitute_vars(value, known, unescape=True)])
+        found.extend(held or [substitute_vars(value, known, unescape=True) if inline else value])
     return found
 
 
