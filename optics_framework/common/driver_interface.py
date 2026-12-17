@@ -272,6 +272,18 @@ class DriverInterface(ABC):
         """Claim the first completed matching response whose request began after the last action."""
         self._unsupported("wait_for_response")
 
+    def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
+        """Answer each fetch or XHR request that fits ``url`` with this response; the newest mock that fits wins."""
+        self._unsupported("mock_response")
+
+    def clear_mocks(self) -> None:
+        """Let every request reach its server again."""
+        self._unsupported("clear_mocks")
+
+    def use_virtual_authenticator(self) -> None:
+        """Create and use passkeys with a made-up device that approves every prompt."""
+        self._unsupported("use_virtual_authenticator")
+
     def read_alert(self) -> Optional[tuple[str, list[str]]]:
         self._unsupported("read_alert")
 
@@ -285,6 +297,10 @@ class DriverInterface(ABC):
     def supports(self, capability: str) -> bool:
         """Whether this driver's ``capability`` method can run in the session, so agents are offered only what works."""
         return not _only_refuses(getattr(type(self), capability))
+
+    def session_notes(self) -> list[str]:
+        """What the driver learned at the start of the session that its user must know, one sentence each."""
+        return []
 
     def _unsupported(self, capability: str) -> NoReturn:
         raise OpticsError(

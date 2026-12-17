@@ -211,7 +211,18 @@ def _desktop_host_row(host: str, port: int, url: str | None = None) -> Check | N
     missing = ", ".join(name for name, ready in facts.items() if not ready)
     if missing or step:
         return Check(_DESKTOP_HOST, "warn", f"{where}: not ready ({missing or 'see the next step'})", step)
-    return Check(_DESKTOP_HOST, "ok", f"{where}: ready ({', '.join(facts)})")
+    return Check(_DESKTOP_HOST, "ok", f"{where}: ready ({', '.join(facts)}){_background_fact(status)}")
+
+
+def _background_fact(status: dict) -> str:
+    """What a session with ``background: true`` gets on this host; empty for a driver that does not tell."""
+    told = status.get("background")
+    if not isinstance(told, dict):
+        return ""
+    reason = f" ({told['reason']})" if told.get("reason") else ""
+    if told.get("input") != "full":
+        return f"; background: not possible{reason}"
+    return "; background: input and screenshots" if told.get("screenshots") is True else f"; background: input, no screenshots{reason}"
 
 
 def _host_facts(status: dict) -> dict[str, bool]:

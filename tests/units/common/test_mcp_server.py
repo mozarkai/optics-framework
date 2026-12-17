@@ -673,6 +673,9 @@ async def test_mcp_start_session_keeps_every_device_session_header_when_screens_
         def supports(self, _method: str) -> bool:
             return True
 
+        def session_notes(self) -> list[str]:
+            return []
+
     def _fake_session(sid: str, device: str):
         return SimpleNamespace(
             session_id=sid,
