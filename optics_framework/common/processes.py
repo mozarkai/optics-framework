@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import subprocess  # nosec B404
 import sys
 import threading
@@ -32,6 +33,22 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def pid_ended(pid: int) -> bool:
+    """whether the process runs no more; one its parent has not reaped has ended, which ``pid_alive`` does not tell."""
+    if not pid_alive(pid):
+        return True
+    if sys.platform == "win32":
+        return False
+    try:
+        if sys.platform == "linux":  # a slim container has no ps
+            state = pathlib.Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2]
+        else:
+            state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, check=False).stdout  # nosec B603
+    except OSError:
+        return False
+    return state.strip().startswith(b"Z")
 
 
 def reap_in_background(proc: subprocess.Popen) -> None:

@@ -1,6 +1,7 @@
 """Isolation for the Chrome Bridge tests: a temp home and broker address, a recorded launch boundary and fake extension hosts."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -314,7 +315,9 @@ class FakeExtensionHost:
         profile_email: str = "",
         control_enabled: bool = True,
         handler: Callable[[str, dict[str, Any]], Any] | None = None,
+        at_once: bool = False,
     ) -> None:
+        self.at_once = at_once  # answers a call while an earlier one still runs, as the extension does
         self.instance_id = instance_id or f"inst-{uuid.uuid4().hex[:12]}"
         self.label = label
         self.brand = brand
@@ -381,7 +384,13 @@ class FakeExtensionHost:
             self._greeted.set()
         if msg.get("id") and msg.get("method"):
             self.received.append(msg)
-            self.send({"type": "response", "id": msg["id"], **self._answer(msg)})
+            if self.at_once:
+                threading.Thread(target=self._reply, args=(msg,), daemon=True).start()
+            else:
+                self._reply(msg)
+
+    def _reply(self, msg: dict[str, Any]) -> None:
+        self.send({"type": "response", "id": msg["id"], **self._answer(msg)})
 
     def _answer(self, msg: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -389,12 +398,15 @@ class FakeExtensionHost:
         except FakeError as err:
             return {"error": {"code": err.code, "message": str(err), **err.data}}
 
-    def close(self) -> None:
+    def hang_up(self) -> None:
+        """End the connection as a browser that quits does, also while the handler still works on a call."""
         if self._sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+
+    def close(self) -> None:
+        self.hang_up()
+        if self._sock is not None:
             self._sock.close()
         if self._thread.is_alive():
             self._thread.join(timeout=5.0)
