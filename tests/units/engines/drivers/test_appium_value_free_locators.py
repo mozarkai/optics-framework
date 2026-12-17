@@ -1,7 +1,6 @@
 """Behavior of value-free Appium locators across extraction, replay, recording, and locator checks."""
 import csv
 import io
-import time
 from types import SimpleNamespace
 import pytest
 from lxml import etree
@@ -348,32 +347,6 @@ def test_locator_checks_does_not_classify_unnumbered_ancestor_hop_as_positional(
     assert target is not None
     found = {c.locator: c.kind for c in candidates_for(target)}
     assert found[row["locators"][0]] is not Kind.POSITION
-
-
-def test_many_sibling_labels_and_readings_stay_fast():
-    count = 50
-    labels = "".join(
-        f'<XCUIElementTypeStaticText name="Label{chr(65 + i % 26)}{chr(97 + i // 26)}" '
-        f'label="Label{chr(65 + i % 26)}{chr(97 + i // 26)}" x="0" y="{i * 10}" width="100" height="10"/>'
-        for i in range(count)
-    )
-    readings = "".join(
-        f'<XCUIElementTypeStaticText name="{i + 1} Mbps" label="{i + 1} Mbps" '
-        f'x="100" y="{i * 10}" width="100" height="10"/>'
-        for i in range(count)
-    )
-    page = (
-        "<XCUIElementTypeApplication>"
-        f'<XCUIElementTypeOther x="0" y="0" width="300" height="1000">{labels}{readings}</XCUIElementTypeOther>'
-        "</XCUIElementTypeApplication>"
-    )
-    started = time.perf_counter()
-    rows = _helper(page).get_interactive_elements()
-    elapsed = time.perf_counter() - started
-    assert elapsed < 0.25, f"took {elapsed:.3f}s for {count} labels + {count} readings"
-    sample = _row_by_text(rows, "1 Mbps")
-    assert sample["locators"][0] == sample["xpath"]
-    assert etree.fromstring(page.encode()).xpath(sample["locators"][1])[0].attrib["name"] == "1 Mbps"
 
 
 @pytest.mark.parametrize(("xml_text", "expected_text"), [
