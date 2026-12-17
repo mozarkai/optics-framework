@@ -816,6 +816,29 @@ def site_headers():
     server.server_close()
 
 
+@pytest.fixture
+def download_site():
+    body = b"downloaded report"
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="report.zip"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/report.zip"
+    server.shutdown()
+    server.server_close()
+
+
 def test_a_headless_browser_does_not_call_itself_headless_to_the_site(tmp_path, site_headers, full_chromium):
     url, received = site_headers
     project = _project(tmp_path, [f"Launch App,{url}", "Assert Presence,Welcome,2"])
@@ -2478,6 +2501,23 @@ def test_visibility_follows_which_ancestors_clip_a_positioned_element(tmp_path, 
         assert report.find(".//kw[@name='Assert Visibility'][@status='FAIL']") is not None
 
 
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+@pytest.mark.parametrize("launch", ["Launch App", "Launch Other App"])
+def test_launch_accepts_a_direct_download_url(tmp_path, download_site, engine, launch):
+    project = _project(tmp_path, [
+        f"{launch},{download_site}",
+        "Wait For Download,report,10",
+        "Assert Presence,Optics Store,2",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Optics Store""]"',
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
+    assert (
+        tmp_path / "execution_output" / "downloads" / "report.zip"
+    ).read_bytes() == b"downloaded report"
+
+
 def test_serve_reads_a_sessions_logs_over_rest(fixture_site):
     from fastapi.testclient import TestClient
     from optics_framework.common import expose_api
@@ -2559,3 +2599,17 @@ def test_popup_rules_see_only_what_no_ancestor_that_contains_it_clips(engine, po
     seen = {label: (bool(screen.matches(PopupDetect(text_contains=[label]))),
                     bool(screen.matches(PopupDetect(xpath=f"//div[text()='{label}']")))) for label in PINNED_SHOWN}
     assert seen == {label: (shown, shown) for label, shown in PINNED_SHOWN.items()}
+
+
+@pytest.mark.parametrize("engine", JOURNEY_ENGINES)
+def test_download_launch_keeps_a_page_when_the_previous_tab_was_closed(tmp_path, download_site, engine):
+    project = _project(tmp_path, [
+        "Close Window",
+        f"Launch Other App,{download_site}",
+        "Wait For Download,report,10",
+        "Execute Script,document.title = 'Download tab'",
+        "Get Window Titles,store_as=titles",
+        'Assert Equality,${titles},"[""Download tab""]"',
+    ], config=_browser_config(engine))
+
+    assert run_project(project, use_printer=False) is True
