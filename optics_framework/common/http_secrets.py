@@ -76,9 +76,35 @@ def named_texts(value: Any) -> set[str]:
     if isinstance(value, list):
         return {text for item in value for text in named_texts(item)}
     # Keys that name a secret but hold no text ({"refresh_token": null}) name none, so the object stays a secret whole.
-    if found := {text for item in _under_secret_keys(value) for text in named_texts(item)}:
+    if found := _texts_under_secret_keys(value):
         return found
     return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
+
+
+def _texts_under_secret_keys(value: Any) -> set[str]:
+    """What the secret-looking keys in ``value``, or in each of its items, hold, judged as ``named_texts`` judges them,
+    and nothing of an object that names no secret."""
+    if isinstance(value, list):
+        return {text for item in value for text in _texts_under_secret_keys(item)}
+    return {text for item in _under_secret_keys(value) for text in named_texts(item)}
+
+
+def extracted_texts(matches: list[Any], accepted: bool) -> set[str]:
+    """What a secret-named extract's ``matches`` hold that is to be masked: every text and number when the response has
+    the status the definition expects (``accepted``). Any other status fails the step, and api_details.log is where its
+    body is read, so a match that is an object or a list gives only what its secret-looking keys hold, and a text or a
+    number the extract matches exactly only when it reads as a credential, so an "error" status is not masked in every
+    later log."""
+    if accepted:
+        return named_texts(matches)
+    found: set[str] = set()
+    for match in matches:
+        text = scalar_text(match)
+        if text is None:
+            found |= _texts_under_secret_keys(match)
+        elif len(text) >= LEARNED_SECRET_MIN_LENGTH and not _plain_words(text.strip()):
+            found.add(text)
+    return found
 
 
 def _form_view(body: Any, headers: Mapping[str, str]) -> Any:
