@@ -22,7 +22,7 @@ from optics_framework.common.caller_policy import open_api_session, refuse_priva
 from optics_framework.common.error import OpticsError, Code, plain
 from optics_framework.common import test_context
 from optics_framework.common.device_checks import judge
-from optics_framework.common import api_schema, expression, fallback, http_secrets, utils
+from optics_framework.common import api_schema, expression, fallback, http_message, http_secrets, utils
 from optics_framework.common.runner.step_params import (
     bind_params, checked_args_in_dry_run, checked_in_dry_run, defines_variables, dry_run_warning, renamed_params, resolve_scalar_param,
     resolves_names, runs_module, step_arguments, step_candidates,
@@ -40,8 +40,6 @@ DEFAULT_MAX_LOOP_ITERATIONS = 1000
 DEFAULT_API_TIMEOUT_S = 30
 HAR_HEADER = b'{"log": {"version": "1.2", "creator": {"name": "Optics Framework", "version": "1.0"}, "entries": [\n'
 HAR_TRAILER = b"\n]}}\n"
-# Subtypes that hold several JSON texts, one per line or record, so the body as a whole is not one JSON text.
-JSON_SEQUENCE_SUBTYPES = frozenset({"x-ndjson", "ndjson", "jsonl", "json-seq"})
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 DEFAULT_MEDIA_TYPE = "application/json"
 _SENSITIVE_API_HEADERS = frozenset({
@@ -121,7 +119,7 @@ def _param_value(value: str) -> str:
 
 def _declared_charset(headers: Mapping[str, str]) -> str:
     """The charset a Content-Type declares, or UTF-8."""
-    for part in _content_type_params(FlowControl._content_type(headers))[1:]:
+    for part in _content_type_params(http_message.header(headers, "content-type"))[1:]:
         name, _, value = part.partition("=")
         if name.strip().lower() == "charset" and (charset := _param_value(value).strip()):
             return charset
@@ -1383,20 +1381,14 @@ class FlowControl:
         return next((name for name in headers if name.lower() == "content-type"), None)
 
     @staticmethod
-    def _content_type(headers: Mapping[str, str]) -> str:
-        """The Content-Type header's value, whatever the case of its name; empty when it is absent."""
-        name = FlowControl._content_type_name(headers)
-        return headers[name] if name else ""
-
-    @staticmethod
     def _media_type(headers: Mapping[str, str]) -> str | None:
         """The Content-Type's type/subtype in lower case without its parameters; None when it is absent or blank."""
-        return FlowControl._content_type(headers).split(";", 1)[0].strip().lower() or None
+        return http_message.media_type(http_message.header(headers, "content-type")) or None
 
     @staticmethod
     def _holds_json(media_type: str) -> bool:
         subtype = media_type.partition("/")[2]
-        return subtype.endswith("json") or subtype in JSON_SEQUENCE_SUBTYPES
+        return subtype.endswith("json") or subtype in http_message.JSON_SEQUENCE_SUBTYPES
 
     @staticmethod
     def _body_charset(headers: Mapping[str, str]) -> str:
@@ -1428,22 +1420,14 @@ class FlowControl:
             held = json.loads(text)
         elif self._holds_json(media_type):
             text = self._json_body_text(written)
-            held, is_json = self._json_or_text(text)
-            if not is_json and subtype not in JSON_SEQUENCE_SUBTYPES:
+            held, is_json = http_message.json_or_text(text)
+            if not is_json and subtype not in http_message.JSON_SEQUENCE_SUBTYPES:
                 held = self._resolve_placeholders(written)
                 text = json.dumps(held)
         else:
             text = self._resolve_placeholders(written)
-            held, _ = self._json_or_text(text)
+            held, _ = http_message.json_or_text(text)
         return held, _body_bytes(text, headers)
-
-    @staticmethod
-    def _json_or_text(text: str) -> tuple[Any, bool]:
-        """What ``text`` holds and whether it is JSON: its JSON when it is, else the text."""
-        try:
-            return json.loads(text), True
-        except ValueError:
-            return text, False
 
     @staticmethod
     def _iso_dates(value: Any) -> Any:
@@ -1602,7 +1586,7 @@ class FlowControl:
 
         post_data = None
         if body is not None:
-            post_data = {"mimeType": self._content_type(headers), "text": body}
+            post_data = {"mimeType": http_message.header(headers, "content-type"), "text": body}
 
         har_entry = {
             "startedDateTime": start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",

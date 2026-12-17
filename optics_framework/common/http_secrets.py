@@ -6,6 +6,7 @@ from urllib.parse import unquote_plus
 
 import requests
 
+from optics_framework.common import http_message
 from optics_framework.common.logging_config import describes_a_secret, is_secret_name, names_a_secret
 
 # For a value guessed from its key: a shorter one the server chooses, such as "true", would mask every later "true".
@@ -80,9 +81,9 @@ def named_texts(value: Any) -> set[str]:
     return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
 
 
-def _form_view(body: Any, content_type: str) -> Any:
+def _form_view(body: Any, headers: Mapping[str, str]) -> Any:
     """A form body's fields, each value as sent and decoded, since the body keeps the encoded text; any other body as it is."""
-    if not isinstance(body, str) or content_type.split(";", 1)[0].strip().lower() != FORM_MEDIA_TYPE:
+    if not isinstance(body, str) or http_message.media_type(http_message.header(headers, "content-type")) != FORM_MEDIA_TYPE:
         return body
     fields: dict[str, list[str]] = {}
     for name, _, value in (pair.partition("=") for pair in body.split("&")):
@@ -92,12 +93,9 @@ def _form_view(body: Any, content_type: str) -> Any:
 
 def sent_secrets(headers: Mapping[str, str], body: Any) -> set[str]:
     """What a request sends under a secret-looking key, and its cookies; ``body`` is what the request's body holds."""
-    content_type = next((value for name, value in headers.items() if name.lower() == "content-type"), "")
-    found = {*secret_texts(headers), *secret_texts(_form_view(body, content_type))}
-    for name, value in headers.items():
-        if name.lower() == "cookie":
-            for pair in str(value).split(";"):
-                found |= cookie_value(pair)
+    found = {*secret_texts(headers), *secret_texts(_form_view(body, headers))}
+    for pair in http_message.header(headers, "cookie").split(";"):
+        found |= cookie_value(pair)
     return found
 
 
@@ -109,7 +107,7 @@ def cookie_value(pair: str) -> set[str]:
 
 def received_secrets(response: requests.Response, body: Any) -> set[str]:
     """What a response holds under a secret-looking key, and each cookie it sets; ``body`` is the response's JSON or text."""
-    found = {*secret_texts(dict(response.headers)), *secret_texts(_form_view(body, response.headers.get("Content-Type", "")))}
+    found = {*secret_texts(dict(response.headers)), *secret_texts(_form_view(body, response.headers))}
     # The raw headers, since the cookie jar drops a cookie it refuses while its header still reaches the logs.
     for answer in (*getattr(response, "history", ()), response):
         raw = getattr(getattr(answer, "raw", None), "headers", None)
