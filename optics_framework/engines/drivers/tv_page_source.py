@@ -13,12 +13,17 @@ from typing import Any
 
 from lxml import etree  # type: ignore[import-untyped]
 
+from optics_framework.engines.drivers.web_visibility import VISIBILITY_RULE_JS
+
 # ES5 for webOS 4 (Chrome 53) and Tizen 5.5 (Chrome 69). Each node is [tag, attributes, box, focused, content], its
 # content the text and child nodes in document order. A node that is not drawn keeps its tag and attributes, since
-# XPath still counts it in the app, but has no text or box; so does one outside the screen. An svg is left out with its subtree: Chromedriver's XPath
+# XPath still counts it in the app, but has no text or box; so does one outside the screen, a transparent one, and one
+# that a box around it clips away, by the rule Assert Visibility uses (visible-rects.js). A node with no area is not
+# clipped by that rule, which would hide its overflowing text. An svg is left out with its subtree: Chromedriver's XPath
 # cannot name an SVG element by its tag, so no path through one would find its node in the app.
 # Whitespace collapses as XPath's normalize-space() collapses it, so a text read here matches the same text in the app.
-SNAPSHOT_JS = r"""
+SNAPSHOT_JS = VISIBILITY_RULE_JS + r"""
+var page = opticsPage();
 var SKIP = {HEAD: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, svg: 1};
 var XML_NAME = /^[A-Za-z_][\w.-]*$/, MAX_VALUE = 200, ELEMENT = 1, TEXT = 3;
 var ADDED = {bounds: 1, focused: 1, checked: 1};
@@ -39,11 +44,19 @@ function attributes(el) {
   }
   return out;
 }
+function hidden(el, style, r) {
+  if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight || style.opacity === '0') return true;
+  if (!r.width || !r.height) return false;
+  var part = opticsClipByAncestors(el, style.position, [r.top, r.left, r.bottom, r.right], page);
+  // What the boxes leave must also be on screen, as opticsVisibleRect has it.
+  return !part || !opticsShows([Math.max(part[0], 0), Math.max(part[1], 0), Math.min(part[2], innerHeight), Math.min(part[3], innerWidth)]);
+}
 function snap(el, unlaid) {
-  unlaid = unlaid || !el.getClientRects().length && getComputedStyle(el).display !== 'contents';
-  var shown = !unlaid && getComputedStyle(el).visibility === 'visible';
+  var style = getComputedStyle(el);
+  unlaid = unlaid || !el.getClientRects().length && style.display !== 'contents';
+  var shown = !unlaid && style.visibility === 'visible';
   var content = [], r = shown ? el.getBoundingClientRect() : null;
-  if (r && (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight)) { shown = false; r = null; }
+  if (r && hidden(el, style, r)) { shown = false; r = null; }
   for (var node = el.firstChild; node; node = node.nextSibling) {
     if (node.nodeType === TEXT && shown) content.push(node.nodeValue.replace(/[ \t\r\n]+/g, ' '));
     else if (node.nodeType === ELEMENT && keeps(node)) content.push(snap(node, unlaid));
