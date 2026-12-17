@@ -8,6 +8,7 @@ from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.verifier import Verifier
 from optics_framework.common.ai_self_heal import HealRecord
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.runner.event_stream import OutputMode
@@ -25,7 +26,7 @@ file_log: true
 log_level: DEBUG
 """
 ELEMENTS = {"price_label": "#price", "title_label": "#title"}
-SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "(//row)[1]": "first", "(//row)[2]": "second"}
+SCREEN = {"#price": "$ 29.99", "#title": "Backpack", "#user": "bob@example.com", "#login": "corp\\bob", "#apos": "o'brien-key9", "(//row)[1]": "first", "(//row)[2]": "second"}
 
 
 class Device:
@@ -179,13 +180,23 @@ def test_a_stored_number_inside_a_condition_keeps_the_evaluators_size_limit(run,
     assert ("press_element", "#pay") not in device.calls
 
 
-def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path):
-    run({"M": [("Get Text", "#user", "store_as=user_api_key"),
-               ("Press Element", '//field[@text="${user_api_key}"]')]}, {"TC": ["M"]})
+# The failed step's error repeats the value, and a logged event prints that error as Python does: a backslash doubles,
+# and since the error also holds a double quote, an apostrophe is escaped.
+@pytest.mark.parametrize("element, forms", [
+    ("#user", ["bob@example.com"]),
+    ("#login", ["corp\\bob", "corp\\\\bob"]),
+    ("#apos", ["o'brien-key9", "o\\'brien-key9"]),
+], ids=["plain", "escaped in a logged event", "apostrophe escaped in a logged event"])
+def test_a_secret_read_from_the_screen_is_masked_in_every_log_line(run, device, tmp_path, element, forms):
+    value = SCREEN[element]
+    run({"M": [("Get Text", element, "store_as=user_api_key"),
+               ("Press Element", '//field[@text="${user_api_key}"]'),
+               ("Evaluate", "${size}", 'int("${user_api_key}")')]}, {"TC": ["M"]})
 
-    assert ("press_element", '//field[@text="bob@example.com"]') in device.calls
-    assert "bob@example.com" not in _logs(tmp_path)
-    assert "Text of element: ****" in _logs(tmp_path)
+    assert ("press_element", f'//field[@text="{value}"]') in device.calls
+    logs = _logs(tmp_path)
+    assert [form for form in forms if form in logs] == []
+    assert "Text of element: ****" in logs
 
 
 @pytest.mark.parametrize("source", ["users.csv", "ENV:USERS_JSON"])
@@ -200,8 +211,8 @@ def test_a_secret_read_data_reads_is_masked_in_every_log_line(run, tmp_path, mon
     assert "Other9Secret!" not in logs
 
 
-@pytest.mark.parametrize("name", ["password1", "OTPCode"])
-def test_a_secret_name_with_digits_or_an_acronym_is_masked(run, tmp_path, name):
+@pytest.mark.parametrize("name", ["password1", "OTPCode", "passwords", "api_keys", "refreshTokens"])
+def test_a_secret_name_with_digits_an_acronym_or_a_plural_is_masked(run, tmp_path, name):
     run({"M": [("Get Text", "#user", f"store_as={name}")]}, {"TC": ["M"]})
 
     assert "bob@example.com" not in _logs(tmp_path)
@@ -521,3 +532,35 @@ def test_a_dry_run_refuses_a_run_loop_the_run_refuses(run, tmp_path, runner, ste
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     step = report.findall(".//kw[@name='Run Loop']")[-1]  # the loop's own, after one the module it runs holds
     assert (step.get("status"), step.get("code")) == ("FAIL" if code else "PASS", code)
+
+
+_ERRORS = "error_code,match_string,description,severity\n"
+
+
+@pytest.mark.parametrize("files", [
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n"
+                                                     "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="two rows of one file"),
+    pytest.param({"error_definitions.csv": _ERRORS + "PAY_FAIL,payment failed,Payment failed,high\n",
+                  "more_errors.csv": _ERRORS + "PAY_FAIL,card declined,Card was declined,medium\n"},
+                 id="one row in each of two files"),
+])
+@pytest.mark.parametrize("shown, found", [
+    pytest.param("Payment failed, try again", ["high | payment failed | Payment failed"], id="first definition"),
+    pytest.param("Card declined", ["medium | card declined | Card was declined"], id="later definition"),
+    pytest.param("Payment failed: card declined",
+                 ["high | payment failed | Payment failed", "medium | card declined | Card was declined"], id="both definitions"),
+])
+def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
+        run, device, monkeypatch, tmp_path, files, shown, found):
+    monkeypatch.setitem(SCREEN, "#toast", shown)
+    monkeypatch.setattr(OpticsBuilder, "get_element_source", lambda self: InstanceFallback([device]))
+    monkeypatch.setattr(OpticsBuilder, "get_driver", lambda self: InstanceFallback([device]))
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    run({"Ok": [("Press Element", "${title_label}")]}, {"TC": ["Ok"]})
+
+    report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
+    failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
+    assert sorted(failures) == sorted(f"PAY_FAIL | {match}" for match in found)

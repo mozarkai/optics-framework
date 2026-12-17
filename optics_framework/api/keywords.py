@@ -4,7 +4,9 @@ import inspect
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MethodType
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+from pydantic import BaseModel
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.app_management import AppManagement
@@ -16,6 +18,7 @@ from optics_framework.common.popup_guard import PopupRun
 from optics_framework.common import fallback, test_context
 from optics_framework.common.agent_core import is_read_only
 from optics_framework.common.runner.keyword_register import KeywordRegistry
+from optics_framework.common.runner.step_params import public_params
 from optics_framework.common.session_manager import Session
 
 DEVICE_KEYWORD_SOURCES = (ActionKeyword, AppManagement, Verifier, AudioKeyword)
@@ -134,3 +137,85 @@ def device_keyword_names() -> frozenset[str]:
         for name, _ in inspect.getmembers(cls, predicate=inspect.isfunction)
         if not name.startswith("_")
     )
+
+
+class KeywordParameter(BaseModel):
+    name: str
+    type: str
+    default: Any = None
+    required: bool = False
+    variadic: bool = False
+
+
+class KeywordInfo(BaseModel):
+    keyword: str
+    keyword_slug: str
+    description: str
+    parameters: List[KeywordParameter]
+    # Lets a client offer store_as only where there is a value to keep.
+    returns: bool = True
+    deprecated: bool = False
+
+
+def _humanize_keyword(name: str) -> str:
+    """Convert a snake_case method name into a human-friendly title.
+
+    Examples:
+      press_element -> Press Element
+      get_driver_session_id -> Get Driver Session Id
+    """
+    # Replace underscores with spaces, split on spaces and capitalize each word
+    parts = [p for p in name.replace("_", " ").split(" ") if p]
+    return " ".join(p.capitalize() for p in parts)
+
+
+def _get_keyword_parameters(meth: Callable[..., Any]) -> List[KeywordParameter]:
+    """Extract parameter info from a method signature."""
+    params = []
+    for param in public_params(meth):
+        pname = param.name
+        if pname == "self":
+            continue
+        param_type = (
+            str(param.annotation)
+            if param.annotation != inspect.Parameter.empty
+            else "Any"
+        )
+        default = (
+            param.default
+            if param.default != inspect.Parameter.empty
+            else None
+        )
+        params.append(
+            KeywordParameter(
+                name=pname, type=param_type, default=default,
+                required=param.default is inspect.Parameter.empty and param.kind is not param.VAR_POSITIONAL,
+                variadic=param.kind is param.VAR_POSITIONAL,
+            )
+        )
+    return params
+
+def _extract_keywords_from_class(cls) -> List[KeywordInfo]:
+    """Extract keyword info from a class."""
+    keywords = []
+    for meth_name, meth in inspect.getmembers(cls, predicate=inspect.isfunction):
+        if meth_name.startswith(("_", "test")):
+            continue
+        sig = inspect.signature(meth)
+        params = _get_keyword_parameters(meth)
+        doc = inspect.getdoc(meth) or ""
+        keywords.append(
+            KeywordInfo(
+                keyword=_humanize_keyword(meth_name),
+                keyword_slug=meth_name,
+                description=doc,
+                parameters=params,
+                returns=sig.return_annotation not in (None, type(None), "None"),
+                deprecated=".. deprecated::" in doc,
+            )
+        )
+    return keywords
+
+def discover_keywords() -> List[KeywordInfo]:
+    """Every keyword a session runs, read from the classes ``build_keywords`` registers."""
+    return [info for cls in KEYWORD_SOURCES for info in _extract_keywords_from_class(cls)]

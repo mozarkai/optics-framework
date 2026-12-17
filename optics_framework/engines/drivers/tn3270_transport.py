@@ -7,10 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
 import ssl
+import threading
 import time
 from typing import Any, Callable, Optional, Protocol
 
-from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.error import Code, NotActed, OpticsError
 from optics_framework.common.logging_config import internal_logger
 
 _MODEL_SIZES: dict[str, tuple[int, int, str]] = {
@@ -110,8 +111,8 @@ class Transport(Protocol):
     def erase_eof(self) -> None: ...
     def send_local_key(self, name: str) -> None: ...
     def send_aid(self, name: str) -> None: ...
-    def write_at(self, row: int, col: int, text: str, *, erase: bool = True, strict_overflow: bool = True) -> None: ...
-    def erase_at(self, row: int, col: int) -> None: ...
+    def write_at(self, row: int, col: int, text: str, *, erase: bool = True, strict_overflow: bool = True, field_data_addr: int | None = None) -> None: ...
+    def erase_at(self, row: int, col: int, field_data_addr: int | None = None) -> None: ...
     def drain(self, timeout_s: float = 0.05) -> None: ...
 
 
@@ -164,6 +165,25 @@ def _assert_writable_cursor(client: Any) -> tuple[int, int]:
     return addr0, faddr
 
 
+NO_FIELD = -1
+"""The field address of a cursor on a screen with no field attributes, as ``tnz``'s ``field()`` reports it."""
+
+
+def _require_same_field(client: Any, expected_data_addr: int | None) -> None:
+    """Refuse when the host replaced the screen while the step waited for the keyboard, so the field moved.
+
+    ``expected_data_addr`` is the first data address of the field the step resolved before the wait (its field
+    attribute sits one cell before, wrapping at the buffer end), or ``NO_FIELD`` when that screen had none.
+    Nothing has been typed yet, so the step may locate the field again.
+    """
+    if expected_data_addr is None:
+        return
+    faddr, _ = client.field(client.curadd)
+    expected = NO_FIELD if expected_data_addr == NO_FIELD else (expected_data_addr - 1) % client.buffer_size
+    if faddr != expected:
+        raise NotActed("The host changed the screen while the step waited; the field that was resolved is gone.")
+
+
 def _field_capacity(client: Any, addr0: int, faddr: int) -> int:
     if faddr < 0:
         return client.maxcol - (addr0 % client.maxcol)
@@ -202,10 +222,23 @@ def _require_text_fits(client: Any, text: str, *, strict_overflow: bool = True) 
         ) from exc
 
 
+def _key_data_in_worker(client: Any, text: str) -> None:
+    """Type ``text`` at the cursor; on a screen with no field, tnz would set the MDT bit on the last cell."""
+    _, faddr = _assert_writable_cursor(client)
+    if faddr >= 0:
+        client.key_data(text)
+        return
+    last = client.plane_fa[-1]
+    try:
+        client.key_data(text)
+    finally:
+        client.plane_fa[-1] = last
+
+
 def _write_text_in_worker(client: Any, text: str, *, strict_overflow: bool = True) -> None:
     _require_text_fits(client, text, strict_overflow=strict_overflow)
     if text:
-        client.key_data(text)
+        _key_data_in_worker(client, text)
 
 
 class TnzTransport:
@@ -218,9 +251,16 @@ class TnzTransport:
         self._tnz: Any = None
         self._connected = False
         self._closed = False
+        # Set by close() from another thread, so a wait on the host ends within one 0.25 s slice.
+        self._cancel = threading.Event()
 
     def _run(self, fn: Callable[[], Any]) -> Any:
         return self._executor.submit(fn).result()
+
+    def _stop_if_closing(self) -> None:
+        if self._cancel.is_set():
+            self._connected = False
+            raise Tn3270SessionLost("The TN3270 transport was closed while it waited on the host.")
 
     def _init_worker_loop(self) -> None:
         if self._loop is None:
@@ -265,6 +305,7 @@ class TnzTransport:
 
     def connect(self) -> None:
         def _do() -> None:
+            self._stop_if_closing()
             self._init_worker_loop()
             client = self._create_tnz()
             orig_create = (
@@ -305,6 +346,7 @@ class TnzTransport:
     def _wait_initial_banner(self, client: Any) -> None:
         deadline = time.monotonic() + self.spec.connect_timeout_s
         while time.monotonic() < deadline:
+            self._stop_if_closing()
             if client.seslost:
                 cause = client.seslost[1] if isinstance(client.seslost, tuple) and len(client.seslost) > 1 else None
                 self.close_in_worker()
@@ -330,21 +372,24 @@ class TnzTransport:
         if client is not None:
             try:
                 client.shutdown()
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:  # tnz cancels its own tasks on shutdown
                 internal_logger.debug("TN3270 shutdown error ignored: %s", exc)
         if self._loop is not None:
             try:
                 if not self._loop.is_closed():
                     self._loop.run_until_complete(asyncio.sleep(0))
                     self._loop.close()
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 internal_logger.debug("TN3270 loop close error ignored: %s", exc)
-            self._loop = None
+            finally:
+                self._loop = None
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        # Wake a connect that waits on the host; its shutdown is queued behind it and runs next.
+        self._cancel.set()
         try:
             self._run(self.close_in_worker)
         except RuntimeError:
@@ -423,24 +468,27 @@ class TnzTransport:
         *,
         erase: bool = True,
         strict_overflow: bool = True,
+        field_data_addr: int | None = None,
     ) -> None:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_same_field(client, field_data_addr)
             _require_text_fits(client, text, strict_overflow=strict_overflow)
             if erase:
                 _erase_eof_in_worker(client)
             if text:
-                client.key_data(text)
+                _key_data_in_worker(client, text)
 
         self._run(_do)
 
-    def erase_at(self, row: int, col: int) -> None:
+    def erase_at(self, row: int, col: int, field_data_addr: int | None = None) -> None:
         def _do() -> None:
             client = self._require_client()
             self._wait_unlocked_in_worker(client, self.spec.aid_timeout_s)
             client.set_cursor_position(row, col)
+            _require_same_field(client, field_data_addr)
             _erase_eof_in_worker(client)
 
         self._run(_do)
@@ -474,6 +522,7 @@ class TnzTransport:
     def _wait_unlocked_in_worker(self, client: Any, timeout_s: float, setting: str = "aid_timeout_ms") -> None:
         deadline = time.monotonic() + timeout_s
         while client.pwait or client.system_lock_wait:
+            self._stop_if_closing()
             if client.seslost:
                 self._connected = False
                 raise Tn3270SessionLost("TN3270 host disconnected while waiting for keyboard restore.")
@@ -495,7 +544,8 @@ class TnzTransport:
         sig = (bytes(client.plane_fa), bytes(client.plane_dc), client.curadd)
         stable_since = time.monotonic()
         while time.monotonic() < deadline:
-            remaining = min(quiet_s, max(0.01, deadline - time.monotonic()))
+            self._stop_if_closing()
+            remaining = min(quiet_s, 0.25, max(0.01, deadline - time.monotonic()))
             client.wait(timeout=remaining)
             if client.seslost:
                 self._connected = False

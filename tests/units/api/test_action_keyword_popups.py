@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from optics_framework.common import keyword_outcome
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.popup_guard import PopupRun
 from tests.units.fakes import ScriptedModel, Layer, Node, Phone, phone_keywords
@@ -79,6 +80,29 @@ class TestPressElement:
             "Balance card")
         assert phone.taps == [MAYBE_LATER, CARD]
         assert [e for e in seen(run.drain(), "verdict", "action") if e[0] != "none"] == [("handled", "module Close Rate Us")]
+
+    def test_a_popup_module_or_tap_does_not_leak_locators_into_the_enclosing_step(self, keywords, run, tmp_path):
+        phone = Phone(app(), rate_us())
+        close = rule(action={"type": "module", "target": "Close Rate Us"})
+        built = keywords(phone, close, modules={"Close Rate Us": [("press element", ["${dismiss}"])]})
+        built.flow_control.session.elements.elements["dismiss"] = ["Stale Dismiss", "Maybe Later"]
+        with keyword_outcome.capture() as outcome:
+            built.action_keyword.press_element("Balance card")
+        assert phone.taps == [MAYBE_LATER, CARD]
+        assert outcome.locators == []
+        assert outcome.errors == []
+
+        phone_ocr = Phone(app(), Layer([
+            Node("Rate Us", (50, 50), "android:id/alertTitle"),
+            Node("Maybe Later", MAYBE_LATER, closes=True, ocr=True),
+        ]))
+        built_ocr = phone_keywords(
+            phone_ocr, tmp_path, (rule(check="before_every_step"),), ocr=True, popups=run,
+        )
+        with keyword_outcome.capture() as outcome_ocr:
+            built_ocr.action_keyword.press_element("Balance card")
+        assert outcome_ocr.strategy == "Text"
+        assert "OCR" not in outcome_ocr.lookup_s
 
     def test_a_dialog_no_rule_covers(self, keywords, run, model, tmp_path):
         phone = Phone(app(), rate_us())

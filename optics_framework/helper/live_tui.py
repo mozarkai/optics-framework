@@ -194,7 +194,11 @@ class LiveCompleter(Completer):
 
     def _element_completions(self, prefix: str) -> Iterable[Completion]:
         """Element names matching ``prefix`` (cursor sits inside an unclosed ``${...}``)."""
-        for name in self.controller.element_names():
+        try:
+            names = self.controller.element_names()
+        except OpticsError:
+            return
+        for name in names:
             if name.lower().startswith(prefix.lower()):
                 locator = self.controller.element_first_locator(name) or ""
                 yield Completion(
@@ -1027,7 +1031,11 @@ class LiveTUI:
         self._info(f"Active device is now {identifier}")
 
     def _cmd_elements(self, _arg: str) -> None:
-        names = self.controller.element_names()
+        try:
+            names = self.controller.element_names()
+        except OpticsError as error:
+            self._info(error.message)
+            return
         if not names:
             self.open_popup("Elements", " No named elements found in this project. ")
             get_app().invalidate()
