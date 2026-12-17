@@ -438,7 +438,7 @@ class ElementNotFound(OpticsError):
 
 
 class NoWebContent(OpticsError):
-    """The app in front shows no web page that can be read: none at all, or one whose debugging is off."""
+    """The screen in front shows no web view at all, so a web lookup has no page to read."""
 
     def __init__(self, message: str):
         super().__init__(Code.E0201, message=message)

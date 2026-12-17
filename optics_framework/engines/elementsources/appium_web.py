@@ -104,7 +104,7 @@ class AppiumWeb(ElementSourceInterface, WebDomInspector):
         try:
             return self._locate_in_page(element, query, index)
         except NoWebContent:
-            # The native sources already looked for an XPath; a screen without a WebView is no reason it was missed.
+            # The native sources already looked for an XPath; a screen with no web view is no reason it was missed.
             if query[0] == AppiumBy.XPATH:
                 return None
             raise
