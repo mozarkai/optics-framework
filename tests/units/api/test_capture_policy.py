@@ -9,7 +9,10 @@ from tests.units.fakes import Node, Phone, phone_keywords
 
 
 def test_capture_policy_off_disables_regular_capture_directory(tmp_path):
-    assert Config(execution_output_path=str(tmp_path), capture_policy="off").capture_dir is None
+    config = Config(execution_output_path=str(tmp_path), capture_policy="off")
+    assert config.capture_dir is None
+    assert config.evidence_dir == str(tmp_path)
+    assert Config(execution_output_path=str(tmp_path), save_captures=False).evidence_dir is None
     assert Config(execution_output_path=str(tmp_path), capture_policy="always").capture_dir == str(tmp_path)
     assert Config(execution_output_path=str(tmp_path), capture_policy="on_failure").capture_dir == str(tmp_path)
 
