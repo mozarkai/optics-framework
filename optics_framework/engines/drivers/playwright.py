@@ -940,7 +940,7 @@ class Playwright(DriverInterface):
         except PlaywrightTimeoutError as e:
             if blocked := self._blocked_message():
                 raise OpticsError(Code.E0501, blocked) from None
-            if reached and url in page.url:
+            if reached and self.page is page and url in page.url:
                 internal_logger.warning(
                     "[Playwright] Navigation timed out (wait_until=%s, timeout_ms=%s) "
                     "but page URL is already set. Continuing.",
