@@ -30,19 +30,38 @@ def _capturing_selenium(monkeypatch):
     monkeypatch.setattr(selenium, "__version__", "4.51.0")
 
 
-class _Network:
-    """The BiDi network module of a session: its handlers, and the bodies the source read or let go."""
+class _Handlers:
+    """A BiDi module's event handlers, which Selenium names by the id it returns for each."""
 
     def __init__(self):
         self.handlers = {}
+        self._ids = {}
+
+    def add_event_handler(self, event, callback):
+        self.handlers[event] = callback
+        self._ids[event] = len(self._ids) + 1
+        return self._ids[event]
+
+    def remove_event_handler(self, event, callback_id):
+        assert self._ids.pop(event) == callback_id
+        del self.handlers[event]
+
+
+class _Network(_Handlers):
+    """The BiDi network module of a session: its handlers, and the bodies the source read or let go."""
+
+    def __init__(self):
+        super().__init__()
+        self.collectors = []
         self.read = []
         self.dropped = []
 
     def add_data_collector(self, data_types, max_encoded_data_size):
+        self.collectors.append("collector-1")
         return {"collector": "collector-1"}
 
-    def add_event_handler(self, event, callback):
-        self.handlers[event] = callback
+    def remove_data_collector(self, collector):
+        self.collectors.remove(collector)
 
     def get_data(self, data_type, collector, request, disown):
         self.read.append(request)
@@ -52,13 +71,10 @@ class _Network:
         self.dropped.append(request)
 
 
-class _Contexts:
+class _Contexts(_Handlers):
     def __init__(self):
-        self.handlers = {}
+        super().__init__()
         self.events_before_reply = []
-
-    def add_event_handler(self, event, callback):
-        self.handlers[event] = callback
 
     def get_tree(self, max_depth=None):
         """The browser sends the events it had before its reply."""
@@ -169,11 +185,75 @@ def test_a_request_the_action_made_counts_on_a_clock_that_ticks_every_15_ms(monk
         source.detach()
 
 
+def _clock_session(browser_ms):
+    """A session whose browser answers Date.now() with ``browser_ms()``."""
+    def date_now(script):
+        return browser_ms()
+
+    return SimpleNamespace(
+        network=_Network(), browsing_context=_Contexts(), current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=date_now,
+    )
+
+
+def test_attach_logs_the_browsers_clock_offset_and_how_far_off_it_can_be(monkeypatch, internal_log, caplog):
+    readings = [1000.0, 1004.0]  # this machine's clock before and after the browser's answer
+    monkeypatch.setattr(selenium_network, "_wall_ms", lambda: readings.pop(0) if readings else 1004.0)
+    monkeypatch.setattr(selenium_network, "_wall_resolution_ms", lambda: 1.0)
+    source = BidiNetworkSource()
+    with caplog.at_level("DEBUG", logger="optics.internal"):
+        source.attach(_clock_session(lambda: 3502.0))
+    source.detach()
+
+    # The offset is read at the middle of the round trip: 3502 - 1002. It can be off by half the round trip,
+    # 1 ms for Date.now()'s whole milliseconds, and this clock's resolution.
+    assert ("DEBUG", "[Selenium] The browser's clock is +2500.0 ms from this machine's, give or take 4.0 ms") in internal_log
+
+
+def test_a_browser_clock_that_cannot_be_read_is_logged_as_a_warning(internal_log, caplog):
+    def refused():
+        raise RuntimeError("javascript error: Date is not defined")
+
+    source = BidiNetworkSource()
+    with caplog.at_level("DEBUG", logger="optics.internal"):
+        source.attach(_clock_session(refused))
+    source.detach()
+
+    warnings = [text for level, text in internal_log if level == "WARNING"]
+    assert warnings == [
+        "[Selenium] The browser's clock was not read, so only the order its events arrive in decides whether a "
+        "request was made before an action: javascript error: Date is not defined"
+    ]
+
+
 def test_a_frames_request_counts_for_its_window(session):
     source, driver = session
     driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})
     source.capture.action_started()
     driver.network.handlers["before_request_sent"](_sent("r1", context="frame"))
+    driver.network.handlers["response_completed"](_completed("r1", context="frame"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+
+
+def test_a_frames_request_counts_for_its_window_when_the_frame_is_announced_after_it(session):
+    source, driver = session
+    source.capture.action_started()
+    # Selenium runs each event's callback on a thread of its own, so a frame's first request can come before the frame.
+    driver.network.handlers["before_request_sent"](_sent("r1", context="frame"))
+    driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})
+    driver.network.handlers["response_completed"](_completed("r1", context="frame"))
+
+    assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
+
+
+def test_a_frames_request_still_counts_for_its_window_when_the_frame_goes_before_its_response(session):
+    source, driver = session
+    driver.browsing_context.handlers["context_created"]({"context": "frame", "parent": "window"})
+    source.capture.action_started()
+    driver.network.handlers["before_request_sent"](_sent("r1", context="frame"))
+    # Each callback has a thread of its own, so the frame's removal can be handled before its response.
+    driver.browsing_context.handlers["context_destroyed"]({"context": "frame", "parent": "window"})
     driver.network.handlers["response_completed"](_completed("r1", context="frame"))
 
     assert source.wait("window", "/api/orders", None, None, 2)["body"] == {"n": 1}
@@ -275,6 +355,48 @@ def test_a_server_without_bidi_raises_e0105_and_is_not_offered():
         driver.wait_for_response("/api/orders", None, None, 1)
     assert caught.value.code == Code.E0105
     assert "WebDriver BiDi" in str(caught.value)
+
+
+class _RefusingContexts(_Contexts):
+    """A browser that refuses the subscription to one browsing context event."""
+
+    def add_event_handler(self, event, callback):
+        if event == "context_destroyed":
+            raise RuntimeError("browsingContext.subscribe failed")
+        return super().add_event_handler(event, callback)
+
+
+class _RefusingCleanup(_Network):
+    """A browser that stops answering after its subscription failed."""
+
+    def remove_data_collector(self, collector):
+        raise RuntimeError("Timed out waiting for response to BiDi command 9")
+
+    def remove_event_handler(self, event, callback_id):
+        raise AssertionError("asked again after the browser stopped answering")
+
+
+@pytest.mark.parametrize(("network", "kept"), [
+    (_Network, {"collectors": [], "network": [], "contexts": []}),
+    # Each request waits for Selenium's BiDi timeout, so the first one that fails ends the cleanup.
+    (_RefusingCleanup, {"collectors": ["collector-1"], "network": ["before_request_sent", "fetch_error",
+                                                                   "response_completed"], "contexts": ["context_created"]}),
+], ids=["browser answers", "browser stopped answering"])
+def test_a_failed_attach_takes_back_the_collector_and_handlers_it_added(network, kept):
+    driver = SimpleNamespace(
+        network=network(), browsing_context=_RefusingContexts(), current_window_handle="window",
+        capabilities={"webSocketUrl": "ws://127.0.0.1:9515/session/1"}, execute_script=lambda script: time.time() * 1000,
+    )
+    source = BidiNetworkSource()
+    source.attach(driver)
+
+    left = {
+        "collectors": driver.network.collectors,
+        "network": sorted(driver.network.handlers),
+        "contexts": sorted(driver.browsing_context.handlers),
+    }
+    assert left == kept
+    assert "browsingContext.subscribe failed" in source.unavailable
 
 
 def test_a_remote_caller_never_connects_to_a_private_bidi_url_its_server_hands_back(monkeypatch):
