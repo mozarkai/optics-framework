@@ -548,13 +548,18 @@ def test_steps_identify_locators_that_need_repair_without_masking_replay_names(d
 
     elements = ElementData()
     monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
-    replies = _calls(("tap", {"target": "Add Event"}), _answer("@:private-answer"))
+    label = "privatecredential"
+    desktop.rows.append(_row(label, "button"))
+    replies = _calls(("tap", {"target": label}), _answer("@:private-answer"))
     assert not any(reply.is_error for reply in replies)
-    elements.secrets.add("Add Event")
+    elements.secrets.add(label)
     monkeypatch.setattr(logging_config, "_process_order", ("secret_value",))
     steps = _steps_of(S1)
-    assert "Add Event" not in steps["elements_csv"]
-    assert any("add_event_button" in note and "locator" in note for note in steps["notes"])
+    assert label not in json.dumps(steps)
+    assert "${item_1}" in steps["modules_csv"]
+    assert "item_1,<redacted>" in steps["elements_csv"]
+    assert any("item_1" in note and "locator" in note for note in steps["notes"])
+    assert "privatecredential_button" in mcp_server._STATES[S1].session.recorder.elements
     assert any("${secret_value}" in note for note in steps["notes"])
 
 
