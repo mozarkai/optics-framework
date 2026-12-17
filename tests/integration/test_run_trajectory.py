@@ -112,13 +112,17 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Execute Script", HIDE), ("Enter Text", "Obsolete field", "zq9")], [["execute_script"], ["enter_text"]]),
     ([("Run Loop", "Refused", "1")], [["run_loop"]]),
     ([("Run Loop", "Login", "${value}", r'"[""\u007aq9""]"')], [["run_loop", "press_element", "enter_text"]]),
+    ([("Execute Module", "Escaped")], [["execute_module", "run_loop", "press_element", "enter_text"]]),
+    ([("Run Loop", "Twice", "${value}", r'"[""\u007aq9""]"')], [["run_loop"]]),
+    ([("Run Loop", "Refused half", "${value}", "zq9")], [["run_loop"]]),
 ], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
         "as short as a pin", "as short as a pin in a loop",
         "the step closed the app", "typed into the first of two fallback fields", "typed into the only field", "self-heal typed it into another field",
         "named by the error of a step that never ran", "self-heal chose it itself", "self-heal chose one as short as a pin",
         "self-heal typed one as short as a pin into another field", "typed by a loop inside a loop",
         "self-heal typed it into a field that no screen shows", "named by the error of a step in a loop that never ran",
-        "written with an escape in the list of a loop"])
+        "written with an escape in the list of a loop", "written with an escape in a loop that a module runs",
+        "written with an escape for a step that never ran", "held by a variable of a step that never ran"])
 def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
     keyword, *_, value = steps[-1]
     healed_by = ["#password", "<value>"]
@@ -131,6 +135,8 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     with (tmp_path / "modules.csv").open("w") as modules:
         modules.write("module_name,module_step,param_1,param_2,param_3\nLogin,Press Element,#email,,\nLogin,Enter Text,#password,${value},\n")
         modules.write("Outer,Run Loop,Login,${value},zq9 deep\nRefused,Enter Text,#email,zq9 raw ${missing},\n")
+        modules.write('Escaped,Run Loop,Login,${value},"[""\\u007aq9""]"\nTwice,Enter Text,#email,${value},text=twice\n')
+        modules.write("Refused half,Enter Text,#email,${value} ${missing},\n")
         modules.write(f"Steps,Launch App,{STORE},,\n")
         modules.writelines(",".join(["Steps", *step, *[""] * (4 - len(step))]) + "\n" for step in steps)
     typed = ActionKeyword.enter_text
@@ -159,7 +165,7 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     assert [[call["function_name"] for call in step.get("tool_calls", [])] for step in document["steps"][2:-1]] == shown
     assert "zq9" not in text
     assert "u007aq9" not in text
-    assert ("${missing}" in text) == ("${missing}" in value or "Refused" in steps[-1])
+    assert ("${missing}" in text) == ("${missing}" in value or any(part.startswith("Refused") for part in steps[-1]))
     if keyword == "Enter Text Using Keyboard":
         # an unreadable screen would mask the value too, whatever field had the focus
         screen = document["steps"][-2]["observation"]["results"][0]["content"]

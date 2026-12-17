@@ -46,14 +46,14 @@ class RunTrajectory:
         self._builder = trajectory.Builder()
         self._focus: dict[Optional[str], Focus] = {}
         self._left: dict[Optional[str], Optional[Snapshot]] = {}
-        self._short: set[str] = set()
+        self._unsure: set[str] = set()
 
     def case_started(self, name: str) -> None:
-        self._short = set()
+        self._unsure = set()
         self._builder.user(f"Run the test case: {name}", time.time())
 
     def case_ended(self, name: str, status: str, reason: Optional[str]) -> None:
-        outcome = f"{status}: {_hide(reason, self._short)}" if reason else status
+        outcome = f"{status}: {_hide(reason, self._unsure)}" if reason else status
         self._builder.agent(f"{name} ended", [], outcome, time.time(), deterministic=True)
 
     def step(self, run: StepRun, rows: Optional[list[dict]]) -> None:
@@ -66,7 +66,7 @@ class RunTrajectory:
         if not run.calls:
             # its values never reached a field, so nothing can tell whether one of them is secret
             refused = _refused(run.keyword.params)
-            self._short |= refused
+            self._unsure |= refused
             if run.reason:
                 lines.append(f"error: {_hide(run.reason, refused)}")
             self._builder.agent(f"{where}{run.keyword.name}", [], "\n".join(lines), time.time(), deterministic=True)
@@ -78,17 +78,18 @@ class RunTrajectory:
         lines += [f"stored {name}: {value}" for name, value in run.stored.items()]
         lines.append(render_rows(after) if after is not None else "screen: unreadable")
         name = "_".join(run.keyword.name.split()).lower()
-        short = self._note_secrets(name, run, before, after) | _refused(run.refused)
-        self._short |= short
+        unsure = self._note_secrets(name, run, before, after) | _refused(run.refused)
+        self._unsure |= unsure
         ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.nested)]
         self._builder.agent(
-            f"{where}{_hide(run.label, short)}", [(called, {"params": [_hide(str(p), short) for p in params]}) for called, params in ran],
-            _hide("\n".join(lines), short), time.time(), deterministic=True, heals=[_hide_in_heal(heal, short) for heal in run.heals],
+            f"{where}{_hide(run.label, unsure)}", [(called, {"params": [_hide(str(p), unsure) for p in params]}) for called, params in ran],
+            _hide("\n".join(lines), unsure), time.time(), deterministic=True, heals=[_hide_in_heal(heal, unsure) for heal in run.heals],
         )
 
     def _note_secrets(self, name: str, run: StepRun, before: Optional[Snapshot], after: Optional[Snapshot]) -> set[str]:
         """mask in the whole trajectory what ``run`` typed into a secret field, or into one it cannot tell; return the
-        values of the second kind too short for that, such as a pin, or a count that any other line can hold."""
+        values of the second kind. One too short for that, such as a pin, is masked only where this step shows it, since
+        any other line can hold it."""
         params, _ = utils.split_store_as(run.keyword.params)
         method = run.calls[0].method
         values = chain(params, *([*call.args, *call.kwargs.values()] for call in run.calls))
@@ -119,10 +120,8 @@ class RunTrajectory:
             elif run.heals or before is None or after is None:
                 unknown.add(value)
         focus.moved(name, named)
-        unknown |= {str(param) for param in run.keyword.params if _escapes_one_of(unknown, param)}
-        short = {value for value in unknown if len(value) < MIN_SECRET_LENGTH}
-        self._builder.typed_secrets |= unknown - short
-        return short - {""}
+        self._builder.typed_secrets |= {value for value in unknown if len(value) >= MIN_SECRET_LENGTH}
+        return unknown - {""}
 
     def write(self, folder: Optional[str], session_id: str, secrets: Collection[str]) -> None:
         """write ``trajectory.json`` in ``folder``; a run that cannot write it keeps its own result."""
@@ -152,17 +151,6 @@ def _refused(params: Collection[Any]) -> set[str]:
     return {value for value in _as_written(params) if utils.whole_var_name(value) is None}
 
 
-def _escapes_one_of(values: Collection[str], param: Any) -> bool:
-    """whether ``param`` is the JSON list of a loop that writes one of ``values`` with an escape, which hides it from a search."""
-    if "\\" not in str(param):
-        return False
-    try:
-        items = json.loads(str(param))
-    except ValueError:
-        return False
-    return isinstance(items, list) and not values.isdisjoint(map(str, items))
-
-
 def _as_written(params: Collection[Any]) -> set[str]:
     """each value as the suite writes it and without its ``name=`` or ``@:``, the two ways an error can show it."""
     written = {str(param) for param in params}
@@ -176,8 +164,16 @@ def _hide_in_heal(heal: dict[str, Any], values: Collection[str]) -> dict[str, An
 def _hide(text: str, values: Collection[str]) -> str:
     """``text`` with each of ``values`` masked where it stands alone, so that a typed 1 leaves the row e12 as it is."""
     for value in sorted(values, key=len, reverse=True):
-        text = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", trajectory.MASK, text)
+        # the list of a loop is JSON, which can write any character as an escape
+        spelled = "".join(map(_spellings, value)) if "\\" in text else re.escape(value)
+        text = re.sub(rf"(?<!\w){spelled}(?!\w)", trajectory.MASK, text)
     return text
+
+
+def _spellings(char: str) -> str:
+    """a pattern for ``char`` as it is and as JSON can escape it."""
+    slash = r"\\/|" if char == "/" else ""
+    return rf"(?:{re.escape(json.dumps(char)[1:-1])}|\\u(?i:{ord(char):04x})|{slash}{re.escape(char)})"
 
 
 def _as_params(call: Call) -> list[str]:

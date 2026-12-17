@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Optional, Any, Tuple, Callable, List
 import ast
@@ -332,6 +332,14 @@ def _append_har_entry(path: str, entry: bytes) -> None:
         f.write(HAR_HEADER + entry + HAR_TRAILER)
 
 
+def _with_held(elements: ElementData, params: Iterable[Any]) -> Iterator[Any]:
+    """``params`` and what each variable in them holds; read only once a step is refused."""
+    for param in params:
+        yield param
+        for ref in utils.var_refs(str(param)):
+            yield from elements.get_element(ref.name.strip()) or []
+
+
 class StepFailed(OpticsError):
     """A step inside a module failed; ``steps`` is the path from the outermost module down to that step."""
 
@@ -477,14 +485,14 @@ class FlowControl:
         params, store_as = utils.split_store_as(params)
 
         def attempt(combo: tuple[Any, ...]) -> Any:
-            with keyword_outcome.refusing(combo):
+            with keyword_outcome.refusing(_with_held(elements, combo)):
                 positional, named = step_arguments(method, combo, elements)
                 bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
             keyword_outcome.called(method, positional, named, nested=True)
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
-        with keyword_outcome.refusing(params):
+        with keyword_outcome.refusing(_with_held(elements, params)):
             candidates = step_candidates(method, params, elements)
         return fallback.run(candidates, attempt, f"keyword '{keyword}'")
 
