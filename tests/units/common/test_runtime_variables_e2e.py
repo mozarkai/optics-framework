@@ -560,3 +560,24 @@ def test_every_definition_of_a_code_is_looked_for_on_the_error_screen(
     report = ET.parse(tmp_path / "execution_output" / "junit_output.xml").getroot()
     failures = [each.get("message") for each in report.findall(".//testcase[@name='on-screen-error-detection']/failure")]
     assert sorted(failures) == sorted(f"PAY_FAIL | {match}" for match in found)
+
+
+@pytest.mark.parametrize("steps, failure", [
+    ([("Date Evaluate", "${due}", "2025-04-25", "+1 week")], "Unsupported unit in expression: week"),
+    ([("Date Evaluate", "${due}", "2025-13-45", "+1 day")], "Unable to detect date format for input: 2025-13-45"),
+    ([("Date Evaluate", "${due}", "${opened}", "today")], "Unable to detect date format for input: 25.04.2025"),
+    ([("Date Evaluate", "${day}", "2025-04-25", "today", "%Y-%m-%d"), ("Date Evaluate", "${due}", "${day}", "+2 days")], None),
+    ([("Date Evaluate", "${day}", "2025-04-25", "today", "%d"), ("Date Evaluate", "${due}", "2025-04-${day}", "+2 days")], None),
+    ([("Date Evaluate", "${due}", "2025-04-25", "$${x} days")], "Unsupported expression format: ${x} days"),
+], ids=["an unsupported unit", "a date no format reads", "an elements value no format reads", "a date only the run knows",
+        "a date with a part only the run knows", "an escaped name"])
+def test_a_dry_run_fails_a_date_evaluate_every_run_refuses(run, steps, failure):
+    modules = {"M": steps}
+    elements = {"opened": "25.04.2025"}
+
+    dry = run(modules, {"TC": ["M"]}, elements=elements, dry=True)
+    real = run(modules, {"TC": ["M"]}, elements=elements)
+
+    status = "PASS" if failure is None else "FAIL"
+    assert (dry["TC"].status, real["TC"].status) == (status, status)
+    assert _reasons(dry, "TC") == _reasons(real, "TC") == ([] if failure is None else [failure])
