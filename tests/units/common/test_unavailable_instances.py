@@ -113,13 +113,30 @@ def test_explicit_launch_can_restore_a_lost_session():
     assert fallback.go_back() == "ok"
 
 
-def test_terminate_still_reaches_the_failed_resource_owner():
+@pytest.mark.parametrize("method", ["terminate", "force_terminate_app"])
+def test_terminate_still_reaches_the_failed_resource_owner(method):
     owner, other = Mock(), Mock()
     owner.read.side_effect = OpticsError(Code.E0106)
     fallback = InstanceFallback([owner, other])
     assert fallback.read() is other.read.return_value
-    fallback.terminate()
-    owner.terminate.assert_called_once()
-    other.terminate.assert_not_called()
+    getattr(fallback, method)()
+    getattr(owner, method).assert_called_once()
+    getattr(other, method).assert_not_called()
     assert fallback.read() is other.read.return_value
     owner.read.assert_called_once()
+
+
+@pytest.mark.parametrize("method", ["launch_app", "launch_other_app"])
+def test_explicit_launch_rechecks_a_startup_failure(method):
+    driver = Mock()
+    launch = getattr(driver, method)
+    launch.side_effect = [OpticsError(Code.E0102), "started"]
+    fallback = InstanceFallback([driver])
+    retry = getattr(fallback, method)
+    with pytest.raises(OpticsError):
+        retry("app")
+    with pytest.raises(OpticsError):
+        fallback.read()
+    driver.read.assert_not_called()
+    assert retry("app") == "started"
+    assert fallback.read() is driver.read.return_value

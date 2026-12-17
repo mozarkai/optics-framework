@@ -14,10 +14,23 @@ T = TypeVar("T")
 _LAUNCH_METHODS = ("launch_app", "launch_other_app")
 
 
+def _session_survived(instance: object, attr: str, error: OpticsError) -> bool:
+    # run_async also reports an operation exceeding its budget as E0102.
+    if attr not in _LAUNCH_METHODS and isinstance(error.__cause__, TimeoutError):
+        return True
+    survived = getattr(type(instance), "_session_survived", None)
+    if survived is None:
+        return False
+    try:
+        return survived(instance, error)
+    except Exception as predicate_error:
+        internal_logger.debug("Could not check driver session: %s", predicate_error)
+        return False
+
+
 def _unavailable_code(instance: object, attr: str, error: Exception) -> Code | None:
     if isinstance(error, OpticsError) and error.code in (Code.E0102, Code.E0106):
-        # run_async also reports an operation exceeding its budget as E0102.
-        if error.code == Code.E0102 and attr not in _LAUNCH_METHODS and isinstance(error.__cause__, TimeoutError):
+        if error.code == Code.E0102 and _session_survived(instance, attr, error):
             return None
         return error.code
     # Ask only this driver. Another backend may treat the same exception as fatal.
@@ -90,8 +103,7 @@ class InstanceFallback(BaseModel, Generic[T]):
 
     def _can_dispatch(self, instance: T, attr: str) -> bool:
         # A lost session may still own resources or be reopened by an explicit launch.
-        code = self.unavailable.get(id(instance))
-        return code is None or attr == "terminate" or (code == Code.E0106 and attr in _LAUNCH_METHODS)
+        return id(instance) not in self.unavailable or attr in _LAUNCH_METHODS or attr in ("terminate", "force_terminate_app")
 
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):

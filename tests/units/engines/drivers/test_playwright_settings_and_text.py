@@ -6,7 +6,8 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from optics_framework.common.error import NotActed  # noqa: E402
+from optics_framework.common.error import Code, NotActed, OpticsError  # noqa: E402
+from optics_framework.common.instance_fallback import InstanceFallback  # noqa: E402
 from optics_framework.engines.drivers import playwright as pw_driver  # noqa: E402
 from optics_framework.engines.drivers.playwright import Playwright  # noqa: E402
 
@@ -102,3 +103,43 @@ def test_an_interrupted_gesture_still_releases_the_mouse_button(gesture, pressed
     with pytest.raises(pw_driver.PlaywrightError, match="interrupted"):
         gesture(driver)
     assert driver.page.log == pressed
+
+
+@pytest.mark.parametrize("method", ["launch_app", "launch_other_app"])
+def test_navigation_timeout_keeps_an_open_browser_available(method):
+    class SlowPage:
+        url = "about:blank"
+
+        def is_closed(self):
+            return False
+
+        async def goto(self, url, **kwargs):
+            raise pw_driver.PlaywrightTimeoutError("Navigation timed out")
+
+    driver = Playwright({})
+    driver.page = SlowPage()
+    driver._context = AsyncMock()
+    driver._context.new_page.return_value = driver.page
+    fallback = InstanceFallback([driver])
+    launch = getattr(fallback, method)
+    with pytest.raises(OpticsError) as caught:
+        launch("https://example.invalid/")
+    assert caught.value.code == Code.E0102
+    assert isinstance(caught.value.__cause__, pw_driver.PlaywrightTimeoutError)
+    assert fallback.active_instance is driver
+    assert fallback.get_driver_session_id() is None
+
+
+def test_browser_startup_timeout_without_a_page_disables_ordinary_calls(monkeypatch):
+    driver = Playwright({})
+    start = AsyncMock(side_effect=pw_driver.PlaywrightTimeoutError("Connection timed out"))
+    monkeypatch.setattr(driver, "_start_browser", start)
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError) as caught:
+        fallback.launch_app()
+    assert caught.value.code == Code.E0102
+    assert isinstance(caught.value.__cause__, pw_driver.PlaywrightTimeoutError)
+    assert fallback.active_instance is None
+    with pytest.raises(OpticsError):
+        fallback.get_driver_session_id()
+    start.assert_awaited_once()

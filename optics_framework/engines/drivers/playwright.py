@@ -235,6 +235,14 @@ class Playwright(DriverInterface):
         } catch (e) { return {error: `${e.name}: ${e.message}`}; }
     }"""
 
+    def _session_survived(self, error: OpticsError) -> bool:
+        """A launch can time out navigating a live page without losing the browser."""
+        return (
+            isinstance(error.__cause__, (TimeoutError, PlaywrightTimeoutError))
+            and self.page is not None
+            and not self.page.is_closed()
+        )
+
     @staticmethod
     def is_dead_session_error(exc: BaseException) -> bool:
         if not isinstance(exc, PlaywrightError):
