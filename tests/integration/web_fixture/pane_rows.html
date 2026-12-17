@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rows</title>
+  <style>
+    html, body { margin: 0; }
+    header { height: 10vh; }
+    .row { height: 20vh; }
+    /* With #pane, #pane-code or #slot the page stays still and the rows scroll in a pane below the header. */
+    .pane, .pane body { height: 100%; overflow: hidden; }
+    .pane main { position: absolute; top: 10vh; bottom: 0; left: 0; right: 0; overflow: auto; }
+    /* With #map a map in the middle of the window keeps the wheel for itself, as map widgets do. */
+    canvas { position: absolute; top: 30vh; left: 40%; width: 20%; height: 40vh; }
+    /* With #code or #textarea a small box of its own lines lies under the middle of the window, as in an article. */
+    pre, textarea { position: absolute; top: 40vh; left: 20%; width: 60%; height: 20vh; margin: 0; overflow: auto; }
+    .pane pre { top: 30vh; }
+  </style>
+</head>
+<body>
+  <header>Inbox</header>
+  <main></main>
+  <script>
+    document.documentElement.classList.toggle('pane', ['#pane', '#pane-code', '#slot'].includes(location.hash));
+    if (location.hash === '#map') {
+      const map = document.body.appendChild(document.createElement('canvas'));
+      map.addEventListener('wheel', (event) => event.preventDefault(), {passive: false});
+    }
+    if (['#code', '#pane-code', '#textarea'].includes(location.hash)) {
+      const box = document.createElement(location.hash === '#textarea' ? 'textarea' : 'pre');
+      (location.hash === '#pane-code' ? document.querySelector('main') : document.body).appendChild(box);
+      box.textContent = Array.from({length: 80}, (_, n) => 'line ' + n).join('\n');
+    }
+    // With #slot the rows stay in the page and scroll in a box of the pane's shadow root, as Ionic's ion-content does.
+    if (location.hash === '#slot') {
+      document.querySelector('main').attachShadow({mode: 'open'}).innerHTML = '<div style="height: 100%; overflow-y: auto"><slot></slot></div>';
+    }
+    for (let n = 0; n < 40; n++) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.textContent = 'Row ' + n;
+      document.querySelector('main').appendChild(row);
+    }
+  </script>
+</body>
+</html>

@@ -926,10 +926,11 @@ async def test_mcp_filters_elements_by_types_named_in_one_string():
 
 
 @pytest.mark.parametrize("engine", JOURNEY_ENGINES)
-def test_one_scroll_moves_the_page_one_screen(tmp_path, engine):
+@pytest.mark.parametrize("hash", ["", "#wheel"], ids=["by scrolling", "by its wheel handler"])
+def test_one_scroll_moves_the_page_one_screen(tmp_path, engine, hash):
     # Rows are 100 px tall in an 800 px window, so Row 10 is on the second screen only.
     project = _project(tmp_path, [
-        f"Launch App,{(FIXTURE / 'screen_rows.html').as_uri()}",
+        f"Launch App,{(FIXTURE / 'screen_rows.html').as_uri()}{hash}",
         "Scroll,down",
         "Assert Visibility,Row 10,2",
     ], config=_browser_config(engine))
