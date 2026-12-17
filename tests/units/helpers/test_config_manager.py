@@ -5,7 +5,8 @@ import asyncio
 import pytest
 import yaml
 
-from optics_framework.common.config_handler import config_from, load_project_yaml
+from optics_framework.common.config_handler import ProjectYamlError, config_from, load_project_yaml
+from optics_framework.common.error import Code
 from optics_framework.helper import config_manager
 
 BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
@@ -79,3 +80,14 @@ class TestConfigureOpensAConfigWithABadValue:
         monkeypatch.setattr(config_manager.ProjectConfigTUI, "run", _editor_setting("permissions", "{camera: allow}"))
         config_manager.configure(str(tmp_path), edit=True)
         assert load_project_yaml(str(path))["permissions"] == {"camera": "allow"}
+
+
+@pytest.mark.parametrize("levels", [1000, 5000])
+def test_a_project_yaml_that_nests_too_deep_is_refused_not_skipped(tmp_path, levels):
+    path = tmp_path / "api.yaml"
+    path.write_text("x: " + "[" * levels + "]" * levels + "\n", encoding="utf-8")
+
+    with pytest.raises(ProjectYamlError, match="nests too deep") as refused:
+        load_project_yaml(str(path))
+    assert refused.value.code == Code.E0501
+    assert isinstance(refused.value, yaml.YAMLError)
