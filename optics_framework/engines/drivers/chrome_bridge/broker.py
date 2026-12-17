@@ -340,7 +340,7 @@ class ChromeBridgeBroker:
         return {"released": True}
 
     def _any_held_lock(self, instance_id: str) -> tuple[int, TabLock] | None:
-        for key in list(self._locks):  # NOSONAR: _held_lock may drop expired dead-owner locks
+        for key in list(self._locks):  # NOSONAR - _held_lock may drop expired dead-owner locks
             if key[0] == instance_id and (held := self._held_lock(key)) is not None:
                 return key[1], held
         return None
