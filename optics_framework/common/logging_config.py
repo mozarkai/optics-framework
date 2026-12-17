@@ -253,11 +253,22 @@ def is_secret_value(text: str) -> bool:
     )
 
 
-def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****") -> str:
+def secrets_in(text: str) -> frozenset[str]:
+    """The known secrets ``text`` holds in a form ``mask_secrets`` masks, or as a JSON string writes such a form; for a
+    caller that masks the strings of a JSON text one by one, so each looks for those alone (``among``)."""
+    known = {*(_active_secrets.get() or ()), *_process_order}
+    return frozenset(secret for secret in known if secret and any(form in text for form in _found_forms(secret)))
+
+
+def mask_secrets(text: str, extra: Collection[str] = (), mask: str = "****", *, among: Collection[str] | None = None) -> str:
     """``text`` with each known secret, URL password, secret-named URL parameter value and ``@:`` value written as
-    ``mask``."""
-    known = {*(_active_secrets.get() or ()), *filter(None, extra)}
-    ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True)) if known else _process_order
+    ``mask``; ``among``, when given, stands for the known secrets."""
+    if among is not None:
+        ordered = tuple(sorted({*among, *filter(None, extra)}, key=len, reverse=True))
+    elif known := {*(_active_secrets.get() or ()), *filter(None, extra)}:
+        ordered = tuple(sorted({*known, *_process_order}, key=len, reverse=True))
+    else:
+        ordered = _process_order
     # A line with no escape mark can hold only the forms without one: a form body's ``+`` for a space, and a URL's form
     # of a secret that percent-encodes an unreserved character, which requests decodes. The forms' matches are merged
     # before any is masked, so one cannot cut into another secret (a logged list or dict escapes a quote as Python does).
@@ -388,6 +399,12 @@ def _written_forms(secret: str) -> frozenset[str]:
         forms |= {form for line in lines if len(line.strip()) >= MIN_SECRET_LENGTH for form in _written_forms(line)}
     # A URL decodes what it need not escape (%61 is "a"), and a form shorter than a secret may be would mask ordinary text.
     return frozenset(form for form in forms if len(form) >= min(len(secret), MIN_SECRET_LENGTH))
+
+
+@functools.lru_cache(maxsize=4096)
+def _found_forms(secret: str) -> frozenset[str]:
+    forms = _written_forms(secret)
+    return forms | {_json_escaped(form) for form in forms}
 
 
 def _occurrences(text: str, form: str):
