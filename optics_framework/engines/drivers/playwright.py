@@ -267,6 +267,7 @@ class Playwright(DriverInterface):
         self._mocks: dict[str, dict[str, Any]] = {}
         self._network_preset: str | None = None
         self._slowed: list[CDPSession] = []
+        self._network_change = asyncio.Lock()
         self._started: WeakKeyDictionary[Request, RequestStart] = WeakKeyDictionary()
         self._clipboard_origins: set[str] = set()
         self._clipboard_used = False
@@ -553,7 +554,8 @@ class Playwright(DriverInterface):
 
     async def _slow_new_page(self, page: Page) -> None:
         try:
-            await self._slow_down(page)
+            async with self._network_change:
+                await self._slow_down(page)
         except PlaywrightError as e:
             internal_logger.warning("[Playwright] A new tab is not slowed down: %s", plain(e))
 
@@ -1713,13 +1715,14 @@ class Playwright(DriverInterface):
         if state in NETWORK_PRESETS and browser != "chromium":
             raise OpticsError(Code.E0105, f"Set Network {state} is not supported in {browser}; use chromium.")
         try:
-            # the last session to set the conditions of a page wins, so the old speed goes before anything else is set
-            await self._full_speed()
-            await self._context.set_offline(state == "offline")
-            if state in NETWORK_PRESETS:
-                self._network_preset = state
-                for page in self._context.pages:
-                    await self._slow_down(page)
+            async with self._network_change:  # a tab that opens meanwhile gets the new state, not the old one late
+                # the last session to set the conditions of a page wins, so the old speed goes before anything else is set
+                await self._full_speed()
+                await self._context.set_offline(state == "offline")
+                if state in NETWORK_PRESETS:
+                    self._network_preset = state
+                    for page in self._context.pages:
+                        await self._slow_down(page)
         except PlaywrightError as e:
             raise_if_session_dead(e)
             raise OpticsError(Code.E0401, f"Could not set the network {state}: {plain(e)}", cause=e) from e
@@ -1994,7 +1997,7 @@ class Playwright(DriverInterface):
     def _reset_context_state(self) -> None:
         self._blocked_navigation = None
         self._mocks = {}
-        self._network_preset, self._slowed = None, []
+        self._network_preset, self._slowed, self._network_change = None, [], asyncio.Lock()
         self._downloads.clear()
         self._network.clear()
         self._started.clear()

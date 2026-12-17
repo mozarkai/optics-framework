@@ -2065,6 +2065,37 @@ def test_a_preset_slows_every_tab_down_until_the_network_is_back(fixture_site):
         driver.terminate()
 
 
+def test_a_tab_that_opens_while_the_network_comes_back_is_not_left_slow(fixture_site, monkeypatch):
+    from optics_framework.engines.drivers.playwright import Playwright
+
+    driver = Playwright({"capabilities": {"headless": True}})
+    driver.launch_app(f"{fixture_site}/network_state.html")
+    try:
+        context, reached, back = driver.page.context, threading.Event(), asyncio.Event()
+        attach, set_offline = context.new_cdp_session, context.set_offline
+
+        async def attach_late(page):
+            session = await attach(page)
+            reached.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(back.wait(), 1)
+            return session
+
+        async def bring_back(offline):
+            await set_offline(offline)
+            back.set()
+
+        driver.set_network("slow-3g")
+        monkeypatch.setattr(context, "new_cdp_session", attach_late)
+        monkeypatch.setattr(context, "set_offline", bring_back)
+        driver.press_element("text=Open in a new tab")
+        assert reached.wait(10)
+        driver.set_network("online")
+        assert 0 <= driver.execute_script(network_checks.REQUEST_MS) < 150
+    finally:
+        driver.terminate()
+
+
 @pytest.mark.parametrize("engine", ["firefox", "webkit"])
 def test_a_browser_that_cannot_slow_its_network_down_refuses_and_stays_as_it_is(fixture_site, engine):
     from optics_framework.engines.drivers.playwright import Playwright

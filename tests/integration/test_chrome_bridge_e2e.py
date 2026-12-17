@@ -1429,4 +1429,4 @@ def test_a_preset_slows_every_tab_down_until_the_network_is_back(bridge, chrome)
 
     network_checks.check_the_network_slows_down_and_recovers(
         driver.set_network, lambda: driver.execute_script(f"return {network_checks.REQUEST_MS}"),
-        lambda: driver.launch_app(bridge.url("user.html")[0]))
+        lambda: driver.launch_other_app(bridge.url("user.html")[0]))
