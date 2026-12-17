@@ -743,10 +743,10 @@ async function tabCreate(params) {
   try {
     let armed = {};
     if (blank) await blankLoaded(created.id);
-    for (const hold of holds) await cdpHold({ ...hold, tabId: created.id }, true); // NOSONAR: the holds go on in the order the run took them.
+    for (const hold of holds) await cdpHold({ ...hold, tabId: created.id, askedAt: params.askedAt }, true); // NOSONAR: the holds go on in the order the run took them.
     if (network) {
       // A tab Chrome lets no extension debug still loads; the run learns why its responses cannot be read.
-      armed = await armNetwork(created.id, { ...network, allowedOrigins: params.allowedOrigins }).then(
+      armed = await armNetwork(created.id, { ...network, allowedOrigins: params.allowedOrigins, askedAt: params.askedAt }).then(
         (value) => ({ network: value }),
         (error) => ({ networkError: chromeErrorText(error) }),
       );
@@ -758,7 +758,7 @@ async function tabCreate(params) {
     return { ...result, ...armed };
   } catch (error) {
     // The caller learns the tab's id only from the result, so a tab that fails here would stay open with no owner.
-    await tabClose({ tabId: created.id }).catch(() => {});
+    if (!releasedSince(created.id, params.askedAt)) await tabClose({ tabId: created.id }).catch(() => {});
     throw error;
   }
 }

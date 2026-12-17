@@ -196,8 +196,7 @@ class BridgeClient:
     def acquire_lock(self, tab_id: int, *, target: str, ttl_ms: int = 60_000) -> str:
         """Lock ``tab_id`` of ``target`` for this process; raises ``BridgeError`` with code ``locked`` when another run holds it."""
         params = {"tabId": tab_id, "target": target, "ownerPid": os.getpid(), "ttlMs": ttl_ms}
-        # as long as the extension may take to hand back the tab of a killed run, which the broker waits for
-        return str(self.request("locks.acquire", params, timeout_s=DEFAULT_TIMEOUT_S)["lockId"])
+        return str(self.request("locks.acquire", params, timeout_s=5.0)["lockId"])
 
     def release_lock(self, tab_id: int, lock_id: str) -> bool:
         return bool(self.request("locks.release", {"tabId": tab_id, "lockId": lock_id}, timeout_s=5.0)["released"])

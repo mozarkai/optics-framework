@@ -1500,3 +1500,30 @@ def test_what_a_killed_run_asked_for_before_its_tab_was_handed_back_is_refused(b
     bridge.client.request("dialog.arm", {"tabId": tab_id, "accept": True}, timeout_s=10)
     assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab_id]
     bridge.client.request("tabs.disown", {"tabId": tab_id}, timeout_s=10)
+
+
+# the tab is handed back while its first page is still on the way, before the holds go on
+DISOWNED_NEW_TAB = """(async () => {
+  const create = chrome.tabs.create;
+  let made;
+  chrome.tabs.create = async (options) => {
+    made = await create.call(chrome.tabs, options);
+    queueMicrotask(() => { void releaseTab(made.id); });
+    return made;
+  };
+  try {
+    const params = {url: '%s/user.html', active: false, holds: [{key: 'network', commands: []}]};
+    const reason = await dispatch({method: 'tabs.create', params}).then(() => null, (error) => error.code);
+    const open = await chrome.tabs.get(made.id).then(() => true, () => false);
+    return {id: made.id, outcome: [reason, open, debuggerSessions.has(made.id)]};
+  } finally {
+    chrome.tabs.create = create;
+  }
+})()"""
+
+
+def test_a_new_tab_handed_back_before_it_is_set_up_stays_open_and_takes_no_hold(bridge, user_tab):
+    made = bridge.devtools.evaluate("runtime-worker.js", DISOWNED_NEW_TAB % bridge.site, "service_worker")
+    bridge.client.request("tabs.disown", {"tabId": made["id"]}, timeout_s=10)
+    bridge.client.request("tabs.close", {"tabId": made["id"]}, timeout_s=10)
+    assert made["outcome"] == ["no_tab", True, False]
