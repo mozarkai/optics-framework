@@ -413,6 +413,40 @@ def test_a_stream_opened_behind_a_timed_out_body_read_keeps_its_later_events(mon
     optics.close_and_terminate_app()
 
 
+def test_a_stream_another_tab_opens_keeps_its_later_events_for_that_tab(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # While the first tab is current, the log shows a second tab opening its stream, an event on it and a fetch.
+    fake.bodies["orders-2"] = {"body": '{"orders": []}', "base64Encoded": False}
+    fake.push_events(
+        ("Network.requestWillBeSent", {
+            "requestId": "sse-2", "type": "EventSource", "timestamp": 101.0, "request": {"url": stream, "method": "GET"},
+        }),
+        _stream_event("sse-2", '{"state": "paid"}', stamp=101.5),
+        *_fetch_events("orders-2", "http://127.0.0.1/api/orders", method="GET", stamp=101.5),
+        webview="tab-2",
+    )
+    # The first tab gets neither the other tab's event nor its response.
+    with pytest.raises(OpticsError, match="other events: none") as other_event:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert other_event.value.code == Code.E0401
+    with pytest.raises(OpticsError, match="other responses: none") as other_response:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert other_response.value.code == Code.E0401
+
+    # Back on the second tab, its stream's next event is claimed.
+    fake.webview = "tab-2"
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-2", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
