@@ -1029,11 +1029,14 @@ async def test_mcp_session_offers_unique_locators_for_the_suite():
 
             assert locators["Email"] == "css=#email"
             assert locators["Password"] == 'css=[data-testid="password"]'
+            assert locators["Promo code"] == 'css=[data-automation-id="promo-code"]'
             # The full list that screenshot inspectors read has the same rows and locators.
             screen = await client.read_resource(f"optics://session/{session_id}/screen_elements")
             full = json.loads(screen[0].text)["elements"]
             assert len(full) == len(compact)
             assert {el.get("loc") for el in full} == {el.get("loc") for el in compact}
+            promo_code = next(el for el in full if el.get("loc") == locators["Promo code"])
+            assert promo_code["locators"] == [locators["Promo code"], promo_code["xpath"]]
 
             for element, text in ((locators["Email"], "ava@example.com"), ("Password", "secret")):
                 await client.call_tool(
