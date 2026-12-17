@@ -1262,6 +1262,10 @@ class PlaywrightPageSource(ElementSourceInterface, WebDomInspector):
         from optics_framework.engines.drivers import playwright_locator
         return playwright_locator.count(self.driver, resolved, exact=utils.strict_element_match(self.driver))
 
+    def get_bbox_for_element(self, element: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+        from optics_framework.engines.drivers import playwright_locator
+        return playwright_locator.bbox(self.driver, element)
+
     def _check_single_element_presence(self, element: str) -> bool:
         from optics_framework.engines.drivers import playwright_locator
         try:
