@@ -1451,12 +1451,13 @@ def test_a_tab_handed_back_while_dialogs_are_being_armed_is_free_for_the_next_ru
     if capture:
         bridge.client.request("network.arm", tab, timeout_s=10)
     # a busy page answers none of the commands that the killed run left behind
-    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 2000; while (Date.now() < until); })")
+    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 1000; while (Date.now() < until); })")
     with ThreadPoolExecutor(2) as pool:
         arming = pool.submit(bridge.client.request, "dialog.arm", {**tab, "accept": True}, timeout_s=10)
         wait_until(lambda: bridge.devtools.evaluate("runtime-worker.js", pinned, "service_worker"), what="the arm to begin")
-        # the broker asks again when the first answer is late
         asked_first = pool.submit(bridge.client.request, "tabs.disown", tab, timeout_s=10)
+        wait_until(lambda: not bridge.devtools.evaluate("runtime-worker.js", pinned, "service_worker"), what="the hand-back to begin")
+        # the broker asks again when the first answer is late
         bridge.client.request("tabs.disown", tab, timeout_s=10)
         bridge.client.request("dialog.arm", {**tab, "accept": True}, timeout_s=10)
         asked_first.result(timeout=10)
@@ -1465,3 +1466,37 @@ def test_a_tab_handed_back_while_dialogs_are_being_armed_is_free_for_the_next_ru
     assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab["tabId"]]
     bridge.client.request("tabs.disown", tab, timeout_s=10)
     assert bridge.client.request("cdp.health", {}, timeout_s=5)["attachedTabs"] == []
+
+
+# the first three calls are still looking their tab up when the hand-back comes
+SLOW_LOOKUPS = """(() => {
+  const look = chrome.tabs.get;
+  let slow = 3;
+  chrome.tabs.get = async (id) => {
+    slow -= 1;
+    if (slow >= 0) await delay(300);
+    return look.call(chrome.tabs, id);
+  };
+  globalThis.undoLookup = () => { chrome.tabs.get = look; };
+})()"""
+LATE_CALLS = """(async () => {
+  const late = [['cdp.hold', {key: 'network', commands: []}], ['network.arm', {}], ['dialog.arm', {accept: true}]]
+    .map(([method, params]) => dispatch({method, params: {...params, tabId: %d}}));
+  await dispatch({method: 'tabs.disown', params: {tabId: %d}});
+  return (await Promise.allSettled(late)).map(({reason}) => reason?.code);
+})()"""
+
+
+def test_what_a_killed_run_asked_for_before_its_tab_was_handed_back_is_refused(bridge, user_tab):
+    tab_id = bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]
+    bridge.devtools.evaluate("runtime-worker.js", SLOW_LOOKUPS, "service_worker")
+    try:
+        refused = bridge.devtools.evaluate("runtime-worker.js", LATE_CALLS % (tab_id, tab_id), "service_worker")
+    finally:
+        bridge.devtools.evaluate("runtime-worker.js", "undoLookup()", "service_worker")
+    assert refused == ["no_tab"] * 3
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["attachedTabs"] == []
+    # a call that comes after the hand-back is the next run's
+    bridge.client.request("dialog.arm", {"tabId": tab_id, "accept": True}, timeout_s=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [tab_id]
+    bridge.client.request("tabs.disown", {"tabId": tab_id}, timeout_s=10)

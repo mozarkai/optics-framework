@@ -142,6 +142,9 @@ const debuggerSessions = new Map();
 const tabStates = new Map();
 const popupsSeen = new Set();
 const closedTabs = new Map();
+// calls are numbered as they come in, so one that was asked for before its tab was handed back can be told from a later one
+let lastCall = 0;
+const releasedAt = new Map();
 
 function randomId() {
   const bytes = new Uint8Array(12);
@@ -375,6 +378,8 @@ const RPC_HANDLERS = {
 };
 
 async function dispatch(message) {
+  lastCall += 1;
+  const askedAt = lastCall;
   const handler = RPC_HANDLERS[message.method];
   if (!handler) fail('bad_params', `Unknown Optics Chrome Bridge method: ${message.method}`);
   await ensureIdentity();
@@ -382,7 +387,7 @@ async function dispatch(message) {
   const raw = message.params && typeof message.params === 'object' ? message.params : {};
   const minTimeout = message.method.startsWith('network.') ? 50 : 500;
   const timeoutMs = clampNumber(raw.timeoutMs, DEFAULT_TIMEOUT_MS, minTimeout, MAX_TIMEOUT_MS);
-  const params = { ...raw, timeoutMs, deadline: Date.now() + timeoutMs };
+  const params = { ...raw, askedAt, timeoutMs, deadline: Date.now() + timeoutMs };
   return withTimeout(handler(params), timeoutMs, `${message.method} did not finish within ${timeoutMs} ms`);
 }
 
@@ -448,6 +453,7 @@ function onTabRemoved(tabId) {
 
 function forgetTab(tabId) {
   tabStates.delete(tabId);
+  releasedAt.delete(tabId);
   const session = debuggerSessions.get(tabId);
   clearTimeout(session?.idleTimer);
   debuggerSessions.delete(tabId);
@@ -620,18 +626,24 @@ async function tabSelect(params) {
 async function releaseTab(tabId) {
   const state = tabStates.get(tabId);
   const session = debuggerSessions.get(tabId);
-  if (!state && !session?.detaching) return;
+  lastCall += 1;
+  releasedAt.set(tabId, lastCall);
+  if (!state && !(session && (session.detaching || held(session)))) return;
   // all of it before the first wait, so that a release which ends late finds nothing of the next run to take off
-  if (state) Object.assign(state, { released: true, policy: null, network: null });
+  if (state) Object.assign(state, { policy: null, network: null });
   tabStates.delete(tabId);
   // the detach ends every domain and every command still on its way, also in a page too busy to answer one
   if (session) Object.assign(session, { pinned: false, pageEnabled: false, networkPinned: false, networkEnabled: false });
   await dropHolds(tabId);
 }
 
+function releasedSince(tabId, askedAt) {
+  return (releasedAt.get(tabId) || 0) > askedAt;
+}
+
 // what a run asked for before its tab was handed back must not land on the next run's debugger session
-function assertNotReleased(tabId, state) {
-  if (state.released) fail('no_tab', `Tab ${tabId} was handed back before this was done.`, { tabId });
+function assertNotReleased(tabId, askedAt) {
+  if (releasedSince(tabId, askedAt)) fail('no_tab', `Tab ${tabId} was handed back before this was done.`, { tabId });
 }
 
 async function tabOwn(params, owned) {
@@ -642,7 +654,9 @@ async function tabOwn(params, owned) {
     state.owned = true;
     state.capture = params.capture === true;
   }
-  await sendControl({ tabId: tab.id, allFrames: true }, controlDetail(state));
+  const told = sendControl({ tabId: tab.id, allFrames: true }, controlDetail(state));
+  // a page too busy to hear it must not keep the tab from the next run
+  if (owned) await told;
   return { tabId: tab.id, owned, capture: state.capture };
 }
 
@@ -1588,28 +1602,28 @@ function dialogPolicy(params) {
   return params.promptText === undefined ? { accept: params.accept } : { accept: params.accept, promptText: params.promptText };
 }
 
-async function applyPolicy(tabId, policy, state = tabState(tabId)) {
-  if (policy) await pinPageEvents(tabId, state);
+async function applyPolicy(tabId, policy, askedAt = lastCall) {
+  if (policy) await pinPageEvents(tabId, askedAt);
   else await unpinPageEvents(tabId);
   if (policy && !controlEnabled) {
     // A pause that came while the pin waited found no policy on this tab to revoke.
     await unpinPageEvents(tabId);
     failPaused();
   }
-  if (policy) assertNotReleased(tabId, state);
+  if (policy) assertNotReleased(tabId, askedAt);
+  const state = tabState(tabId);
   state.policy = policy;
   await sendControl({ tabId, allFrames: true }, controlDetail(state));
 }
 
 async function dialogArm(params) {
   const tab = await resolveTab(params);
-  const state = tabState(tab.id);
   const policy = dialogPolicy(params);
   const open = await blockingDialog(tab.id);
   if (open) {
     throw dialogOpenError(tab.id, dialogBrief(open), 'It opened before Handle Dialogs, and Chrome lets the extension answer only dialogs that open after it. Answer it in the browser or reload the tab, then run Handle Dialogs again.');
   }
-  await applyPolicy(tab.id, policy, state);
+  await applyPolicy(tab.id, policy, params.askedAt);
   return { armed: true, accept: policy.accept };
 }
 
@@ -1633,10 +1647,8 @@ async function dialogGet(params) {
 
 // Page.handleJavaScriptDialog only answers dialogs that open while the Page
 // domain is enabled, so an armed tab keeps its debugger session.
-async function pinPageEvents(tabId, state) {
-  const session = await attachDebuggerSession(tabId);
-  if (state.released) touchDebugger(session);
-  assertNotReleased(tabId, state);
+async function pinPageEvents(tabId, askedAt) {
+  const session = await attachFor(tabId, askedAt);
   session.pinned = true;
   clearTimeout(session.idleTimer);
   if (session.pageEnabled) return;
@@ -1646,7 +1658,7 @@ async function pinPageEvents(tabId, state) {
     // No dialog can be answered without the Page domain, so the tab does not keep its debugger.
     session.pinned = false;
     touchDebugger(session);
-    assertNotReleased(tabId, state);
+    assertNotReleased(tabId, askedAt);
     throw error;
   }
   session.pageEnabled = true;
@@ -1709,6 +1721,15 @@ async function attachDebuggerSession(tabId) {
     },
   );
   return session.ready;
+}
+
+// the session for what a call keeps on the tab; none when the tab was handed back since it was asked for
+async function attachFor(tabId, askedAt) {
+  assertNotReleased(tabId, askedAt);
+  const session = await attachDebuggerSession(tabId);
+  if (releasedSince(tabId, askedAt)) touchDebugger(session);
+  assertNotReleased(tabId, askedAt);
+  return session;
 }
 
 // A tab keeps its debugger session while Handle Dialogs, Wait For Response or something a run holds needs it.
@@ -1801,12 +1822,13 @@ async function cdpHold(params, hold) {
   const tab = await resolveTab(params, { checkOrigin: hold });
   const commands = Array.isArray(params.commands) ? params.commands : [];
   if (!commands.every(([method]) => HELD_METHODS.has(method))) fail('bad_params', 'A tab holds only the commands of HELD_METHODS.');
-  // A tab with no session holds nothing, and a session only to say so would show Chrome's infobar.
-  if (!hold && !debuggerSessions.has(tab.id)) return { held: [] };
+  // A tab with no session, or one that ends, holds nothing, and a session only to say so would show Chrome's infobar.
+  const current = debuggerSessions.get(tab.id);
+  if (!hold && (!current || current.detaching)) return { held: [] };
+  assertNotReleased(tab.id, params.askedAt);
   const entry = { key: String(params.key), sig: JSON.stringify(commands), data: params.data ?? null, commands, hold, epoch };
-  const state = hold ? tabState(tab.id) : {};
   return withDebugger(tab.id, (target, session) => {
-    assertNotReleased(tab.id, state);
+    assertNotReleased(tab.id, params.askedAt);
     return applyHold(target, session, entry);
   });
 }
@@ -1903,18 +1925,16 @@ function ownsCapture(tabId, session, capture) {
 // so the run can tell a request that began before the arm from one that began after it.
 async function armNetwork(tabId, buffers) {
   const epoch = controlEpoch;
-  const state = tabState(tabId);
-  const session = await attachDebuggerSession(tabId);
+  const session = await attachFor(tabId, buffers.askedAt);
   if (!controlLive(epoch)) failPaused();
-  if (state.released) touchDebugger(session);
-  assertNotReleased(tabId, state);
   session.networkPinned = true;
   clearTimeout(session.idleTimer);
   let capture = null;
   try {
     await enableNetworkDomains(session, buffers);
-    assertNotReleased(tabId, state);
+    assertNotReleased(tabId, buffers.askedAt);
     assertArmLive(session, epoch);
+    const state = tabState(tabId);
     // The cursor is read before Chrome's clock: a request that starts while the clock is read keeps its place.
     const nextSeq = state.network?.nextSeq ?? 0;
     capture = { events: [], requests: new Set(), allowedIds: new Set(), nextSeq, allowedOrigins: buffers.allowedOrigins };
