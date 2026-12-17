@@ -145,10 +145,14 @@ class _Arg:
 
 
 class _Identifiers:
-    """Maps free-text project names to unique, valid Python identifiers."""
+    """Maps free-text project names to unique, valid Python identifiers.
 
-    def __init__(self, reserved: frozenset = frozenset()):
+    ``collected`` is the prefix of the names a test runner collects as tests; a module's name never starts with it.
+    """
+
+    def __init__(self, reserved: frozenset = frozenset(), collected: str = ""):
         self._taken = set(reserved)
+        self._collected = collected
         self._assigned: dict[tuple[str, str], str] = {}
 
     def module(self, name: Any) -> str:
@@ -160,6 +164,8 @@ class _Identifiers:
     def _identifier(self, kind: str, text: str) -> str:
         if (kind, text) not in self._assigned:
             base = _identifier_base(text)
+            if kind == "module" and self._collected and base.startswith(self._collected):
+                base = f"_{base}"
             candidate, n = base, 2
             while candidate in self._taken:
                 candidate, n = f"{base}_{n}", n + 1
@@ -513,7 +519,7 @@ class PytestGenerator(TestFrameworkGenerator):
         config: Config,
         of_other_devices: frozenset[str] = frozenset(),
     ) -> str:
-        names = _Identifiers(_PYTEST_RESERVED)
+        names = _Identifiers(_PYTEST_RESERVED, collected="test")
         runtime_names = _runtime_names(modules)
         self._by_name = _read_by_name(modules, config) | of_other_devices
         session = _session_data(modules, elements, config)
