@@ -41,7 +41,7 @@ from optics_framework.common.config_handler import (
 from optics_framework.common.error import OpticsError
 from optics_framework.common.events import EventStatus
 from optics_framework.common.runner.event_stream import OutputMode
-from optics_framework.common.logging_config import escape_control, mask_secrets
+from optics_framework.common.logging_config import escape_control, execution_logger, internal_logger, mask_secrets
 from optics_framework.common.utils import promote_appium_options, session_to_attach, walk_project
 from optics_framework.engines.drivers.playwright_profile import PROFILE_MIGRATION_HINT, PROFILE_MOVED
 from optics_framework.helper.console import can_encode, safe_console
@@ -537,6 +537,8 @@ def _step_rows(folder: str) -> list[Check]:
             return [Check(_PROJECT_STEPS, "fail", exc.message, see_why)]
         except SystemExit:
             return [Check(_PROJECT_STEPS, "fail", "optics dry_run cannot start this project", see_why)]
+        finally:
+            _close_logs_in(output)
     failures = [failure for case in results.values() if (failure := _first_failure(case))]
     if not failures:
         return [Check(_PROJECT_STEPS, "ok", f"optics dry_run passes {len(results)} test case(s)")]
@@ -544,6 +546,14 @@ def _step_rows(folder: str) -> list[Check]:
     if len(failures) > 1:
         detail += f"; {len(failures) - 1} more test case(s) fail"
     return [Check(_PROJECT_STEPS, "fail", detail, " ".join(filter(None, [hint, see_why])))]
+
+
+def _close_logs_in(folder: str) -> None:
+    """Close the file logs a project's file_log opened in ``folder``: Windows cannot remove a folder holding an open file."""
+    for logger in (internal_logger, execution_logger):
+        for handler in [h for h in logger.handlers if Path(getattr(h, "baseFilename", "/")).is_relative_to(folder)]:
+            logger.removeHandler(handler)
+            handler.close()
 
 
 def _first_failure(case: Any) -> tuple[str, str] | None:
