@@ -5,7 +5,7 @@ from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import NoSuchElementException
 from optics_framework.common.logging_config import internal_logger, execution_logger
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.error import ElementNotFound
 from optics_framework.engines.drivers.appium_UI_helper import dom_strategies, strategy_values
@@ -15,6 +15,10 @@ APPIUM_NOT_INITIALISED_MSG = "Appium driver is not initialized for AppiumPageSou
 
 class AppiumPageSource(ElementSourceInterface):
     REQUIRED_DRIVER_TYPE = "appium"
+
+    def __init__(self, driver: Optional[Any] = None):
+        super().__init__(driver)
+        self._snapshots: dict[object, Tuple[str, str, Any, Any]] = {}
 
     def _require_webdriver(self) -> WebDriver:
         if self.driver is None:
@@ -29,6 +33,18 @@ class AppiumPageSource(ElementSourceInterface):
         raise RuntimeError(APPIUM_NOT_INITIALISED_MSG)
 
     def get_page_source(self) -> Tuple[str, str]:
+        token = poll_wait.current_snapshot()
+        if token is not None and token in self._snapshots:
+            html, timestamp, self.tree, self.root = self._snapshots[token]
+            return html, timestamp
+        result = self._fetch_page_source()
+        if token is not None:
+            self._snapshots[token] = (result[0], result[1], self.tree, self.root)
+            while len(self._snapshots) > 4:
+                self._snapshots.pop(next(iter(self._snapshots)))
+        return result
+
+    def _fetch_page_source(self) -> Tuple[str, str]:
         ui_helper = self._ui_helper()
         if ui_helper is not None:
             page_source, time_stamp, self.tree = ui_helper.read()

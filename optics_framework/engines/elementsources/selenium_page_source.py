@@ -4,7 +4,7 @@ from selenium.common.exceptions import WebDriverException
 from optics_framework.common.elementsource_interface import ElementSourceInterface
 from optics_framework.common.logging_config import internal_logger
 from optics_framework.common.session_liveness import raise_if_session_dead
-from optics_framework.common import utils
+from optics_framework.common import poll_wait, utils
 from optics_framework.common.page_masking import masked_page
 from optics_framework.engines.drivers import selenium_locator
 from optics_framework.engines.elementsources.playwright_page_source import (
@@ -22,6 +22,10 @@ _INNER_TEXT_JS = (
 class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
     REQUIRED_DRIVER_TYPE = "selenium"
 
+    def __init__(self, driver: Optional[Any] = None):
+        super().__init__(driver)
+        self._snapshots: dict[object, Tuple[str, str, Any]] = {}
+
     def _require_webdriver(self) -> Any:
         if self.driver is None:
             internal_logger.error("Selenium driver is not initialized for SeleniumPageSource.")
@@ -29,7 +33,20 @@ class SeleniumPageSource(ElementSourceInterface, WebDomInspector):
         return self.driver.require_webdriver()
 
     def get_page_source(self) -> Tuple[str, str]:
-        """Return ``(page_source, timestamp)`` for the current page."""
+        """Return ``(page_source, timestamp)`` for the current page, shared within one snapshot look."""
+        token = poll_wait.current_snapshot()
+        if token is not None and token in self._snapshots:
+            html, timestamp, self.tree = self._snapshots[token]
+            self.root = self.tree
+            return html, timestamp
+        result = self._fetch_page_source()
+        if token is not None:
+            self._snapshots[token] = (result[0], result[1], self.tree)
+            while len(self._snapshots) > 4:
+                self._snapshots.pop(next(iter(self._snapshots)))
+        return result
+
+    def _fetch_page_source(self) -> Tuple[str, str]:
         time_stamp = utils.get_timestamp()
         driver = self._require_webdriver()
         page_source = driver.page_source

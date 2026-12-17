@@ -119,3 +119,41 @@ def test_rows_of_a_frame_without_a_frame_prefix_are_left_out(monkeypatch, frames
 
     assert "Top" in texts
     assert "Inside" not in texts
+
+
+def test_reads_inside_one_snapshot_share_one_settle_and_fetch(monkeypatch):
+    from optics_framework.common import poll_wait
+
+    src, _page = _source("<html><body><p>Hi</p></body></html>", _uniform_rects)
+    settles = []
+    real_settle = src.driver.wait_for_page_settled
+
+    def counting_settle():
+        settles.append(1)
+        return real_settle()
+
+    monkeypatch.setattr(src.driver, "wait_for_page_settled", counting_settle)
+
+    with poll_wait.page_snapshot():
+        first, _ = src.get_page_source()
+        second, _ = src.get_page_source()
+    third, _ = src.get_page_source()
+
+    assert second == first == third
+    assert len(settles) == 2  # one fetch for the whole snapshot look, one outside it
+
+
+def test_a_nested_snapshot_does_not_replace_the_outer_one(monkeypatch):
+    from optics_framework.common import poll_wait
+
+    src, page = _source("<html><body><p>Outer</p></body></html>", _uniform_rects)
+    with poll_wait.page_snapshot():
+        outer, _ = src.get_page_source()
+        page.html = "<html><body><p>Inner</p></body></html>"
+        with poll_wait.page_snapshot():
+            inner, _ = src.get_page_source()
+        again, _ = src.get_page_source()
+
+    assert "Outer" in outer
+    assert "Inner" in inner
+    assert again == outer
