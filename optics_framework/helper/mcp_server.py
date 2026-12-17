@@ -1084,8 +1084,7 @@ def _steps(session: AgentSession, secrets: Collection[str]) -> dict[str, Any]:
         keyword = ", ".join(_humanize_keyword(c.keyword) for c in calls) or "Check"
         steps.append({"n": n, "verb": _TOOLS[s.action.verb][0], "keyword": keyword, "ok": s.ok,
                       "verified": s.verdict.verified})
-    modules_csv, elements_csv = session.recorder.csv(secrets)
-    notes = trajectory.masked(session.recorder.notes, secrets)
+    modules_csv, elements_csv, notes = session.recorder.export(secrets)
     return {"steps": steps, "modules_csv": modules_csv, "elements_csv": elements_csv, "notes": notes}
 
 

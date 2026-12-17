@@ -737,9 +737,9 @@ def _title(keyword: str) -> str:
     return " ".join(word.capitalize() for word in keyword.split("_") if word)
 
 
-def saved_as_secret(text: str, secrets: Collection[str]) -> bool:
+def saved_as_secret(text: str, secrets: Collection[str], *, literal: bool = False) -> bool:
     """Keep whole references for replay. Only this session's values count, and only long ones inside other text."""
-    if whole_var_name(text):
+    if not literal and whole_var_name(text):
         return False
     if text.startswith(SENSITIVE_PREFIX) or text in secrets:
         return True
@@ -748,12 +748,39 @@ def saved_as_secret(text: str, secrets: Collection[str]) -> bool:
 
 def secret_params(
     keyword: str, values: Mapping[str, Value], secrets: Collection[str], reference: Callable[[str], str],
+    escaped: Collection[str] = (),
 ) -> dict[str, str]:
     """Substitutions for a recorded call. A locator can coincide with an ordinary cookie value and must still work."""
     return {
         name: reference(str(value)) for name, value in values.items()
-        if name != utils.STORE_AS and name not in element_params(keyword) and saved_as_secret(str(value), secrets)
+        if name != utils.STORE_AS and name not in element_params(keyword)
+        and saved_as_secret(str(value), secrets, literal=name in escaped)
     }
+
+
+@dataclass
+class _RecordedCall:
+    number: int
+    keyword: str
+    values: dict[str, str] = field(default_factory=dict)
+    escaped: dict[str, str] = field(default_factory=dict)
+
+    def literal(self, name: str, value: str, replay: str) -> None:
+        # Match secrets against the original even when replay needs an extra dollar.
+        self.values[name] = value
+        if replay != value:
+            self.escaped[name] = replay
+
+    @property
+    def replay(self) -> dict[str, str]:
+        return {**self.values, **self.escaped}
+
+
+def _replacement_note(name: str) -> str:
+    return (
+        f"replace {REDACTED} for {name} before running: "
+        f"write it as @:value or set it with Read Data,{_var(name)},ENV:NAME"
+    )
 
 
 class Recorder:
@@ -764,16 +791,16 @@ class Recorder:
         self.existing = {} if existing is None else existing
         self.elements: dict[str, list[str]] = {}
         self.secrets: set[str] = set()
-        self._rows: list[tuple[int, str, dict[str, str]]] = []
+        self._rows: list[_RecordedCall] = []
         self._notes: list[tuple[int, str]] = []
 
     @property
     def steps(self) -> list[tuple[str, list[str]]]:
-        return [(key, runner_params(self.keywords.get(key), values)) for _, key, values in self._rows]
+        return [(r.keyword, runner_params(self.keywords.get(r.keyword), r.replay)) for r in self._rows]
 
     @property
     def notes(self) -> list[str]:
-        return list(dict.fromkeys(note for _, note in self._notes))
+        return list(dict.fromkeys(note for _, note in self._notes)) + [_replacement_note(n) for n in sorted(self.secrets)]
 
     def _literal(self, value: str) -> str:
         """``value`` with each ``${name}`` that names no element escaped, so a replay types it as written."""
@@ -798,20 +825,16 @@ class Recorder:
         for call in p.calls:
             if call.keyword in DIAGNOSTIC_KEYWORDS and "store_as" not in call.params:
                 continue
-            values: dict[str, str] = {}
+            row = _RecordedCall(n, call.keyword)
             for name, value in call.params.items():
                 if name in p.targets:
-                    values[name] = _var(self._element(n, *p.targets[name]))
+                    row.values[name] = _var(self._element(n, *p.targets[name]))
                 elif secret and name == VALUE_PARAMS.get(call.keyword):
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
-                    self._notes.append((n, (
-                        f"replace {REDACTED} for {held} before running: "
-                        f"write it as @:value or set it with Read Data,{_var(held)},ENV:NAME"
-                    )))
-                    values[name] = _var(held)
+                    row.values[name] = _var(held)
                 else:
-                    values[name] = self._literal(value)
-            self._rows.append((n, call.keyword, values))
+                    row.literal(name, value, self._literal(value))
+            self._rows.append(row)
 
     def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
         """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""
@@ -821,17 +844,20 @@ class Recorder:
         self._notes += [(n, note) for note in notes]
         if items:
             values = {"elements": self._literal("|".join(items)), "rule": "all"}
-            self._rows.append((n, "assert_presence", values))
+            self._rows.append(_RecordedCall(n, "assert_presence", values))
 
     def keep(self, numbers: Collection[int]) -> None:
         """Keep only the rows of steps ``numbers`` and the elements they still use."""
-        self._rows = [r for r in self._rows if r[0] in numbers]
+        self._rows = [r for r in self._rows if r.number in numbers]
         self._notes = [note for note in self._notes if note[0] in numbers]
-        used = {ref.name.strip() for _, _, values in self._rows for token in values.values() for ref in var_refs(token)}
+        used = {ref.name.strip() for r in self._rows for token in r.replay.values() for ref in var_refs(token)}
         self.elements = {name: values for name, values in self.elements.items() if name in used}
         self.secrets &= used
 
     def csv(self, secrets: Collection[str] = ()) -> tuple[str, str]:
+        return self.export(secrets)[:2]
+
+    def export(self, secrets: Collection[str]) -> tuple[str, str, list[str]]:
         """Apply secrets learned even after a step ran, without changing the elements a running session can use."""
         exported = self.elements.copy()
         held = self.secrets.copy()
@@ -840,19 +866,28 @@ class Recorder:
             return _var(secret_element(exported, held, "", value, self.existing))
 
         modules = []
-        for _, keyword, values in self._rows:
-            moved = secret_params(keyword, values, secrets, reference)
-            tokens = runner_params(self.keywords.get(keyword), {**values, **moved})
-            modules.append(["recorded", _title(keyword), *tokens])
-        elements = [
-            [name, *(REDACTED if name in held or saved_as_secret(v, secrets) else v for v in values)]
-            for name, values in exported.items()
-        ]
+        for row in self._rows:
+            moved = secret_params(row.keyword, row.values, secrets, reference, row.escaped)
+            tokens = runner_params(self.keywords.get(row.keyword), {**row.replay, **moved})
+            modules.append(["recorded", _title(row.keyword), *tokens])
+        # Mask free text before adding the identifiers the suite author needs for replay.
+        notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
+        elements = []
+        for name, values in exported.items():
+            if name in held:
+                notes.append(_replacement_note(name))
+                elements.append([name, REDACTED])
+                continue
+            safe = [v for v in values if not saved_as_secret(v, secrets)]
+            if not safe:
+                notes.append(f"Replace the redacted locator for {name} before running.")
+            elements.append([name, *(safe or [REDACTED])])
         id_width = max([1, *(len(r) - 1 for r in elements)])
         param_width = max([2, *(len(r) - 2 for r in modules)])
         return (
             _write_csv(["module_name", "module_step", *(f"param_{i}" for i in range(1, param_width + 1))], modules),
             _write_csv(["Element_Name", "Element_ID", *(f"Element_ID_{i}" for i in range(2, id_width + 1))], elements),
+            notes,
         )
 
 
