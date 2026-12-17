@@ -203,9 +203,12 @@ class AppiumNetwork:
 
     def _verify(self, driver: WebDriver, scope: tuple[str, str, str]) -> None:
         self._configure(driver, scope)
-        # A backlog that a timed-out read left was logged before the batch dropped next: follow its streams first.
-        self._follow_streams(self._backlog)
-        self._skip_log(driver)
+        if self._backlog:
+            # A timed-out read left the armed tab's log unread: keep this batch behind it, so each record is
+            # still read in log order, a stream's events before its end and its first URL before a redirect.
+            self._backlog.extend(_performance_log(driver))
+        else:
+            self._skip_log(driver)
         _timestamp(driver)
 
     def _skip_log(self, driver: WebDriver) -> None:

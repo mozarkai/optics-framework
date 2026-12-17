@@ -482,6 +482,39 @@ def test_a_redirect_read_after_a_timed_out_body_read_keeps_the_streams_first_url
     optics.close_and_terminate_app()
 
 
+def test_a_wait_on_another_tab_keeps_an_event_a_timed_out_body_read_left_unread(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    fake.push_events(("Network.requestWillBeSent", {
+        "requestId": "sse-1", "type": "EventSource", "timestamp": 95.0, "request": {"url": stream, "method": "GET"},
+    }))
+    optics.press_by_coordinates("50", "50")
+
+    # A body read times out, with an event on the stream and the stream's end still unread behind it.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(
+        *_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0),
+        _stream_event("sse-1", '{"state": "paid"}', stamp=101.5),
+        ("Network.loadingFinished", {"requestId": "sse-1"}),
+    )
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # A wait on another tab doesn't end the stream before its event is read.
+    fake.webview = "tab-2"
+    with pytest.raises(OpticsError) as unarmed:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert unarmed.value.code == Code.E0401
+
+    fake.webview = "tab-1"
+    fake.bodies["slow-body"] = {"body": '{"orders": []}', "base64Encoded": False}
+    paid = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert paid == {"url": stream, "event": "message", "data": {"state": "paid"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
