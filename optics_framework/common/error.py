@@ -381,6 +381,10 @@ class OpticsError(Exception):
         return payload.model_dump()
 
 
+class UnexpectedError(OpticsError):
+    """a keyword broke on an exception no layer expected; drivers raise E0401 with a cause too, so the code cannot tell."""
+
+
 def element_label(locator: str) -> str:
     """The element's name in the project when a ``${name}`` param named it, else the quoted locator."""
     names = test_context.element_names.get({})

@@ -27,10 +27,14 @@ def _sample(text: str, name: str, **labels: str) -> float:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def appium_server():
+    return AppiumServer({"current_package": "com.example.app"}, page=PAGE)
+
+
+@pytest.fixture
+def client(monkeypatch, appium_server):
     monkeypatch.setenv("OPTICS_DRIVER_ALLOWED_HOSTS", "appium.test:4723")
-    monkeypatch.setattr(appium_webdriver, "Remote", AppiumServer({"current_package": "com.example.app"},
-                                                                 page=PAGE).remote)
+    monkeypatch.setattr(appium_webdriver, "Remote", appium_server.remote)
     # one portal for every request, so a session's event queue stays on the loop it was made on
     with TestClient(expose_api.app) as test_client:
         yield test_client
@@ -92,6 +96,23 @@ def test_a_keyword_that_logs_an_error_without_raising_counts_as_failed(client):
 
     for result, grew in (("fail", 1), ("pass", 0)):
         labels = {"keyword": "validate_screen", "result": result}
+        assert (_sample(after, "optics_keyword_duration_seconds_count", **labels)
+                - _sample(before, "optics_keyword_duration_seconds_count", **labels)) == grew
+
+
+@needs_extra
+def test_a_keyword_that_breaks_counts_as_an_error_not_as_a_failed_step(client, appium_server):
+    session_id = _start(client)
+    appium_server.answers["press_keycode"] = RuntimeError("a bug, not a failed step")
+    before = client.get("/metrics").text
+    try:
+        assert _run(client, session_id, "Press Keycode", "4") == 500
+        after = client.get("/metrics").text
+    finally:
+        client.delete(f"/v1/sessions/{session_id}/stop")
+
+    for result, grew in (("error", 1), ("fail", 0)):
+        labels = {"keyword": "press_keycode", "result": result}
         assert (_sample(after, "optics_keyword_duration_seconds_count", **labels)
                 - _sample(before, "optics_keyword_duration_seconds_count", **labels)) == grew
 
