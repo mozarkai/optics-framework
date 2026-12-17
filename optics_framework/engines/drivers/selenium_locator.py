@@ -1,6 +1,7 @@
 """Find web elements for the Selenium element sources."""
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 from selenium.common.exceptions import InvalidSelectorException, StaleElementReferenceException
@@ -19,15 +20,18 @@ _VISIBLE_FLAGS = (
 )
 _POLL_INTERVAL_S = 0.25
 
+Query = tuple[str, str]
+
 
 def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True, on_screen: bool = False, timeout_s: float = 0.0) -> Any:
     """The ``index``-th (visible) match of ``element``, or ``None`` after ``timeout_s``; see ``playwright_locator.find``."""
     webdriver = driver.require_webdriver()
-    queries = _queries(element, utils.strict_element_match(driver))
+    rungs = _rungs(element, utils.strict_element_match(driver))
     looks = poll_wait.Looks(_POLL_INTERVAL_S, time.monotonic() + timeout_s)
     while True:
-        for query in queries:
-            matches = _matches(webdriver, query, visible_only, on_screen, file_inputs=not on_screen)
+        look = _look(webdriver, visible_only, on_screen, file_inputs=not on_screen)
+        for rung in rungs:
+            matches = look(rung)
             if len(matches) > index:
                 return matches[index]
         if looks.over():
@@ -35,9 +39,9 @@ def find(driver: Any, element: str, index: int = 0, *, visible_only: bool = True
 
 
 def count(driver: Any, element: str) -> int:
-    """How many visible nodes the first query of ``element`` with a visible match finds."""
-    webdriver = driver.require_webdriver()
-    return next((len(m) for q in _queries(element, utils.strict_element_match(driver)) if (m := _matches(webdriver, q, True, False))), 0)
+    """How many visible nodes the first rung of ``element`` with a visible match finds."""
+    look = _look(driver.require_webdriver(), True, False)
+    return next((len(m) for rung in _rungs(element, utils.strict_element_match(driver)) if (m := look(rung))), 0)
 
 
 def check(driver: Any, elements: list[str], visible: bool = False) -> list[bool]:
@@ -57,7 +61,20 @@ def wait_for(driver: Any, elements: list[str], timeout_s: float, rule: str, visi
         time.sleep(_POLL_INTERVAL_S)
 
 
-def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
+def _look(webdriver: Any, visible_only: bool, on_screen: bool, file_inputs: bool = False) -> Callable[[tuple[Query, ...]], list[Any]]:
+    """One look at the page: a rung's matches, its queries' matches in order, each query asked once per look."""
+    found: dict[Query, list[Any]] = {}
+
+    def matches(rung: tuple[Query, ...]) -> list[Any]:
+        for query in rung:
+            if query not in found:
+                found[query] = _matches(webdriver, query, visible_only, on_screen, file_inputs)
+        return [match for query in rung for match in found[query]]
+
+    return matches
+
+
+def _matches(webdriver: Any, query: Query, visible_only: bool, on_screen: bool, file_inputs: bool = False) -> list[Any]:
     try:
         matches = webdriver.find_elements(*query)
         if visible_only and matches:
@@ -68,24 +85,33 @@ def _matches(webdriver: Any, query: tuple[str, str], visible_only: bool, on_scre
     return matches
 
 
-def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
-    """The lookups ``element`` may mean, most specific first."""
+def _rungs(element: str, strict: bool) -> list[tuple[Query, ...]]:
+    """The lookups ``element`` may mean, most specific first; ``index`` and the count run over one rung's matches."""
     element_type = utils.determine_element_type(element)
     if element_type == "CSS":
-        return [(By.CSS_SELECTOR, utils.without_prefix(element, "css="))]
+        return [((By.CSS_SELECTOR, utils.without_prefix(element, "css=")),)]
     if element_type == "XPath":
-        return [(By.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))]
+        return [((By.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX)),)]
     if element_type != "Text":
         return []
     value = utils.without_prefix(element, "text=")
     literal = utils.xpath_literal(value)
     # A string function given text() reads only the first text node (the whitespace before an icon, or the words
     # before an inline child), so each text node is tested on its own.
-    exact = (By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={literal}]]")
+    same = f"normalize-space(.)={literal}"
+    exact = (By.XPATH, f"{_RENDERED}[text()[{same}]]")
+    exact_split = _split_text_query(same, same)
     if strict:
-        return [exact]
-    return [
-        exact, (By.XPATH, f"{_RENDERED}[text()[contains(., {literal})]]"),
-        (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
-        (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
-    ]
+        return [(exact,), (exact, exact_split)]
+    contains = (By.XPATH, f"{_RENDERED}[text()[contains(., {literal})]]")
+    contains_split = _split_text_query(f"contains(normalize-space(.), {literal})", f"contains(., {literal})")
+    by_value = [By.ID, By.NAME, By.CLASS_NAME, By.TAG_NAME, By.LINK_TEXT, By.PARTIAL_LINK_TEXT, By.CSS_SELECTOR, By.XPATH]
+    return [(exact,), (contains,), *(((by, value),) for by in by_value), (exact, exact_split), (contains, contains_split)]
+
+
+def _split_text_query(whole: str, own: str) -> Query:
+    """The innermost elements whose whole text meets ``whole`` and no text node of their own meets ``own``.
+
+    Such an element holds a label an inline child splits (``Add to <b>cart</b>``).
+    """
+    return By.XPATH, f"{_RENDERED}[{whole} and not(*[{whole}]) and not(text()[{own}])]"
