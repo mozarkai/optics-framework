@@ -592,8 +592,10 @@ class ActionKeyword:
         while True:
             # In on_failure mode the locator/vision strategy captures only if it
             # needs a frame; a successful DOM lookup incurs no extra screenshot.
-            screenshot_np = None if self._capture_policy == "on_failure" else self._capture_screenshot_safe()
-            self._save_look(screenshot_np, func_name, area, is_aoi_used)
+            needs_heal_seed = self.ai_self_heal_enabled and bool(getattr(self._llm, "instances", None))
+            screenshot_np = self._capture_screenshot_safe() if self._capture_policy != "on_failure" or needs_heal_seed else None
+            if self._capture_policy != "on_failure":
+                self._save_look(screenshot_np, func_name, area, is_aoi_used)
             results = _locate_element(self.strategy_manager, element, *area, index, is_aoi_used, later)
             try:
                 return itertools.chain([next(results)], results), screenshot_np
@@ -767,8 +769,6 @@ class ActionKeyword:
             raise locate_error
         if result_count == 0:
             self._popup_before_self_heal()
-            if heal and self._capture_policy == "on_failure" and screenshot_np is None and self._llm is not None:
-                screenshot_np = self._capture_screenshot_safe()
             if heal and self._ai_self_heal(element, func_name, intent_args, screenshot_np, value):
                 return None
             raise _not_located(element, locate_error)
@@ -784,7 +784,7 @@ class ActionKeyword:
         dismissed = self._popup_before_self_heal(retry=not act_ran)
         if not heal:
             return False
-        seed = self._fresh_screenshot() if dismissed or (screenshot_np is None and self._capture_policy == "on_failure") else screenshot_np
+        seed = self._fresh_screenshot() if dismissed else screenshot_np
         return seed is not None and self._ai_self_heal(element, func_name, intent_args, seed, value)
 
     @staticmethod
