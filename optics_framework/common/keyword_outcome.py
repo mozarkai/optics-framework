@@ -109,6 +109,13 @@ def trying() -> None:
         o.healed = False
 
 
+def matched() -> None:
+    """A keyword verified its target directly, without a locator strategy."""
+    o = _outcome.get()
+    if o is not None:
+        o.found = True
+
+
 def found() -> bool:
     """Whether a lookup found its element since ``trying``, without AI self-heal stepping in."""
     o = _outcome.get()

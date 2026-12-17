@@ -602,7 +602,7 @@ class ActionKeyword:
             for result in results:
                 if not _is_covered(result.value, False):
                     return result.value, getattr(result.strategy.element_source, "driver", None)
-            error = OpticsError(Code.E0201, message=f"'{element}' is covered by another element on the page.")
+            error = NotActed(message=f"'{element}' is covered by another element on the page.")
         except OpticsError as miss:
             if miss.code in (Code.E0305, Code.E0106):
                 raise

@@ -1,9 +1,14 @@
 """StrategyManager on the fake phone: its element source, OCR engine and template matching are the ports."""
+from contextlib import nullcontext
+from types import SimpleNamespace
+
 import pytest
 from selenium.common.exceptions import InvalidSessionIdException, StaleElementReferenceException, WebDriverException
 
-from optics_framework.common import keyword_outcome
+from optics_framework.common import fallback, keyword_outcome
 from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.strategies import StrategyManager
+from optics_framework.engines.elementsources.appium_web import AppiumWeb
 from optics_framework.engines.elementsources.appium_find_element import AppiumFindElement
 from tests.units.fakes import Node, Phone, PhoneDriver, PhoneSource, phone_screen
 
@@ -15,6 +20,41 @@ def source_of(phone):
 
 
 class TestLocate:
+
+    @pytest.mark.parametrize(("values", "engine"), [
+        (["Old", "Submit"], "OCR"),
+        (["old.png", "submit.png"], "Image"),
+    ])
+    def test_camera_rescue_names_the_missing_text_or_template(self, values, engine):
+        phone = Phone([Node("Submit", (50, 50), ocr=True, image="submit.png")])
+        screen = phone_screen(phone, ocr=True, images=True)
+        with keyword_outcome.capture() as outcome:
+            found = fallback.run([values], lambda combo: next(screen.locate(combo[0])), "press_element")
+        assert found.value == (50, 50)
+        assert outcome.strategy == engine
+        use, = outcome.locators
+        assert (use.locator, use.missed[0].locator) == (values[1], values[0])
+
+    def test_a_hidden_appium_web_target_is_reported_after_the_source_was_found(self, fake_time):
+        web = SimpleNamespace(
+            find_elements=lambda _by, query: [SimpleNamespace(is_displayed=lambda: query != "#hidden")],
+            execute_script=lambda *_: ["Card", True, True, None],
+        )
+        driver = SimpleNamespace(
+            native_ui_platform=lambda: "android", web_context=lambda *_: nullcontext(web),
+            web_element_screen_rect=lambda _: {"x": 10, "y": 10, "width": 30, "height": 30},
+        )
+        screen = StrategyManager(AppiumWeb(driver), None, None)
+
+        def locate_pair(combo):
+            return [next(screen.locate(value)).value for value in combo]
+
+        with keyword_outcome.capture() as outcome:
+            points = fallback.run([["css=#card", "css=#other"], ["css=#hidden", "css=#bin"]], locate_pair, "drag_element")
+        assert len(points) == 2
+        assert [(use.locator, [m.locator for m in use.missed]) for use in outcome.locators] == [
+            ("css=#card", []), ("css=#bin", ["css=#hidden"]),
+        ]
 
     @pytest.mark.parametrize("element", ["Submit", "submit.png"])
     def test_a_miss_records_no_time_for_a_vision_strategy_with_no_engine(self, element):

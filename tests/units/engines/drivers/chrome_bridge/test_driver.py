@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from optics_framework.common import fallback, keyword_outcome
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.processes import pid_alive
 from optics_framework.engines.drivers.chrome import Chrome
@@ -38,6 +39,31 @@ class _Terminal(io.StringIO):
 
 def tab_handler(method: str, params: dict[str, Any]) -> Any:
     return TAB if method == "tabs.active" else {}
+
+
+def test_missing_native_option_falls_back_after_the_select_was_found(broker):
+    def handler(method, params):
+        if method != "page.selectOption":
+            return tab_handler(method, params)
+        if params["option"] == "Old":
+            raise FakeError("not_found", "No such option")
+        return {"handled": True}
+
+    with FakeExtensionHost(label="Work", handler=handler):
+        driver = Chrome({"capabilities": ATTACH})
+        driver.launch_app()
+        try:
+            def choose(combo):
+                menu = ChromeElement.from_bridge({"ref": "r1", "selector": "#size"})
+                keyword_outcome.looked(driver, True)
+                return driver.select_option(menu, combo[0])
+
+            with keyword_outcome.capture() as outcome:
+                assert fallback.run([["Old", "Large"]], choose, "select_dropdown_option")
+        finally:
+            driver.terminate()
+    use, = outcome.locators
+    assert (use.locator, use.missed[0].locator) == ("Large", "Old")
 
 
 def test_tab_lock_contention_and_dead_owner(broker, client):

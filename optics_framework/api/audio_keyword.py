@@ -10,7 +10,7 @@ from typing import Optional
 
 import numpy as np
 
-from optics_framework.common import sound_match, speech_match, test_context
+from optics_framework.common import keyword_outcome, sound_match, speech_match, test_context
 from optics_framework.common.audio_recorder import LAG_S, SPEECH_RATE, Clip, SessionAudio, at_rate
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.logging_config import execution_logger, internal_logger
@@ -236,6 +236,7 @@ class AudioKeyword:
             if score >= need:
                 execution_logger.info(f"Heard '{sound}' {offset:.1f} s into the {len(clip.samples) / clip.rate:.1f} s window, score {score:.2f}")
                 self._save(clip, "assert_sound")
+                keyword_outcome.matched()
                 return round(score, 2)
             if recorder.clock() >= deadline:
                 break
@@ -275,6 +276,7 @@ class AudioKeyword:
             still = len(loud) - (np.flatnonzero(loud)[-1] + 1 if loud.any() else 0)
             if still >= need:
                 execution_logger.info(f"The device was silent for {still * sound_match.LEVEL_BLOCK_S:.1f} s")
+                keyword_outcome.matched()
                 self._save(clip, "assert_silence")
                 return
             if now >= start + wait + LAG_S:
@@ -360,6 +362,7 @@ class AudioKeyword:
 
         heard, clip = self._hear(audio, self._window_start(audio, last), wait, PAUSE_S, lambda text: not missing(text), "assert_speech")
         if not missing(heard):
+            keyword_outcome.matched()
             execution_logger.info(f"The device said: {heard}")
             return heard
         said = f"the device said: {heard}" if heard else f"the device said nothing in {_span(clip)}"
@@ -391,6 +394,7 @@ class AudioKeyword:
         answer = judge.generate_json(prompt, MEANS_SCHEMA, images=[clip.wav()] if hears else None, system=MEANS_SYSTEM)
         verdict, reason = (answer.get("verdict"), answer.get("reason", "")) if isinstance(answer, dict) else (None, "its answer has no verdict")
         if verdict == "true":
+            keyword_outcome.matched()
             execution_logger.info(f"The device said: {heard}. Judged true: {reason}")
             return
         if verdict == "false":
@@ -414,6 +418,7 @@ class AudioKeyword:
         heard, clip = self._hear(audio, self._window_start(audio, last), _number(timeout, "timeout"), REPLY_END_S, bool, "get_speech")
         if not heard:
             raise OpticsError(Code.E0207, message=f"The device said nothing in {_span(clip)}")
+        keyword_outcome.matched()
         execution_logger.info(f"The device said: {heard}")
         return heard
 

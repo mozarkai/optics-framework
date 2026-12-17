@@ -12,6 +12,7 @@ import pytest
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.flow_control import FlowControl
+from optics_framework.common import fallback, keyword_outcome
 from optics_framework.common.config_handler import Config, ConfigHandler, DependencyConfig
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.models import (
@@ -53,6 +54,17 @@ def _build_demo_screen() -> Screen3270:
     _put(3, 8, 0xCC, "SECRET99")  # non-display input field
     _put(5, 1, 0xE0, "F1=Inquiry  F3=Exit   PF12:Cancel")
     return Screen3270.from_planes(rows, cols, 67, False, bytes(fa), bytes(dc), zeros, zeros, zeros, model="IBM-3278-2-E", lu_name="LU1")
+
+
+def test_a_terminal_key_rescued_by_its_alternative_keeps_both_key_prefixes():
+    screen = _build_demo_screen()
+    source = Tn3270Screen(SimpleNamespace(snapshot=lambda **_: screen))
+    manager = StrategyManager(source, None, None)
+    with keyword_outcome.capture() as outcome:
+        key = fallback.run([["key=Missing", "key=Exit"]], lambda combo: next(manager.locate(combo[0])), "press_element")
+    assert key.value.key == "PF3"
+    use, = outcome.locators
+    assert (use.locator, use.missed[0].locator) == ("key=Exit", "key=Missing")
 
 
 def test_pf_keys_xml_interactive_and_locators() -> None:
