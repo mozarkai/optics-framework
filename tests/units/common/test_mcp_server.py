@@ -506,7 +506,8 @@ def test_a_secret_reaches_the_steps_and_the_saved_file_only_as_a_variable(deskto
     assert not any(reply.is_error for reply in replies)
 
 
-def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatch):
+@pytest.mark.parametrize("token", ["session-fixture-2330", "session-fixture-${unknown}-2330"])
+def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatch, token):
     from optics_framework.common.logging_config import mask_secrets
     from optics_framework.common.models import ElementData
 
@@ -515,14 +516,13 @@ def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatc
     elements = ElementData()
     monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
     desktop.rows.append(_row("", "text_field", act=("tap", "input"), hint="Search"))
-    token = "session-fixture-2330"
     written = f"Bearer {token}"
     logs = []
     desktop.effect = lambda: logs.append(mask_secrets(written))
 
     first, = _calls(_answer(written))
     assert not first.is_error
-    assert written in _steps_of(S1)["modules_csv"]
+    assert written.replace("$", "$$") in _steps_of(S1)["modules_csv"]
 
     elements.secrets.add(token)
     batch = ("batch", {"steps": [{"tool": "type_text", "target": "Search", "text": written}]})
@@ -532,7 +532,7 @@ def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatc
     saved = (pathlib.Path(os.environ["OPTICS_HOME"]) / "mcp" / "steps" / f"{S1}.json").read_text()
     ended, = _calls(("terminate_session", {}))
     assert not ended.is_error
-    assert token not in json.dumps(steps) + saved + _shown(ended)
+    assert "session-fixture-" not in json.dumps(steps) + saved + _shown(ended)
     assert steps["modules_csv"].count("${secret_value_2}") == 2
     assert "${secret_value}" in steps["modules_csv"]
     assert "ordinary answer" in steps["modules_csv"]
@@ -540,6 +540,22 @@ def test_steps_redact_a_secret_learned_after_an_earlier_call(desktop, monkeypatc
     assert _steps_of(S1) == steps
     assert logs == [written, "Bearer ****", "Bearer ****", "Bearer ****"]
     assert mask_secrets(written) == written
+
+
+def test_steps_identify_locators_that_need_repair_without_masking_replay_names(desktop, monkeypatch):
+    from optics_framework.common import logging_config
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    replies = _calls(("tap", {"target": "Add Event"}), _answer("@:private-answer"))
+    assert not any(reply.is_error for reply in replies)
+    elements.secrets.add("Add Event")
+    monkeypatch.setattr(logging_config, "_process_order", ("secret_value",))
+    steps = _steps_of(S1)
+    assert "Add Event" not in steps["elements_csv"]
+    assert any("add_event_button" in note and "locator" in note for note in steps["notes"])
+    assert any("${secret_value}" in note for note in steps["notes"])
 
 
 def _trajectory_of(sid):
