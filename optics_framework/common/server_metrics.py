@@ -68,6 +68,13 @@ class _Instruments:
             ["keyword", "strategy"], registry=own,
         )
 
+        self.rescued = Counter(
+            "optics_keyword_fallback_total", "Passing keywords rescued by a later locator.", ["keyword"], registry=own,
+        )
+        self.misses = Counter(
+            "optics_locator_misses_total", "Missed values before a successful fallback.", ["keyword"], registry=own,
+        )
+
     def count_sessions(self) -> None:
         """Record the sessions this process holds, where a scrape of another worker reads them too."""
         self._sessions.set(self._open_sessions())
@@ -85,8 +92,8 @@ def keyword_result(error: Optional[BaseException], silent: Optional[str] = None)
 
 
 @contextmanager
-def observe_keyword(keyword: str) -> Iterator[None]:
-    """Time one keyword run and count the strategy that found its element; does nothing without the extra.
+def observe_keyword(keyword: str) -> Iterator[keyword_outcome.Outcome]:
+    """Collect one keyword outcome, recording timing, strategy and fallback counts when metrics are enabled.
 
     ``keyword`` must be a registered keyword name, so a caller's typo cannot grow the label set.
     """
@@ -94,10 +101,10 @@ def observe_keyword(keyword: str) -> Iterator[None]:
     started = time.perf_counter()
     error: Optional[BaseException] = None
     # an outer capture (the MCP server's) keeps its outcome, so the run is read from it instead of a nested one
-    own_capture = instruments is not None and outer is None
+    own_capture = outer is None
     with keyword_outcome.capture() if own_capture else nullcontext(outer) as outcome:
         try:
-            yield
+            yield outcome
         except BaseException as e:
             error = e
             raise
@@ -107,6 +114,11 @@ def observe_keyword(keyword: str) -> Iterator[None]:
                 instruments.keywords.labels(keyword=keyword, result=result).observe(time.perf_counter() - started)
                 if result == "pass" and outcome is not None and outcome.strategy:
                     instruments.located.labels(keyword=keyword, strategy=outcome.strategy).inc()
+                if result == "pass" and outcome is not None:
+                    misses = sum(len(use.missed) for use in outcome.locators)
+                    if misses:
+                        instruments.rescued.labels(keyword=keyword).inc()
+                        instruments.misses.labels(keyword=keyword).inc(misses)
 
 
 class _RequestTimer:
