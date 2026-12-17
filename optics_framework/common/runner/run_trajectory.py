@@ -1,5 +1,7 @@
 """the steps of an ``optics execute`` run as one ATIF trajectory, kept only when the project sets ``save_trajectory``."""
 import inspect
+import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -34,6 +36,7 @@ class StepRun:
     logged_error: Optional[str] = None
     stored: dict[str, str] = field(default_factory=dict)
     heals: list[dict[str, Any]] = field(default_factory=list)
+    refused: list[Any] = field(default_factory=list)  # the values of a nested step that never ran
 
 
 class RunTrajectory:
@@ -62,7 +65,7 @@ class RunTrajectory:
         lines = ["ok" if run.status == "PASS" else "FAIL"]
         if not run.calls:
             # its values never reached a field, so nothing can tell whether one of them is secret
-            refused = {value for value in _as_written(run.keyword.params) if utils.whole_var_name(value) is None}
+            refused = _refused(run.keyword.params)
             self._short |= refused
             if run.reason:
                 lines.append(f"error: {_hide(run.reason, refused)}")
@@ -75,7 +78,7 @@ class RunTrajectory:
         lines += [f"stored {name}: {value}" for name, value in run.stored.items()]
         lines.append(render_rows(after) if after is not None else "screen: unreadable")
         name = "_".join(run.keyword.name.split()).lower()
-        short = self._note_secrets(name, run, before, after)
+        short = self._note_secrets(name, run, before, after) | _refused(run.refused)
         self._short |= short
         ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.nested)]
         self._builder.agent(
@@ -116,6 +119,7 @@ class RunTrajectory:
             elif run.heals or before is None or after is None:
                 unknown.add(value)
         focus.moved(name, named)
+        unknown |= {str(param) for param in run.keyword.params if _escapes_one_of(unknown, param)}
         short = {value for value in unknown if len(value) < MIN_SECRET_LENGTH}
         self._builder.typed_secrets |= unknown - short
         return short - {""}
@@ -125,6 +129,7 @@ class RunTrajectory:
         if not self._builder.steps or folder is None:
             return
         try:
+            folder = os.path.abspath(folder)  # a relative one would be looked up inside itself
             path = trajectory.write(self._builder.document(session_id, "execute", secrets=secrets), folder, folder)
         except (OSError, OpticsError) as error:
             internal_logger.warning("%s not written: %s", trajectory.FILE_NAME, error)
@@ -140,6 +145,22 @@ def _typed_by(heal: dict[str, Any]) -> set[str]:
         if name in TYPED_VALUE_PARAMS:
             typed |= _as_written(call["arguments"]["params"][1 if name in _INTO_ELEMENT else 0:])
     return typed - {VALUE_PLACEHOLDER}
+
+
+def _refused(params: Collection[Any]) -> set[str]:
+    """what an error can quote of a step that never ran; the name of a variable alone is no value."""
+    return {value for value in _as_written(params) if utils.whole_var_name(value) is None}
+
+
+def _escapes_one_of(values: Collection[str], param: Any) -> bool:
+    """whether ``param`` is the JSON list of a loop that writes one of ``values`` with an escape, which hides it from a search."""
+    if "\\" not in str(param):
+        return False
+    try:
+        items = json.loads(str(param))
+    except ValueError:
+        return False
+    return isinstance(items, list) and not values.isdisjoint(map(str, items))
 
 
 def _as_written(params: Collection[Any]) -> set[str]:

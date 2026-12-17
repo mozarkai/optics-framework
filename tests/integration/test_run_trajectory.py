@@ -28,6 +28,7 @@ SIGN_IN = [
     ("Enter Text", "#password", "typed pw 42"), ("Enter Text", "#email", "@:marked one"), ("Press Element", "Log me in"),
 ]
 HEAL = {"action": "keyword", "keyword": "press_element", "params": ["Sign in"], "completed": True, "reason": "Sign in submits the form"}
+HIDE = "document.getElementById('password').hidden = true"
 SECRETS = ("hunter2-pass", "typed pw 42", "marked one")
 
 
@@ -101,17 +102,23 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Run Loop", "Login", "${value}", "zq9")], [["run_loop", "press_element", "enter_text"]]),
     ([("Enter Text", "#email", "zq9 closes")], [["enter_text"]]),
     ([("Press Element", "${fields}"), ("Enter Text Using Keyboard", "zq9 focused")], [["press_element"], ["enter_text_using_keyboard"]]),
+    ([("Press Element", "#password"), ("Enter Text Using Keyboard", "zq9 focused")], [["press_element"], ["enter_text_using_keyboard"]]),
     ([("Enter Text", "Obsolete field", "zq9 healed")], [["enter_text"]]),
     ([("Enter Text", "#email", "zq9 raw ${missing}")], [[]]),
     ([("Press Element", "Obsolete button", "zq9 chosen")], [["press_element"]]),
     ([("Press Element", "Obsolete button", "zq9")], [["press_element"]]),
     ([("Enter Text", "Obsolete field", "zq9")], [["enter_text"]]),
     ([("Run Loop", "Outer", "1")], [["run_loop", "run_loop", "press_element", "enter_text"]]),
+    ([("Execute Script", HIDE), ("Enter Text", "Obsolete field", "zq9")], [["execute_script"], ["enter_text"]]),
+    ([("Run Loop", "Refused", "1")], [["run_loop"]]),
+    ([("Run Loop", "Login", "${value}", r'"[""\u007aq9""]"')], [["run_loop", "press_element", "enter_text"]]),
 ], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
         "as short as a pin", "as short as a pin in a loop",
-        "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field",
+        "the step closed the app", "typed into the first of two fallback fields", "typed into the only field", "self-heal typed it into another field",
         "named by the error of a step that never ran", "self-heal chose it itself", "self-heal chose one as short as a pin",
-        "self-heal typed one as short as a pin into another field", "typed by a loop inside a loop"])
+        "self-heal typed one as short as a pin into another field", "typed by a loop inside a loop",
+        "self-heal typed it into a field that no screen shows", "named by the error of a step in a loop that never ran",
+        "written with an escape in the list of a loop"])
 def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
     keyword, *_, value = steps[-1]
     healed_by = ["#password", "<value>"]
@@ -123,15 +130,20 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nfields,#password,#email\n")
     with (tmp_path / "modules.csv").open("w") as modules:
         modules.write("module_name,module_step,param_1,param_2,param_3\nLogin,Press Element,#email,,\nLogin,Enter Text,#password,${value},\n")
-        modules.write("Outer,Run Loop,Login,${value},zq9 deep\n")
+        modules.write("Outer,Run Loop,Login,${value},zq9 deep\nRefused,Enter Text,#email,zq9 raw ${missing},\n")
         modules.write(f"Steps,Launch App,{STORE},,\n")
         modules.writelines(",".join(["Steps", *step, *[""] * (4 - len(step))]) + "\n" for step in steps)
     typed = ActionKeyword.enter_text
 
     @functools.wraps(typed)
     def enter_text(self, element, text, *args, **kwargs):
+        hidden = self.driver.execute_script("return document.getElementById('password').hidden")
         try:
+            # a form that opens for the typing only
+            self.driver.execute_script(HIDE.replace("true", "false"))
             typed(self, element, text, *args, **kwargs)
+            if hidden:
+                self.driver.execute_script(HIDE)
             if text == "zq9 closes":
                 self.driver.terminate()
         except OpticsError as error:
@@ -146,7 +158,12 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     assert atif_problems(document) == []
     assert [[call["function_name"] for call in step.get("tool_calls", [])] for step in document["steps"][2:-1]] == shown
     assert "zq9" not in text
-    assert ("${missing}" in text) == ("${missing}" in value)
+    assert "u007aq9" not in text
+    assert ("${missing}" in text) == ("${missing}" in value or "Refused" in steps[-1])
+    if keyword == "Enter Text Using Keyboard":
+        # an unreadable screen would mask the value too, whatever field had the focus
+        screen = document["steps"][-2]["observation"]["results"][0]["content"]
+        assert ('input "Email"' in screen, 'input "Password"' in screen) == (True, True)
 
 
 @pytest.mark.parametrize("steps", [
@@ -161,6 +178,22 @@ def test_a_value_typed_into_an_ordinary_field_stays_readable(tmp_path, chromium,
     typed = json.loads((tmp_path / "execution_output" / "trajectory.json").read_text())["steps"][-2]
     assert typed["tool_calls"][0]["arguments"]["params"][-1] == "asha@example.com"
     assert '= "asha@example.com"' in typed["observation"]["results"][0]["content"]
+
+
+def test_a_stored_screenshot_is_left_out_also_where_an_error_quotes_it_and_a_relative_output_folder_is_kept(tmp_path, chromium, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = CONFIG.replace("ai_self_heal: true\n", "") + "execution_output_path: out\nsave_captures: false\n"
+    folder = _project(tmp_path, [SIGN_IN[0], ("Capture Screenshot", "store_as=${shot}"), ("Run Loop", "Show", "1")], config)
+    with (tmp_path / "modules.csv").open("a") as modules:
+        modules.write("Show,Press Element,${shot}\n")
+
+    run_project(folder, use_printer=False)
+
+    written, = tmp_path.rglob("trajectory.json")
+    assert written == tmp_path / "out" / "trajectory.json"
+    text = written.read_text()
+    assert ("stored shot: <screenshot left out>" in text, "Looked for '<screenshot left out>'" in text) == (True, True)
+    assert "iVBORw0KGgo" not in text
 
 
 @pytest.mark.parametrize(("run", "config"), [

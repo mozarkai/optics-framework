@@ -1013,7 +1013,7 @@ class TestRunner(Runner):
         try:
             run = StepRun(
                 keyword_node, label, result.status, result.reason, self._device, outcome.calls,
-                outcome.silent, result.stored, self.heals.take_trajectories(),
+                outcome.silent, result.stored, self.heals.take_trajectories(), outcome.refused,
             )
             trace.step(run, self._read_rows() if outcome.calls else None)
         except Exception as e:

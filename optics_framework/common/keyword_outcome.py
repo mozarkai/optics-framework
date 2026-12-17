@@ -1,7 +1,7 @@
 """What a keyword run did: the winning locator strategy, the time each strategy spent looking, the values of its elements
 that passed or missed, and an error it logged without raising."""
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -51,6 +51,7 @@ class Outcome:
     healed: bool = False
     locators: list[LocatorUse] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    refused: list[Any] = field(default_factory=list)  # the values of a step inside a loop or a module that never ran
 
     @property
     def silent(self) -> str | None:
@@ -105,6 +106,18 @@ def called(method: Callable[..., Any], args: list[Any], kwargs: dict[str, Any], 
     o = _outcome.get()
     if o is not None:
         o.calls.append(Call(method, args, kwargs, nested))
+
+
+@contextmanager
+def refusing(values: Iterable[Any]) -> Iterator[None]:
+    """an error in here ends a nested step before its keyword runs, so ``values`` are noted: the error can name them."""
+    try:
+        yield
+    except Exception:
+        o = _outcome.get()
+        if o is not None:
+            o.refused.extend(values)
+        raise
 
 
 def act_failed() -> None:

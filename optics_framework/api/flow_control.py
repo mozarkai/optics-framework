@@ -477,13 +477,16 @@ class FlowControl:
         params, store_as = utils.split_store_as(params)
 
         def attempt(combo: tuple[Any, ...]) -> Any:
-            positional, named = step_arguments(method, combo, elements)
-            bind_params(keyword, method, positional, named)
+            with keyword_outcome.refusing(combo):
+                positional, named = step_arguments(method, combo, elements)
+                bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
             keyword_outcome.called(method, positional, named, nested=True)
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
-        return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")
+        with keyword_outcome.refusing(params):
+            candidates = step_candidates(method, params, elements)
+        return fallback.run(candidates, attempt, f"keyword '{keyword}'")
 
     def _execute_single_keyword(
         self, module_name: str, keyword: str, params: List[Any]

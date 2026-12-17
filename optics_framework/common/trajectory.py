@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,8 @@ CONTENT_NOTE = {
 # How an image a keyword returns starts: base64 of the PNG or JPEG signature, or a data URL.
 _IMAGE_STARTS = ("iVBORw0KGgo", "/9j/", "data:image/")
 _SCREENSHOT_LEFT_OUT = "<screenshot left out>"
+# one inside a text, as an error that quotes a stored screenshot has it; shorter than this is no image
+_IMAGE_IN_TEXT = re.compile(r"(?:data:image/[\w.+-]+;base64,|iVBORw0KGgo|/9j/)[A-Za-z0-9+/]{64,}={0,2}")
 
 
 def timestamp(at: float) -> str:
@@ -159,6 +162,7 @@ def _masked_text(text: str, secrets: Collection[str]) -> str:
     """``text`` with each secret written as MASK, keeping a MASK it already holds whole, even from a secret like ``act``."""
     if text.startswith(SENSITIVE_PREFIX):
         return f"{SENSITIVE_PREFIX}{MASK}"
+    text = _IMAGE_IN_TEXT.sub(_SCREENSHOT_LEFT_OUT, text)
     kept = mask_secrets(text.replace(MASK, _KEEP), [secret.replace(MASK, _KEEP) for secret in secrets], mask=_HOLD)
     return kept.replace(_KEEP, MASK).replace(_HOLD, MASK)
 
