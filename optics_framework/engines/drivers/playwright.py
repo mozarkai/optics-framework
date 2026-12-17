@@ -1731,18 +1731,23 @@ class Playwright(DriverInterface):
         if self._network_preset is None or page.is_closed():
             return
         speed = NETWORK_PRESETS[self._network_preset]
-        session = await self._context.new_cdp_session(page)
-        self._slowed.append(session)
-        await session.send("Network.emulateNetworkConditions", {
-            "offline": False, "latency": speed.latency_ms,
-            "downloadThroughput": speed.download, "uploadThroughput": speed.upload})
+        try:
+            session = await self._context.new_cdp_session(page)
+            self._slowed.append(session)
+            await session.send("Network.emulateNetworkConditions", {
+                "offline": False, "latency": speed.latency_ms,
+                "downloadThroughput": speed.download, "uploadThroughput": speed.upload})
+        except PlaywrightError:
+            # a popup that closed meanwhile needs no speed; with no page left, the session itself is gone
+            if not page.is_closed() or all(other.is_closed() for other in self._context.pages):
+                raise
 
     async def _full_speed(self) -> None:
         self._network_preset = None
-        slowed, self._slowed = self._slowed, []
-        for session in slowed:
+        while self._slowed:
             with contextlib.suppress(PlaywrightError):  # its tab is closed
-                await session.detach()
+                await self._slowed[-1].detach()
+            self._slowed.pop()  # only now, so that a change cut off in a detach leaves the rest to the next one
 
     def mock_response(self, url: str, status: int, body: str, content_type: str) -> None:
         self.run(self._mock_async(url, {"status": status, "body": body, "content_type": content_type}))
