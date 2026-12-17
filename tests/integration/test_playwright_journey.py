@@ -2152,7 +2152,7 @@ def test_online_that_timed_out_brings_every_tab_back_when_it_runs_again(fixture_
         with pytest.raises(OpticsError, match="Timed out"):
             driver.set_network("online")
         driver.set_network("online")
-        assert [page for page in context.pages if driver.run(page.evaluate(network_checks.REQUEST_MS)) >= 150] == []
+        assert all(0 <= driver.run(page.evaluate(network_checks.REQUEST_MS)) < 150 for page in context.pages)
     finally:
         driver.terminate()
 
