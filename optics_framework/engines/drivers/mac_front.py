@@ -57,10 +57,10 @@ def _run(command: list[str], timeout_s: float) -> str | None:
     return done.stdout.strip()
 
 
-def background_note(gives_back: bool, where: str) -> str:
+def background_note(gives_back: bool, where: str, opener: str = "a page") -> str:
     """What a session with ``background: true`` tells its caller at the start."""
     then = (
-        "and the front goes back when a window that a page opens takes it" if gives_back
+        f"and the front goes back when a window that {opener} opens takes it" if gives_back
         else "but a window that a page opens can still come to the front"
     )
     return f"The browser stays behind other windows (background: true): {where}, {then}."
