@@ -133,3 +133,13 @@ def test_a_test_case_another_file_defines_is_not_saved_again(c, name, body):
     assert not os.path.exists(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))
     c.save("Login again", "mod")
     assert [row["test_case"] for row in _rows(os.path.join(c.folder_path, "test_cases", "test_cases.csv"))] == ["Login again"]
+
+
+def test_a_file_the_run_refuses_fails_the_save_and_keeps_the_session(c):
+    with open(os.path.join(c.folder_path, "elements.csv"), "w", encoding="utf-8") as fh:
+        fh.write("Element_Name,Element_Locator\nlogin,//button\n")
+    c.recorded = [("launch_app", [])]
+    with pytest.raises(OpticsError) as exc:
+        c.save("TC", "mod")
+    assert exc.value.code == Code.E0503
+    assert c.recorded == [("launch_app", [])]
