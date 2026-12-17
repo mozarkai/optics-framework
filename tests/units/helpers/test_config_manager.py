@@ -10,6 +10,10 @@ from optics_framework.helper import config_manager
 
 BROWSER = {"playwright": {"enabled": True, "capabilities": {}}}
 FINDER = {"playwright_find_element": {"enabled": True, "capabilities": {}}}
+PHONE = {"url": "http://10.0.0.5:4723", "capabilities": {"platformName": "Android", "appPackage": "com.shop"}}
+FIREFOX = {"url": None, "capabilities": {"browser": "firefox"}}
+LOCAL_PHONE = {"url": "http://127.0.0.1:4723", "capabilities": {"platformName": "Android"}}
+PHONE_AND_FIREFOX = [{"appium": {"enabled": True, **PHONE}}, {"playwright": {"enabled": False, **FIREFOX}}]
 
 
 class TestEditorSetsAnUnsetField:
@@ -47,6 +51,33 @@ class TestEditorSetsAnUnsetField:
             await pilot.press("space", *"ride_suite", "enter", "s")
 
         assert load_project_yaml(str(tmp_path / "config.yaml")).get("devices") == saved_devices
+
+
+class TestEditorChangesTheEnabledSources:
+    @pytest.mark.parametrize("written, entered, saved", [
+        (PHONE_AND_FIREFOX, "['appium']", PHONE_AND_FIREFOX),
+        (PHONE_AND_FIREFOX, "['playwright', 'appium']", [{"playwright": {"enabled": True, **FIREFOX}}, {"appium": {"enabled": True, **PHONE}}]),
+        (PHONE_AND_FIREFOX, "['playwright', 'selenium']", [
+            {"playwright": {"enabled": True, **FIREFOX}},
+            {"selenium": {"enabled": True, "url": None, "capabilities": {}}},
+            {"appium": {"enabled": False, **PHONE}},
+        ]),
+        (
+            [{"appium": {"enabled": False, **LOCAL_PHONE}}, {"appium": {"enabled": True, **PHONE}}],
+            "['appium']",
+            [{"appium": {"enabled": True, **PHONE}}, {"appium": {"enabled": False, **LOCAL_PHONE}}],
+        ),
+    ], ids=["the names shown", "another order", "a new source and one left out", "one source listed twice"])
+    async def test_editing_the_enabled_sources_keeps_each_ones_settings(self, tmp_path, written, entered, saved):
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"driver_sources": written}), encoding="utf-8")
+        app = config_manager.ProjectConfigTUI(str(tmp_path))
+        async with app.run_test() as pilot:
+            app.query_one("#config-list").index = app.options.index("driver_sources")
+            await pilot.press("space")
+            app.query_one("#edit-input").value = entered
+            await pilot.press("enter", "s")
+
+        assert load_project_yaml(str(tmp_path / "config.yaml"))["driver_sources"] == saved
 
 
 def _editor_setting(field, value):
