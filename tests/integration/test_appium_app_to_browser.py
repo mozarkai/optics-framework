@@ -223,3 +223,28 @@ def test_web_locators_act_on_a_chrome_page_android_does_not_list(tmp_path, emula
     # A Chrome that ignores the switch lists the page, and then the journey says nothing about this path.
     assert "compositor_view_holder" in screen
     assert "android.webkit.WebView" not in screen
+
+
+def test_a_chrome_page_dialog_is_answered_as_handle_dialogs_says(tmp_path, emulator, site, browser_session_flags):
+    project = _write(
+        tmp_path,
+        CONFIG.format(url=APPIUM_URL, udid=emulator, browser="        browserName: Chrome\n"),
+        "test_case,test_step\nDialogs,Journey\n",
+        [
+            "module_name,module_step,param_1,param_2",
+            f"Journey,Launch App,{site}/dialogs.html",
+            "Journey,Press Element,css=#delete",
+            "Journey,Assert Presence,//p[@id='answer'][.='Kept'],15",
+            "Journey,Handle Dialogs,accept",
+            "Journey,Press Element,css=#delete",
+            "Journey,Get Dialog Message,store_as=message",
+            "Journey,Assert Equality,${message},Delete the draft?",
+            "Journey,Assert Presence,//p[@id='answer'][.='Deleted'],15",
+            "Journey,Handle Dialogs,accept,@:Zebra9Only",
+            "Journey,Press Element,css=#ask",
+            "Journey,Assert Presence,//p[@id='answer'][.='Got Zebra9Only'],15",
+        ],
+    )
+
+    assert run_project(project, use_printer=False) is True
+    assert "Zebra9Only" not in (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
