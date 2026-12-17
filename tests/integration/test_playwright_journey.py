@@ -346,6 +346,16 @@ def test_an_unrecognised_checkout_popup_reports_its_title(tmp_path):
     assert "Cookie preferences" in report
 
 
+@pytest.mark.parametrize("captures", [True, False])
+def test_a_missed_text_names_the_closest_text_on_the_screen(tmp_path, captures):
+    config = CONFIG if captures else CONFIG + "save_captures: false\n"
+    project = _project(tmp_path, ["Press Element,Sing In"], config=config)
+
+    assert run_project(project, use_printer=False) is False
+    report = (tmp_path / "execution_output" / "junit_output.xml").read_text(encoding="utf-8")
+    assert "The screen shows 'Sign in', the text closest to 'Sing In'." in report
+
+
 @pytest.mark.parametrize(("enabled", "passes", "teardown", "runner"), [
     pytest.param(False, False, True, "test_runner", id="off-test_runner"),
     pytest.param(True, True, True, "test_runner", id="pass-test_runner"),
