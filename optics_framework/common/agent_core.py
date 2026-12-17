@@ -903,7 +903,7 @@ class Recorder:
         elements = []
         aliases = {}
         for name, values in exported.items():
-            safe = [] if name in held else [v for v in values if not saved_as_secret(v, secrets)]
+            safe = [] if name in held else [v for v in values if not saved_as_secret(v, secrets, literal=True)]
             if saved_as_secret(name, secrets) or (name not in held and not safe):
                 aliases[name] = next(names)
             shown = aliases.get(name, name)
@@ -912,6 +912,8 @@ class Recorder:
                 notes.append(_replacement_note(shown))
             elif not safe:
                 notes.append(f"Replace the redacted locator for {shown} before running.")
+            elif len(safe) < len(values):
+                notes.append(f"Check the remaining locators for {shown} before running. A sensitive locator was removed.")
         return elements, aliases, notes
 
 

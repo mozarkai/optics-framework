@@ -563,6 +563,23 @@ def test_steps_identify_locators_that_need_repair_without_masking_replay_names(d
     assert any("${secret_value}" in note for note in steps["notes"])
 
 
+def test_a_literal_locator_fallback_is_not_a_module_reference(desktop, monkeypatch):
+    from optics_framework.common.models import ElementData
+
+    elements = ElementData()
+    monkeypatch.setitem(expose_api.session_manager.sessions, S1, SimpleNamespace(elements=elements))
+    label = "${unknown}"
+    desktop.rows.append(dict(_row(label, "button"), loc="//button[@id='save']"))
+    reply, = _calls(("tap", {"target": label}))
+    assert not reply.is_error
+    assert label in _steps_of(S1)["elements_csv"]
+    elements.secrets.add(label)
+    steps = _steps_of(S1)
+    assert label not in json.dumps(steps)
+    assert "//button[@id='save']" in steps["elements_csv"]
+    assert any("locator" in note for note in steps["notes"])
+
+
 def _trajectory_of(sid):
     async def go():
         async with Client(mcp_server.build_server("core")) as client:
