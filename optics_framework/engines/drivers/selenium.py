@@ -125,6 +125,24 @@ class SeleniumDriver(DriverInterface):
     SETUP_NOT_INITIALIZED = "Selenium setup not initialized. Call start_session() first."
     DEFAULT_ELEMENT_TIMEOUT_MS = 10000
     _OPTICS_CAPABILITIES = frozenset({"browserURL", "capture_responses", "element_timeout_ms"})
+    _SPECIAL_KEYS = {
+        SpecialKey.ENTER: Keys.ENTER,
+        SpecialKey.TAB: Keys.TAB,
+        SpecialKey.BACKSPACE: Keys.BACKSPACE,
+        SpecialKey.SPACE: Keys.SPACE,
+        SpecialKey.ESCAPE: Keys.ESCAPE,
+        SpecialKey.LEFT: Keys.ARROW_LEFT,
+        SpecialKey.RIGHT: Keys.ARROW_RIGHT,
+        SpecialKey.UP: Keys.ARROW_UP,
+        SpecialKey.DOWN: Keys.ARROW_DOWN,
+        SpecialKey.INSERT: Keys.INSERT,
+        SpecialKey.DELETE: Keys.DELETE,
+        SpecialKey.HOME: Keys.HOME,
+        SpecialKey.END: Keys.END,
+        SpecialKey.PAGE_UP: Keys.PAGE_UP,
+        SpecialKey.PAGE_DOWN: Keys.PAGE_DOWN,
+        **{SpecialKey(f"f{n}"): getattr(Keys, f"F{n}") for n in range(1, 13)},
+    }
     # geckodriver cannot grant the clipboard permissions, so Firefox has no clipboard here.
     _CLIPBOARD_BROWSERS = frozenset({"chrome"})
     _CLIPBOARD_METHODS = frozenset({"get_clipboard_text", "set_clipboard_text"})
@@ -633,8 +651,20 @@ class SeleniumDriver(DriverInterface):
         if event_name:
             self.event_sdk.capture_event_with_time_input(event_name, timestamp)
 
+    def _keystrokes(self, text: str | SpecialKey) -> str:
+        """The WebDriver keys for a special key, else the text to type."""
+        if isinstance(text, SpecialKey):
+            keys = self._SPECIAL_KEYS.get(text)
+            if keys is None:
+                raise OpticsError(
+                    Code.E0403,
+                    message=f"Special key '<{text.value}>' is not supported on Selenium",
+                )
+            return keys
+        return strip_sensitive_prefix(text)
+
     @network_action
-    def enter_text(self, text: str, event_name: str | None = None) -> None:
+    def enter_text(self, text: str | SpecialKey, event_name: str | None = None) -> None:
         """Selenium needs a focused element to type into."""
         if self.driver is None:
             raise RuntimeError(
@@ -647,7 +677,7 @@ class SeleniumDriver(DriverInterface):
                 active_element.send_keys(Keys.ENTER)
             else:
                 timestamp = self.event_sdk.get_current_time_for_events()
-                active_element.send_keys(strip_sensitive_prefix(text))
+                active_element.send_keys(self._keystrokes(text))
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
             internal_logger.debug(f"Typed '{text}' into active element with event: {event_name}")
@@ -656,14 +686,16 @@ class SeleniumDriver(DriverInterface):
             raise RuntimeError("No active element to type into.")
 
     @network_action
-    def enter_text_element(self, element, text: str, event_name: str | None = None) -> None:
+    def enter_text_element(self, element, text: str | SpecialKey, event_name: str | None = None) -> None:
         if self.driver is None:
             raise RuntimeError(
                 "Selenium session not started. Call start_session() first.")
         try:
-            element.clear()
+            keys = self._keystrokes(text)
+            if not isinstance(text, SpecialKey):
+                element.clear()  # Clear existing text first
             timestamp = self.event_sdk.get_current_time_for_events()
-            element.send_keys(strip_sensitive_prefix(text))
+            element.send_keys(keys)
             internal_logger.debug(
                 f"Entered text '{text}' into element with event: {event_name}")
             if event_name:
@@ -674,21 +706,11 @@ class SeleniumDriver(DriverInterface):
 
     @network_action
     def enter_text_using_keyboard(self, text: str | SpecialKey, event_name: Optional[str] = None):
-        key_map = {
-            SpecialKey.ENTER: Keys.ENTER,
-            SpecialKey.TAB: Keys.TAB,
-            SpecialKey.BACKSPACE: Keys.BACKSPACE,
-            SpecialKey.SPACE: Keys.SPACE,
-            SpecialKey.ESCAPE: Keys.ESCAPE,
-        }
-
+        keys = self._keystrokes(text)
         try:
             active_element = self.driver.switch_to.active_element
             timestamp = self.event_sdk.get_current_time_for_events()
-            if isinstance(text, SpecialKey):
-                active_element.send_keys(key_map[text])
-            else:
-                active_element.send_keys(strip_sensitive_prefix(text))
+            active_element.send_keys(keys)
             if event_name:
                 self.event_sdk.capture_event_with_time_input(event_name, timestamp)
         except Exception as e:
