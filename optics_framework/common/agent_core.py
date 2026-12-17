@@ -5,6 +5,7 @@ import difflib
 import functools
 import inspect
 import io
+import itertools
 import math
 import re
 import shlex
@@ -783,6 +784,15 @@ def _replacement_note(name: str) -> str:
     )
 
 
+def _export_value(value: str, aliases: Mapping[str, str]) -> str:
+    """Rename only real element references, leaving escaped literals alone."""
+    def rename(ref: utils.VarRef) -> str:
+        name = ref.name.strip()
+        return _var(aliases[name] if not ref.escaped and name in aliases else ref.name)
+
+    return substitute_vars(value, rename) if aliases else value
+
+
 class Recorder:
     """Successful steps as CSV-runner rows by step number; ``elements`` keep real values and the CSV redacts secrets."""
 
@@ -865,23 +875,16 @@ class Recorder:
         def reference(value: str) -> str:
             return _var(secret_element(exported, held, "", value, self.existing))
 
-        modules = []
+        rows = []
         for row in self._rows:
             moved = secret_params(row.keyword, row.values, secrets, reference, row.escaped)
-            tokens = runner_params(self.keywords.get(row.keyword), {**row.replay, **moved})
-            modules.append(["recorded", _title(row.keyword), *tokens])
-        # Mask free text before adding the identifiers the suite author needs for replay.
-        notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
-        elements = []
-        for name, values in exported.items():
-            if name in held:
-                notes.append(_replacement_note(name))
-                elements.append([name, REDACTED])
-                continue
-            safe = [v for v in values if not saved_as_secret(v, secrets)]
-            if not safe:
-                notes.append(f"Replace the redacted locator for {name} before running.")
-            elements.append([name, *(safe or [REDACTED])])
+            rows.append((row.keyword, {**row.replay, **moved}))
+
+        elements, aliases, notes = self._export_elements(exported, held, secrets)
+        modules = []
+        for keyword, params in rows:
+            values = {key: _export_value(v, aliases) for key, v in params.items()}
+            modules.append(["recorded", _title(keyword), *runner_params(self.keywords.get(keyword), values)])
         id_width = max([1, *(len(r) - 1 for r in elements)])
         param_width = max([2, *(len(r) - 2 for r in modules)])
         return (
@@ -889,6 +892,27 @@ class Recorder:
             _write_csv(["Element_Name", "Element_ID", *(f"Element_ID_{i}" for i in range(2, id_width + 1))], elements),
             notes,
         )
+
+    def _export_elements(
+        self, exported: dict[str, list[str]], held: set[str], secrets: Collection[str],
+    ) -> tuple[list[list[str]], dict[str, str], list[str]]:
+        # A generated name can contain the label of the very locator we are hiding.
+        taken = {*self.existing, *exported, *secrets}
+        names = (f"item_{i}" for i in itertools.count(1) if f"item_{i}" not in taken)
+        notes = trajectory.masked(list(dict.fromkeys(note for _, note in self._notes)), secrets)
+        elements = []
+        aliases = {}
+        for name, values in exported.items():
+            safe = [] if name in held else [v for v in values if not saved_as_secret(v, secrets)]
+            if saved_as_secret(name, secrets) or (name not in held and not safe):
+                aliases[name] = next(names)
+            shown = aliases.get(name, name)
+            elements.append([shown, *(safe or [REDACTED])])
+            if name in held:
+                notes.append(_replacement_note(shown))
+            elif not safe:
+                notes.append(f"Replace the redacted locator for {shown} before running.")
+        return elements, aliases, notes
 
 
 Field = tuple[Row | None, Snapshot | None, tuple[str, ...]]
