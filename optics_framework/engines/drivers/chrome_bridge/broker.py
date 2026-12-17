@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from optics_framework.common.processes import pid_alive
+from optics_framework.common.processes import pid_alive, pid_ended
 from optics_framework.engines.drivers.chrome_bridge.protocol import (
     BRIDGE_VERSION,
     MAX_MESSAGE_BYTES,
@@ -71,6 +71,8 @@ LOCKED_METHODS = frozenset({
 })
 IDLE_EXIT_S = 600.0
 _WATCH_S = 5.0
+# the extension has not finished with the tab, so the broker asks again; any other answer ends the hand back
+_STILL_LEFT = frozenset({"timeout", "control_disabled"})
 _STOP_GRACE_S = 2.0
 _PREDECESSOR_EXIT_S = _STOP_GRACE_S + 2.0
 _HANDSHAKE_TIMEOUT_S = 5.0
@@ -91,7 +93,11 @@ class RequestError(Exception):
 
 
 class _HandingBack(Exception):
-    """the tab a run asks for is on its way back from a killed one, so its request waits for that."""
+    """the tab a request is for is on its way back from a killed run, so the request waits for that."""
+
+    def __init__(self, key: tuple[str, int]) -> None:
+        super().__init__(key)
+        self.key = key
 
 
 @dataclass
@@ -100,9 +106,13 @@ class TabLock:
     owner_pid: int
     ttl_s: float
     expires_at: float
+    ended: bool = False  # the watch saw the owner end, also when nothing reaped it
 
     def held(self) -> bool:
-        return self.expires_at > time.monotonic() and pid_alive(self.owner_pid)
+        return self.expires_at > time.monotonic() and not self.left()
+
+    def left(self) -> bool:
+        return self.ended or not pid_alive(self.owner_pid)
 
     def extend(self) -> None:
         self.expires_at = time.monotonic() + self.ttl_s
@@ -216,7 +226,7 @@ class ChromeBridgeBroker:
         self._locks: dict[tuple[str, int], TabLock] = {}
         # the tabs of killed runs that the extension is handing back, by request id, and the requests that wait for them
         self._handing_back: dict[str, tuple[str, int]] = {}
-        self._waiting: list[tuple[asyncio.StreamWriter, dict[str, Any]]] = []
+        self._waiting: list[tuple[tuple[str, int], asyncio.StreamWriter, dict[str, Any]]] = []
         self._connect_seq = 0
         self._idle_since = time.monotonic()
         self._methods: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -318,7 +328,7 @@ class ChromeBridgeBroker:
         lock = self._locks.get(key)
         if lock is None or lock.held():
             return lock
-        if not pid_alive(lock.owner_pid):
+        if lock.left():
             self._hand_back(key)
         return None
 
@@ -332,10 +342,26 @@ class ChromeBridgeBroker:
         self._handing_back[req_id] = key
         _send_line(conn.writer, {"id": req_id, "method": "tabs.disown", "params": {"tabId": key[1]}})
 
-    def _resume_waiting(self) -> None:
-        waiting, self._waiting = self._waiting, []
+    def _handed_back(self, key: tuple[str, int], reply: dict[str, Any]) -> None:
+        error = reply.get("error") or {}
+        if error.get("code") not in _STILL_LEFT:
+            self._locks.pop(key, None)
+            error = {}
+        self._resume_waiting(key, error)
+
+    def _resume_waiting(self, key: tuple[str, int], error: dict[str, Any]) -> None:
+        """the requests that waited for the tab run now, or get the error that keeps it from coming back."""
+        waiting = [(writer, msg) for waited, writer, msg in self._waiting if waited == key]
+        self._waiting = [entry for entry in self._waiting if entry[0] != key]
         for writer, msg in waiting:
-            self._handle_request(writer, msg)
+            if error:
+                _send_line(writer, {"type": "response", "id": msg.get("id"), "error": error})
+            else:
+                self._handle_request(writer, msg)
+
+    def _wait_for_hand_back(self, key: tuple[str, int]) -> None:
+        if key in self._handing_back.values():
+            raise _HandingBack(key)
 
     def _acquire_lock(self, params: dict[str, Any]) -> dict[str, Any]:
         conn = self.resolve(params.get("target"))
@@ -346,8 +372,7 @@ class ChromeBridgeBroker:
         holder = self._held_lock(key)
         if holder is not None:
             raise _locked(tab_id, holder)
-        if key in self._handing_back.values():
-            raise _HandingBack
+        self._wait_for_hand_back(key)
         lock = TabLock(lock_id=secrets.token_hex(16), owner_pid=owner_pid, ttl_s=ttl_s, expires_at=time.monotonic() + ttl_s)
         self._locks[key] = lock
         return {"lockId": lock.lock_id}
@@ -364,7 +389,7 @@ class ChromeBridgeBroker:
         return {"released": True}
 
     def _any_held_lock(self, instance_id: str) -> tuple[int, TabLock] | None:
-        for key in list(self._locks):  # NOSONAR - _held_lock may drop expired dead-owner locks
+        for key in self._locks:
             if key[0] == instance_id and (held := self._held_lock(key)) is not None:
                 return key[1], held
         return None
@@ -376,6 +401,9 @@ class ChromeBridgeBroker:
             raise RequestError("bad_request", "'tabId' must be an integer.")
         if (held := self._any_held_lock(instance_id)) is not None:
             raise _locked(held[0], held[1])
+        for key in self._handing_back.values():
+            if key[0] == instance_id:
+                raise _HandingBack(key)
 
     def _check_lock(self, instance_id: str, method: str, params: dict[str, Any]) -> None:
         tab_id = params.get("tabId")
@@ -387,8 +415,10 @@ class ChromeBridgeBroker:
         lock = self._locks.get(key)
         if lock is not None and hmac.compare_digest(lock.lock_id, str(params.get("lockId") or "")):
             lock.extend()
-        elif held is not None and method in LOCKED_METHODS:
-            raise _locked(tab_id, held)
+        elif method in LOCKED_METHODS:
+            if held is not None:
+                raise _locked(tab_id, held)
+            self._wait_for_hand_back(key)
 
     def _hello_refusal(self, writer: asyncio.StreamWriter, inst_id: Any) -> RequestError | None:
         if not isinstance(inst_id, str) or not inst_id:
@@ -439,20 +469,21 @@ class ChromeBridgeBroker:
 
     def _drop_instance(self, inst_id: str) -> None:
         self.extensions.pop(inst_id, None)
-        self._handing_back = {req_id: key for req_id, key in self._handing_back.items() if key[0] != inst_id}
+        cut = [req_id for req_id, key in self._handing_back.items() if key[0] == inst_id]
+        cut_keys = [self._handing_back.pop(req_id) for req_id in cut]
         gone = RequestError("not_connected", "The browser profile disconnected before it answered.", delivered=True)
         dropped = [req_id for req_id, (_, target_id) in self._pending.items() if target_id == inst_id]
         for req_id in dropped:
             requester = self._pending.pop(req_id)[0]
             _send_line(requester, _error_reply(req_id, gone))
         self._refresh_default()
-        self._resume_waiting()
+        unsent = RequestError("not_connected", "The browser profile disconnected before the tab was handed back.", delivered=False)
+        for key in cut_keys:
+            self._resume_waiting(key, unsent.wire())
 
     def _deliver(self, req_id: Any, reply: dict[str, Any]) -> None:
         if isinstance(req_id, str) and (key := self._handing_back.pop(req_id, None)) is not None:
-            # an error ends it too: the tab is closed, or a paused profile already took everything off it
-            self._locks.pop(key, None)
-            self._resume_waiting()
+            self._handed_back(key, reply)
             return
         pending = self._pending.pop(req_id, None) if isinstance(req_id, str) else None
         if pending is not None:
@@ -496,8 +527,8 @@ class ChromeBridgeBroker:
     def _handle_request(self, writer: asyncio.StreamWriter, msg: dict[str, Any]) -> None:
         try:
             reply = self._answer(writer, msg)
-        except _HandingBack:
-            self._waiting.append((writer, msg))
+        except _HandingBack as wait:
+            self._waiting.append((wait.key, writer, msg))
             return
         except RequestError as exc:
             reply = _error_reply(msg.get("id"), exc)
@@ -560,14 +591,17 @@ class ChromeBridgeBroker:
             self._drop_instance(inst_id)
         for req_id in [req_id for req_id, (requester, _) in self._pending.items() if requester is writer]:
             del self._pending[req_id]
-        self._waiting = [(requester, msg) for requester, msg in self._waiting if requester is not writer]
+        self._waiting = [entry for entry in self._waiting if entry[1] is not writer]
         if not self._streams:
             self._idle_since = time.monotonic()
 
     async def _watch(self) -> None:
         while not self.stop.is_set():
             await asyncio.sleep(_WATCH_S)
-            for key in list(self._locks):
+            owners = {lock.owner_pid for lock in self._locks.values()}
+            gone = await asyncio.to_thread(lambda pids: {pid for pid in pids if pid_ended(pid)}, owners)
+            for key, lock in self._locks.items():
+                lock.ended = lock.ended or lock.owner_pid in gone
                 self._held_lock(key)
             if not self._streams and time.monotonic() - self._idle_since >= IDLE_EXIT_S:
                 self.stop.set()

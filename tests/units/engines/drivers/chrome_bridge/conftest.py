@@ -315,7 +315,9 @@ class FakeExtensionHost:
         profile_email: str = "",
         control_enabled: bool = True,
         handler: Callable[[str, dict[str, Any]], Any] | None = None,
+        at_once: bool = False,
     ) -> None:
+        self.at_once = at_once  # answers a call while an earlier one still runs, as the extension does
         self.instance_id = instance_id or f"inst-{uuid.uuid4().hex[:12]}"
         self.label = label
         self.brand = brand
@@ -382,7 +384,13 @@ class FakeExtensionHost:
             self._greeted.set()
         if msg.get("id") and msg.get("method"):
             self.received.append(msg)
-            self.send({"type": "response", "id": msg["id"], **self._answer(msg)})
+            if self.at_once:
+                threading.Thread(target=self._reply, args=(msg,), daemon=True).start()
+            else:
+                self._reply(msg)
+
+    def _reply(self, msg: dict[str, Any]) -> None:
+        self.send({"type": "response", "id": msg["id"], **self._answer(msg)})
 
     def _answer(self, msg: dict[str, Any]) -> dict[str, Any]:
         try:

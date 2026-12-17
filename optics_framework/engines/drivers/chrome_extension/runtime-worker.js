@@ -1589,6 +1589,11 @@ async function applyPolicy(tabId, policy) {
     await unpinPageEvents(tabId);
     failPaused();
   }
+  if (policy && tabStates.get(tabId) !== state) {
+    // the tab was handed back while the pin waited, so the release found no policy to take off
+    if (!tabStates.get(tabId)?.policy) await unpinPageEvents(tabId);
+    fail('no_tab', `Tab ${tabId} was handed back before its dialogs were armed.`, { tabId });
+  }
   state.policy = policy;
   await sendControl({ tabId, allFrames: true }, controlDetail(state));
 }

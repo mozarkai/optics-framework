@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET  # nosec B405
 from urllib.parse import quote
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -1441,3 +1442,16 @@ def test_a_killed_run_leaves_nothing_on_the_tab_of_the_user(bridge, user_tab):
         run.kill()
     wait_until(lambda: bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == [], timeout=15.0, what="the tab to be handed back")
     assert bridge.value(user_tab, REACHES_ITS_SERVER) is True
+
+
+def test_a_tab_handed_back_while_dialogs_are_being_armed_keeps_no_debugger(bridge, user_tab):
+    tab = {"tabId": bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]}
+    # a busy page holds the arm open
+    bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 1000; while (Date.now() < until); })")
+    with ThreadPoolExecutor(1) as pool:
+        arming = pool.submit(bridge.client.request, "dialog.arm", {**tab, "accept": True}, timeout_s=10)
+        wait_until(lambda: bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"], what="the arm to begin")
+        bridge.client.request("tabs.disown", tab, timeout_s=10)
+        with pytest.raises(BridgeError, match="handed back"):
+            arming.result(timeout=10)
+    assert bridge.client.request("cdp.health", {}, timeout_s=5)["pinnedTabs"] == []
