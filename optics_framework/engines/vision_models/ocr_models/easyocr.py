@@ -7,11 +7,12 @@ from optics_framework.common.logging_config import internal_logger
 
 class EasyOCRHelper(TextInterface):
     def __init__(self, config=None):
-        """Initialize EasyOCR using ``config["language"]`` (default ``"en"``); raises ``RuntimeError`` on initialization failure."""
-        language = config.get("language", "en") if config else "en"
+        """Initialize EasyOCR using ``capabilities.language`` (one code such as ``"hi"`` or a list such as ``["ch_sim", "en"]``; default ``"en"``); raises ``RuntimeError`` on initialization failure."""
+        language = ((config or {}).get("capabilities") or {}).get("language") or "en"
+        languages = [language] if isinstance(language, str) else list(language)
 
         try:
-            self.reader = easyocr.Reader([language])
+            self.reader = easyocr.Reader(languages)
         except Exception as e:
             internal_logger.error(f"Failed to initialize EasyOCR: {e}")
             raise RuntimeError("EasyOCR initialization failed.") from e
