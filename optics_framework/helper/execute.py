@@ -320,12 +320,14 @@ def identify_file_content(file_path: str) -> Set[str]:
 
 
 def read_csv_headers(file_path: str) -> Optional[Set[str]]:
-    """Return the CSV header names, keyed by ``column_key``, as a set, or ``None`` if reading the file fails."""
+    """Return the CSV header names, keyed by ``column_key``, as a set, or ``None`` if reading the file fails. Only the
+    header decides what a file holds, so bytes that do not decode are replaced, and the reader refuses a project
+    file that holds them."""
     try:
-        with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
             header = next(csv.reader(f), ())
             return {column_key(h) for h in header}
-    except (OSError, UnicodeDecodeError, csv.Error) as e:
+    except (OSError, csv.Error) as e:
         internal_logger.exception(f"Error reading {file_path}: {e}")
         return None
 

@@ -608,6 +608,7 @@ def test_every_cell_of_a_project_file_is_read(project, dry_run, files):
 
 
 FIX_THE_FILE = "Correct the value in config.yaml or in the test files."
+SAVE_AS_UTF_8 = "Save it as UTF-8 CSV, then re-run."
 
 
 @pytest.mark.parametrize(("name", "content", "problem", "hint"), [
@@ -628,11 +629,15 @@ FIX_THE_FILE = "Correct the value in config.yaml or in the test files."
     pytest.param("error_definitions.csv", "error_code,match_string,MATCH_STRING\n",
                  'has two columns named "match_string" and "MATCH_STRING" (columns 2 and 3)',
                  FIX_THE_FILE, id="two_error_definition_headers_with_no_rows"),
+    pytest.param("elements.csv", "Element_Name,Element_ID\nSeven,//a\ncaf\u00e9,//b\n".encode("latin-1"), "is not UTF-8 text",
+                 SAVE_AS_UTF_8, id="elements_that_are_not_utf_8"),
+    pytest.param("error_definitions.csv", b"error_code,match_string\nE1,\x00\n", "holds a NUL byte",
+                 SAVE_AS_UTF_8, id="error_definitions_with_a_nul_byte"),
 ])
 def test_a_project_csv_that_would_drop_a_cell_stops_the_run(project, dry_run, monkeypatch, name, content, problem, hint):
     monkeypatch.setenv("COLUMNS", "400")
     (project / "elements.csv").write_text(TWO_ELEMENTS)
-    (project / name).write_text(content)
+    (project / name).write_bytes(content if isinstance(content, bytes) else content.encode())
 
     result = dry_run(project)
 

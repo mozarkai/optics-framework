@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import os
 import yaml
@@ -685,13 +686,26 @@ def elements_from_rows(rows: list[CsvRow], source: str = "<csv>") -> dict:
     return {name: ids for name, ids in named_locators(rows).items() if ids}
 
 
+_SAVE_AS_UTF_8 = "Save it as UTF-8 CSV, then re-run."
+
+
 class CSVDataReader(DataReader):
     """Concrete implementation of DataReader for CSV files."""
 
     def read_file(self, file_path: str) -> list[CsvRow]:
-        """Read a CSV file and return its rows, keyed as ``csv_rows`` keys them."""
-        with open(file_path, "r", encoding="utf-8-sig") as f:
-            return csv_rows(f, file_path)
+        """Read a CSV file and return its rows, keyed as ``csv_rows`` keys them. A file that is not UTF-8 text, or that
+        the csv module cannot read, is refused, not left to fail a step."""
+        try:
+            with open(file_path, "r", encoding="utf-8-sig") as f:
+                text = f.read()
+        except UnicodeDecodeError as e:
+            raise OpticsError(Code.E0503, message=f"{file_path} is not UTF-8 text", hint=_SAVE_AS_UTF_8, cause=e) from e
+        if "\x00" in text:
+            raise OpticsError(Code.E0503, message=f"{file_path} holds a NUL byte, so it is not CSV text", hint=_SAVE_AS_UTF_8)
+        try:
+            return csv_rows(io.StringIO(text), file_path)
+        except csv.Error as e:
+            raise OpticsError(Code.E0503, message=f"{file_path} cannot be read as CSV", cause=e) from e
 
     def read_test_cases(self, file_path: str) -> dict:
         """Read a CSV file containing test cases and return a dictionary mapping
