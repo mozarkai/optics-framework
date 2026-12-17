@@ -70,6 +70,8 @@ _LOOK_ALIKES = str.maketrans(
 _JOINING_HYPHEN = re.compile(r"(?<=[^\W\d_])-(?=[^\W\d_])")
 # A word with one of these in front reads as its opposite, though it is only a few letters away.
 _OPPOSING_PREFIXES = ("un", "dis", "de", "in", "im", "ir", "il", "non", "mis", "re")
+# A verb with one of these after it tells a state apart from the control that sets it: Save and Saved, Follow and Following.
+_FORM_SUFFIXES = ("ing", "ed", "d")
 
 
 def _visible(text: str) -> str:
@@ -131,7 +133,25 @@ def _typo(have: str, wanted: str) -> bool:
         return False
     if any(have == prefix + wanted or wanted == prefix + have for prefix in _OPPOSING_PREFIXES):
         return False
+    if _stems(have) & _stems(wanted):
+        return False
     return round(fuzz.ratio(have, wanted)) >= 80
+
+
+def _stems(word: str) -> set[str]:
+    """The word and what it reads as without an ending in ``_FORM_SUFFIXES``: ``saved`` and ``saving`` give ``save``,
+    ``submitted`` gives ``submit``, ``copied`` gives ``copy``, so two forms of one verb share a stem."""
+    stems = {word}
+    for suffix in _FORM_SUFFIXES:
+        if not word.endswith(suffix) or len(word) - len(suffix) < 2:
+            continue
+        root = word[:-len(suffix)]
+        stems |= {root, root + "e"}
+        if root[-1] == root[-2]:
+            stems.add(root[:-1])
+        if root[-1] == "i":
+            stems.add(root[:-1] + "y")
+    return stems
 
 
 def _label_words(text: str, ignore_case: bool) -> list[str]:

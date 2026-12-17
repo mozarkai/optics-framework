@@ -94,14 +94,14 @@ def test_api_token_and_otp_flow(mock_api_server, optics):
     assert optics.get_element_value("txnType")[0] == "GEN"
 
 
-ACCOUNT_NOT_FOUND = ('<hierarchy rotation="0"><android.widget.TextView class="android.widget.TextView" '
-                     'text="Account Not Found" content-desc="" resource-id="" bounds="[0,0][400,50]"/></hierarchy>')
+ONE_LABEL = ('<hierarchy rotation="0"><android.widget.TextView class="android.widget.TextView" '
+             'text="{}" content-desc="" resource-id="" bounds="[0,0][400,50]"/></hierarchy>')
 
 
 @pytest.fixture
-def account_screen(monkeypatch):
-    """An Optics session whose Android page source says only "Account Not Found"."""
-    server = AppiumServer(page=ACCOUNT_NOT_FOUND)
+def account_screen(monkeypatch, request):
+    """An Optics session whose Android page source says only "Account Not Found", unless the test names another label."""
+    server = AppiumServer(page=ONE_LABEL.format(getattr(request, "param", "Account Not Found")))
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
     optics = Optics()
     optics.setup(config={"driver_sources": [{"appium": {"enabled": True, "url": "http://appium.test:4723",
@@ -123,8 +123,25 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
     assert (caught.value.code, caught.value.message) == (Code.E0401, f"Element '{text}' is visible but expected invisible.")
 
 
-def test_a_presence_check_still_finds_a_close_text(account_screen):
-    assert account_screen.assert_presence("Account Not Fund", "0") is True
+@pytest.mark.parametrize(("account_screen", "text"), [
+    pytest.param("Account Not Found", "Account Not Fund", id="typo"),
+    pytest.param("Submit", "Sumbit", id="swapped-letters"),
+], indirect=["account_screen"])
+def test_a_presence_check_still_finds_a_close_text(account_screen, text):
+    assert account_screen.assert_presence(text, "0") is True
+
+
+@pytest.mark.parametrize(("account_screen", "text"), [
+    pytest.param("Lock", "Unlock", id="opposite-prefix"),
+    pytest.param("Save", "Saved", id="control-not-the-state-it-sets"),
+    pytest.param("Follow", "Following", id="ing-form"),
+    pytest.param("Submit", "Submitted", id="doubled-consonant"),
+    pytest.param("Saved", "Saving", id="two-forms-of-one-verb"),
+], indirect=["account_screen"])
+def test_a_presence_check_fails_for_another_form_of_the_word(account_screen, text):
+    with pytest.raises(OpticsError) as caught:
+        account_screen.assert_presence(text, "0")
+    assert (caught.value.code, caught.value.message) == (Code.E0201, f"'{text}' is not on the screen.")
 
 
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):
