@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from optics_framework.common.logging_config import execution_logger, internal_logger
 from optics_framework.helper import doctor, project_config
 
 IOS_ANSWERS = {
@@ -48,7 +49,13 @@ driver_sources:
   - playwright: {enabled: true, capabilities: {browser: chromium}}
 elements_sources:
   - playwright_find_element: {enabled: true}
+file_log: true
 """
+
+
+def _file_logs() -> list[str]:
+    return [handler.baseFilename for logger in (internal_logger, execution_logger) for handler in logger.handlers
+            if hasattr(handler, "baseFilename")]
 
 def _write_config(tmp_path, answers=None, raw=None) -> str:
     folder = str(tmp_path / "demo")
@@ -98,7 +105,10 @@ class TestValidateProject:
             fh.write(f"test_case,test_step\n{test_cases}\n")
         with open(os.path.join(folder, "modules.csv"), "w", encoding="utf-8") as fh:
             fh.write(f"module_name,module_step,param_1,param_2,param_3,param_4\n{modules}\n")
+        logs_before = _file_logs()
         rows = {row.name: row for row in doctor.validate_project(folder)}
         steps = rows.get("project: steps")
         assert (steps and (steps.status, steps.detail)) == (status and (status, detail))
         assert sorted(os.listdir(folder)) == ["config.yaml", "modules.csv", "test_cases.csv"]
+        # Windows cannot remove a folder holding a file that is still open, so the dry run's logs must be closed.
+        assert _file_logs() == logs_before
