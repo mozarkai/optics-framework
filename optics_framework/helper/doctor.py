@@ -16,6 +16,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import time
+from difflib import get_close_matches
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -29,6 +30,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from optics_framework.common.config_handler import (
+    Config,
     config_from,
     expand_env,
     is_devices_block,
@@ -67,6 +69,7 @@ _SELENIUM_WEBDRIVER = "selenium webdriver"
 _CONFIG_DRIVER = "config: driver"
 _CONFIG_FILE = "config: file"
 _CONFIG_DEVICES = "config: devices"
+_CONFIG_KEYS = "config: keys"
 _BLE_DONGLE = "ble dongle"
 _BLE_DEVICE = "ble paired device"
 _BLE_HOSTS = "ble hosts"
@@ -477,15 +480,38 @@ def _project(folder: str) -> tuple[dict[str, dict], list[Check]]:
     data, problem = _load_project_yaml(folder)
     if problem:
         return {}, [problem]
+    unknown = _unknown_keys(data)
     if not is_devices_block(data.get("devices")):
         ignored = [Check(_CONFIG_DEVICES, "info", "not a devices block, so the run ignores it",
                          "A devices block is a map of identifiers, of which one entry at least holds driver_sources.")]
-        return {"": data}, ignored if "devices" in data else []
+        return {"": data}, (ignored if "devices" in data else []) + unknown
     try:
         config = config_from(data)
     except OpticsError as exc:
-        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml.")]
-    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, []
+        return {}, [Check(_CONFIG_FILE, "fail", exc.message, "Correct this value in config.yaml."), *unknown]
+    return {identifier: config.for_device(identifier).model_dump() for identifier in config.devices}, unknown
+
+
+def _config_keys() -> list[str]:
+    """The top-level keys ``Config`` reads: each field's name and any alias it also takes."""
+    keys = []
+    for name, field in Config.model_fields.items():
+        keys.append(name)
+        alias = field.validation_alias
+        keys.extend(choice for choice in getattr(alias, "choices", [alias]) if isinstance(choice, str))
+    return keys
+
+
+def _unknown_keys(data: dict) -> list[Check]:
+    """A warning that names each top-level key ``Config`` does not read, with the field it resembles: ``Config``
+    drops such a key, so a misspelled setting would look applied."""
+    known = _config_keys()
+    unknown = [str(key) for key in data if key not in known]
+    if not unknown:
+        return []
+    named = [f"{key} (did you mean {close[0]}?)" if (close := get_close_matches(key, known, n=1)) else key
+             for key in unknown]
+    return [Check(_CONFIG_KEYS, "warn", f"Optics ignores {', '.join(named)}", "Fix the spelling of each key, or remove it.")]
 
 
 def validate_project(folder: str) -> list[Check]:
