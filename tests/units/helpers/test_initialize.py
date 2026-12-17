@@ -22,13 +22,18 @@ def _args(name, **kw):
 
 class TestCreateProject:
     @pytest.mark.parametrize("template", [None, "android"])
-    def test_config_keeps_the_project_name_after_the_folder_is_renamed(self, tmp_path, monkeypatch, template):
+    @pytest.mark.parametrize("name, written", [
+        ("checkout$UNSET", "name: checkout$$UNSET\n"),
+        ("ログイン テスト", "name: ログイン テスト\n"),
+    ], ids=["a dollar sign", "a non-Latin script"])
+    def test_config_keeps_the_project_name_as_written_after_the_folder_is_renamed(self, tmp_path, monkeypatch, template, name, written):
         monkeypatch.delenv("UNSET", raising=False)
-        create_project(_args("checkout$UNSET", path=str(tmp_path), template=template))
-        moved = (tmp_path / "checkout$UNSET").rename(tmp_path / "test-script")
+        create_project(_args(name, path=str(tmp_path), template=template))
+        moved = (tmp_path / name).rename(tmp_path / "test-script")
 
+        assert written in (moved / "config.yaml").read_text(encoding="utf-8")
         config = Config(**resolve_config_file(load_project_yaml(str(moved / "config.yaml")), str(moved)))
-        assert config.name == "checkout$UNSET"
+        assert config.name == name
         assert config.driver_sources
 
 
