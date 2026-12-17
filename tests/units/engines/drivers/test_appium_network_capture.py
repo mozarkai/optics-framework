@@ -447,6 +447,41 @@ def test_a_stream_another_tab_opens_keeps_its_later_events_for_that_tab(monkeypa
     optics.close_and_terminate_app()
 
 
+def test_a_redirect_read_after_a_timed_out_body_read_keeps_the_streams_first_url(monkeypatch, tmp_path):
+    fake = FakeChromeDriver()
+    optics = _optics_session(monkeypatch, tmp_path, fake, {**ANDROID, "capture_responses": True})
+    stream = "http://127.0.0.1/api/orders/stream"
+    optics.press_by_coordinates("50", "50")
+
+    # A body read on the first tab times out, with a second tab's stream opening still unread behind it.
+    fake.bodies["slow-body"] = ReadTimeoutError(None, "http://appium.test:4723", "read timed out")
+    fake.push_events(*_fetch_events("slow-body", "http://127.0.0.1/api/orders", status=200, stamp=101.0))
+    fake.perf_batches[-1].append(_cdp_record("tab-2", "Network.requestWillBeSent", {
+        "requestId": "sse-2", "type": "EventSource", "timestamp": 101.5, "request": {"url": stream, "method": "GET"},
+    }))
+    with pytest.raises(OpticsError) as timed_out:
+        optics.wait_for_response("/api/orders", timeout="0")
+    assert timed_out.value.code == Code.E0401
+
+    # The next batch logs the stream's redirect, and a wait on the second tab reads it first.
+    fake.push_events(("Network.requestWillBeSent", {
+        "requestId": "sse-2", "type": "EventSource", "timestamp": 101.6,
+        "request": {"url": "http://127.0.0.1/api/stream-v2", "method": "GET"}, "redirectResponse": {"status": 307},
+    }), webview="tab-2")
+    fake.webview = "tab-2"
+    with pytest.raises(OpticsError) as unarmed:
+        optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="0")
+    assert unarmed.value.code == Code.E0401
+
+    # The stream keeps its first URL, as EventSource.url does.
+    fake.timestamp = 200.0
+    optics.press_by_percentage("50", "50")
+    fake.push_events(_stream_event("sse-2", '{"state": "shipped"}', stamp=201.0))
+    shipped = optics.wait_for_response("/api/orders/stream", method="EVENT", timeout="1")
+    assert shipped == {"url": stream, "event": "message", "data": {"state": "shipped"}, "id": ""}
+    optics.close_and_terminate_app()
+
+
 def test_error_paths_native_screen_unarmed_target_and_dead_session(monkeypatch, tmp_path):
     fake = FakeChromeDriver()
     fake.has_web = False
