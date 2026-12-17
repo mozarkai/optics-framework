@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 import threading
 import xml.etree.ElementTree as ET  # nosec B405
@@ -64,6 +65,15 @@ SECRETS = (
     CLIENT_SECRET, BRACED_PASSWORD, SHORT_BRACED_PASSWORD, BEARER, JWT, str(PIN), str(OTP), FORM_TOKEN, ENCODED_FORM_TOKEN, FIRST_FORM_TOKEN, COOKIE,
     REFUSED_COOKIE, QUOTED_COOKIE, FOLDED_COOKIE,
 )
+
+
+def _leaked(part: str, text: str) -> bool:
+    """Whether ``text`` shows ``part``; digits count only as a whole number, since timestamps, durations and ids also
+    hold digits and can hold the same run by chance."""
+    if not part.isdigit():
+        return part in text
+    return re.search(rf"(?<![\d.]){part}(?!\d)", text) is not None
+
 
 _CONFIG = """\
 driver_sources:
@@ -220,7 +230,7 @@ def test_what_an_api_call_learns_as_a_secret_stays_out_of_every_log_and_report(t
     assert {"internal_logs.log", "junit_output.xml"} <= written.keys()
     # A log line or an event may print a secret escaped, once or more, so each part between backslashes counts.
     parts = {part for secret in SECRETS for part in secret.split("\\")}
-    assert {(name, part) for name, text in written.items() for part in parts if part in text} == set()
+    assert {(name, part) for name, text in written.items() for part in parts if _leaked(part, text)} == set()
     logs = written["internal_logs.log"].replace("\\", "")
     assert '"grant": "****", "token_type": "Bearer", "remember": "true"' in logs
     # Words and an escaped ${name} under a secret-looking key, also echoed from the body or the endpoint or sent quoted
