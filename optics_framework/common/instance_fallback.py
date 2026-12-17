@@ -73,15 +73,22 @@ class InstanceFallback(BaseModel, Generic[T]):
                     f"Attempted to call '{attr}' but no valid instances exist.")
                 return None
             last_exception = None
-            for instance in self.instances:
+            instances = list(self.instances)
+            for position, instance in enumerate(instances):
                 self.current_instance = instance
                 try:
                     method = getattr(instance, attr)
                     return method(*args, **kwargs)
                 except Exception as e:
                     last_exception = e
-                    internal_logger.error(
-                        f"Error calling '{attr}' on {instance}: {e}")
+                    if position + 1 < len(instances):
+                        # A warning, not an error: live and MCP fail a keyword for any error it logs,
+                        # so an error here would fail a call the next instance is about to answer.
+                        internal_logger.warning(
+                            "'%s' failed on %s, trying %s: %s",
+                            attr, type(instance).__name__, type(instances[position + 1]).__name__, e)
+                    else:
+                        internal_logger.error("'%s' failed on %s: %s", attr, type(instance).__name__, e)
             self.current_instance = None
             if last_exception:
                 raise last_exception
