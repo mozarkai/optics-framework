@@ -12,8 +12,16 @@ from optics_framework.common.logging_config import describes_a_secret, is_secret
 LEARNED_SECRET_MIN_LENGTH = 8
 FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
 AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "digest"})
-# A word or phrase under a secret-looking key ("key": "environment") names a thing; a credential mixes in digits, symbols or case.
-PLAIN_WORDS = re.compile(r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:[ ._-](?:[A-Z]?[a-z]+|[A-Z]+))*")
+_WORD_SEPARATOR = re.compile(r"[ ._-]")
+
+
+def _plain_words(text: str) -> bool:
+    """A word or phrase under a secret-looking key ("key": "environment") names a thing; a credential mixes in digits,
+    symbols or case."""
+    return all(
+        word.isascii() and word.isalpha() and (word.islower() or word.isupper() or word.istitle())
+        for word in _WORD_SEPARATOR.split(text)
+    )
 
 
 def scalar_text(value: Any) -> Optional[str]:
@@ -38,7 +46,7 @@ def secret_texts(value: Any, key: str | None = None) -> set[str]:
     # After a scheme, a value is a credential however it reads, all letters included, and whatever its key says of it.
     if scheme.lower() in AUTH_SCHEMES:
         return {text, credential.strip()} if credential.strip() else set()
-    return {text} if names_a_secret(key) and not PLAIN_WORDS.fullmatch(text.strip()) else set()
+    return {text} if names_a_secret(key) and not _plain_words(text.strip()) else set()
 
 
 def _under_secret_keys(value: Any) -> list[Any]:
@@ -61,15 +69,15 @@ def named_texts(value: Any) -> set[str]:
     secret hold. Inside an object, a list counts as a list of secrets when one of its items names one, and each of its
     items is then judged the same way.
     """
+    if not isinstance(value, (list, dict)):
+        text = scalar_text(value)
+        return set() if text is None else {text}
     if isinstance(value, list):
         return {text for item in value for text in named_texts(item)}
     # Keys that name a secret but hold no text ({"refresh_token": null}) name none, so the object stays a secret whole.
     if found := {text for item in _under_secret_keys(value) for text in named_texts(item)}:
         return found
-    if isinstance(value, dict):
-        return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
-    text = scalar_text(value)
-    return set() if text is None else {text}
+    return {text for key, item in value.items() if not describes_a_secret(str(key)) for text in named_texts(item)}
 
 
 def _form_view(body: Any, content_type: str) -> Any:

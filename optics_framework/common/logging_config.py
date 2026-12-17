@@ -339,25 +339,29 @@ _URL_ESCAPES: tuple[Callable[[str], str], ...] = (_requote_uri, quote_plus, func
 _PERCENT_TRIPLET = re.compile(r"%[0-9A-F]{2}")
 # As XML and HTML write text and an attribute, one table per writer; an attribute holds a tab, line feed or carriage
 # return only as a reference.
-_TEXT_ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
-_ATTRIBUTE_ENTITIES = _TEXT_ENTITIES | {'"': "&quot;"}
-_DECIMAL_CONTROL_REFS = {"\t": "&#9;", "\n": "&#10;", "\r": "&#13;"}
-_HEX_CONTROL_REFS = {"\t": "&#x9;", "\n": "&#xA;", "\r": "&#xD;"}
+_AMP_LT = {"&": "&amp;", "<": "&lt;"}
+_TEXT_ENTITIES = _AMP_LT | {">": "&gt;"}
+_QUOTE = {'"': "&quot;"}
+_ATTRIBUTE_ENTITIES = _TEXT_ENTITIES | _QUOTE
+_DECIMAL_CR = {"\r": "&#13;"}
+_HEX_CR = {"\r": "&#xD;"}
+_DECIMAL_CONTROL_REFS = {"\t": "&#9;", "\n": "&#10;"} | _DECIMAL_CR
+_HEX_CONTROL_REFS = {"\t": "&#x9;", "\n": "&#xA;"} | _HEX_CR
 _ENTITIES: tuple[dict[int, str], ...] = tuple(str.maketrans(table) for table in (
     _TEXT_ENTITIES,  # XML and HTML text
-    {"&": "&amp;", "<": "&lt;"},  # text from a writer that escapes only what XML requires
-    _TEXT_ENTITIES | {"\r": "&#13;"},  # lxml text
-    _TEXT_ENTITIES | {"\r": "&#xD;"},  # canonical XML text
+    _AMP_LT,  # text from a writer that escapes only what XML requires
+    _TEXT_ENTITIES | _DECIMAL_CR,  # lxml text
+    _TEXT_ENTITIES | _HEX_CR,  # canonical XML text
     _ATTRIBUTE_ENTITIES,  # an attribute: ElementTree, lxml, UiAutomator
     _ATTRIBUTE_ENTITIES | _DECIMAL_CONTROL_REFS,  # libxml2, lxml, UiAutomator's KXmlSerializer, minidom
-    _ATTRIBUTE_ENTITIES | {"\t": "&#09;", "\n": "&#10;", "\r": "&#13;"},  # ElementTree
+    _ATTRIBUTE_ENTITIES | {"\t": "&#09;", "\n": "&#10;"} | _DECIMAL_CR,  # ElementTree
     _ATTRIBUTE_ENTITIES | _HEX_CONTROL_REFS,  # .NET
-    {"&": "&amp;", "<": "&lt;", '"': "&quot;"} | _HEX_CONTROL_REFS,  # canonical XML attribute
-    {"&": "&amp;", '"': "&quot;"},  # a browser's outerHTML
-    _TEXT_ENTITIES | {'"': "&quot;", "'": "&#x27;"},  # Python's html.escape
+    _AMP_LT | _QUOTE | _HEX_CONTROL_REFS,  # canonical XML attribute
+    {"&": "&amp;"} | _QUOTE,  # a browser's outerHTML
+    _ATTRIBUTE_ENTITIES | {"'": "&#x27;"},  # Python's html.escape
     _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"},  # Go's html.EscapeString
     _TEXT_ENTITIES | {'"': "&#34;", "'": "&#39;"} | _HEX_CONTROL_REFS,  # Go's xml.EscapeText
-    _TEXT_ENTITIES | {'"': "&quot;", "'": "&apos;"},  # XML that escapes every quote
+    _ATTRIBUTE_ENTITIES | {"'": "&apos;"},  # XML that escapes every quote
 ))
 
 
