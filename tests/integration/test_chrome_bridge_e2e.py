@@ -1444,8 +1444,11 @@ def test_a_killed_run_leaves_nothing_on_the_tab_of_the_user(bridge, user_tab):
     assert bridge.value(user_tab, REACHES_ITS_SERVER) is True
 
 
-def test_a_tab_handed_back_while_dialogs_are_being_armed_keeps_no_debugger(bridge, user_tab):
+@pytest.mark.parametrize("capture", [False, True], ids=["alone", "while its response capture ends"])
+def test_a_tab_handed_back_while_dialogs_are_being_armed_keeps_no_debugger(bridge, user_tab, capture):
     tab = {"tabId": bridge.client.request("tabs.active", {}, timeout_s=5)["tab"]["id"]}
+    if capture:
+        bridge.client.request("network.arm", tab, timeout_s=10)
     # a busy page holds the arm open
     bridge.value(user_tab, "setTimeout(() => { const until = Date.now() + 1000; while (Date.now() < until); })")
     with ThreadPoolExecutor(1) as pool:

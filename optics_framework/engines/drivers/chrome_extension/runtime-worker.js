@@ -620,6 +620,8 @@ async function tabSelect(params) {
 async function releaseTab(tabId) {
   const state = tabStates.get(tabId);
   if (!state) return;
+  // first, so that an arm still on its way sees it, whatever the rest waits for
+  state.released = true;
   if (state.policy) await applyPolicy(tabId, null).catch(() => {});
   await disarmNetwork(tabId);
   await dropHolds(tabId);
@@ -1580,8 +1582,7 @@ function dialogPolicy(params) {
   return params.promptText === undefined ? { accept: params.accept } : { accept: params.accept, promptText: params.promptText };
 }
 
-async function applyPolicy(tabId, policy) {
-  const state = tabState(tabId);
+async function applyPolicy(tabId, policy, state = tabState(tabId)) {
   if (policy) await pinPageEvents(tabId);
   else await unpinPageEvents(tabId);
   if (policy && !controlEnabled) {
@@ -1589,8 +1590,8 @@ async function applyPolicy(tabId, policy) {
     await unpinPageEvents(tabId);
     failPaused();
   }
-  if (policy && tabStates.get(tabId) !== state) {
-    // the tab was handed back while the pin waited, so the release found no policy to take off
+  if (policy && state.released) {
+    // the tab was handed back meanwhile, and the release found no policy to take off
     if (!tabStates.get(tabId)?.policy) await unpinPageEvents(tabId);
     fail('no_tab', `Tab ${tabId} was handed back before its dialogs were armed.`, { tabId });
   }
@@ -1600,12 +1601,13 @@ async function applyPolicy(tabId, policy) {
 
 async function dialogArm(params) {
   const tab = await resolveTab(params);
+  const state = tabState(tab.id);
   const policy = dialogPolicy(params);
   const open = await blockingDialog(tab.id);
   if (open) {
     throw dialogOpenError(tab.id, dialogBrief(open), 'It opened before Handle Dialogs, and Chrome lets the extension answer only dialogs that open after it. Answer it in the browser or reload the tab, then run Handle Dialogs again.');
   }
-  await applyPolicy(tab.id, policy);
+  await applyPolicy(tab.id, policy, state);
   return { armed: true, accept: policy.accept };
 }
 
