@@ -683,6 +683,40 @@ def test_a_dropdown_option_that_is_also_one_of_its_locators_is_not_pressed_throu
     assert run_project(project, use_printer=False) is True
 
 
+def test_live_and_sdk_show_the_backup_that_pressed_the_button(tmp_path):
+    import yaml
+    from optics_framework.helper.live import ActionStatus, LiveController
+    from optics_framework.helper.live_tui import LiveTUI
+
+    project = _project(tmp_path, ["Press Element,${sign_in}"])
+    live = LiveController(project)
+    try:
+        assert live.run_keyword(f"launch_app {STORE_URL}").status == ActionStatus.PASS
+        result = live.run_keyword("press_element element=${sign_in}")
+        assert result.status == ActionStatus.PASS, result.message
+        rendered = "".join(text for _, text in LiveTUI._render_entry(result))
+        assert "locator 2 of 2" in rendered
+        assert "'#stale-sign-in-id' missed" in rendered
+    finally:
+        live.teardown()
+
+    with Optics({**yaml.safe_load(CONFIG), "execution_output_path": str(tmp_path)}) as sdk:
+        sdk.launch_app(STORE_URL)
+        sdk.press_element(["css=#stale", "Sign in"])
+        row, = sdk.locator_health()
+        assert (row["keyword"], row["locator"], row["missed"][0]["locator"]) == ("press_element", "Sign in", "css=#stale")
+        assert "css=#stale" in sdk.locator_health_summary()[0]
+
+
+def test_tree_shows_the_rescued_step_and_its_health_with_file_logging_off(tmp_path, cli):
+    project = _project(tmp_path, ["Press Element,${sign_in}"], config=CONFIG + "file_log: false\n")
+    result = cli("execute", project, "--output", "tree")
+    assert result.returncode == 0, result.stderr
+    assert "locator 2 of 2" in result.stdout
+    assert "Locator health:" in result.stdout
+    assert "#stale-sign-in-id" in result.stdout
+
+
 @pytest.mark.parametrize("runner", ["test_runner", "pytest"])
 def test_a_step_that_passes_on_a_later_value_names_the_value_that_missed(tmp_path, cli, runner):
     project = _project(
@@ -2009,6 +2043,8 @@ def test_generated_suite_clicks_the_second_locator(tmp_path, framework, extensio
                             capture_output=True, text=True, timeout=90, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+    assert "Locator health:" in result.stdout
+    assert "#stale" in result.stdout
 
 
 def _require_browser(name):
