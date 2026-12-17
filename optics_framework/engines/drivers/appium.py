@@ -1473,12 +1473,20 @@ class Appium(DriverInterface):
         self, element: Any, direction: str, swipe_length: int, event_name: Optional[str]
     ) -> None:
         self._require_driver()
-        location, swipe_length, size = element.location, int(swipe_length), element.size
+        swipe_length = int(swipe_length)
         if not (unit := _swipe_unit(direction)):
             return
         ux, uy = unit
-        start = (location["x"] + abs(uy) * (size["width"] // 2), location["y"] + abs(ux) * (size["height"] // 2))
-        end = (start[0] + ux * swipe_length, start[1] + uy * swipe_length)
+        part = self._visible_part(element)
+        start = (part["x"] + part["width"] // 2, part["y"] + part["height"] // 2)
+        end = self._inside_app(start[0] + ux * swipe_length, start[1] + uy * swipe_length)
+        if end == start:
+            # Outside _run_touch_swipe, which swallows a W3C failure on purpose: a swipe that cannot
+            # travel is the caller's mistake, and reporting it as done would hide the step that follows.
+            raise OpticsError(
+                Code.E0401,
+                message=f"No room to swipe {direction} from the element: it already reaches that edge of the app.",
+            )
         self._run_touch_swipe(start, end, hold_s=0.2, release_s=0.2, event_name=event_name)
 
     @supported_on(*POINTER)
@@ -1664,6 +1672,12 @@ class Appium(DriverInterface):
     def app_area(self) -> dict:
         """The rect that percentages are of: the viewport, or the app's active window."""
         return self.app_areas()[0]
+
+    def _inside_app(self, x: int, y: int) -> tuple[int, int]:
+        """A point pulled back inside the app's area, so a gesture that starts near an edge stays on the screen."""
+        area = self.app_area()
+        right, bottom = area["x"] + area["width"] - 1, area["y"] + area["height"] - 1
+        return max(area["x"], min(int(x), right)), max(area["y"], min(int(y), bottom))
 
     @supported_on(*DESKTOP)
     def window_titles(self) -> list[str]:
