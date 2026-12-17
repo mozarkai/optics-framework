@@ -536,7 +536,7 @@ def _check_vars(action: Action, elements: Mapping[str, Any] | None) -> None:
         return
     params = action.params.values() if isinstance(action.params, Mapping) else action.params
     for value in (action.target, action.text, action.until, *params):
-        for name in (ref.name for ref in var_refs(str(value))):
+        for name in (ref.name for ref in var_refs(str(value)) if not ref.escaped):
             if name.strip() not in elements:
                 raise _invalid(f"${{{name}}} is not a named element; named elements: {', '.join(elements) or 'none'}")
 
