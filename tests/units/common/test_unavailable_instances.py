@@ -1,8 +1,10 @@
 """A fallback skips a failed session, but a failed call can recover."""
+import asyncio
 from unittest.mock import Mock
 
 import pytest
 
+from optics_framework.common.async_utils import run_async
 from optics_framework.common.error import Code, OpticsError
 from optics_framework.common.instance_fallback import InstanceFallback
 
@@ -71,3 +73,53 @@ def test_driver_recognizes_its_own_session_failure():
     with fallback.routed_to(fallback.instances[0]), pytest.raises(OpticsError) as caught:
         fallback.read()
     assert caught.value.code == Code.E0106
+
+
+def test_operation_budget_timeout_does_not_disable_driver():
+    driver = Mock()
+    pending = asyncio.Event().wait()
+    with pytest.raises(OpticsError) as timeout:
+        run_async(pending, timeout=0)
+    assert timeout.value.code == Code.E0102
+    driver.is_element_enabled.side_effect = [timeout.value, True]
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError) as first:
+        fallback.is_element_enabled()
+    assert first.value is timeout.value
+    assert fallback.is_element_enabled() is True
+
+
+def test_launch_timeout_still_disables_driver():
+    driver = Mock()
+    driver.launch_app.side_effect = OpticsError(Code.E0102, cause=TimeoutError())
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError):
+        fallback.launch_app()
+    with pytest.raises(OpticsError):
+        fallback.read()
+    driver.read.assert_not_called()
+
+
+def test_explicit_launch_can_restore_a_lost_session():
+    driver = Mock()
+    driver.go_back.side_effect = [OpticsError(Code.E0106), "ok"]
+    fallback = InstanceFallback([driver])
+    with pytest.raises(OpticsError):
+        fallback.go_back()
+    with pytest.raises(OpticsError):
+        fallback.go_back()
+    driver.go_back.assert_called_once()
+    assert fallback.launch_app() is driver.launch_app.return_value
+    assert fallback.go_back() == "ok"
+
+
+def test_terminate_still_reaches_the_failed_resource_owner():
+    owner, other = Mock(), Mock()
+    owner.read.side_effect = OpticsError(Code.E0106)
+    fallback = InstanceFallback([owner, other])
+    assert fallback.read() is other.read.return_value
+    fallback.terminate()
+    owner.terminate.assert_called_once()
+    other.terminate.assert_not_called()
+    assert fallback.read() is other.read.return_value
+    owner.read.assert_called_once()

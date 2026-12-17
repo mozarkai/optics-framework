@@ -11,8 +11,14 @@ from optics_framework.common.logging_config import internal_logger
 T = TypeVar("T")
 
 
-def _unavailable_code(instance: object, error: Exception) -> Code | None:
+_LAUNCH_METHODS = ("launch_app", "launch_other_app")
+
+
+def _unavailable_code(instance: object, attr: str, error: Exception) -> Code | None:
     if isinstance(error, OpticsError) and error.code in (Code.E0102, Code.E0106):
+        # run_async also reports an operation exceeding its budget as E0102.
+        if error.code == Code.E0102 and attr not in _LAUNCH_METHODS and isinstance(error.__cause__, TimeoutError):
+            return None
         return error.code
     # Ask only this driver. Another backend may treat the same exception as fatal.
     recognizes = getattr(type(instance), "is_dead_session_error", None)
@@ -82,6 +88,11 @@ class InstanceFallback(BaseModel, Generic[T]):
                 release()
         self.on_end = []
 
+    def _can_dispatch(self, instance: T, attr: str) -> bool:
+        # A lost session may still own resources or be reopened by an explicit launch.
+        code = self.unavailable.get(id(instance))
+        return code is None or attr == "terminate" or (code == Code.E0106 and attr in _LAUNCH_METHODS)
+
     def __getattr__(self, attr):
         def fallback_method(*args, **kwargs):
             if self.session_ended:
@@ -92,19 +103,22 @@ class InstanceFallback(BaseModel, Generic[T]):
                 return None
             last_exception = None
             for instance in self.instances:
-                if id(instance) in self.unavailable:
+                if not self._can_dispatch(instance, attr):
                     continue
                 self.current_instance = instance
                 try:
                     method = getattr(instance, attr)
-                    return method(*args, **kwargs)
+                    result = method(*args, **kwargs)
+                    if attr in _LAUNCH_METHODS:
+                        self.unavailable.pop(id(instance), None)
+                    return result
                 except Exception as e:
                     last_exception = e
-                    code = _unavailable_code(instance, e)
+                    code = _unavailable_code(instance, attr, e)
                     if code is not None:
                         self.unavailable[id(instance)] = code
                         internal_logger.warning(
-                            f"Skipping {type(instance).__name__} for the rest of this session: {e}")
+                            f"Skipping {type(instance).__name__} for subsequent operations: {e}")
                         continue
                     internal_logger.error(
                         f"Error calling '{attr}' on {instance}: {e}")
