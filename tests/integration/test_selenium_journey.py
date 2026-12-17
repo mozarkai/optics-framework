@@ -579,7 +579,8 @@ def test_background_responses_cannot_satisfy_an_active_page_wait(tmp_path, brows
 def test_url_globs_include_the_query_and_respect_path_boundaries(tmp_path, browser_server, shop):
     project = _network_project(tmp_path, browser_server, shop, [
         _step("Execute Script", "fetch('/api/deep/orders?mode=full').then(response => response.text())"),
-        f"Wait For Response,{shop}/*/orders?mode=full,timeout=1",
+        # The fetch is not awaited, so this wait must last until its response is in for the failure to list it.
+        f"Wait For Response,{shop}/*/orders?mode=full,timeout=3",
     ])
     assert run_project(project, use_printer=False) is False
     assert f"GET 200 {shop}/api/deep/orders" in _failure(project)
