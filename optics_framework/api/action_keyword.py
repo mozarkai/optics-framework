@@ -178,7 +178,9 @@ def _unsupported(error: Exception) -> bool:
     return isinstance(error, OpticsError) and error.code == Code.E0105
 
 
-def _raise_option_not_found(dropdown_element: str, option: str, interactive: List[dict]) -> None:
+def _raise_option_not_found(
+    dropdown_element: str, option: str, interactive: List[dict], cause: Optional[BaseException] = None
+) -> None:
     """
     helper for `select_dropdown_option()
     """
@@ -187,6 +189,7 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
     ]
     raise ElementNotFound(
         option,
+        cause=cause,
         hint=f"Available options in '{dropdown_element}': {available_texts}",
     )
 
@@ -1141,8 +1144,9 @@ class ActionKeyword:
         behind it) until `option` appears or the list stops changing. Raises `OpticsError`
         (`E0201``) if `option` is never found within `timeout` seconds.
 
-        Falls back to a single-screen check (no scrolling) when page source, or a list-like
-        container, isn't available.
+        Presses `option` as Press Element does when page source, or a list-like container,
+        isn't available; a web driver scrolls it into view, in its list or in the page, within
+        the driver's element timeout (`timeout` applies only to scrolling a list).
 
         Assumption: opened dropdown list is opened in such a way that the topmost option is
         visible on the screen
@@ -1165,20 +1169,21 @@ class ActionKeyword:
             return
 
         after = self._safe_get_interactive_elements()
-        if after is None:
-            # page source is unsupported by this setup so we click blindly on the option without any checks
+        if after is not None:
+            before_xpaths = {el.get("xpath") for el in (before or []) if isinstance(el, dict)}
+            new_elements = [
+                el for el in after if isinstance(el, dict) and el.get("xpath") not in before_xpaths
+            ]
+            container = _find_dropdown_container(new_elements)
+            if container is not None:
+                self._scroll_dropdown_until_found(element, option, container, float(timeout), event_name=event_name)
+                return
+        try:
             self.press_element(option, event_name=event_name)
-            return
-
-        before_xpaths = {el.get("xpath") for el in (before or []) if isinstance(el, dict)}
-        new_elements = [
-            el for el in after if isinstance(el, dict) and el.get("xpath") not in before_xpaths
-        ]
-        container = _find_dropdown_container(new_elements)
-        if container is None:
-            _raise_option_not_found(element, option, after)
-
-        self._scroll_dropdown_until_found(element, option, container, float(timeout), event_name=event_name)
+        except OpticsError as e:
+            if after is None or e.code != Code.E0201:
+                raise
+            _raise_option_not_found(element, option, after, cause=e)
 
     def _find_option_element(self, option: str, timeout: str = _DROPDOWN_OPTION_CHECK_TIMEOUT) -> bool:
         """
