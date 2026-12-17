@@ -154,7 +154,8 @@ def _launcher_env(stamp: dict[str, str]) -> list[tuple[str, str]]:
 def _launcher_source(stamp: dict[str, str]) -> str:
     env = _launcher_env(stamp)
     if platform_key() == "win32":
-        lines = ["@echo off", *(f'set "{k}={v.replace("%", "%%")}"' for k, v in env)]
+        # cmd.exe reads a batch file in the console code page; the file is UTF-8, so a non-ASCII path needs 65001.
+        lines = ["@echo off", "chcp 65001 >nul", *(f'set "{k}={v.replace("%", "%%")}"' for k, v in env)]
         lines.append(f'"{stamp["python"].replace("%", "%%")}" -P -m {_HOST_MODULE} %*')
     else:
         lines = ["#!/bin/sh", "# Written by Optics Chrome Bridge setup.", *(f"export {k}={shlex.quote(v)}" for k, v in env)]
