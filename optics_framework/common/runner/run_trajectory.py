@@ -77,8 +77,7 @@ class RunTrajectory:
         name = "_".join(run.keyword.name.split()).lower()
         short = self._note_secrets(name, run, before, after)
         self._short |= short
-        outer = run.calls[0].method
-        ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.method is not outer)]
+        ran = [(name, run.keyword.params), *((c.method.__name__, _as_params(c)) for c in run.calls if c.nested)]
         self._builder.agent(
             f"{where}{_hide(run.label, short)}", [(called, {"params": [_hide(str(p), short) for p in params]}) for called, params in ran],
             _hide("\n".join(lines), short), time.time(), deterministic=True, heals=[_hide_in_heal(heal, short) for heal in run.heals],
@@ -101,7 +100,7 @@ class RunTrajectory:
             bound = inspect.signature(call.method).bind_partial(*call.args, **call.kwargs).arguments
             typed = bound.get(TYPED_VALUE_PARAMS.get(call.method.__name__, ""))
             value = utils.without_prefix(str(typed or ""), SENSITIVE_PREFIX)
-            if call.method is not method:
+            if call.nested:
                 # the screen a step of a loop or a module typed into was never read
                 unknown.add(value)
                 continue

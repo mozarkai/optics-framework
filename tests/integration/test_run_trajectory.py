@@ -105,10 +105,13 @@ def test_each_step_of_a_run_on_two_devices_shows_its_own_screen_and_one_that_nev
     ([("Enter Text", "#email", "zq9 raw ${missing}")], [[]]),
     ([("Press Element", "Obsolete button", "zq9 chosen")], [["press_element"]]),
     ([("Press Element", "Obsolete button", "zq9")], [["press_element"]]),
+    ([("Enter Text", "Obsolete field", "zq9")], [["enter_text"]]),
+    ([("Run Loop", "Outer", "1")], [["run_loop", "run_loop", "press_element", "enter_text"]]),
 ], ids=["typed by a step of a loop", "refused before the keyword ran", "named by the error of a step with no screen",
         "as short as a pin", "as short as a pin in a loop",
         "the step closed the app", "typed into the first of two fallback fields", "self-heal typed it into another field",
-        "named by the error of a step that never ran", "self-heal chose it itself", "self-heal chose one as short as a pin"])
+        "named by the error of a step that never ran", "self-heal chose it itself", "self-heal chose one as short as a pin",
+        "self-heal typed one as short as a pin into another field", "typed by a loop inside a loop"])
 def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, model, monkeypatch, steps, shown):
     keyword, *_, value = steps[-1]
     healed_by = ["#password", "<value>"]
@@ -120,6 +123,7 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     (tmp_path / "elements.csv").write_text("Element_Name,Element_ID,Element_ID_2\nfields,#password,#email\n")
     with (tmp_path / "modules.csv").open("w") as modules:
         modules.write("module_name,module_step,param_1,param_2,param_3\nLogin,Press Element,#email,,\nLogin,Enter Text,#password,${value},\n")
+        modules.write("Outer,Run Loop,Login,${value},zq9 deep\n")
         modules.write(f"Steps,Launch App,{STORE},,\n")
         modules.writelines(",".join(["Steps", *step, *[""] * (4 - len(step))]) + "\n" for step in steps)
     typed = ActionKeyword.enter_text
@@ -143,6 +147,20 @@ def test_a_typed_value_stays_out_of_the_trajectory_when(tmp_path, chromium, mode
     assert [[call["function_name"] for call in step.get("tool_calls", [])] for step in document["steps"][2:-1]] == shown
     assert "zq9" not in text
     assert ("${missing}" in text) == ("${missing}" in value)
+
+
+@pytest.mark.parametrize("steps", [
+    [("Enter Text", "#email", "asha@example.com")],
+    [("Press Element", "#email"), ("Enter Text Using Keyboard", "asha@example.com")],
+], ids=["into a field", "into the field in focus"])
+def test_a_value_typed_into_an_ordinary_field_stays_readable(tmp_path, chromium, steps):
+    folder = _project(tmp_path, [SIGN_IN[0], *steps])
+
+    assert run_project(folder, use_printer=False) is True
+
+    typed = json.loads((tmp_path / "execution_output" / "trajectory.json").read_text())["steps"][-2]
+    assert typed["tool_calls"][0]["arguments"]["params"][-1] == "asha@example.com"
+    assert '= "asha@example.com"' in typed["observation"]["results"][0]["content"]
 
 
 @pytest.mark.parametrize(("run", "config"), [

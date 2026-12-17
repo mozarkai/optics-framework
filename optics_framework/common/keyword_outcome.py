@@ -38,6 +38,7 @@ class Call:
     method: Callable[..., Any]
     args: list[Any]
     kwargs: dict[str, Any]
+    nested: bool = False  # ran inside a loop, a condition or a module
 
 
 @dataclass
@@ -99,11 +100,11 @@ def timed(strategy: object, seconds: float) -> None:
         o.lookup_s[label] = o.lookup_s.get(label, 0.0) + seconds
 
 
-def called(method: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]) -> None:
+def called(method: Callable[..., Any], args: list[Any], kwargs: dict[str, Any], *, nested: bool = False) -> None:
     """note a keyword that is about to run, one inside a loop or a module too."""
     o = _outcome.get()
     if o is not None:
-        o.calls.append(Call(method, args, kwargs))
+        o.calls.append(Call(method, args, kwargs, nested))
 
 
 def act_failed() -> None:

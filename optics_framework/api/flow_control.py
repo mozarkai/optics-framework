@@ -480,7 +480,7 @@ class FlowControl:
             positional, named = step_arguments(method, combo, elements)
             bind_params(keyword, method, positional, named)
             execution_logger.info(f"Executing {keyword} with params: {positional} {named or ''}".rstrip())
-            keyword_outcome.called(method, positional, named)
+            keyword_outcome.called(method, positional, named, nested=True)
             return utils.call_and_store(elements, method, positional, named, store_as)[0]
 
         return fallback.run(step_candidates(method, params, elements), attempt, f"keyword '{keyword}'")
