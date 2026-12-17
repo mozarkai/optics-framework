@@ -344,10 +344,13 @@ class Playwright(DriverInterface):
 
     def validate_case_isolation(self) -> None:
         persistent = next((key for key in ("app", "profile", "user_data_dir") if self._setting(key, None)), None)
-        if setting := ("url" if self.config.get("url") else persistent):
+        if persistent:
             raise OpticsError(
-                Code.E0501, f"case_isolation needs a locally launched, nonpersistent Playwright browser (remove {setting}).",
+                Code.E0501, f"case_isolation needs a nonpersistent Playwright browser (remove {persistent}).",
             )
+        remote = self._remote()
+        if remote and remote.context == "existing":
+            raise OpticsError(Code.E0501, "case_isolation needs a new Playwright context (remove context: existing).")
 
     def start_isolated_case(self) -> None:
         budget = self._launch_budget_s() + self._action_timeout_s() + self.TRACE_EXPORT_TIMEOUT_S

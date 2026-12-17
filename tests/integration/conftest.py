@@ -1,4 +1,5 @@
 """Fixtures that several integration modules share."""
+import asyncio
 import functools
 import http.server
 import os
@@ -145,3 +146,57 @@ def shop():
     """The local HTTP shop for the network journeys, fresh for each test."""
     with serve_shop() as url:
         yield url
+
+
+@pytest.fixture(scope="module")
+def full_chromium():
+    """Skip where only the headless shell is installed: it names itself HeadlessChrome in its client hints."""
+    playwright_api = pytest.importorskip("playwright.async_api")
+
+    async def launch():
+        async with playwright_api.async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True, channel="chromium")
+            await browser.close()
+    try:
+        asyncio.run(launch())
+    except Exception as e:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"the full Chromium build is not installed for Playwright: {e}")
+
+
+@pytest.fixture
+def remote_headless_chromium(tmp_path, full_chromium):
+    """A headless Chromium started on its own, and the debugging url a remote browser entry points at."""
+    playwright_api = pytest.importorskip("playwright.async_api")
+
+    async def executable():
+        async with playwright_api.async_playwright() as pw:
+            return pw.chromium.executable_path
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    browser = subprocess.Popen(
+        [asyncio.run(executable()), "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}",
+         f"--user-data-dir={tmp_path / 'remote-profile'}", "--use-mock-keychain", "--password-store=basic", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as ready:
+                if ready.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        else:
+            if os.environ.get("CI"):
+                pytest.fail("a headless Chromium would not open its debugging port")
+            pytest.skip("a headless Chromium would not open its debugging port")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        browser.terminate()
+        try:
+            browser.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait()
