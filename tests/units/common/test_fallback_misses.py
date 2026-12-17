@@ -185,6 +185,22 @@ def test_locator_health_summary_and_advice(entries, expected):
     assert health.summary_lines() == expected
 
 
+def test_an_unnamed_keyword_argument_keeps_the_css_prefix_but_not_the_parameter_name():
+    def press_element(element):
+        if element != "css=#active":
+            raise ElementNotFound(element)
+        keyword_outcome.looked(object(), True)
+
+    def call(combo):
+        args, kwargs = step_arguments(press_element, combo, ElementData())
+        press_element(*args, **kwargs)
+
+    with keyword_outcome.capture() as outcome:
+        fallback.run([["element=css=#gone", "element=css=#active"]], call, "press_element")
+    use, = outcome.locators
+    assert (use.locator, use.missed[0].locator) == ("css=#active", "css=#gone")
+
+
 def test_locator_health_masks_secrets_in_step_extra_and_summary():
     ElementData().add_element("pin", "@:SecretLocator99")
     use = LocatorUse("pin", "id=SecretLocator99-new", 2, 2, (Missed("id=SecretLocator99-old", 1, "E0201", 0.6),))

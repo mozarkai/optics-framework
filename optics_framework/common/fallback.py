@@ -182,6 +182,7 @@ class _Ladder:
         self._started = 0.0
         # Read now: a nested step (Run Loop, Condition) names its own elements while this one runs.
         self._names = test_context.element_names.get({})
+        self.names_by_slot: dict[int, str] = {}
 
     def __iter__(self) -> Iterator[Combo]:
         for combo in combinations(self.candidates):
@@ -252,14 +253,14 @@ class _Ladder:
             if other < place and not self._elsewhere(miss, position):
                 seconds[other] = seconds.get(other, 0.0) + miss.seconds
                 codes[other] = miss.code
-        locator = self._locator(value)
+        locator = self._locator(value, position)
         return keyword_outcome.LocatorUse(
             element=self._names.get(locator),
             locator=locator,
             position=place + 1,
             of=len(values),
             missed=tuple(
-                keyword_outcome.Missed(self._locator(values[other]), other + 1, codes[other], round(spent, 3))
+                keyword_outcome.Missed(self._locator(values[other], position), other + 1, codes[other], round(spent, 3))
                 for other, spent in seconds.items()
             ),
         )
@@ -272,13 +273,14 @@ class _Ladder:
         matching any text (``_owners``)."""
         if not miss.locators:
             return False
-        looked = [self._locator(value) for value in miss.looked or miss.combo]
-        shapes = [self._shape(value) for value in miss.combo]
+        written = [self._locator(value, slot) for slot, value in enumerate(miss.combo)]
+        looked = [str(value) for value in miss.looked] if miss.looked else written
+        shapes = [self._shape(value) for value in written]
         return all((owners := _owners(looked, shapes, locator)) and position not in owners for locator in miss.locators)
 
-    def _shape(self, value: Any) -> tuple[str, ...]:
+    @staticmethod
+    def _shape(text: str) -> tuple[str, ...]:
         """The text around each inline ``${var}`` of ``value``, which is filled in only when the step runs."""
-        text = self._locator(value)
         parts, pos = [], 0
         for ref in utils.var_refs(text):
             if not ref.escaped:
@@ -286,10 +288,12 @@ class _Ladder:
                 pos = ref.end
         return (*parts, text[pos:])
 
-    def _locator(self, value: Any) -> str:
+    def _locator(self, value: Any, position: int) -> str:
         """The locator a value holds: ``key=${name}`` steps pass ``key=<locator>``."""
         text = str(value)
         key, _, rest = text.partition("=")
+        if self.names_by_slot.get(position) == key.strip():
+            return rest.strip(" ")
         return rest if text not in self._names and rest in self._names and key.isidentifier() else text
 
     def exhausted(self) -> FallbackExhausted:
@@ -330,12 +334,14 @@ def _step_context(ladder: _Ladder, element_pool: Sequence[Any] = ()) -> Iterator
     initial = {"element": tuple(element_pool)} if len(element_pool) > 1 else None
     bound_token = test_context.fallback_alternatives.set(initial)
     looked_token = test_context.fallback_looked_for.set([])
+    slots_token = test_context.fallback_named_slots.set(ladder.names_by_slot)
     try:
         # A popup module or a Run Loop step runs its own ladder inside this try and must not reset what it found.
         with poll_wait.trying(ladder.attempt), keyword_outcome.aside():
             keyword_outcome.trying()
             yield
     finally:
+        test_context.fallback_named_slots.reset(slots_token)
         test_context.fallback_looked_for.reset(looked_token)
         test_context.fallback_alternatives.reset(bound_token)
         test_context.fallback_candidates.reset(candidates_token)

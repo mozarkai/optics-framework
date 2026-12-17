@@ -1,6 +1,6 @@
 """Which values of an element missed before a later value passed: per step for the report, and per element for the run."""
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -10,12 +10,18 @@ from optics_framework.common.logging_config import mask_secret_values
 EXTRA_KEY = "fallback"
 
 
+def rescued(uses: Iterable[LocatorUse]) -> list[dict[str, Any]]:
+    """Rows safe to hand to a caller, even after the session and its masking scope end."""
+    rows = [{**asdict(use), "missed": [asdict(miss) for miss in use.missed]} for use in uses if use.missed]
+    return mask_secret_values(rows)
+
+
 def step_extra(uses: Iterable[LocatorUse]) -> dict[str, str]:
     """The keyword event's ``fallback`` field: each element that passed on a later value, as JSON."""
-    rescued = [{**asdict(use), "missed": [asdict(miss) for miss in use.missed]} for use in uses if use.missed]
+    rows = rescued(uses)
     # Masked before json.dumps, whose escapes would hide a secret from the masking at publish. ``missed`` is a list
     # because mask_secret_values does not walk tuples.
-    return {EXTRA_KEY: json.dumps(mask_secret_values(rescued))} if rescued else {}
+    return {EXTRA_KEY: json.dumps(rows)} if rows else {}
 
 
 def rescues(extra: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -101,3 +107,10 @@ class LocatorHealth:
         else:
             advice = f" Put '{passed[0].shown}' first, or fix {dead}."
         return f"Locator health: {label} passed on {passed_text}; {missed_text}.{advice}"
+
+
+def rescue_lines(case: dict) -> Iterator[str]:
+    for row in case.get("fallback", ()):
+        step = row["path"][-1]
+        yield (f"{step['module']} › {step['keyword']}: '{row['missed']}' missed before '{row['passed']}' passed "
+               f"on passing runs {row['passing_runs']} and failing runs {row['failing_runs']}")

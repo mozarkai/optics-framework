@@ -12,6 +12,7 @@ fallback_alternatives: ContextVar[dict[str, Any] | None] = ContextVar("fallback_
 # The fallback try in progress: ``step_arguments`` fills it with each value as the step looks for it, inline ``${name}``
 # filled in. A list the ladder hands out, so a keyword run on another thread still fills the ladder's own.
 fallback_looked_for: ContextVar[list[Any] | None] = ContextVar("fallback_looked_for", default=None)
+fallback_named_slots: ContextVar[dict[int, str] | None] = ContextVar("fallback_named_slots", default=None)
 # Every name that the step in progress stores into, the keywords it runs inside it too; a live session puts them back when it drops the step.
 step_stores: ContextVar[set[str] | None] = ContextVar("step_stores", default=None)
 # A device of a pool run tells the pool each driver session it opens, so the pool can end one its process left open.
