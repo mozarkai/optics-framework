@@ -6,11 +6,12 @@ import itertools
 import operator
 import os
 import re
-from urllib.parse import urlparse, parse_qsl, urljoin
+from urllib.parse import urlencode, urlparse, parse_qsl, urljoin
 import os.path
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 import json
+import math
 from io import StringIO
 import requests
 from optics_framework.common.config_handler import ConfigHandler
@@ -137,6 +138,31 @@ def _body_bytes(body: str, headers: Mapping[str, str]) -> bytes:
         raise OpticsError(Code.E0503, message=f"Content-Type names an unknown charset '{charset}'.") from e
     except UnicodeError as e:  # a codec may fail with more than UnicodeEncodeError, as 'undefined' does
         raise OpticsError(Code.E0503, message=f"The request body cannot be encoded as '{charset}'.") from e
+
+
+def _form_text(api_name: str, fields: Any) -> str:
+    """A mapping body as the fields of a form, encoded as a browser encodes them: a list is one field per item."""
+    if not isinstance(fields, dict):
+        raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not a form: a form body is a mapping of field names to values.")
+    pairs = [
+        (_form_field(api_name, str(name), name), _form_field(api_name, str(name), item))
+        for name, value in fields.items() for item in (value if isinstance(value, list) else [value])
+    ]
+    return urlencode(pairs)
+
+
+def _form_field(api_name: str, name: str, value: Any) -> str:
+    """A form field's text: text as it is, nothing as empty, a number or a boolean as JSON writes it."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, (bool, int, float)) and math.isfinite(value):
+        return json.dumps(value)
+    raise OpticsError(
+        Code.E0403,
+        message=f"The body of API '{api_name}' is not a form: field '{name}' holds neither text, a number, true, false, nothing nor a list of those.",
+    )
 
 
 # A leading zero marks an id or a code ("007"), not a number.
@@ -1408,7 +1434,8 @@ class FlowControl:
         returns what they hold (their JSON, else their text).
 
         An omitted body sends no bytes. Bytes sent without a Content-Type, or under a blank one, go as JSON, and the
-        Content-Type is written into ``headers``, the caller's dict, to say so. A YAML mapping or list is sent as JSON.
+        Content-Type is written into ``headers``, the caller's dict, to say so. A YAML mapping or list is sent as JSON;
+        under a form Content-Type, a mapping goes as form fields.
         Text under a JSON Content-Type is filled with each value escaped inside a JSON string and as it is outside one;
         text that is still not JSON goes as one JSON string, unless the type holds a JSON text per line or record. Text
         under any other Content-Type is filled and sent as written.
@@ -1421,11 +1448,15 @@ class FlowControl:
             headers[self._content_type_name(headers) or "Content-Type"] = media_type
         subtype = media_type.partition("/")[2]
         if not isinstance(written, str):
-            try:
-                text = json.dumps(self._iso_dates(self._resolve_placeholders(written)), allow_nan=False)
-            except (TypeError, ValueError) as e:
-                raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
-            held = json.loads(text)
+            value = self._iso_dates(self._resolve_placeholders(written))
+            if media_type == http_secrets.FORM_MEDIA_TYPE:
+                text = held = _form_text(api_name, value)
+            else:
+                try:
+                    text = json.dumps(value, allow_nan=False)
+                except (TypeError, ValueError) as e:
+                    raise OpticsError(Code.E0403, message=f"The body of API '{api_name}' is not JSON", cause=e)
+                held = json.loads(text)
         elif self._holds_json(media_type):
             text = self._json_body_text(written)
             held, is_json = self._json_or_text(text)
