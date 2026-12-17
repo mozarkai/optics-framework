@@ -406,6 +406,7 @@ class LiveController:
         self.saved = True
         # Every keyword and instruction of the session, passed or failed, for /export; nothing is written until then.
         self.trace = trajectory.Builder()
+        self.exported_steps = 0
         self.driver_type: str = self._enabled_driver_name()
         self.active_target_label: Optional[str] = self._get_target_id_from_config()
 
@@ -1589,7 +1590,14 @@ class LiveController:
         default = os.path.join(self.folder_path, "traces", f"session_{self._session_stamp}")
         target = os.path.abspath(os.path.join(self.folder_path, folder) if folder else default)
         document = self.trace.document(self.session_id, "live", secrets=self._secret_values())
-        return str(trajectory.write(document, target, self.folder_path))
+        path = trajectory.write(document, target, self.folder_path)
+        self.exported_steps = len(self.trace.steps)
+        return str(path)
+
+    @property
+    def unexported_steps(self) -> int:
+        """Trajectory steps added since the last successful ``/export``."""
+        return len(self.trace.steps) - self.exported_steps
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""

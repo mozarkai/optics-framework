@@ -1088,16 +1088,29 @@ class LiveTUI:
                 self._abort_nl()
             self._info("Waiting for the current action before quitting.")
             return True
-        if not self.controller.saved and self.controller.recorded and not self._quit_armed:
+        dropping = self._dropped_by_quit()
+        if dropping and not self._quit_armed:
             self._quit_armed = True
-            self._info(
-                f"{len(self.controller.recorded)} recorded step(s) are unsaved. "
-                "Use /save <test_case> <module_name> to keep them, or /quit again to "
-                "discard and exit."
-            )
+            self._info("; ".join(dropping) + ", or /quit again to discard and exit.")
             return False
         get_app().exit()
         return True
+
+    def _dropped_by_quit(self) -> list[str]:
+        """What quitting now would throw away, one sentence each."""
+        dropping = []
+        if not self.controller.saved and self.controller.recorded:
+            dropping.append(
+                f"{len(self.controller.recorded)} recorded step(s) are unsaved. "
+                "Use /save <test_case> <module_name> to keep them"
+            )
+        unexported = self.controller.unexported_steps
+        if unexported:
+            dropping.append(
+                f"{unexported} trajectory step(s) are not exported. "
+                "Use /export [folder] to keep them"
+            )
+        return dropping
 
     def _open_keyword_browser(self) -> None:
         items = [(kw, kw) for kw in self.controller.keyword_names()]

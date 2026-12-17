@@ -17,6 +17,7 @@ class Controller:
         self.calls = []
         self.saved = True
         self.recorded = []
+        self.unexported_steps = 0
         self.started = asyncio.Event()
         self.release = threading.Event()
         self.loop = asyncio.get_running_loop()
