@@ -72,16 +72,19 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
     """The lookups ``element`` may mean, most specific first."""
     element_type = utils.determine_element_type(element)
     if element_type == "CSS":
-        return [(By.CSS_SELECTOR, utils.without_prefix(element, "css="))]
+        element = element.strip()
+        if (selector := utils.strip_prefix(element, "css=")) is not None:
+            return [(By.CSS_SELECTOR, selector)]
+        # Values like "#Trending", "Cart [3]" or "p.m." look like CSS but are often visible text, as Playwright reads
+        # them. Only the whole text counts, so a selector that misses does not match a page that names it in a sentence.
+        return [(By.CSS_SELECTOR, element), _exact_text(element)]
     if element_type == "XPath":
         return [(By.XPATH, utils.without_prefix(element, utils.XPATH_PREFIX))]
     if element_type != "Text":
         return []
     value = utils.without_prefix(element, "text=")
     literal = utils.xpath_literal(value)
-    # A string function given text() reads only the first text node (the whitespace before an icon, or the words
-    # before an inline child), so each text node is tested on its own.
-    exact = (By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={literal}]]")
+    exact = _exact_text(value)
     if strict:
         return [exact]
     return [
@@ -89,3 +92,10 @@ def _queries(element: str, strict: bool) -> list[tuple[str, str]]:
         (By.ID, value), (By.NAME, value), (By.CLASS_NAME, value), (By.TAG_NAME, value),
         (By.LINK_TEXT, value), (By.PARTIAL_LINK_TEXT, value), (By.CSS_SELECTOR, value), (By.XPATH, value),
     ]
+
+
+def _exact_text(value: str) -> tuple[str, str]:
+    """The rendered elements with a text node that is ``value``, spaces collapsed."""
+    # A string function given text() reads only the first text node (the whitespace before an icon, or the words
+    # before an inline child), so each text node is tested on its own.
+    return By.XPATH, f"{_RENDERED}[text()[normalize-space(.)={utils.xpath_literal(value)}]]"

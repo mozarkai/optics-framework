@@ -15,6 +15,8 @@
     Save draft
   </button>
   <p>Total: <b>3</b> items in cart</p>
+  <button onclick="hit('cart')">Cart [3]</button>
+  <a href="#trending" onclick="hit('tag'); return false">#Trending</a>
   <script>
     function hit(name) { document.getElementById('status').textContent = 'hit ' + name; }
   </script>
