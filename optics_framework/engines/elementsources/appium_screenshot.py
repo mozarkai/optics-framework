@@ -24,5 +24,8 @@ class AppiumScreenshot(EncodedScreenshotSource):
         """Return native PNG bytes via Appium's base64 endpoint, retrying truncated responses from busy remote hubs."""
         if not getattr(self.driver, "can_native_screenshot", lambda: True)():
             raise OpticsError(Code.E0303, message="This TV cannot take a screenshot through Appium; use camera_screenshot")
+        off = getattr(self.driver, "screenshots_off", lambda: None)()
+        if off:
+            raise OpticsError(Code.E0301, message=off)
         driver = self._require_driver()
         return capture_base64_screenshot_bytes(driver.get_screenshot_as_base64, "Appium")

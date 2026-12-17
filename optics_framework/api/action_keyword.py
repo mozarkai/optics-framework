@@ -185,12 +185,9 @@ def _raise_option_not_found(dropdown_element: str, option: str, interactive: Lis
     available_texts = [
         el.get("text") for el in interactive if isinstance(el, dict) and el.get("text")
     ]
-    raise OpticsError(
-        Code.E0201,
-        message=(
-            f"Option '{option}' not found in dropdown '{dropdown_element}'. "
-            f"Available options: {available_texts}"
-        ),
+    raise ElementNotFound(
+        option,
+        hint=f"Available options in '{dropdown_element}': {available_texts}",
     )
 
 
@@ -402,7 +399,7 @@ class ActionKeyword:
             )
         internal_logger.info("AI self-heal: attempting recovery for '%s' on '%s'", func_name, element)
         started = time.time()
-        with changing_screen():
+        with changing_screen(), keyword_outcome.apart():
             result = self._ai_healer.heal(
                 ctx, providers.screenshot, providers.pagesource, snapshot_provider=providers.snapshot
             )
@@ -411,6 +408,8 @@ class ActionKeyword:
         stop, self._heal_stop = self._heal_stop, None
         if stop is not None:
             raise stop
+        if result.ok:
+            keyword_outcome.clear_found(healed=True)
         self._log_heal_outcome(result, func_name, element, intent_args, value)
         return result.ok
 
@@ -820,12 +819,14 @@ class ActionKeyword:
             else:
                 self.driver.press_element(located, 1)
 
-        try:
-            for result in self.strategy_manager.locate(target):
-                if self._act_on(result, act, target, "popup", False)[1] is None:
-                    return True
-        except OpticsError as e:
-            internal_logger.debug(f"Popup target '{target}' not found: {e}")
+        # The popup's target is not the step's element, so its lookups and errors belong to no step.
+        with keyword_outcome.apart():
+            try:
+                for result in self.strategy_manager.locate(target):
+                    if self._act_on(result, act, target, "popup", False)[1] is None:
+                        return True
+            except OpticsError as e:
+                internal_logger.debug(f"Popup target '{target}' not found: {e}")
         return False
 
     def _popup_while_waiting(self) -> Callable[[], None]:
@@ -1066,6 +1067,7 @@ class ActionKeyword:
         except Exception as e:
             if fallback.advances(e) and fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.error(f"Error in detect_and_press: {e}")
             result = False
         if result:

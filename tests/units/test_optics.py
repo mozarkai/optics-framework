@@ -124,8 +124,7 @@ def test_an_invisible_check_fails_for_the_text_or_a_part_of_it(account_screen, t
 
 
 def test_a_presence_check_still_finds_a_close_text(account_screen):
-    account_screen.is_element("Account Not Fund", "visible", "0")
-    assert account_screen.assert_presence("Account Found", "0") is True
+    assert account_screen.assert_presence("Account Not Fund", "0") is True
 
 
 def test_the_library_passes_each_gesture_param_and_tries_each_value_of_a_target(tmp_path):

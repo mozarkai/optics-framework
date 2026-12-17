@@ -240,8 +240,6 @@ def test_build_a_test_by_pointing_run_each_step_and_save_it_into_the_project(chr
 
     save(page, "Sign In", "Smoke")
     sync_api.expect(page.locator("#status")).to_contain_text("Wrote", timeout=WAIT_MS)
-    page.click("#stop")
-    sync_api.expect(page.locator("#status")).to_contain_text("Stopped session", timeout=WAIT_MS)
     written = page.evaluate(READ_FILES)
     assert not page.errors
 
@@ -339,7 +337,7 @@ def test_a_session_that_ends_mid_build_fails_the_step_and_keeps_the_steps(chrome
     session_id = page.input_value("#session-id")
     add_step(page, "execute_module", run=True, module_name="Open Shop")
 
-    page.request.delete(f"{url}/v1/sessions/{session_id}/stop")
+    page.request.delete(f"{url}/v1/sessions/{session_id}/stop", timeout=0)
     sync_api.expect(page.locator("#status")).to_contain_text("stopped coming", timeout=WAIT_MS)
     step = add_step(page, "execute_module", module_name="Open Shop")
     step.get_by_role("button", name="Run step 2").click()

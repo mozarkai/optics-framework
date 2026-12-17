@@ -5,7 +5,7 @@ from typing import Callable, Optional, Any, List, Tuple
 
 from optics_framework.common.error import ElementNotFound, OpticsError, Code, is_element_not_found
 from optics_framework.common.logging_config import SENSITIVE_PREFIX, internal_logger, mask_secrets
-from optics_framework.common import fallback, poll_wait, utils
+from optics_framework.common import fallback, keyword_outcome, poll_wait, utils
 from optics_framework.common.instance_fallback import InstanceFallback
 from optics_framework.common.optics_builder import OpticsBuilder
 from optics_framework.common.popup_guard import STOPS as POPUP_STOPS
@@ -139,7 +139,8 @@ class Verifier:
         locators = fallback.alternatives(element)
         # One guarded step around the whole wait, so a popup that comes back counts against max_per_step.
         try:
-            found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
+            with keyword_outcome.aside():
+                found = self._popup_step("is_element", element, lambda: self._wait_gone(locators, seconds))
         except OpticsError:
             if len(locators) > 1:
                 fallback.stop_advancing()
@@ -326,6 +327,7 @@ class Verifier:
         except OpticsError as e:
             if str(fail).strip().lower() != "false" or not _is_miss(e) or fallback.more_to_try():
                 raise
+            keyword_outcome.clear_found()
             internal_logger.info(f"{keyword}: {e.summary}")
             return False
 
@@ -361,6 +363,7 @@ class Verifier:
                 timestamp = self._look_for_group(elem_group, elem_type, deadline, rule, method_name)
             except OpticsError as e:
                 if rule != "any" or not _is_miss(e):
+                    keyword_outcome.clear_found()
                     raise
                 misses.append(e)
                 continue
@@ -410,9 +413,11 @@ class Verifier:
         except OpticsError as e:
             if e.code in _POPUP_ENDS or (fallback.advances(e) and fallback.more_to_try()):
                 raise
+            keyword_outcome.clear_found()
             internal_logger.info(f"Validate Screen: Elements not found. Error: {e}")
             return False
         except Exception as e:
+            keyword_outcome.clear_found()
             internal_logger.error(f"Failed to Validate Screen: {e}")
             return False
 
