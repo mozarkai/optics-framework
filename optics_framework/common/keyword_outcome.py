@@ -158,6 +158,20 @@ def apart() -> Iterator[None]:
 
 
 @contextmanager
+def answering() -> Iterator[None]:
+    """Inside, a raise is an answer, not a failure (a Condition's module): on a raise, the errors logged inside are dropped."""
+    o = _outcome.get()
+    before = list(o.errors) if o is not None else []
+    try:
+        yield
+    except Exception:
+        if o is not None:
+            # A lookup inside may have cleared the errors logged before the block; those stay cleared.
+            o.errors[:] = before if o.errors[:len(before)] == before else []
+        raise
+
+
+@contextmanager
 def capture() -> Iterator[Outcome]:
     """Collect the outcome of the keyword run inside this block; ``asyncio.to_thread`` carries it along."""
     outcome = Outcome()
