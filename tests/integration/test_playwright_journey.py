@@ -412,7 +412,7 @@ def test_trace_export_timeout_still_closes_the_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(Playwright, "TRACE_EXPORT_TIMEOUT_S", 0.05, raising=False)
     config = CONFIG.replace(
         "        headless: true",
-        "        headless: true\n        trace_on_failure: true\n        action_timeout_ms: 1000",
+        "        headless: true\n        trace_on_failure: true",
     )
     project = _project(tmp_path, ["Assert Presence,Sign in,1"], config=config)
 
