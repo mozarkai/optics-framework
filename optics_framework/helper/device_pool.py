@@ -24,12 +24,13 @@ from optics_framework.common.models import CaseKind, DeviceStep
 from optics_framework.common.runner.event_stream import OutputMode, output_mode_for, prints_lines
 from optics_framework.common.runner.flaky_runs import emit_flaky_cases
 from optics_framework.common.runner.repeat_trace import RepeatTrace
-from optics_framework.helper.abort import abort_with_panel
+from optics_framework.helper.abort import abort_with_panel, show_start_panel
 from optics_framework.helper.case_selection import select_devices
 from optics_framework.helper.execute import (
     BaseRunner, RunnerArgs, dry_run_note, dry_run_project, ignore_stops, project_uses_keywords, stops,
 )
 from optics_framework.helper.lease_broker import Broker
+from optics_framework.helper.leases import provider_for
 from optics_framework.helper.pool_report import PoolRun, write_report
 from optics_framework.helper.pool_view import Grid, Lines, PoolView
 from optics_framework.helper.pool_worker import Answer, Ask, Assignment, work
@@ -672,6 +673,18 @@ def pool_main(
         sys.exit(1)
 
 
+def _lease_refused(project: _Project, entry: str) -> bool:
+    """Show why ``optics execute --on`` would refuse ``entry``'s lease. Its provider is built as the broker builds it,
+    which calls no hub."""
+    try:
+        provider_for(project.config.devices[entry])
+    except OpticsError as error:
+        first, *rest = error.message.splitlines()
+        show_start_panel([f"{entry}: {first}", *rest], error.code.value)
+        return True
+    return False
+
+
 def dry_run_pool_main(
     folder_path: str,
     on: list[str],
@@ -685,9 +698,14 @@ def dry_run_pool_main(
     if prints_lines(mode):
         console_logs_to_stderr()
     args = RunnerArgs(folder_path=folder_path, runner=runner, output=mode, include=include, exclude=exclude)
+    project = _Project(args, on)
     # The devices that one entry leases share its settings, so the entry is checked once.
-    entries = dict.fromkeys(_Project(args, on).entries.values())
-    failed = [entry for entry in entries if not dry_run_project(args.model_copy(update={"device": entry}))]
+    entries = dict.fromkeys(project.entries.values())
+    failed = []
+    for entry in entries:
+        lease_refused = _lease_refused(project, entry)
+        if not dry_run_project(args.model_copy(update={"device": entry})) or lease_refused:
+            failed.append(entry)
     dry_run_note(mode)
     if failed:
         sys.exit(1)
