@@ -90,6 +90,10 @@ class ElectronApp:
         self._process: subprocess.Popen | None = None
         self._inspector: str | None = None
 
+    @property
+    def pid(self) -> int | None:
+        return self._process.pid if self._process else None
+
     def start(self, deadline: float) -> str:
         """Start the app and return its CDP endpoint once Chromium reports the port it took, by the monotonic deadline."""
         port_file = self.user_data / "DevToolsActivePort"

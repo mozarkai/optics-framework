@@ -116,6 +116,7 @@ class ExtensionConnection:
     profile_email: str
     connected_order: int
     control_enabled: bool = True
+    browser_pid: int = 0
 
     def as_dict(self, *, is_default: bool) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -130,6 +131,8 @@ class ExtensionConnection:
         }
         if self.profile_email:
             row["profileEmail"] = self.profile_email
+        if self.browser_pid:
+            row["browserPid"] = self.browser_pid
         return row
 
 
@@ -387,6 +390,7 @@ class ChromeBridgeBroker:
             profile_email=str(msg.get("profileEmail") or ""),
             connected_order=self._connect_seq,
             control_enabled=msg.get("controlEnabled") is not False,
+            browser_pid=msg["browserPid"] if _is_int(msg.get("browserPid")) else 0,
         )
 
     def _register(self, writer: asyncio.StreamWriter, msg: dict[str, Any]) -> None:
